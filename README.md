@@ -11,7 +11,7 @@
 单 U 盘免拆免升系统，解锁途锐无线 / 全屏 CarPlay、全屏百度 CarLife 增强、抬头显示导航、液晶仪表大地图与行车数据，并支持手机无线设置和升级。
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载 v24.0</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载 v24.1</b></a> ·
   <a href="#能实现哪些功能">功能清单</a> ·
   <a href="#4-步免拆安装">4 步安装</a> ·
   <a href="#适用车型与安装前须知">能不能装</a> ·
@@ -211,7 +211,7 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 4. `/mnt/app` 默认只读：改文件前先 `mount -uw /mnt/app` 并备份原文件，用 `.new` 写完原子 `mv` 替换后立刻 `sync && mount -ur /mnt/app` 恢复只读；改完仪表配置执行 `slay -f cl_render` 秒级刷新（无需重启车机）。
 5. 渲染架构与帧率护栏（极重要）：
    - `cl_render` 的 `capture=h264` 地图模式走 NVDEC 硬解 + `screen_blit`，`dash.c` 是 CPU 软渲两侧 295×308 小框（开启 `smooth=1` 即可流畅显示数字与运动条）；严禁在 `dash.c` 里用 CPU 循环做 1920×639 全屏复杂动画，必然掉帧发卡！
-   - 若要开发全屏 60fps 动效仪表、指针、粒子或同屏 CarPlay 地图自定义主题，优先使用 `v23.0` / `v24.0` 正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + 5 槽纯 `OPENGL_ES2` 硬件零拷贝 60 fps 单画布引擎）；纯独立 C 试验通道为 `src/cl_render/gles60.c`（`capture=gles60`，窗口 `58`，`eglSwapInterval(dpy, 1)`，通过 `eglGetProcAddress` 动态解析 `gl*` 函数，绝不直接链接 `-lGLESv2`）。
+   - 若要开发全屏动效仪表、指针、粒子或同屏 CarPlay 地图自定义主题，优先使用 `v24.1` 正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + 双私有纹理乒乓零闪屏单画布引擎）；纯独立 C 试验通道为 `src/cl_render/gles60.c`（`capture=gles60`，窗口 `58`，`eglSwapInterval(dpy, 1)`，通过 `eglGetProcAddress` 动态解析 `gl*` 函数，绝不直接链接 `-lGLESv2`）。
    - 车机已启用 3 次崩溃安全模式熔断（`/mnt/app/eso/bin/apps/cluster/safe_mode` 或 `/tmp/vw_*_safe_mode`），改动前请先用电脑端 `tools/preview/index.html` 本地验证。
 6. 完整接口表与开发界限见公开仓库：https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/docs
 

@@ -1,5 +1,24 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.1
+> **彻底根治 `v23` 皮肤引擎偶发单帧黑闪（#14 经 9 轮实车 A/B 对照 100% 锁定根因）+ 双私有纹理乒乓缓冲优化帧率 + 修复偶发 44~54 ms 调度抖动导致的 1 帧换肤变形闪动**：通过国行 `P2869` 实车 9 轮严谨对照（含同开机开关翻转与 `glFinish()` 复测），100% 坐实 Tegra K1 上跨上下文 `EGL_KHR_image_pixmap` 硬件零拷贝是引起偶发单帧黑闪的唯一根因，而纯 Pitch-Linear + `glTexSubImage2D` 路径全程 0 闪屏。`v24.1` 默认切回 0 闪屏的 `glTexSubImage2D` 路径并升级为**双私有纹理交替上传（`map_tex_fb[2]`）**解除单纹理 CPU/GPU 互等掉帧；同时将单帧脚本硬中断阈值从 `35 ms` 放宽至 `80 ms`，并将偶发 1~2 帧超时改为**直接跳过本帧送显稳住上一帧用户皮肤**，彻底消除临时切画默认皮肤造成的 1 帧变形闪动。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.1.tar` 并点「软重启车机」即可完成升级。
+
+- **彻底根治 `v23` 自定义皮肤偶发单帧黑闪（`src/cl_render/v23_gles.c`，[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：
+  - **默认切换至 0 闪屏 Pitch-Linear + `glTexSubImage2D` 路径**：9 轮实车对照（含同开机 `v23_no_zerocopy` 开关翻转与 `v23_gl_finish` 强同步复测）全部吻合——开启 `EGL_KHR_image_pixmap` 硬件零拷贝必闪、关闭零拷贝 0 闪。本版默认彻底关闭 `EGLImage` 跨上下文零拷贝（旧 `v23_no_zerocopy` / `v23_gl_finish` 残留标志无副作用，仅显式新建 `v23_force_zerocopy` 才启用实验零拷贝）；
+  - **升级为双私有 GL 纹理乒乓缓冲（`map_tex_fb[2]`）**：由原单纹理 `map_tex_fb` 升级为 2 张纯内部私有 GLES2 纹理交替调用 `glTexSubImage2D` 上传（绝不引入 `EGLImage` 或跨上下文共享），避免写入与上一帧 GPU 采样互等，提升非零拷贝模式帧率流畅度；`/tmp/theme_status.json` 新增 `map_fb_bufs` 字段与 `engine_ver: "v24.1"`。
+- **彻底消灭偶发调度抖动引起的“1 帧画面变形闪动”（`src/cl_render/v23_sandbox.h` + `v23_gles.c`）**：
+  - **放宽单帧硬中断阈值与掉帧看门狗**：单帧硬中断 `V23_FRAME_TIMEOUT_US` 由 `35 ms` 放宽至 `80 ms`（30fps 稳态看门狗同步调整为 `>32 ms × 60 帧`），充分容忍 ARMv7/QNX 偶发调度、GC 与首次字形光栅化毛刺，同时保持对真实死循环的毫秒级熔断保护；
+  - **偶发单帧超时稳帧不换肤**：首帧上屏后若偶发 1~2 帧超时，不再临时切画排版完全不同的内置默认皮肤 `fb_sb` 造成“1 帧变形闪动”，而是清理半成品后备缓冲并跳过本次 `eglSwapBuffers`，无缝保持上一帧用户皮肤画面（仅连续 3 帧死循环或脚本报错时立即回退内置默认经典版并弹红条）。
+- **`8080` 无线控制台与版本号同步（`src/touareg_netd/` + `VW_WiFi_Dev/Update/install.sh`）**：
+  - 清理 `v24.1-test1` 临时排障开关（`v23_no_zerocopy` / `v23_gl_finish`），`touareg_netd` 与 `install.sh` 写入版本号同步更新至 `v24.1`。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH` 与 ABI 校验）**：
+  - `cl_render`（`1,473,128 B`）：`db98eee76e0179d1c9f0fd0c285164385e83dddbe550993812c8cf566be22bae`
+  - `touareg_netd`（`141,168 B`）：`fe889460d32f8057a0deecc3256a7afe53af2c961648934c1a7b8e19ba45c34f`
+  - `clusterd`（`22,088 B`，与 `v24.0` 一致）：`633b35c11878e197c33ed9c7d97f7594d5f4c2837b5b41d3303cb3528791d512`
+  - `cl_probe.so`（`56,752 B`，与 `v24.0` 一致）：`6644a2e62e8534ba2648ea3116453a99431d88003e18ff97903f5b72ce4fdb99`
+  - `VWClusterNav_v6.jar`（`76,551 B`，与 `v24.0` 一致）：`3e4eba1e8d2b6a1320cad805216132e0e802462536f473877a25b0f68c696073`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.0` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
 ## v24.0
 > **首次新增「全屏百度 CarLife 原生增强」模块（15 寸点对点满屏 + 现代 CarLife+ 防崩护盾 + 挡风 HUD 转向箭头 + 蓝牙防抢焦点，默认关闭按需勾选、与 CarPlay 100% 独立共存）+ 根治仪表单帧黑闪（`30fps/rate30` 133ms 安全环深 & 恢复原厂 `NVWSI=0`，#14）+ CarPlay 期 `bcm2` 扫描节流 / MH2p GNSS 海拔 DSI 修复 / 多帧白闪黑匣子 + `#17` 商业改装暗桩变体 A 安全绕过与审计工具箱升级**：正式将实车验通的有线百度 CarLife 原生增强集成进主仓库（`VW_FullScreenCarLife`、`src/carlife/`、`docs/08` 及桌面「改装设置」独立勾选项）；同步合入仪表单帧整屏黑闪根治（#14）、CarPlay 期间降低 `bcm2` 后台扫频干扰、修复途锐 MH2p GNSS 海拔读取、增强白天多帧白闪自动抓拍，以及 `#17` `VW_ShopAudit v2~v4` 与变体 A 零损绕过/回滚工具箱。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 `touareg-ota-v24.0.tar` 并点「软重启车机」即可完成核心组件离线升级；如需首次安装「全屏百度 CarLife 增强」，请下载本版 U 盘 `zip` 包通过桌面「改装设置」按需勾选刷入。
 
