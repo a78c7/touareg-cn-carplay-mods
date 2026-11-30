@@ -1,5 +1,5 @@
 #!/bin/ksh
-# VW_WiFi_Dev v24.2 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 按需临时热点/SSH 版）
+# VW_WiFi_Dev v24.3.1 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 按需临时热点/SSH 版）
 # 核心改进：
 #   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
 #      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
@@ -34,7 +34,7 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot (v24.2 CarPlay-clean) ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (v24.3.1 CarPlay-clean) ===" > "$LOG"
 
 # 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
@@ -158,7 +158,7 @@ ensure_hostapd_bcm0() {
     [ -e "$D/no_ap_restore" ] && return 0
     [ ! -s /tmp/ap.config.bcm0 ] && return 0
     [ ! -x "$HAPD_BIN" ] && return 0
-    if pidin arg 2>/dev/null | grep -q "[h]ostapd-2.5-wapi"; then
+    if pidin arg 2>/dev/null | grep "[h]ostapd-2.5-wapi" | grep -q "ap\.config\.bcm0"; then
         return 0
     fi
     if [ "$hapd_tries" -ge 5 ]; then
@@ -174,7 +174,16 @@ start_temp_dev() {
     ensure_sshd
     ensure_pf_bcm2
     if [ -s "$D/wpa.conf" ]; then
-        if ! pidin arg 2>/dev/null | grep -q "[w]pa_supplicant-2.5-wapi"; then
+        if ! pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
+            stock_wpas=$(pidin arg 2>/dev/null | awk '$2 ~ /wpa_supplicant-2\.5-wapi/ && !/wifi_dev\/wpa\.conf/ {print $1}')
+            if [ -n "$stock_wpas" ]; then
+                for sp in $stock_wpas; do
+                    kill "$sp" 2>/dev/null
+                done
+                sleep 1
+                rm -f /var/run/wpa_supplicant/bcm2
+                echo "temp_dev: released stock empty wpa_supplicant on bcm2 (pids=$stock_wpas)" >> "$LOG"
+            fi
             ( trap "" HUP; exec "$WPA_BIN" -D qwdi -i bcm2 -c "$D/wpa.conf" >/tmp/wpa_bcm2.log 2>&1 ) </dev/null &
             echo "wpa_supplicant started on bcm2 (on-demand)" >> "$LOG"
             sleep 3
@@ -189,18 +198,24 @@ TEMP_REMAIN=/tmp/wifi_dev_temp_remain
 
 stop_temp_dev() {
     echo "temp_dev: deactivating bcm2 hotspot + SSH (restoring zero-interference CarPlay)" >> "$LOG"
-    for p in $(pidin arg 2>/dev/null | awk '/wpa_supplicant-2\.5-wapi/ {print $1}'); do
+    had_our_wpa=0
+    for p in $(pidin arg 2>/dev/null | awk '$2 ~ /wpa_supplicant-2\.5-wapi/ && /wifi_dev\/wpa\.conf/ {print $1}'); do
         kill "$p" 2>/dev/null
+        had_our_wpa=1
     done
     stop_bcm2_dhcp
-    old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
-    if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
-        ifconfig bcm2 delete "$old_ip" 2>/dev/null
+    if [ "$had_our_wpa" -eq 1 ]; then
+        old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
+        if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
+            ifconfig bcm2 delete "$old_ip" 2>/dev/null
+        fi
     fi
     stop_sshd_listener
     rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN"
-    sleep 1
-    ensure_hostapd_bcm0
+    if [ "$had_our_wpa" -eq 1 ]; then
+        sleep 1
+        ensure_hostapd_bcm0
+    fi
 }
 
 # 后台独立守护循环
@@ -208,10 +223,16 @@ stop_temp_dev() {
     trap "" HUP
     echo $$ > /tmp/wifi_dev_guard.pid
 
-    # 等待原车整机开机完成（startupFinishedFlag）
+    # 等待原车整机开机完成（startupFinishedFlag；兼容部分不写该标记的 P2838：零干扰模式下满 15s 且 bcm0 获 10.x IP 即就绪）
     w=0
     while [ $w -lt 60 ]; do
         [ -e /tmp/startupFinishedFlag ] && break
+        if [ ! -e "$D/auto_bcm2" ] && [ "$w" -ge 15 ]; then
+            if ifconfig bcm0 2>/dev/null | grep -q "inet 10\."; then
+                echo "boot wait: startupFinishedFlag absent at ${w}s, bcm0 10.x ready -> proceeding" >> "$LOG"
+                break
+            fi
+        fi
         sleep 1
         w=$((w + 1))
     done
@@ -355,4 +376,4 @@ stop_temp_dev() {
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev v24.2 guard spawned (default CarPlay-clean)"
+echo "VW_WiFi_Dev v24.3.1 guard spawned (default CarPlay-clean)"

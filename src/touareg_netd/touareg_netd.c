@@ -283,15 +283,15 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
         g_ps_cache_ts = now;
         g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_sshd = 0;
-        if (system("pidin -F '%n' >/tmp/.netd_ps 2>/dev/null") == 0) {
+        if (system("pidin -F '%n %A' >/tmp/.netd_ps 2>/dev/null") == 0) {
             FILE *fp = fopen("/tmp/.netd_ps", "r");
             if (fp) {
-                char line[128];
+                char line[512];
                 while (fgets(line, sizeof(line), fp)) {
                     if (strstr(line, "clusterd")) g_ps_clusterd = 1;
                     else if (strstr(line, "cl_render")) g_ps_render = 1;
                     else if (strstr(line, "dio_manager")) g_ps_dio = 1;
-                    else if (strstr(line, "wpa_supplicant")) g_ps_wpa = 1;
+                    else if (strstr(line, "wpa_supplicant") && strstr(line, "wifi_dev/wpa.conf")) g_ps_wpa = 1;
                     else if (strstr(line, "sshd")) g_ps_sshd = 1;
                 }
                 fclose(fp);
@@ -1134,7 +1134,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3.1");
 
     char bcm0_str[32];
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
@@ -1142,7 +1142,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     l += (size_t)snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
-        "netd_version=v24.3 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
+        "netd_version=v24.3.1 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
         "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d\n\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
@@ -1226,7 +1226,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], esc1[320], esc2[320], ota_ver[48], esc_ov[64];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3.1");
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
@@ -1251,7 +1251,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     int has_wpa = (count_wifi_networks() > 0) ? 1 : 0;
 
     l += (size_t)snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"v24.3\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
+        "{\"ok\":true,\"version\":\"v24.3.1\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,"
@@ -2028,7 +2028,7 @@ int main(void) {
     if (getenv("NETD_DRY_TEST")) g_dry_test = 1;
     int watch_hotspot = (strcmp(g_iface, IFACE_HOTSPOT) != 0 && !getenv("NETD_BIND_ADDR"));
 
-    nlog("touareg_netd v24.3 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
+    nlog("touareg_netd v24.3.1 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
          g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
 
     int pin_init_rc = ensure_web_pin_boot();
@@ -2109,19 +2109,31 @@ int main(void) {
                         }
                     }
                 } else if (cur_ip2 == 0 && file_exists("/var/run/wpa_supplicant/" IFACE_HOTSPOT)) {
-                    time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
-                    double spd = -1.0, odo = -1.0;
-                    read_dash_state(&spd, &odo);
-                    int cp_busy = is_carplay_streaming();
-                    int want_iv = 5;
-                    if (idle_s >= 45) {
-                        want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
+                    int td_rem = get_temp_dev_remain_sec();
+                    int auto_b2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
+                    if (td_rem > 0) {
+                        /* 按需临时开启热点模式：始终维持 5s 快扫，绝不降频至 180s */
+                        if (cur_scan_iv != 5 && wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
+                            cur_scan_iv = 5;
+                            nlog("bcm2 temp_dev active (%ds left): lock wpa SCAN_INTERVAL=5s", td_rem);
+                        }
+                    } else if (auto_b2) {
+                        /* 仅旧版常驻热点模式在空闲 >= 45s 后按 CarPlay/车速节流为 180s / 20s */
+                        time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
+                        double spd = -1.0, odo = -1.0;
+                        read_dash_state(&spd, &odo);
+                        int cp_busy = is_carplay_streaming();
+                        int want_iv = 5;
+                        if (idle_s >= 45) {
+                            want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
+                        }
+                        if (want_iv != cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
+                            cur_scan_iv = want_iv;
+                            nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
+                                 (unsigned long)idle_s, cp_busy, spd, want_iv);
+                        }
                     }
-                    if (want_iv != cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
-                        cur_scan_iv = want_iv;
-                        nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
-                             (unsigned long)idle_s, cp_busy, spd, want_iv);
-                    }
+                    /* 两者均为 0 时彻底不干预原厂 wpa_supplicant */
                 }
             }
 

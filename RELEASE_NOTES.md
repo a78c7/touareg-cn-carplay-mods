@@ -1,5 +1,30 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.3.1
+> **实车日志锁定 3 项关键热修（`v23` 专辑封面/毛玻璃永远黑框 + `v24.3` `touareg_netd` QNX 链接器 ABI 修正 + `VW_WiFi_Dev` 临时热点被原厂 `wpa_supplicant` 拦截/180s 降频与 `P2838` 8080 启动干等 63s，Discussion #19 & Issue #21）+ 全系 CR7 浅色 UI 统一 / 吸顶模拟仪表 / 手机 5 列 2 字防重叠控制台 / 零隐私主页新图**：本补丁版直接合并了社区实车诊断包锁定的底层 Bug 热修与最新交互视觉翻新。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 **`touareg-ota-v24.3.1.tar`** 并点「软重启车机」即可立刻点亮 `v23` 专辑封面毛玻璃底图并启用新版防重叠控制台（`v24.3` 误带 Linux 链接器的 `touareg_netd` 已在本版彻底重建为标准 QNX 6.6 `/usr/lib/ldqnx.so.2`）；如需同步生效「临时开启热点 / SSH」与 `P2838` 快速就绪脚本修复，请下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
+
+- **修复 `v23` 专辑封面与毛玻璃底图永远停在音符占位图（`src/cl_render/v23_gles.c` + `tests/test_v23_theme.c`，Discussion #19）**：
+  - **补齐 `allow_cover_decode` 按需解码门控**：此前结构体清零后全代码库漏将 `allow_cover_decode` 置 `1`，导致异步封面解码线程从未被唤醒、全车型封面始终黑框/音符占位。现已在主循环按用户皮肤激活状态自动开启（内置默认经典皮肤仍保持 0 开销），并在 `v23_op_draw_cover_blur()` / `v23_op_draw_cover()` 入口加兜底唤醒；
+  - **新增纯数字封面诊断字段与主机单测**：`/tmp/theme_status.json` 更新 `engine_ver: "v24.3.1-music"` 并追加零隐私诊断字段 `media_cover` / `media_dec_ok` / `media_dec_fail`；`tests/test_v23_theme.c` 新增基于 `tools/preview/apple_music_demo.js` 的 3 项音乐原语 ASan + UBSan 单元测试。
+- **修复 `v24.3` `touareg_netd` 误带 Linux 动态链接器 ABI 问题 + 精确识别受管 `wpa_supplicant` & 锁定临时热点 `5s` 快扫（`src/touareg_netd/touareg_netd.c`）**：
+  - **标准 QNX 6.6 工具链重建 `touareg_netd`**：修复 `v24.3` 二进制误带 `/usr/lib/ld.so.1` 在 QNX 6.6 车机无法启动的问题，重新通过标准交叉编译链产出 `/usr/lib/ldqnx.so.2` + `DT_HASH + GNU_HASH` 标准可执行文件，并 100% 内嵌最新 `web_ui.html`；
+  - **精确区分原厂与受管 `wpa_supplicant` 进程**：`refresh_proc_flags()` 升级为 `pidin -F '%n %A'`（512B 行缓冲）精确匹配 `wpa_supplicant` + `wifi_dev/wpa.conf`，避免把开启中控 WLAN 后的原厂空配置进程误报为 `wpa_running=1`；
+  - **按需临时热点绝不降频至 `180s`**：主循环判定 30 分钟临时热点模式（`temp_dev_remain > 0`）期间始终锁定 `SCAN_INTERVAL=5s` 快连；仅旧版常驻模式（`auto_bcm2`）在空闲满 45s 后按 CarPlay/车速节流为 `180s / 20s`；两者均为 0 时绝不干预原厂 `wpa_supplicant`。
+- **修复 `VW_WiFi_Dev` 临时热点被原厂进程拦截 & 缩短 `P2838` 8080 就绪等待（`USB/未选模块/VW_WiFi_Dev/{Persist,Update}/install.sh`，Discussion #19 & Issue #21）**：
+  - **精确接管与安全清理**：`ensure_hostapd_bcm0()` 精确匹配 `ap.config.bcm0`（兼容原车移动热点 `bcm1`）；`start_temp_dev()` 精确检查带 `wifi_dev/wpa.conf` 的受管进程，若发现原厂空配置 `wpa_supplicant` 占着 `bcm2` 先温和释放并清理控制套接字后再拉起受管进程；`stop_temp_dev()` 仅停止带 `wifi_dev/wpa.conf` 的进程并仅在确实停止过受管进程时才清 `bcm2` IP 与恢复 `bcm0`，杜绝误杀原厂进程及无故撞断 `bcm0` 4 秒；
+  - **无 `startupFinishedFlag` 车型提前就绪**：针对部分 `P2838` 固件开机不写 `/tmp/startupFinishedFlag` 导致零干扰模式干等 63s 才启 `8080` 的问题，开机满 15s 且 `bcm0` 已获 `10.x` 地址即提前结束等待并拉起 `touareg_netd`；`ota_version` 同步更新为 `v24.3.1`。
+- **全系 CR7 科技蓝明亮浅色 UI 统一、吸顶模拟仪表、手机 5 列 2 字防重叠与零隐私主页新图**：
+  - **桌面「改装设置」顶部 12 寸模拟仪表盘默认吸顶 + 滚动自动紧凑收窄**，编辑 51 项仪表数据时无需来回翻页即可实时对照；浏览器 1:1 模拟器（`tools/preview/index.html` & `web/v23_preview.html`）同步统一为 CR7 科技蓝浅色风格（默认日间地图、隐藏工程标尺与折叠高级调试）；
+  - **手机 `8080` 无线控制台窄屏排版根治**：顶栏标签改为 5 列等宽 2 字标签（`仪表 | 大屏 | 运维 | 日志 | 网络`），卡片标题增加 `flex-wrap: wrap`，彻底消除窄屏手机标签折行重叠；
+  - **全套主页与文档配图 100% 模拟零隐私零元数据翻新**：新增 `docs/img/carplay_preview.png`（真实 CR7 无边框 W-HUD + 原厂黑边对比 + 15 寸满屏 CarPlay 3D 城市场景），同步重制 `cluster.png`、`carlife_preview.png`、`configurator.png`、`wireless_console.png`，并将 CarLife 预览收拢至首页一键展开折叠区。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部实测通过 `/usr/lib/ldqnx.so.2`、`DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
+  - `cl_render`（`1,522,308 B`，修复封面解码门控 + `v24.3.1-music` 诊断字段）：`767713c5b1b547f77e331d2dc6ea65f3a49976211d20594e6bfbb52411008aff`
+  - `touareg_netd`（`145,268 B`，标准 QNX `ldqnx.so.2` 重建 + `wpa.conf` 精确识别/5s 锁频 + 5 列 2 字防重叠界面）：`d282eee1238d2b0ac120f113f1942560b3e7cd8dab6f5fa694b6eb25f48af619`
+  - `cl_probe.so`（`56,940 B`，与 `v24.2` 一致）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
+  - `clusterd`（`28,532 B`，与 `v24.2` 一致）：`bc70fbd5881aec2ddcbed5df9bd3e2df88156e60575379a0c6069436b9335174`
+  - `VWClusterNav_v6.jar`（`85,194 B`，与 `v24.2` 一致）：`d2d3b7f72c6fbb23f456475ce3999563cc223202cd3638e611f83d64d327aa39`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.2` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
 ## v24.3
 > **桌面「改装设置」全新交互重构（顶部常驻 12 寸途锐模拟仪表盘、免翻页所见即所得）+ 车机 `8080` 无线控制台与 1:1 模拟器全系明亮浅色风格统一 + 无线控制台免填热点零门槛保存 + 全套文档与零隐私效果图翻新**：本次升级重点优化普通车主的装机与调表体验——打开 U 盘「改装设置」即可在顶部看到实时联动的途锐 12 寸全液晶仪表模拟屏（支持日/夜地图、导航/巡航、ACC 避让切换，点击左右框直接编辑，无需反复翻页找预览图）；`8080` 手机控制台（支持一键切换夜间）与浏览器 1:1 试驾模拟器同步升级为统一明亮风格；修复勾选「手机无线控制台」时仍强制填热点的历史校验（现支持 0 热点保存、直接走无线 CarPlay `10.174.189.1:8080`），并补齐发布包内 `v23皮肤模板/apple_music_demo.js`。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.3.tar` 并点「软重启车机」即可体验全新明亮版手机控制台；如需体验新版电脑端「改装设置」，直接下载本版 `zip` 包解压到 U 盘即可。
 

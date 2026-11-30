@@ -22,6 +22,7 @@
 typedef struct {
     int clear_n, map_n, shader_n, rect_n, circle_n, line_n, poly_n, arc_n;
     int ticks_n, needle_n, seg_n, bi_n, range_n, text_n, dash_n, nav_n, arrow_n;
+    int cover_blur_n, cover_n, media_text_n;
     float last_r, last_g, last_b, last_a;
     char last_text[128];
     char last_arrow[32];
@@ -44,12 +45,15 @@ static void m_text(void *u, const char *s, float x, float y, const v23_text_opts
 static void m_dash(void *u, float x, float y, float w, int side) { (void)x;(void)y;(void)w;(void)side; ((mock_rec_t *)u)->dash_n++; }
 static void m_nav(void *u, float x, float y, float w, float h, int a) { (void)x;(void)y;(void)w;(void)h;(void)a; ((mock_rec_t *)u)->nav_n++; }
 static void m_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgba_t c) { (void)x;(void)y;(void)sz;(void)c; mock_rec_t *m = (mock_rec_t *)u; m->arrow_n++; snprintf(m->last_arrow, sizeof(m->last_arrow), "%s", tp ? tp : ""); }
+static void m_cover_blur(void *u, const v23_cover_blur_opts_t *o) { (void)o; ((mock_rec_t *)u)->cover_blur_n++; }
+static void m_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)o; ((mock_rec_t *)u)->cover_n++; }
+static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) { (void)slot;(void)s;(void)x;(void)y;(void)o; ((mock_rec_t *)u)->media_text_n++; }
 
 static v23_draw_ops_t make_ops(mock_rec_t *m) {
     v23_draw_ops_t ops = {
         m, m_clear, m_map, m_shader, m_rect, m_circle, m_line, m_poly,
         m_arc, m_ticks, m_needle, m_seg, m_bi, m_rng, m_text, m_dash, m_nav, m_arrow,
-        NULL, NULL, NULL
+        m_cover_blur, m_cover, m_media_text
     };
     return ops;
 }
@@ -441,6 +445,54 @@ int main(void) {
         v23_sandbox_destroy(&sb);
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 7 fuses + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5)\n");
+    /* 12. Music cover & media primitives via tools/preview/apple_music_demo.js */
+    {
+        FILE *fp = fopen("tools/preview/apple_music_demo.js", "rb");
+        if (!fp) {
+            fprintf(stderr, "FAIL music demo: cannot open tools/preview/apple_music_demo.js\n");
+            fails++;
+        } else {
+            fseek(fp, 0, SEEK_END);
+            long fsz = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            char *code = (fsz > 0) ? (char *)malloc((size_t)fsz + 1u) : NULL;
+            size_t got = (code && fsz > 0) ? fread(code, 1, (size_t)fsz, fp) : 0u;
+            fclose(fp);
+            if (!code || got == 0u) {
+                fprintf(stderr, "FAIL music demo: empty or alloc failed\n");
+                free(code);
+                fails++;
+            } else {
+                code[got] = '\0';
+                mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+                v23_draw_ops_t ops = make_ops(&rec);
+                v23_sandbox_t sb;
+                v23_sandbox_init(&sb, &ops);
+                v23_bus_t bus = make_bus(1, 0);
+                bus.media_active = 1;
+                bus.media_playing = 1;
+                bus.media_has_cover = 1;
+                bus.media_cover_seq = 1;
+                bus.media_pos_ms = 65000.0;
+                bus.media_dur_ms = 240000.0;
+                snprintf(bus.media_source, sizeof(bus.media_source), "carplay");
+                snprintf(bus.media_app, sizeof(bus.media_app), "Apple Music");
+                snprintf(bus.media_title, sizeof(bus.media_title), "滨江夜曲");
+                snprintf(bus.media_artist, sizeof(bus.media_artist), "试驾乐队");
+                snprintf(bus.media_album, sizeof(bus.media_album), "测试专辑");
+                if (v23_sandbox_load_code(&sb, "apple_music_demo.js", code, got) != 0 ||
+                    v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                    rec.cover_blur_n < 1 || rec.cover_n < 1 || rec.media_text_n < 2) {
+                    fprintf(stderr, "FAIL music demo ops: blur=%d cover=%d mtext=%d err=%s\n",
+                            rec.cover_blur_n, rec.cover_n, rec.media_text_n, sb.last_err);
+                    fails++;
+                }
+                v23_sandbox_destroy(&sb);
+                free(code);
+            }
+        }
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + 7 fuses + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
     return fails;
 }

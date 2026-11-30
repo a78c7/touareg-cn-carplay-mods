@@ -600,7 +600,7 @@ static int v23_map_setup(int w, int h) {
     int sz[2] = { w, h };
     g_v23_map.zc_alloc = want_zc ? 1 : 0;
     g_v23_map.is_rgb565 = use_565;
-    v23_diag("v24.2-music map_setup start %dx%d slots=%d want_zc=%d try_rgb565=%d", w, h, V23_MAP_SLOTS, want_zc, use_565);
+    v23_diag("v24.3.1-music map_setup start %dx%d slots=%d want_zc=%d try_rgb565=%d", w, h, V23_MAP_SLOTS, want_zc, use_565);
 
     for (int i = 0; i < V23_MAP_SLOTS; i++) {
         if (screen_create_pixmap(&g_v23_map.pix[i], g_dec.scr_ctx) != 0) {
@@ -1901,6 +1901,10 @@ static void v23_draw_mblur_pass(v23_gl_ctx_t *gc, GLuint tex, float alpha, float
 static void v23_op_draw_cover_blur(void *u, const v23_cover_blur_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
     v23_media_ctx_t *mc = &gc->media;
+    if (mc->inited && !mc->allow_cover_decode) {
+        mc->allow_cover_decode = 1;
+        v23_media_reload_cover(mc, &gc->cur_tex0);
+    }
     if (!mc->inited || !mc->blur_valid || !mc->prog_blur) {
         /* 无封面待机态：优雅深空苹果渐变底 */
         v23_rect_opts_t ro;
@@ -1924,6 +1928,10 @@ static void v23_op_draw_cover_blur(void *u, const v23_cover_blur_opts_t *o) {
 static void v23_op_draw_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
     v23_media_ctx_t *mc = &gc->media;
+    if (mc->inited && !mc->allow_cover_decode) {
+        mc->allow_cover_decode = 1;
+        v23_media_reload_cover(mc, &gc->cur_tex0);
+    }
     if (!mc->inited || !mc->cover_valid || !mc->cover_tex || !gc->prog_map || w <= 1.0f || h <= 1.0f) return;
     float q[24];
     v23_ndc_quad(q, x, y, w, h, (float)gc->win_w, (float)gc->win_h);
@@ -2078,9 +2086,10 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
-        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.2-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
+        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.1-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
         "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_up_ms\":%.1f,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
+        "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
         "\"source\":\"%s\",\"theme_id\":\"%s\",\"theme_name\":\"%s\","
         "\"active_idx\":%d,\"theme_count\":%d,\"compile_ms\":%.2f,\"fps\":%d,\"map_fps\":%d,"
         "\"map_zero_copy\":%s,\"night\":%s,\"fallback\":%s,\"error\":%s%s%s,\"shader_error\":%s%s%s,\"themes\":[",
@@ -2090,6 +2099,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         V23_MAP_SLOTS, gc->map_zero_copy ? 0 : 2, gc->win_bufs,
         mfmt, roiw, roih, (double)gc->map_up_ms_ema,
         (unsigned)g_v23_probe.traps, (unsigned)g_v23_probe.shield_blocked, (unsigned)g_v23_probe.shield_events,
+        gc->media.cover_valid ? 1 : 0, (unsigned)gc->media.decode_cnt, (unsigned)gc->media.decode_fail_cnt,
         src_e, id_e, name_e, idx, cur_sb ? cur_sb->entry_count : 1,
         cur_sb ? cur_sb->last_compile_ms : 0.0, fps, map_fps,
         gc->map_zero_copy ? "true" : "false",
@@ -2909,6 +2919,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
         /* 4. 更新 60fps 平滑总线与实时音乐媒体状态 */
         v23_update_telemetry(&gc->cur_bus, dt, with_carplay_map, cur_night, meas_fps, meas_map_fps,
                              (double)(t_now - t_start) * 1e-6);
+        gc->media.allow_cover_decode = (using_user && !fallback_active) ? 1 : 0;
         v23_media_poll_and_update(&gc->media, &gc->cur_bus, dt, t_now, &gc->cur_tex0);
 
         /* 5. 执行皮肤渲染（带 80ms 硬中断 / 偶发超时稳帧防变形 / 掉帧看门狗 / 故障自动回退默认版保底） */
