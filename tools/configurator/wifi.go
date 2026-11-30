@@ -166,9 +166,6 @@ func cleanWifiNets(in []wifiNet) []wifiNet {
 
 func validateWifi(w wifiReq) error {
 	nets := cleanWifiNets(w.Networks)
-	if len(nets) == 0 {
-		return errors.New("请至少填写 1 个手机热点或常用 Wi-Fi")
-	}
 	if len(nets) > 5 {
 		return errors.New("最多填写 5 个热点")
 	}
@@ -340,22 +337,23 @@ func buildWifiGuide(keyDir, pin string) string {
 	if keyDir != "" {
 		keyFile = filepath.Join(keyDir, "touareg_ed25519")
 	}
-	return fmt.Sprintf(`【途锐 MH2p 手机无线控制台 & 傻瓜式无线 SSH / AI 自由开发说明】
+	return fmt.Sprintf(`【途锐 MH2p 手机无线控制台（CarPlay 零干扰版）& 按需临时热点 / SSH 说明】
 
 本文件夹内的 touareg_ed25519（不带 .pub 后缀）是你这台车专属的唯一登录私钥，请妥善保管，不要发给他人。
 
 ==================================================
-一、上车第一步：打开手机个人热点（让车机自动连上你）
+一、日常使用：连无线 CarPlay 直接进 8080（无需开热点、零干扰）
 ==================================================
-1. 用 U 盘在车上刷完模块后，每次发动车辆，打开手机「个人热点」，等车机开机约 1 分钟会自动连入（手机顶栏热点连接数 +1）。
-2. iPhone 注意：打开「设置 → 个人热点 → 最大兼容性」，首次连接时请停留在个人热点页面亮屏等 3～5 秒，连上后即可锁屏。同一部 iPhone 开个人热点连 8080/SSH 时无法同时跑无线 CarPlay（单 Wi-Fi 限制），日常用车关掉个人热点无线 CarPlay 即恢复；需同时使用可插 USB 跑有线 CarPlay + 开热点（或用备用机开热点）。
-3. 安卓注意：热点加密选 WPA2；若手机开了 VPN/代理软件（全局模式），请先关闭或开启「绕过局域网」，否则访问不到热点里的车机。
+- 保持 iPhone 连接车机无线 CarPlay（关掉个人热点），Safari 直接访问：
+  http://10.174.189.1:8080 （或 http://touareg.local:8080）
+- 首次打开输入你的网页管理口令：%s（输入一次后自动记住；仅停车时允许修改设置）
+- 开机默认不扫热点、不改防火墙、不开 SSH，完全不干扰无线 CarPlay 重连。
 
 ==================================================
-二、普通日常使用：手机浏览器秒改信息框 / 下载行车记录 CSV
+二、需要电脑 SSH / AI 调试时：在 8080 网页按需开启 30 分钟
 ==================================================
-- 手机浏览器直接访问：http://touareg.local:8080
-- 首次打开输入你的网页管理口令：%s（输入一次后手机自动记住；仅停车时允许修改设置）
+1. 先在 8080 网页切到「Wi-Fi/SSH」页，点一下「临时开启热点 / SSH（30 分钟）」（如刷机时未填热点，可先在此页添加热点并保存）。
+2. 再打开手机「个人热点」（iPhone 勾选「最大兼容性」，安卓选 WPA2），电脑连入同一热点，约 10～30 秒车机自动连上；到期、点「立即关闭」或车机重启后自动彻底关闭并回归零干扰模式。
 
 ==================================================
 三、无线 SSH + AI 自由开发（免查 IP、免填参数，把钥匙和这段话直接发给 AI）
@@ -393,18 +391,22 @@ func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
 	nets := cleanWifiNets(w.Networks)
 	pin := strings.TrimSpace(w.Pin)
 
-	if err := writeFileSync(filepath.Join(dir, "wpa.conf"), []byte(buildWpaConf(nets)), 0o600); err != nil {
-		return nil, out, err
-	}
 	if err := writeFileSync(filepath.Join(dir, "web.pin"), []byte(pin+"\n"), 0o600); err != nil {
 		return nil, out, err
 	}
-
-	var names []string
-	for _, n := range nets {
-		names = append(names, n.SSID)
+	if len(nets) > 0 {
+		if err := writeFileSync(filepath.Join(dir, "wpa.conf"), []byte(buildWpaConf(nets)), 0o600); err != nil {
+			return nil, out, err
+		}
+		var names []string
+		for _, n := range nets {
+			names = append(names, n.SSID)
+		}
+		logs = append(logs, fmt.Sprintf("手机无线控制台：已写入 %d 个备用热点（%s），CarPlay 直连 10.174.189.1:8080，网页管理口令 %s", len(nets), strings.Join(names, "、"), pin))
+	} else {
+		_ = os.Remove(filepath.Join(dir, "wpa.conf"))
+		logs = append(logs, fmt.Sprintf("手机无线控制台：CarPlay 零干扰直连模式（10.174.189.1:8080，未预填热点，后续可在网页按需添加），网页管理口令 %s", pin))
 	}
-	logs = append(logs, fmt.Sprintf("手机无线控制台：已写入 %d 个热点（%s），网页管理口令 %s", len(nets), strings.Join(names, "、"), pin))
 
 	akPath := filepath.Join(dir, "authorized_keys")
 	hkPath := filepath.Join(dir, "ssh_host_ed25519_key")

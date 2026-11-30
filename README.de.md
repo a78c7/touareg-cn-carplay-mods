@@ -11,7 +11,7 @@
 Ein-USB-Stick-Paket ohne Demontage und ohne System-Upgrade für Wireless- & Vollbild-CarPlay, Vollbild-Baidu-CarLife-Erweiterung, HUD-Navigation, digitale Kombiinstrument-Karte, Echtzeit-Fahrdaten sowie drahtlose Einrichtung und Updates per Smartphone.
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.2</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3</b></a> ·
   <a href="#funktionen">Funktionen</a> ·
   <a href="#4-schritte-installation">4-Schritte-Installation</a> ·
   <a href="#kompatibilität">Kompatibilität</a> ·
@@ -56,9 +56,9 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick doppelklicken, gewünschte Funktionen anhaken, Infoboxen per Drag & Drop anordnen und speichern (alle Module sind standardmäßig deaktiviert und jederzeit per Klick deinstallierbar):
 
 <div align="center">
-  <img src="docs/img/configurator.png" alt="Touareg Offline-Konfigurator Oberfläche" width="92%">
+  <img src="docs/img/configurator.png" alt="Touareg Offline-Konfigurator mit simuliertem 12-Zoll Digital Cockpit" width="92%">
   <br>
-  <sub><i>Offline-Konfigurator für PC/Mac: Module auswählen, Infoboxen und Navigationskarte visuell anordnen und mit einem Klick auf den USB-Stick speichern.</i></sub>
+  <sub><i>Offline-Konfigurator für PC/Mac (synthetische Vorschau ohne Privatdaten): dauerhaft sichtbares simuliertes 12"-Digital-Cockpit mit Live-Vorschau für 51 Fahrdaten, Ambientelicht-Farben und Custom-Designs.</i></sub>
 </div>
 
 <br>
@@ -73,7 +73,7 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 | | **Kombiinstrument-Karte + Fahrdaten** | Zeigt die CarPlay-Karte direkt im 12"-Digital Cockpit (AMap-Zentrierung, Lenkrad-Zoom) mit symmetrischen 51-Kanal-Fahrdaten (Ambientelicht-Akzentfarbe & automatischer Ersatz fehlender Leistungs-/Drehmomentwerte), Navigationskarte & 60-fps-Custom-Designs | CN Touareg `P*` |
 | | **Lenkrad-`OK` Kartenwechsel** | Doppelklick auf rechte `OK`-Taste (`480-ms`-Fenster) schaltet zwischen CarPlay- und Werkskarte um; bei aktivem `v23`-Design wechselt Dreifachklick das Design (ohne dieses Modul wechselt Doppelklick direkt das Design) | CN Touareg `P*` |
 | | **Sprachtaste Kurzdruck für Siri (Experimentell)** | Kurzdruck auf die Lenkrad-Sprachtaste startet Siri bei aktivem CarPlay (Werks-Langdruck unverändert; je nach Firmwarestand kann zusätzlich die Werkssprachbedienung auslösen) | CN Touareg `P*` |
-| **WLAN & Verwaltung** | **Mobile WLAN-Konsole** | Verbindet sich mit dem Handy-Hotspot für Live-Anpassung der Infoboxen, Designwechsel, signierte Offline-Updates und Diagnose unter `http://touareg.local:8080` (optional Key-only SSH) | MH2p allgemein |
+| **WLAN & Verwaltung** | **Mobile WLAN-Konsole** | **Direktzugang ohne CarPlay-Störung**: über Wireless CarPlay direkt `http://10.174.189.1:8080` öffnen (Infoboxen, Designs, signiertes Offline-OTA, Diagnose; kein Hotspot nötig; 30-Min-Hotspot/SSH bei Bedarf) | MH2p allgemein |
 | **Fixes & Filter** | **P2878 5-GHz-WLAN-Region-Fix** | Nur nötig, falls nach Update von älterer Firmware (z. B. `P9832`) auf `P2878` Kabel-CarPlay läuft, Wireless aber nicht verbindet | CN Touareg `P*` |
 | | **Bluetooth-Popup „Benutzername eingeben“ ausblenden** | Unterdrückt das wiederkehrende Bluetooth-Anmeldefenster ohne Einfluss auf Telefonie, Musik oder CarPlay | VW MH2p |
 | | **Popup „SIM nur für Daten“ ausblenden** | Unterdrückt den SIM-Datenhinweis bei CarPlay ohne Einfluss auf mobile Daten oder SOS | VW MH2p |
@@ -128,7 +128,7 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
    ```
 3. **Konfigurator ausführen & speichern (Pflicht)**: **`改装设置（Windows）.exe`** oder **`改装设置（Mac）.command`** direkt vom USB-Stick starten (ohne diesen Schritt wird nichts installiert):
    - Preset wählen oder Module einzeln auf **Installieren / Deinstallieren / Ignorieren** setzen, Infoboxen anordnen oder `v23`-Designs importieren;
-   - Bei aktivierter **WLAN-Konsole** 1–5 Handy-Hotspots und eine 6–16-stellige PIN eintragen und auf **Auf USB speichern** klicken (die Mac-Version entfernt `._*`-Dateien automatisch).
+   - Bei aktivierter **WLAN-Konsole** eine 6–16-stellige PIN eintragen und auf **Auf USB speichern** klicken (für den Alltag über Wireless CarPlay `http://10.174.189.1:8080` ist kein Hotspot erforderlich; Hotspots sind optional für SSH; die Mac-Version entfernt `._*`-Dateien automatisch).
 4. **Im Fahrzeug installieren**: USB-Stick sicher auswerfen → **Motor starten** → Stick in einen der beiden **vorderen Daten-USB-Anschlüsse** stecken (Mittelarmlehne oder Ablagefach unter der Mittelkonsole; hintere USB-Buchsen sind reine Ladebuchsen; keine USB-Hubs oder Verlängerungskabel verwenden). Nach ca. 10 Sekunden startet das System automatisch neu und flasht über einige Minuten (**Infotainment dabei nicht bedienen**) → Stick nach Aufforderung abziehen.
 
 > [!NOTE]
@@ -160,18 +160,18 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 
 <br>
 
-### Mobile WLAN-Konsole (`http://touareg.local:8080`)
+### Mobile WLAN-Konsole (CarPlay-Direktzugang `http://10.174.189.1:8080`)
 
-`VW_WiFi_Dev` nutzt das freie `bcm2`-Client-Interface (`dhcp.client -n -R`) parallel zu 5-GHz-RSDB-Wireless-CarPlay ohne Eingriff in `ecm0`-Werks-Telematik (Details: **[`docs/07-无线控制台与SSH开发.md`](docs/07-无线控制台与SSH开发.md)**).
+Ab `VW_WiFi_Dev v24.2+` bleiben `bcm2`-Hotspot-Scan, `pf`-Firewall-Eingriffe und `sshd` **beim Start standardmäßig aus**, um Wireless CarPlay (`bcm0`) völlig störungsfrei zu halten (Details: **[`docs/07-无线控制台与SSH开发.md`](docs/07-无线控制台与SSH开发.md)**).
 
 <div align="center">
-  <img src="docs/img/wireless_console.png" alt="MH2p 8080 Mobile WLAN-Konsole" width="92%">
+  <img src="docs/img/wireless_console.png" alt="MH2p 8080 Mobile WLAN-Konsole (synthetische Vorschau)" width="92%">
   <br>
-  <sub><i>Mobile WLAN-Konsole: Park-Sperre (≤ 3 km/h), 51-Kanal-Anzeigen, Live-Bento-Zusatzdisplay & Designwechsel, Ed25519-signiertes Offline-OTA und anonymisierte Diagnose.</i></sub>
+  <sub><i>Mobile WLAN-Konsole (synthetische Demodaten): helle Oberfläche mit Nachtmodus-Umschalter, Park-Sperre (≤ 3 km/h), 51-Kanal-Anzeigen, störungsfreier CarPlay-Direktmodus inkl. 30-Min-Hotspot/SSH bei Bedarf, Live-Bento-Anzeige & Ed25519-signiertes Offline-OTA.</i></sub>
 </div>
 
-1. Im Konfigurator **Mobile WLAN-Konsole** aktivieren (SSH für normale Nutzung aus lassen), 1–5 Handy-Hotspots und 6–16-stellige PIN eintragen und im Fahrzeug Hotspot starten (iPhone: *Kompatibilität maximieren* aktivieren und Hotspot-Menü 3–5 s offen lassen — dasselbe iPhone kann nicht gleichzeitig Hotspot und Wireless CarPlay nutzen, im Alltag Hotspot ausschalten oder USB-CarPlay + Hotspot verwenden; Android: WPA2).
-2. **`http://touareg.local:8080`** öffnen (`X-Pin`-Header-Auth + Park-Sperre `≤ 3 km/h`): Infoboxen/Designs live anpassen, **Ed25519-signierte & SHA-256-geprüfte** `.tar`-OTA-Pakete mit Rollback einspielen, Diagnose exportieren oder Safe Mode zurücksetzen.
+1. Im Konfigurator **Mobile WLAN-Konsole** aktivieren und 6–16-stellige PIN festlegen (kein Hotspot erforderlich; SSH für normale Nutzung aus lassen).
+2. Bei verbundenem Wireless CarPlay direkt **`http://10.174.189.1:8080`** öffnen (`X-Pin`-Header-Auth + Park-Sperre `≤ 3 km/h`): Infoboxen/Designs live anpassen, Live-CAN-Daten anzeigen, **Ed25519-signierte & SHA-256-geprüfte** `.tar`-OTA-Pakete mit Rollback einspielen oder Diagnose exportieren.
 
 ### Systemarchitektur (MH2p-Datenpfad)
 
@@ -185,10 +185,10 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 
 ### WLAN-SSH (`:2012`) & Hardware-Leitplanken für KI-Entwicklung
 
-Optionales Key-only-SSH (`:2012`) im Konfigurator aktivieren (fahrzeugspezifischer Ed25519-Schlüssel unter Desktop `途锐无线SSH密钥/touareg_ed25519`, nicht auf dem Stick) und per `root@touareg.local:2012` verbinden. QNX 6.6 / Tegra-K1-Grenzen beachten:
+Optionales Key-only-SSH (`:2012`) im Konfigurator aktivieren (fahrzeugspezifischer Ed25519-Schlüssel unter Desktop `途锐无线SSH密钥/touareg_ed25519`, nicht auf dem Stick). Bei Bedarf unter `http://10.174.189.1:8080` → **Wi-Fi/SSH** auf **Temporären Hotspot / SSH (30 Min.)** tippen und per `root@touareg.local:2012` verbinden (schaltet sich nach 30 Min. oder Neustart selbst ab). QNX 6.6 / Tegra-K1-Grenzen beachten:
 - **RAM (~2 GB) & `/tmp` (tmpfs)**: Keine großen Dateien oder unbegrenzten Logs in `/tmp`; Hintergrunddienste schlank halten.
 - **eMMC-Schutz**: `/mnt/app` regulär read-only belassen; keine hochfrequenten Telemetrie-Schreibvorgänge auf `/mnt/app` oder `/mnt/ota` (`/tmp/dash.state` & `/tmp/cluster_cp.state` nutzen); atomar über `.new` + `sync && mount -ur /mnt/app` schreiben. `/ifs`, `/mnt/system` und CAN-Ruhestrom-Management unangetastet lassen.
-- **60-fps-Rendering**: Für Vollbild-60-fps-Designs mit Live-CarPlay-Karte `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + `EGL_KHR_image_pixmap` Zero-Copy, 55–59 fps) oder `src/cl_render/gles60.c` (`capture=gles60`, dynamisches `eglGetProcAddress`, niemals direkt gegen `-lGLESv2` linken) verwenden; keine Vollbild-CPU-Schleifen in `dash.c`.
+- **Flackerfreies GLES2-Rendering**: Für Custom-Designs mit Live-CarPlay-Karte und Musik-Metadaten `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + Dual-Private-Texture `RGB565`/ROI) oder `src/cl_render/gles60.c` (`capture=gles60`, dynamisches `eglGetProcAddress`, niemals direkt gegen `-lGLESv2` linken) verwenden; keine Vollbild-CPU-Schleifen in `dash.c`.
 
 ### Entwicklungsdoku & Quellcode-Index
 

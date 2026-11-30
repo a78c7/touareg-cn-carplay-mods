@@ -107,6 +107,29 @@
    - 若要实现 **全屏 60fps 仪表指针、弧形转速表、发光渐变、同屏 CarPlay 地图或自定义动效主题**，优先使用 `v23.0` 正式的单画布 OpenGL ES 2.0 + QuickJS 零拷贝引擎 **`src/cl_render/v23_gles.c`**（启用 `v23_mode`，实车 55–59 fps，详见 `docs/reference/CLUSTER_LAYOUT_SPEC.md`）；若需纯 C 独立渲染通道，也可参考 `v22.0` 新增的 **`src/cl_render/gles60.c`**（运行参数 `capture=gles60`，同一窗口 `58`，以 `eglSwapInterval(dpy, 1)` 锁死硬件 VSync 60fps，并用 `eglGetProcAddress` 动态解析 `gl*` 符号、绝不直接链接 `-lGLESv2`）。
 5. **先本地回放预览，再上车验证**：修改信息框布局或动画参数前，先在电脑双击打开 [`tools/preview/index.html`](../tools/preview/index.html)，拖入真实 `drive_logs/*.csv` 或切换内置场景实时预览，确认观感与帧率后再上车部署，并欢迎把满意的 `dash.conf` 与截图发到仓库 **GitHub Discussions** 共享给车友。
 
+### 11.1 给 AI 编程助手的免手配连车提示词模板
+
+使用电脑端 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) / Claude Code / Cursor，或安卓端 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) 无线连车调试前，先在车机 `http://10.174.189.1:8080` → **Wi-Fi/SSH** 点「临时开启热点 / SSH（30 分钟）」并打开手机热点，再把桌面 `途锐无线SSH密钥/touareg_ed25519` 私钥与下面整段发给 AI：
+
+```text
+这是我车机的 SSH 私钥文件 `touareg_ed25519`（电脑默认在桌面 `途锐无线SSH密钥/` 文件夹，安卓手机端请直接读取我上传或放在 Download 目录下的 `touareg_ed25519`）。
+请你读取这把私钥并配置保存好车机 SSH 连接（端口 `2012`，用户名 `root`）：
+- 先尝试连接 `touareg.local:2012`；如果当前系统不解析 `.local`，请你自动读取本机热点路由/ARP 邻居表或扫描当前热点子网开放 `2012` 端口的设备找到车机 IP 并连上，无需让我手动查 IP。
+
+车机环境、硬件资源与渲染安全护栏（请严格遵守，不可违背）：
+1. 系统是 QNX 6.6.0 (ARMv7 Tegra K1，总内存约 2 GB)，shell 是 ksh（无 bash / sed -i / wc）。
+2. 严禁改动原厂只读分区（/ifs、/mnt/system），不要频繁重载 pfctl 避免冲击 io-pkt；锁车后整机随 CAN 休眠断电，禁止干扰车机电源管理。
+3. 内存与 eMMC 寿命红线：`/tmp` 是内存盘，严禁往 `/tmp` 塞大文件、视频或无限增长日志；严禁高频周期性写 `/mnt/app` 或 `/mnt/ota` 闪存（实时遥测全部在 `/tmp/dash.state` 与 `/tmp/cluster_cp.state`）。
+4. `/mnt/app` 默认只读：改文件前先 `mount -uw /mnt/app` 并备份原文件，用 `.new` 写完原子 `mv` 替换后立刻 `sync && mount -ur /mnt/app` 恢复只读；改完仪表配置执行 `slay -f cl_render` 秒级刷新（无需重启车机）。
+5. 渲染架构与帧率护栏（极重要）：
+   - `cl_render` 的 `capture=h264` 地图模式走 NVDEC 硬解 + `screen_blit`，`dash.c` 是 CPU 软渲两侧 295×308 小框（开启 `smooth=1` 即可流畅显示数字与运动条）；严禁在 `dash.c` 里用 CPU 循环做 1920×639 全屏复杂动画，必然掉帧发卡！
+   - 若要开发全屏动效仪表、指针、粒子或同屏 CarPlay 地图/音乐封面自定义主题，优先使用 `v24.2+` 正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + `RGB565`/动态 ROI 双私有纹理乒乓零闪屏单画布引擎）；纯独立 C 试验通道为 `src/cl_render/gles60.c`（`capture=gles60`，窗口 `58`，`eglSwapInterval(dpy, 1)`，通过 `eglGetProcAddress` 动态解析 `gl*` 函数，绝不直接链接 `-lGLESv2`）。
+   - 车机已启用 3 次崩溃安全模式熔断（`/mnt/app/eso/bin/apps/cluster/safe_mode` 或 `/tmp/vw_*_safe_mode`），改动前请先用电脑端 `tools/preview/index.html` 本地验证。
+6. 完整接口表与开发界限见公开仓库：https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/docs
+
+现在请自动连上车机，只读查看一下当前车速/油温、安全模式状态和已安装的模块，向我汇报连接成功，然后听我用大白话吩咐修改。
+```
+
 ## 12. 已改装车与二手车冲突排查（改装店锁死入口与残留公钥）
 
 本开源项目所有功能均遵循原厂电源管理与 ModKit 标准启动链：**不碰 `challenge`、不在后台定时覆写系统分区、锁车随 CAN 总线彻底断电**。但若车辆此前在改装店或第三方付费刷过全屏 / 无线 CarPlay / 仪表投屏 / FEC 破解，实车已确认存在两类主流商业锁死变体与历史遗留隐患（真实取证案例见 [Issue #10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10) 与 [Issue #16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)）：

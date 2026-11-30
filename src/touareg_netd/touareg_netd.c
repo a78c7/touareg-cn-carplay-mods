@@ -1134,7 +1134,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.2");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3");
 
     char bcm0_str[32];
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
@@ -1142,7 +1142,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     l += (size_t)snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
-        "netd_version=v24.2 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
+        "netd_version=v24.3 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
         "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d\n\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
@@ -1226,7 +1226,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], esc1[320], esc2[320], ota_ver[48], esc_ov[64];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.2");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3");
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
@@ -1251,7 +1251,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     int has_wpa = (count_wifi_networks() > 0) ? 1 : 0;
 
     l += (size_t)snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"v24.2\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
+        "{\"ok\":true,\"version\":\"v24.3\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,"
@@ -2028,7 +2028,7 @@ int main(void) {
     if (getenv("NETD_DRY_TEST")) g_dry_test = 1;
     int watch_hotspot = (strcmp(g_iface, IFACE_HOTSPOT) != 0 && !getenv("NETD_BIND_ADDR"));
 
-    nlog("touareg_netd v24.2 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
+    nlog("touareg_netd v24.3 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
          g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
 
     int pin_init_rc = ensure_web_pin_boot();

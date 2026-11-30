@@ -24,18 +24,18 @@ type feature struct {
 }
 
 var features = []feature{
-	{"fullscreen", "全屏 CarPlay", "去掉黑边，CarPlay 铺满整个中控屏（仅改款前 15 英寸 Discover Premium / MH2p，不含 9.2 英寸领航版及 2024+ MIB3 / 中规 2025–2026 Asterix 改款）", []string{"VW_FullScreenCarPlay"}},
-	{"carplay", "无线 CarPlay", "开启原厂未激活的无线 CarPlay（LawPaul 作品）", []string{"AppleCarPlay"}},
-	{"aa", "Android Auto", "开启原厂未激活的 Android Auto，安卓手机投屏（2019–2023 中规改款前原厂不含 AA，按需解锁；LawPaul 作品）", []string{"AndroidAuto"}},
-	{"carlife", "全屏百度 CarLife 增强", "去掉黑边点对点 15 寸满屏（1664×736@20fps）+ 现代 CarLife+ 防崩护盾 + 屏蔽仪表激活弹窗 + 支持蓝牙听歌防抢焦点，与 CarPlay 100% 独立共存；勾选「导航上 HUD」后同步解锁挡风玻璃 HUD 转向箭头（仅改款前 15 寸国行 MH2p P 版）", []string{"VW_FullScreenCarLife"}},
-	{"hud", "导航上 HUD", "CarPlay 导航的转向箭头、到路口距离、路名、车道显示在平视显示器（HUD）上（需实车配备 HUD；无 HUD 车型如领航版不投射风挡）", []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav"}},
-	{"cluster", "仪表地图 + 大字运动信息框", "手机导航地图投屏到 12 英寸全液晶仪表（数字驾驶舱）中央，左右两侧自由定制 51 项真实行车数据（大号粗体 + 运动刻度条 + 氛围灯主题色）与大字导航卡；不含 9.2 英寸指针仪表领航版，需配合「导航上 HUD」", []string{"VW_HUD_3_CarPlayCluster"}},
-	{"mapswitch", "方向盘 OK 双击切换 CarPlay / 原车地图", "方向盘右侧 OK 键双击（480 ms 判定窗）在 CarPlay 导航地图与原车自带地图之间来回切换（装本模块后，v23 多皮肤切换顺延为三连击 OK；2019–2020 为实体键、2021–2023 为触控键）；需配合「导航上 HUD」与「仪表地图 + 大字运动信息框」", []string{"VW_HUD_4_OkMapSwitch"}},
-	{"siri", "方向盘语音键短按直接唤 Siri（试验）", "连接 CarPlay 时短按方向盘语音键直接唤出手机 Siri（无需长按；原厂长按唤 Siri 不受影响，2019–2020 为实体键、2021–2023 为触控键；试验功能：部分固件短按可能并触原车语音）；需配合「导航上 HUD」", []string{"VW_HUD_5_SiriShortPress"}},
-	{"wifi5gfix", "老固件升 P2878 无线 CarPlay 5GHz 区域修复", "仅从旧版本（如 P9832）升级 P2878 后、有线正常但无线 CarPlay 连不上时勾选：解除 5GHz 国家码校验拦截（出厂即 P2878 车辆在启用本包无线 CarPlay 后连接正常，无需勾选）", []string{"VW_Wireless5GHzFix"}},
-	{"nobtauth", "去除「输入用户名」弹窗（屏蔽蓝牙 OBEX 认证）", "屏蔽蓝牙连接时反复弹出的「输入用户名」弹窗（Busrlo / BLUETOOTH_CONNECT_AUTH_REQUIRED），不影响正常蓝牙配对、通话、音乐与 CarPlay（大众 MH2p 通用）", []string{"VW_NoBtAuthPopup"}},
-	{"nosimpopup", "屏蔽「SIM 卡仅用于数据连接。」弹窗", "仅屏蔽连接 CarPlay（及已解锁 Android Auto）时反复弹出的 SIM 卡数据模式提示框（PHONE_SIM_DATAONLY），不影响 SIM 卡联网、蓝牙、CarPlay 与 SOS（大众 MH2p 通用）", []string{"VW_NoSimPopup"}},
-	{"wifi", "手机无线控制台（可选 SSH 开发）", "连手机热点打开网页即可改信息框、调车标、无线下载行车记录（可选开启 SSH 2012 开发；同平台 MH2p 通用）", []string{"VW_WiFi_Dev"}},
+	{"fullscreen", "全屏 CarPlay", "去掉中控屏两侧黑边，铺满 15 寸大屏（改款前国行 MH2p 专用，不匹配自动跳过）", []string{"VW_FullScreenCarPlay"}},
+	{"carplay", "无线 CarPlay", "解锁原车隐藏的无线 CarPlay，上车免插线自动连（LawPaul 模块）", []string{"AppleCarPlay"}},
+	{"aa", "Android Auto", "解锁原车隐藏的安卓投屏，适合海外版或安卓机用户（LawPaul 模块）", []string{"AndroidAuto"}},
+	{"carlife", "全屏百度 CarLife 增强", "有线 CarLife 15 寸满屏（1664×736@20fps）+ 防崩护盾 + 挡风 HUD 联动，与 CarPlay 独立共存", []string{"VW_FullScreenCarLife"}},
+	{"hud", "导航上 HUD", "把苹果/高德/百度地图的转向箭头、距离、路名和车道投射到前风挡抬头显示", []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav"}},
+	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 51 项真车数据、导航卡与自定义皮肤", []string{"VW_HUD_3_CarPlayCluster"}},
+	{"mapswitch", "方向盘 OK 双击切原车地图", "地图页双击方向盘右侧 OK 键在 CarPlay 与原车地图间秒切（装皮肤时三连击 OK 切皮肤）", []string{"VW_HUD_4_OkMapSwitch"}},
+	{"siri", "语音键短按直接唤 Siri（试验）", "连 CarPlay 时短按方向盘语音键直接唤 Siri（试验项，个别固件可能同时触发原车语音）", []string{"VW_HUD_5_SiriShortPress"}},
+	{"wifi5gfix", "老固件升 P2878 无线 5GHz 修复", "仅老版本（如 P9832）升 P2878 后出现“有线正常、无线连不上”时勾选", []string{"VW_Wireless5GHzFix"}},
+	{"nobtauth", "去除蓝牙「输入用户名」弹窗", "屏蔽蓝牙连接时反复弹出的认证输入框，不影响通话、听歌与 CarPlay", []string{"VW_NoBtAuthPopup"}},
+	{"nosimpopup", "屏蔽「SIM 仅用于数据」弹窗", "屏蔽投屏时反复弹出的 SIM 数据提示框，不影响车机联网与 SOS", []string{"VW_NoSimPopup"}},
+	{"wifi", "手机无线控制台（CarPlay 零干扰版）", "连无线 CarPlay 直接打开 10.174.189.1:8080 调表/换皮肤/无线升级（无需填热点；按需临时开 SSH）", []string{"VW_WiFi_Dev"}},
 }
 
 // info-box catalogue; keys and labels must match g_items[] in src/cl_render/dash.c (build.sh checks the keys)

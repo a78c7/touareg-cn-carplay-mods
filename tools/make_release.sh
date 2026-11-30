@@ -138,16 +138,17 @@ quick_guide = f"""途锐 MH2p CarPlay 改装包 {v} — 必看说明与免费开
    - 不运行「改装设置」直接插车会空刷，不会安装任何模块。
 4. 点击界面里的「一键安全弹出 U 盘并退出」（或手动安全弹出 U 盘）后再拔出 -> 发动车辆 -> 插入前排数据 USB 口（中控台下方储物格或扶手箱内均可；后排接口仅供电不支持数据，切勿使用 USB 集线器或延长线），等待自动刷机重启几次（期间切勿操作车机），提示移除介质后拔出即可。
 
-【v23.0 60fps AI 自定义皮肤（默认关闭 · 可选，无需连 8080）】
-- 普通车主最省心流程：在「改装设置」里一站式勾选 v23.0 60fps 开关（默认关闭，不勾稳跑 v22.1 通道）-> 下载空白模板 my_theme.js 发给 AI 写皮肤 -> 打开内置 1:1 浏览器试驾模拟器预览 -> 导入写好的 my_theme.js -> 点「保存到 U 盘」并点「一键安全弹出 U 盘」，上车插 U 盘一次写入即生效。
-- 方向盘切皮肤手势：默认双击方向盘 OK 键零延迟轮切皮肤；若同时勾选「双击 OK 切原车地图」模块，则在 480 ms 判定窗内双击 OK 切原车地图 [33]、三连击 OK 切皮肤。
+【自定义仪表皮肤（默认关闭 · 可选，无需连 8080）】
+- 普通车主最省心流程：在「改装设置」的「仪表盘与皮肤」页勾选皮肤引擎 -> 下载空白模板 my_theme.js（或参考 v23皮肤模板/apple_music_demo.js 音乐封面范例）发给 AI 写皮肤 -> 打开 1:1 浏览器试驾模拟器预览 -> 导入 my_theme.js -> 点底部「保存到 U 盘」并点「一键安全弹出 U 盘」，上车插 U 盘一次写入即生效。
+- 方向盘切皮肤手势：默认双击方向盘 OK 键零延迟轮切皮肤；若同时勾选「方向盘 OK 双击切原车地图」模块，则在 480 ms 判定窗内双击 OK 切原车地图 [33]、三连击 OK 切皮肤。
 - 进阶玩家直接把 U 盘交给本地 AI（Claude Code / Cursor / Codex / Antigravity 等）文字部署时：U 盘根目录已内置 AGENTS.md / CLAUDE.md 规范，且「改装设置」内置无界面命令行模式（--deploy-theme / --verify / --eject），AI 可自动校验皮肤、补齐依赖、清理隐藏文件并安全弹出；切勿写完未弹出直接热拔 U 盘。
-- 本压缩包「v23皮肤模板/」目录额外附带了独立离线版 preview.html、my_theme.js、THEME_API_SPEC.md 与 CLUSTER_LAYOUT_SPEC.md，方便分享与本地查阅。
-- 车机内置三层自动保险丝（坏皮肤当帧 0 黑屏退回内置默认经典 / 渲染异常秒退回 v22.1 / 3 次崩溃退回原车地图 [33]），无需依赖 8080 救砖。
+- 本压缩包「v23皮肤模板/」目录附带了独立离线版 preview.html、my_theme.js、apple_music_demo.js、THEME_API_SPEC.md 与 CLUSTER_LAYOUT_SPEC.md，方便分享与本地查阅。
+- 车机内置三层自动保险丝（坏皮肤当帧 0 黑屏退回内置默认经典 / 渲染异常秒退回经典通道 / 3 次崩溃退回原车地图 [33]），无需依赖 8080 救砖。
 
-【离线无线升级 (OTA)（进阶可选）】
-- 若车机为 v22.01 及更早版本：首次升级到 {v} 请使用本 U 盘包覆盖刷入一次（v22.01 及更早版本尚未内置 Ed25519 公钥，会安全拒绝新版签名 .tar 包）；刷入时原有 web.pin 与 cl.conf 自动保留。
-- 已装 v22.1 及以后版本的车机：后续升级无需再插拔 U 盘，手机下载 Release 中的 touareg-ota-<版本>.tar，连接车机打开 http://touareg.local:8080 -> 开关运维 -> 离线无线升级（先校验官方 Ed25519 签名再解包、逐文件 SHA-256 校验，支持自动备份与一键回滚）。
+【手机无线控制台（CarPlay 零干扰）与离线无线升级 OTA】
+- 日常使用：连着无线 CarPlay（无需开手机热点、零扫频干扰），手机浏览器直接访问 http://10.174.189.1:8080（或 http://touareg.local:8080）即可调信息框、切皮肤与离线无线升级；需要电脑 SSH 调试时再在网页里点「临时开启热点 / SSH（30 分钟）」。
+- 若车机为 v22.01 及更早版本：首次升级到 {v} 请使用本 U 盘包覆盖刷入一次（原有 web.pin 与 cl.conf 自动保留）。
+- 已装 v22.1 及以后版本的车机：后续升级直接下载 Release 中的 touareg-ota-<版本>.tar，在 8080 网页 -> 开关运维 -> 离线无线升级（强制校验官方 Ed25519 签名与逐文件 SHA-256，自动备份支持回滚）。
 
 【非官方关联、商标与许可证声明】
 - 本项目为独立车主社区开源研究项目，与大众汽车集团（Volkswagen AG）、苹果公司（Apple Inc.）、谷歌公司（Google LLC）及百度公司（Baidu, Inc.）无任何关联、背书或赞助关系。
@@ -193,6 +194,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for src_p, arc_p in (
         ('tools/preview/index.html', 'v23皮肤模板/preview.html'),
         ('tools/preview/my_theme.js', 'v23皮肤模板/my_theme.js'),
+        ('tools/preview/apple_music_demo.js', 'v23皮肤模板/apple_music_demo.js'),
         ('tools/preview/THEME_API_SPEC.md', 'v23皮肤模板/THEME_API_SPEC.md'),
         ('docs/reference/CLUSTER_LAYOUT_SPEC.md', 'v23皮肤模板/CLUSTER_LAYOUT_SPEC.md'),
     ):

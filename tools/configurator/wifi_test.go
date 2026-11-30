@@ -72,6 +72,14 @@ func TestValidateWifiPinPolicy(t *testing.T) {
 			t.Fatalf("expected pin %q to pass, got error: %v", good, err)
 		}
 	}
+	// v24.2+ CarPlay 零干扰模式允许不预填热点（无线 CarPlay 直连 10.174.189.1:8080 开箱即用）
+	if err := validateWifi(wifiReq{Networks: nil, Pin: "886622"}); err != nil {
+		t.Fatalf("expected 0 hotspots with valid PIN to pass, got error: %v", err)
+	}
+	// 若用户填了热点名称但漏填有效密码，仍必须拦截
+	if err := validateWifi(wifiReq{Networks: []wifiNet{{SSID: "MyHotspot", PSK: "123"}}, Pin: "886622"}); err == nil {
+		t.Fatalf("expected short PSK to be rejected")
+	}
 	rp := randomPin6()
 	if len(rp) != 6 || rp[0] == '0' {
 		t.Fatalf("unexpected randomPin6: %q", rp)

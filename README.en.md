@@ -11,7 +11,7 @@
 Single-USB, no-disassembly, no-firmware-upgrade toolkit unlocking wireless & full-screen CarPlay, full-screen Baidu CarLife enhancement, Windshield HUD navigation, Digital Cockpit map & live driving telemetry, plus phone-based wireless setup and updates.
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.2</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#4-step-usb-installation">4-Step Install</a> ·
   <a href="#compatibility">Compatibility</a> ·
@@ -56,9 +56,9 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 No command line required — double-click the offline configurator on your USB drive, check the features you want, drag-and-drop your telemetry layout, and save (all modules ship disabled by default and can be cleanly uninstalled anytime):
 
 <div align="center">
-  <img src="docs/img/configurator.png" alt="Touareg offline desktop configurator UI" width="92%">
+  <img src="docs/img/configurator.png" alt="Touareg offline desktop configurator UI with live 12-inch simulated Digital Cockpit" width="92%">
   <br>
-  <sub><i>Desktop offline configurator: pick modules, arrange left/right telemetry boxes and navigation card visually, and save to USB in one click.</i></sub>
+  <sub><i>Desktop offline configurator (synthetic UI preview, zero personal data): always-visible 12" simulated Touareg Digital Cockpit with live editing for 51 gauges, ambient colors, and custom themes.</i></sub>
 </div>
 
 <br>
@@ -73,7 +73,7 @@ No command line required — double-click the offline configurator on your USB d
 | | **Cluster Map + Driving Telemetry** | Displays live CarPlay map in the 12" Digital Cockpit (auto-centers AMap, supports steering-wheel zoom) with symmetrical 51-channel driving gauges (ambient accent color & dead-zero auto-fallback), navigation card, and 60 fps custom themes | CN Touareg `P*` |
 | | **Steering-Wheel `OK` Map Switch** | Double-tap right `OK` (`480 ms` window) on the map screen to toggle CarPlay/stock map; triple-tap `OK` cycles custom themes when both are active (without this module, double-tap `OK` switches themes directly) | CN Touareg `P*` |
 | | **Voice Button Short-Press Siri (Experimental)** | Short-press the steering-wheel voice button to invoke Siri during CarPlay (factory long-press unchanged; on some firmwares short-press may also trigger factory voice control) | CN Touareg `P*` |
-| **Wireless & Setup** | **Mobile Wireless Console** | Connects to your phone hotspot so you can edit cluster gauges, switch themes, run signed offline updates, and export diagnostics at `http://touareg.local:8080` (optional key-only SSH) | MH2p Generic |
+| **Wireless & Setup** | **Mobile Wireless Console** | **CarPlay zero-interference direct access**: open `http://10.174.189.1:8080` over Wireless CarPlay to edit gauges, switch themes, install signed offline OTA, and export diagnostics (no hotspot needed; optional 30-min on-demand Hotspot/SSH) | MH2p Generic |
 | **Fixes & Noise** | **P2878 5 GHz Wireless Region Fix** | Only needed if upgrading legacy firmware (e.g. `P9832`) to `P2878` broke wireless CarPlay while wired still works | CN Touareg `P*` |
 | | **Suppress Bluetooth "Enter Username" Popup** | Blocks the recurring Bluetooth login prompt without affecting calls, audio, or CarPlay | VW MH2p |
 | | **Suppress "SIM for Data Only" Popup** | Blocks the recurring SIM data-only prompt during CarPlay without affecting mobile data or SOS | VW MH2p |
@@ -128,7 +128,7 @@ No command line required — double-click the offline configurator on your USB d
    ```
 3. **Run the Configurator & Save (Required)**: Launch **`改装设置（Windows）.exe`** or **`改装设置（Mac）.command`** from the USB root (flashing without running it installs nothing):
    - Pick a preset or toggle modules (**Install / Uninstall / Ignore**), arrange telemetry boxes, or import custom `v23` themes;
-   - If enabling **Mobile Wireless Console**, enter 1–5 phone hotspots and a 6–16 character PIN, then click **Save to USB** (macOS build strips `._*` AppleDouble files automatically).
+   - If enabling **Mobile Wireless Console**, set a 6–16 character PIN and click **Save to USB** (no hotspot needed for daily Wireless CarPlay direct access at `http://10.174.189.1:8080`; hotspots are optional for on-demand SSH; macOS build strips `._*` AppleDouble files automatically).
 4. **Flash In-Car**: Safely eject the USB drive → **start the engine** → plug into **either front data USB port** (center-armrest storage or under-console cubby; rear ports are charge-only; do not use USB hubs or extension cables). After ~10 seconds the unit reboots and flashes over a few minutes (**do not touch the screen**) → unplug when prompted.
 
 > [!NOTE]
@@ -160,18 +160,18 @@ No command line required — double-click the offline configurator on your USB d
 
 <br>
 
-### Mobile Wireless Console (`http://touareg.local:8080`)
+### Mobile Wireless Console (CarPlay Direct `http://10.174.189.1:8080`)
 
-`VW_WiFi_Dev` uses the idle `bcm2` STA interface (`dhcp.client -n -R`) concurrently alongside 5 GHz RSDB Wireless CarPlay without touching `ecm0` factory telematics (see **[`docs/07-无线控制台与SSH开发.md`](docs/07-无线控制台与SSH开发.md)**).
+`VW_WiFi_Dev v24.2+` leaves `bcm2` hotspot scanning, `pf` firewall edits, and `sshd` **disabled by default on boot** for zero interference with Wireless CarPlay (`bcm0`). See **[`docs/07-无线控制台与SSH开发.md`](docs/07-无线控制台与SSH开发.md)**.
 
 <div align="center">
-  <img src="docs/img/wireless_console.png" alt="MH2p 8080 Mobile Wireless Console" width="92%">
+  <img src="docs/img/wireless_console.png" alt="MH2p 8080 Mobile Wireless Console (synthetic preview)" width="92%">
   <br>
-  <sub><i>Mobile Wireless Console: parked-only lock (≤ 3 km/h), 51-channel gauges, live Bento secondary display, theme switcher, Ed25519-signed offline OTA, and sanitized diagnostics.</i></sub>
+  <sub><i>Mobile Wireless Console (synthetic demo data): clean light UI with dark-mode toggle, parked-only lock (≤ 3 km/h), 51-channel gauges, CarPlay zero-interference mode with 30-min on-demand Hotspot/SSH, live Bento display, and Ed25519-signed offline OTA.</i></sub>
 </div>
 
-1. Install **Mobile Wireless Console** in the configurator (leave SSH unchecked unless developing), configure 1–5 phone hotspots + 6–16 char PIN, and enable your phone hotspot in-car (iPhone: turn on *Maximize Compatibility* and keep the Hotspot page awake 3–5s on first join — note the same iPhone cannot host Personal Hotspot and run Wireless CarPlay simultaneously, so turn Hotspot off for daily driving or use wired USB CarPlay + Hotspot; Android: WPA2).
-2. Visit **`http://touareg.local:8080`** (`X-Pin` header auth + parked-only lock `≤ 3 km/h`) to adjust layouts/themes, flash **Ed25519-signed & SHA-256 verified** offline `.tar` OTA with one-click rollback, export sanitized diagnostics, or manage 3-crash safe mode.
+1. Install **Mobile Wireless Console** in the configurator and set a 6–16 char PIN (no hotspot needed; leave SSH unchecked unless developing).
+2. While connected to Wireless CarPlay in-car, open **`http://10.174.189.1:8080`** (`X-Pin` header auth + parked-only lock `≤ 3 km/h`) to adjust layouts/themes, view live CAN telemetry, flash **Ed25519-signed & SHA-256 verified** offline `.tar` OTA with one-click rollback, or export sanitized diagnostics.
 
 ### System Architecture (MH2p Pipeline)
 
@@ -185,10 +185,10 @@ No command line required — double-click the offline configurator on your USB d
 
 ### Wireless SSH (`:2012`) & AI Development Guardrails
 
-Enable key-only SSH (`:2012`) in the configurator (per-car Ed25519 key saved to Desktop `途锐无线SSH密钥/touareg_ed25519`, never stored on the USB drive) and connect via `root@touareg.local:2012`. Respect these QNX 6.6 / Tegra K1 hardware guardrails:
+Enable key-only SSH (`:2012`) in the configurator (per-car Ed25519 key saved to Desktop `途锐无线SSH密钥/touareg_ed25519`, never stored on the USB drive). When debugging is needed, tap **Enable Temporary Hotspot / SSH (30 min)** in `http://10.174.189.1:8080` → **Wi-Fi/SSH** and connect via `root@touareg.local:2012` (auto-cleans after 30 min or reboot). Respect these QNX 6.6 / Tegra K1 hardware guardrails:
 - **RAM (~2 GB) & `/tmp` (tmpfs)**: Never store large files or unbounded logs in `/tmp`; keep resident helper processes lean.
 - **eMMC flash wear**: Keep `/mnt/app` read-only normally; never write high-frequency telemetry to `/mnt/app` or `/mnt/ota` (use `/tmp/dash.state` & `/tmp/cluster_cp.state`); write atomically via `.new` + `sync && mount -ur /mnt/app`. Never alter `/ifs`, `/mnt/system`, or CAN sleep power management.
-- **60 fps rendering**: For full-screen 60 fps themes & live CarPlay map composition, use `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + `EGL_KHR_image_pixmap` zero-copy, 55–59 fps) or standalone `src/cl_render/gles60.c` (`capture=gles60`, dynamic `eglGetProcAddress`, never link `-lGLESv2`). Never run full-screen CPU loops in `dash.c`.
+- **Zero-flicker GLES2 rendering**: For custom cluster themes with live CarPlay map & music metadata, use `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + dual private texture ping-pong `RGB565`/ROI zero-flicker engine) or standalone `src/cl_render/gles60.c` (`capture=gles60`, dynamic `eglGetProcAddress`, never link `-lGLESv2`). Never run full-screen CPU loops in `dash.c`.
 
 ### Engineering Docs & Source Index
 

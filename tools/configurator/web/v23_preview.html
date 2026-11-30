@@ -3,213 +3,340 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>途锐 MH2p v23.0 · 60fps 真 .js 皮肤 1:1 模拟器 &amp; 键盘试驾台</title>
+<title>途锐 12" 仪表皮肤 1:1 模拟器</title>
 <style>
 :root{
-  --bg:#070a10; --panel:#101622; --panel2:#0b101a; --bd:#222e42;
-  --tx:#edf2fa; --mut:#8a98b0; --acc:#2f81f7; --cyan:#22d3ee;
-  --ok:#34d399; --warn:#f59e0b; --err:#f43f5e;
+  --bg:#f5f6f8; --card:#ffffff; --subtle:#f8f9fb; --bd:#e5e7eb; --bd2:#d1d5db;
+  --tx:#111827; --tx2:#4b5563; --mut:#6b7280;
+  --ink:#111827; --acc:#2563eb; --acc-bg:#eff6ff; --acc-bd:#bfdbfe;
+  --ok:#15803d; --warn:#b45309; --err:#b91c1c;
+  --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.03);
 }
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);font:13.5px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
-.wrap{max-width:1460px;margin:0 auto;padding:12px 16px 32px}
-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px}
-header h1{margin:0;font-size:18px;font-weight:800;letter-spacing:.2px}
-.sub{color:var(--mut);font-size:12px}
-.badges{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.pill{font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:99px;border:1px solid var(--bd);background:#141d2e;color:#cbd5e1}
-.pill.ok{background:rgba(52,211,153,.14);color:var(--ok);border-color:rgba(52,211,153,.35)}
-.pill.warn{background:rgba(245,158,11,.15);color:#fbbf24;border-color:rgba(245,158,11,.4)}
-.pill.err{background:rgba(244,63,94,.16);color:#fda4af;border-color:rgba(244,63,94,.45)}
+body{
+  margin:0;background:var(--bg);color:var(--tx);
+  font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1380px;margin:0 auto;padding:18px 24px 40px}
 
-.stage{background:#04060a;border:1px solid var(--bd);border-radius:14px;padding:10px;margin-bottom:12px;box-shadow:0 12px 34px rgba(0,0,0,.45)}
-canvas#cockpit{width:100%;height:auto;display:block;border-radius:8px;background:#05080f}
+/* 顶部单行极简 Header */
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px;flex-wrap:wrap}
+.title-box{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+header h1{margin:0;font-size:18px;font-weight:750;letter-spacing:-.2px;color:var(--tx)}
+.sub{color:var(--mut);font-size:12.5px}
+.hdr-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:12px;font-weight:550;padding:5px 11px;border-radius:99px;
+  border:1px solid var(--bd);background:var(--card);color:var(--tx2);
+  font-variant-numeric:tabular-nums;
+}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:#9ca3af;flex-shrink:0}
+.pill.ok::before{background:#16a34a}
+.pill.warn::before{background:#d97706}
+.pill.err::before{background:#dc2626}
+.pill.err{border-color:#fecaca;background:#fef2f2;color:var(--err)}
+.pill.plain::before{display:none}
 
-.drive-deck{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #1b2538}
-.pedals{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+/* 仪表盘主展台：干净硬件黑框直嵌浅色画布 */
+.stage{margin-bottom:18px}
+.bezel{
+  background:#0a0d14;border-radius:18px;padding:10px;
+  border:1px solid rgba(15,23,42,.18);
+  box-shadow:0 20px 44px -16px rgba(15,23,42,.26),0 4px 12px rgba(15,23,42,.08);
+}
+canvas#cockpit{width:100%;height:auto;display:block;border-radius:10px;background:#05080f}
+
+/* 仪表下方单一紧凑操控条 */
+.control-bar{
+  margin-top:12px;background:var(--card);border:1px solid var(--bd);border-radius:14px;
+  padding:8px 12px;box-shadow:var(--shadow);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+}
+.ctrl-left,.ctrl-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.seg-group{
+  display:inline-flex;align-items:center;background:var(--subtle);
+  border:1px solid var(--bd);border-radius:10px;padding:2px;gap:2px;
+}
 .pedal{
   user-select:none;-webkit-user-select:none;touch-action:none;
-  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;
-  min-width:96px;height:52px;padding:0 14px;border-radius:10px;cursor:pointer;
-  border:1.5px solid #2e3d57;background:#151f31;color:#f1f5f9;font-weight:800;font-size:13.5px;
-  transition:transform .06s,background .08s,border-color .08s;
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:32px;padding:0 11px;border-radius:8px;cursor:pointer;
+  border:1px solid transparent;background:transparent;color:var(--tx);
+  font-weight:600;font-size:12.5px;transition:background .1s,color .1s,transform .06s;
+  white-space:nowrap;
 }
-.pedal small{font-weight:600;font-size:11px;color:#94a3b8;margin-top:1px}
-.pedal.gas{border-color:rgba(34,211,238,.55);background:linear-gradient(180deg,#112838,#0c1c28)}
-.pedal.gas.pressed,.pedal.gas:active{transform:translateY(2px) scale(.98);background:#0891b2;border-color:#67e8f9}
-.pedal.brake{border-color:rgba(244,63,94,.55);background:linear-gradient(180deg,#34141d,#220d14)}
-.pedal.brake.pressed,.pedal.brake:active{transform:translateY(2px) scale(.98);background:#e11d48;border-color:#fda4af}
-.pedal.steer{min-width:74px}
-.pedal.steer.pressed,.pedal.steer:active{transform:translateY(2px);background:#2563eb;border-color:#93c5fd}
-.pedal.launch{border-color:rgba(245,158,11,.6);background:linear-gradient(180deg,#33240d,#211708);color:#fde68a}
-.pedal.okkey{border-color:rgba(52,211,153,.55);background:linear-gradient(180deg,#102b24,#0b1d19);color:#a7f3d0}
-.pedal.okkey.pressed,.pedal.okkey:active{transform:translateY(2px);background:#059669;border-color:#6ee7b7;color:#fff}
+.pedal:hover{background:#ffffff;border-color:var(--bd)}
+.pedal small{
+  font-weight:600;font-size:10.5px;color:var(--mut);
+  padding:0 4px;border-radius:4px;background:#eef0f4;line-height:1.5;
+}
+.pedal.pressed,.pedal:active{transform:translateY(1px);background:var(--ink);color:#ffffff;border-color:var(--ink)}
+.pedal.pressed small,.pedal:active small{background:rgba(255,255,255,.16);color:#e5e7eb}
+.pedal.okkey{background:var(--card);border-color:var(--bd);height:36px;padding:0 12px;border-radius:9px}
+.pedal.okkey:hover{background:var(--subtle);border-color:var(--bd2)}
+.pedal.okkey.pressed,.pedal.okkey:active{background:var(--ink);color:#ffffff;border-color:var(--ink)}
 
-.toggles{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed #1b2538}
-label.cb{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-size:12.5px;color:#cbd5e1}
+.vsep{width:1px;height:20px;background:var(--bd);margin:0 2px}
+
+.qtoggle{
+  display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 11px;
+  border-radius:9px;border:1px solid var(--bd);background:var(--card);
+  color:var(--tx2);font-size:12.5px;font-weight:550;cursor:pointer;user-select:none;
+  transition:.12s;
+}
+.qtoggle:hover{background:var(--subtle);border-color:var(--bd2)}
+.qtoggle input{width:14px;height:14px;margin:0;accent-color:var(--acc);cursor:pointer}
+.qtoggle:has(input:checked){border-color:var(--acc-bd);background:var(--acc-bg);color:var(--acc)}
+
+/* 折叠高级调试抽屉 */
+.adv-drawer{
+  display:none;margin-top:10px;background:var(--card);border:1px solid var(--bd);
+  border-radius:14px;padding:14px 16px;box-shadow:var(--shadow);
+}
+.adv-drawer.open{display:block}
+.adv-sec{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.adv-sec + .adv-sec{margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)}
+.adv-lbl{font-size:11.5px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.4px;margin-right:4px}
+label.cb{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--tx2)}
+label.cb input{width:14px;height:14px;margin:0;accent-color:var(--acc)}
+
+/* 统一克制按钮体系：1 个实心炭黑主按钮，其余纯白细边 */
 select,button{font:inherit}
-select{background:var(--panel2);color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:5px 10px;font-size:12.5px}
-.btn{background:#182234;color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:6px 11px;font-size:12.5px;font-weight:700;cursor:pointer}
-.btn:hover{border-color:#4b648a}
-.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
-.btn.ok{background:#0f766e;border-color:#14b8a6;color:#fff}
-.btn.on{background:rgba(34,211,238,.18);border-color:var(--cyan);color:#67e8f9}
-.btn.danger{background:rgba(244,63,94,.16);border-color:rgba(244,63,94,.45);color:#fda4af}
-.btn.warn{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.45);color:#fde68a}
+select{
+  height:36px;background:var(--card);color:var(--tx);border:1px solid var(--bd);
+  border-radius:9px;padding:0 10px;font-size:12.5px;font-weight:550;cursor:pointer;
+}
+select:hover{border-color:var(--bd2)}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:34px;padding:0 12px;border-radius:9px;
+  background:var(--card);color:var(--tx);border:1px solid var(--bd);
+  font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;white-space:nowrap;
+}
+.btn:hover{background:var(--subtle);border-color:var(--bd2)}
+.btn.sm{height:30px;padding:0 10px;font-size:12px;border-radius:8px}
+.btn.pri{background:var(--ink);border-color:var(--ink);color:#ffffff}
+.btn.pri:hover{background:#1f2937;border-color:#1f2937}
+.btn.on{background:var(--acc-bg);border-color:var(--acc);color:var(--acc)}
+.btn.danger:hover{background:#fef2f2;border-color:#fecaca;color:var(--err)}
+.btn.warn:hover{background:#fffbeb;border-color:#fde68a;color:var(--warn)}
+.btn svg{width:14px;height:14px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
-.grid{display:grid;grid-template-columns:1fr 1.25fr;gap:12px}
-@media(max-width:1020px){.grid{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:12px 14px}
-.card h2{margin:0 0 8px;font-size:14.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:7px 0}
+/* 下半区 4:6 舒展工作台 */
+.grid{display:grid;grid-template-columns:4fr 6fr;gap:18px;align-items:stretch}
+@media(max-width:1040px){.grid{grid-template-columns:1fr}}
+.card{
+  background:var(--card);border:1px solid var(--bd);border-radius:16px;
+  padding:18px 20px;box-shadow:var(--shadow);display:flex;flex-direction:column;
+}
+.card-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  min-height:36px;padding-bottom:12px;margin-bottom:14px;border-bottom:1px solid var(--bd);
+  flex-wrap:wrap;
+}
+.card-hd h2{margin:0;font-size:14.5px;font-weight:750;color:var(--tx);display:flex;align-items:center;gap:8px}
+.card-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+.sec-t{font-size:12px;font-weight:650;color:var(--mut);margin:14px 0 8px;display:flex;align-items:center;justify-content:space-between}
+.sec-t:first-of-type{margin-top:0}
+.theme-list{display:flex;flex-direction:column;gap:8px}
+.theme-list .btn{
+  width:100%;height:auto;min-height:42px;padding:9px 12px;
+  justify-content:space-between;text-align:left;border-radius:10px;
+}
+.preset-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.preset-grid .btn{width:100%;justify-content:center}
+.accent-row{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.sw-btn{
+  display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;
+  border-radius:8px;border:1px solid var(--bd);background:var(--card);
+  color:var(--tx2);font-size:12px;font-weight:600;cursor:pointer;transition:.12s;
+}
+.sw-btn:hover{background:var(--subtle);border-color:var(--bd2)}
+.sw-btn i{width:10px;height:10px;border-radius:50%;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+.io-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)}
+.io-row .btn{width:100%}
+.safety-note{
+  margin-top:auto;padding-top:14px;
+}
+.safety-box{
+  background:var(--subtle);border:1px solid var(--bd);border-radius:10px;
+  padding:10px 12px;font-size:12px;line-height:1.55;color:var(--tx2);
+}
+.safety-box b{color:var(--tx)}
+
 textarea#codeEditor{
-  width:100%;height:330px;resize:vertical;
-  background:#080c14;color:#a5f3fc;border:1px solid #24334b;border-radius:9px;padding:10px;
-  font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Monaco,monospace;tab-size:2;
+  flex:1;width:100%;min-height:380px;resize:vertical;
+  background:#fafafa;color:#111827;border:1px solid var(--bd);border-radius:12px;padding:14px 16px;
+  font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;tab-size:2;
 }
+textarea#codeEditor:focus{outline:none;border-color:var(--acc);background:#ffffff;box-shadow:0 0 0 3px rgba(37,99,235,.1)}
 pre#statusJson{
-  margin:8px 0 0;background:#080c14;border:1px solid #1e2a3f;border-radius:8px;padding:8px 10px;
-  color:#cbd5e1;font:11.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:140px;overflow:auto;
+  margin:8px 0 0;background:var(--subtle);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;
+  color:var(--tx2);font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:150px;overflow:auto;
 }
-.hint{color:var(--mut);font-size:11.5px}
+.hint{color:var(--mut);font-size:12px}
+code{background:#f1f3f5;color:#1f2937;padding:1px 5px;border-radius:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <h1>途锐 MH2p v23.0 · 60fps 真 <code>.js</code> 皮肤 1:1 模拟器</h1>
-      <div class="sub">键盘直接试驾：<b>W/↑</b> 油门 · <b>S/↓</b> 刹车 · <b>A/D</b> 转向 · <b>空格</b> 一键弹射 0-100 · <b>双击 O 键</b> 切皮肤（勾选「模拟已装切原车地图」时：双击 O 切地图、三连击 O 切皮肤）</div>
+    <div class="title-box">
+      <h1>途锐 12" 仪表皮肤 1:1 模拟器</h1>
+      <span class="sub">W/S 油门刹车 · A/D 转向 · 空格 弹射 · 双击 O 切皮肤 · 直接拖入 <code>.js</code> 文件预览</span>
     </div>
-    <div class="badges">
-      <span class="pill ok" id="fpsBadge">仪表 60 fps · 地图底图 20 fps</span>
-      <span class="pill" id="liveTele">38 km/h · 1420 rpm · D3</span>
+    <div class="hdr-right">
       <span class="pill ok" id="healthPill">运行正常</span>
-      <button class="btn" id="btnSnap" type="button">保存 1920×639 截图</button>
+      <span class="pill plain" id="fpsBadge">60 fps</span>
+      <span class="pill plain" id="liveTele">38 km/h · D3</span>
+      <button class="btn" id="btnSnap" type="button">
+        <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        导出截图
+      </button>
     </div>
   </header>
 
   <div class="stage">
-    <canvas id="cockpit" width="1920" height="639"></canvas>
+    <div class="bezel">
+      <canvas id="cockpit" width="1920" height="639"></canvas>
+    </div>
 
-    <!-- 试驾踏板 & 方向盘快捷键区 -->
-    <div class="drive-deck">
-      <div class="pedals">
-        <button class="pedal gas" id="btnGas" type="button">踩油门<small>按住 W / ↑</small></button>
-        <button class="pedal brake" id="btnBrake" type="button">踩刹车<small>按住 S / ↓</small></button>
-        <button class="pedal steer" id="btnLeft" type="button">← 左转<small>A / ←</small></button>
-        <button class="pedal steer" id="btnRight" type="button">右转 →<small>D / →</small></button>
-        <button class="pedal launch" id="btnLaunch" type="button">⚡ 一键弹射<small>0-100 (空格)</small></button>
+    <!-- 单行紧凑试驾与常用控制条 -->
+    <div class="control-bar">
+      <div class="ctrl-left">
+        <div class="seg-group">
+          <button class="pedal gas" id="btnGas" type="button">油门<small>W</small></button>
+          <button class="pedal brake" id="btnBrake" type="button">刹车<small>S</small></button>
+          <button class="pedal steer" id="btnLeft" type="button">左转<small>A</small></button>
+          <button class="pedal steer" id="btnRight" type="button">右转<small>D</small></button>
+          <button class="pedal launch" id="btnLaunch" type="button">弹射<small>空格</small></button>
+        </div>
+        <button class="pedal okkey" id="btnOk" type="button">方向盘 OK<small id="okSub">O</small></button>
       </div>
 
-      <div class="pedals">
-        <button class="pedal okkey" id="btnOk" type="button">方向盘 OK<small id="okSub">双击切皮肤 (O)</small></button>
-        <button class="btn" id="btnOkDouble" type="button">切原车地图 [33]</button>
+      <div class="ctrl-right">
         <select id="selDriveMode" title="数据源模式">
-          <option value="manual" selected>手动试驾（键盘/按钮）</option>
-          <option value="auto_city">自动场景：城市巡航</option>
-          <option value="auto_pull">自动场景：反复地板油</option>
-          <option value="auto_offroad">自动场景：山路越野坡度</option>
+          <option value="manual" selected>手动试驾</option>
+          <option value="auto_city">自动 · 城市巡航</option>
+          <option value="auto_pull">自动 · 地板油加速</option>
+          <option value="auto_offroad">自动 · 山路越野</option>
           <option value="csv">真实行车 CSV 回放</option>
         </select>
+        <span class="vsep"></span>
+        <label class="qtoggle"><input type="checkbox" id="cbNight" checked> 夜间</label>
+        <label class="qtoggle"><input type="checkbox" id="cbNav" checked> 导航</label>
+        <label class="qtoggle"><input type="checkbox" id="cbAcc"> ACC</label>
+        <button class="btn" id="btnToggleAdv" type="button" aria-expanded="false">高级调试 ▾</button>
       </div>
     </div>
 
-    <!-- 车机环境模拟开关 -->
-    <div class="toggles">
-      <label class="cb"><input type="checkbox" id="cbCarplay" checked> CarPlay 已连接（地图底图）</label>
-      <label class="cb"><input type="checkbox" id="cbIdleFull" checked> 断 CarPlay 自动进全屏 60fps 仪表</label>
-      <label class="cb"><input type="checkbox" id="cbMapSwitch"> 模拟已装切原车地图（双击 OK 切地图 / 三连击切皮肤）</label>
-      <label class="cb"><input type="checkbox" id="cbNav" checked> 高德导航进行中</label>
-      <label class="cb"><input type="checkbox" id="cbNight" checked> 夜间模式</label>
-      <label class="cb"><input type="checkbox" id="cbAcc"> ACC 巡航开启（显示底部居中遮挡区）</label>
-      <label class="cb"><input type="checkbox" id="cbColdStart"> 冷车刚通电（部分传感器未就绪）</label>
-      <label class="cb"><input type="checkbox" id="cbOem" checked> 显示途锐原车遮挡区（顶栏/挡位/车速/ACC）</label>
-      <label class="cb"><input type="checkbox" id="cbSmooth" checked> 60fps 阻尼平滑（取消可对比 10Hz 跳格）</label>
-      <label class="cb"><input type="checkbox" id="cbLock20" checked> 地图底图真实锁 20fps（对比上层 60fps）</label>
-      <label class="cb"><input type="checkbox" id="cbLegacy"> 保险丝第2层：强制退回 v22.1 经典通道</label>
+    <!-- 默认折叠的高级调试抽屉（含全部 11 项调试开关、安全区辅助线与三层保险丝测试） -->
+    <div class="adv-drawer" id="advDrawer">
+      <div class="adv-sec">
+        <span class="adv-lbl">环境模拟</span>
+        <label class="cb"><input type="checkbox" id="cbCarplay" checked> CarPlay 已连接（地图底图）</label>
+        <label class="cb"><input type="checkbox" id="cbIdleFull" checked> 断 CarPlay 自动进全屏仪表</label>
+        <label class="cb"><input type="checkbox" id="cbMapSwitch"> 模拟已装切原车地图（双击切图 / 三连击切皮肤）</label>
+        <label class="cb"><input type="checkbox" id="cbColdStart"> 冷车刚通电（部分传感器未就绪）</label>
+        <label class="cb"><input type="checkbox" id="cbOem"> 显示原车安全区标尺辅助线</label>
+        <label class="cb"><input type="checkbox" id="cbSmooth" checked> 60fps 阻尼平滑</label>
+        <label class="cb"><input type="checkbox" id="cbLock20" checked> 底图真实锁 20fps</label>
+        <label class="cb"><input type="checkbox" id="cbLegacy"> 强制退回 v22.1 经典通道</label>
+        <label class="cb"><input type="checkbox" id="cbBypass"> 调试免停车锁（行驶中可改代码）</label>
+        <button class="btn sm" id="btnOkDouble" type="button">切原车地图 [33]</button>
+      </div>
+      <div class="adv-sec" style="justify-content:space-between">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="adv-lbl">保险丝破坏测试</span>
+          <button class="btn sm danger" id="btnFaultSyntax" type="button">注入语法错误</button>
+          <button class="btn sm danger" id="btnFaultLoop" type="button">注入死循环（10ms 强杀）</button>
+          <button class="btn sm warn" id="btnFaultShader" type="button">注入坏光效 Shader</button>
+        </div>
+        <span class="hint">实时状态镜像（模拟 <code>/tmp/theme_status.json</code>）</span>
+      </div>
+      <pre id="statusJson"></pre>
     </div>
   </div>
 
+  <!-- 下半区 4:6 舒展工作台 -->
   <div class="grid">
-    <!-- 左栏：皮肤库 + 8080 停车安全锁 + 老配置兼容 + 真车数据 -->
+    <!-- 左栏 40%：皮肤库与常用参数 -->
     <div class="card">
-      <h2>
-        <span>皮肤库 &amp; 8080 控制台模拟</span>
-        <label class="cb" style="font-size:12px;color:#fbbf24"><input type="checkbox" id="cbBypass"> 调试免停车锁（允许行驶中改代码）</label>
-      </h2>
-      <div class="hint">正式包默认仅内置「内置默认 60fps 经典版」；把 AI 写好的 <code>my_theme.js</code>（可含 1～8 套皮肤）<b>直接拖进本网页任意位置</b>即可一键加载并双击 O 键（或三连击 O 键）切换！</div>
-      <div class="row" id="themeList"></div>
+      <div class="card-hd">
+        <h2>皮肤库</h2>
+        <div class="card-tools">
+          <button class="btn sm" id="btnLoadTemplate" type="button">空白模板</button>
+          <button class="btn sm" id="btnImportJs" type="button">导入 .js</button>
+          <input type="file" id="fileJs" accept=".js,.txt" style="display:none">
+        </div>
+      </div>
 
-      <div class="row" style="margin-top:10px;padding-top:10px;border-top:1px solid #1d293e">
-        <button class="btn pri" id="btnLoadTemplate" type="button">📄 下载空白模板 my_theme.js（给 AI 写）</button>
-        <button class="btn ok" id="btnImportJs" type="button">📂 导入本地 .js 皮肤</button>
-        <input type="file" id="fileJs" accept=".js,.txt" style="display:none">
-        <button class="btn" id="btnImportCsv" type="button">导入真实行车 CSV</button>
+      <div class="theme-list" id="themeList"></div>
+
+      <div class="sec-t"><span>经典信息框快捷搭配</span><span class="hint">51 项实车真数据</span></div>
+      <div class="preset-grid">
+        <button class="btn sm" type="button" data-dash-preset="torque,rpm,g,oil,cons|tires,pitch,roll,alt,gearbox">5 项大字运动</button>
+        <button class="btn sm" type="button" data-dash-preset="power,torque,g,rpm,oil,gearbox|t100,pmax,tqmax,gmax,fuel,range">6 项动力极值</button>
+        <button class="btn sm" type="button" data-dash-preset="realspeed,rpm,pedal,cabin,tires,cond|wfl,wfr,wrl,wrr,yaw,alt">6 项真车速底盘</button>
+        <button class="btn sm" type="button" data-dash-preset="tires,tpfl,tpfr,tprl,tprr,pitch,roll,alt|oil,gearbox,coolant,outside,fuel,range">8 项越野胎压</button>
+      </div>
+
+      <div class="sec-t"><span>氛围灯主题主色</span><span class="hint"><code>bus.conf.accent</code></span></div>
+      <div class="accent-row">
+        <button class="sw-btn" type="button" data-accent="#22d3ee"><i style="background:#22d3ee"></i>冰川青</button>
+        <button class="sw-btn" type="button" data-accent="#e6be00"><i style="background:#e6be00"></i>香槟金</button>
+        <button class="sw-btn" type="button" data-accent="#d926ef"><i style="background:#d926ef"></i>电光紫</button>
+        <button class="sw-btn" type="button" data-accent="#3b82f6"><i style="background:#3b82f6"></i>大众 R 蓝</button>
+        <button class="sw-btn" type="button" data-accent="#ff453a"><i style="background:#ff453a"></i>赛道红</button>
+        <button class="sw-btn" type="button" data-accent="#30d158"><i style="background:#30d158"></i>极光绿</button>
+      </div>
+
+      <div class="io-row">
+        <button class="btn sm" id="btnImportCsv" type="button">导入行车 CSV</button>
         <input type="file" id="fileCsv" accept=".csv,.txt" style="display:none">
-        <button class="btn" id="btnImportMap" type="button">替换实车地图截图底图</button>
+        <button class="btn sm" id="btnImportMap" type="button">替换地图底图</button>
         <input type="file" id="fileMapImg" accept="image/*" style="display:none">
       </div>
 
-      <div class="row" style="margin-top:8px;padding-top:10px;border-top:1px solid #1d293e">
-        <span class="hint">老用户 <code>dash.conf</code> 快捷勾选（51 项，1 号内置默认皮肤实时联动）：</span>
-        <button class="btn" type="button" data-dash-preset="torque,rpm,g,oil,cons|tires,pitch,roll,alt,gearbox">5项大字运动</button>
-        <button class="btn" type="button" data-dash-preset="power,torque,g,rpm,oil,gearbox|t100,pmax,tqmax,gmax,fuel,range">6项动力极值</button>
-        <button class="btn" type="button" data-dash-preset="realspeed,rpm,pedal,cabin,tires,cond|wfl,wfr,wrl,wrr,yaw,alt">6项真车速底盘</button>
-        <button class="btn" type="button" data-dash-preset="tires,tpfl,tpfr,tprl,tprr,pitch,roll,alt|oil,gearbox,coolant,outside,fuel,range">8项越野胎压</button>
-      </div>
-      <div class="row" style="margin-top:6px">
-        <span class="hint">氛围灯主题主色（<code>bus.conf.accent</code>）：</span>
-        <button class="btn" type="button" data-accent="#22d3ee">冰川青</button>
-        <button class="btn" type="button" data-accent="#e6be00">香槟金</button>
-        <button class="btn" type="button" data-accent="#d926ef">电光紫</button>
-        <button class="btn" type="button" data-accent="#3b82f6">大众 R 蓝</button>
-        <button class="btn" type="button" data-accent="#ff453a">赛道红</button>
-        <button class="btn" type="button" data-accent="#30d158">极光绿</button>
-      </div>
-
-      <div style="margin-top:10px;padding-top:10px;border-top:1px solid #1d293e">
-        <div style="background:rgba(16,185,129,.08);border:1px solid rgba(52,211,153,.32);border-radius:10px;padding:9px 11px;margin-bottom:9px;font-size:12px;line-height:1.55;color:#d1fae5">
-          <b style="color:#6ee7b7">🛡️ 车机三层自动保险丝保障（普通车主放心导入 AI 皮肤，无需 8080 救砖）</b><br>
-          • <b>第 1 层（防坏皮肤）</b>：AI 皮肤写错语法、死循环或爆内存 → 当帧 0 黑屏自动退回内置默认经典皮肤，仪表顶栏弹出报错原因；<br>
-          • <b>第 2 层（防显卡/渲染异常）</b>：v23.0 渲染进程异常 → 车机守护进程 <code>clusterd</code> 自动秒切回稳定的 v22.1 经典通道，本次行车照常看导航地图；<br>
-          • <b>第 3 层（防极端崩溃）</b>：连续崩溃 3 次 → 自动熔断回大众原车地图 <code>[33]</code>；<br>
-          • <b>🎛️ 方向盘切皮肤</b>：默认双击 <code>OK</code> 零延迟切皮肤；装切地图模块后双击切地图、三连击 <code>OK</code> 切皮肤。
+      <div class="safety-note">
+        <div class="safety-box">
+          <b>三层自动保险丝保障：</b>皮肤报错或超时当帧自动回退默认经典版，绝不黑屏；渲染进程异常秒切稳定通道；连续崩溃 3 次自动退回原车地图。把 AI 写好的 <code>my_theme.js</code> 拖进页面即可验证。
         </div>
-        <div class="row" style="justify-content:space-between">
-          <span style="font-weight:700;font-size:13px">三层保险丝 · 故意搞破坏测试</span>
-          <span class="hint">检验 AI 写错代码时车机绝不黑屏/卡死</span>
-        </div>
-        <div class="row">
-          <button class="btn danger" id="btnFaultSyntax" type="button">💥 注入语法错误</button>
-          <button class="btn danger" id="btnFaultLoop" type="button">⏱️ 注入死循环(10ms强杀)</button>
-          <button class="btn warn" id="btnFaultShader" type="button">🎨 注入坏光效 Shader</button>
-        </div>
-        <div class="hint" style="margin-top:6px">车机反馈给 AI 与 8080 的实时状态（模拟 <code>/tmp/theme_status.json</code>）：</div>
-        <pre id="statusJson"></pre>
       </div>
     </div>
 
-    <!-- 右栏：实时 .js 皮肤编辑器（内存热重载 + 一键复制 AI 提示词） -->
+    <!-- 右栏 60%：皮肤代码工作台 -->
     <div class="card">
-      <h2>
-        <span>实时 <code>.js</code> 皮肤代码（纯文本单文件 · 热生效）</span>
-        <div class="row" style="margin:0">
-          <button class="btn pri" id="btnApplyLive" type="button">▶ 内存热试跑 (0写闪存)</button>
-          <button class="btn ok" id="btnSaveTheme" type="button">💾 固化保存到皮肤库</button>
-          <button class="btn" id="btnExportJs" type="button">导出 .js</button>
-          <button class="btn warn" id="btnCopyPrompt" type="button">复制给 AI 写皮肤的提示词</button>
+      <div class="card-hd">
+        <h2>皮肤代码 <code>my_theme.js</code></h2>
+        <div class="card-tools">
+          <button class="btn sm pri" id="btnApplyLive" type="button">热试跑</button>
+          <button class="btn sm" id="btnSaveTheme" type="button">保存皮肤</button>
+          <button class="btn sm" id="btnExportJs" type="button">导出 .js</button>
+          <button class="btn sm" id="btnCopyPrompt" type="button">复制 AI 提示词</button>
         </div>
-      </h2>
-      <div class="hint" style="margin-bottom:6px">直接修改下面代码（比如改颜色、调表盘位置、加文字）点「内存热试跑」，1 秒无闪烁生效；写错了自动弹错因回退内置默认皮肤。</div>
+      </div>
       <textarea id="codeEditor" spellcheck="false"></textarea>
     </div>
   </div>
 </div>
 
-<div id="dropOverlay" style="display:none;position:fixed;inset:0;background:rgba(7,12,24,.86);border:3px dashed #22d3ee;z-index:999;align-items:center;justify-content:center;font-size:26px;font-weight:800;color:#67e8f9;pointer-events:none">
-  松手直接加载 .js 皮肤（支持 my_theme.js 多皮肤包）/ 行车 CSV / 地图截图
+<div id="dropOverlay" style="display:none;position:fixed;inset:0;background:rgba(245,246,248,.92);border:2px dashed #2563eb;z-index:999;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#111827;pointer-events:none">
+  松手加载 .js 皮肤、行车 CSV 或地图截图
 </div>
+<script>
+(function(){
+  var b=document.getElementById("btnToggleAdv"), d=document.getElementById("advDrawer");
+  if(b&&d) b.onclick=function(){
+    var on=d.classList.toggle("open");
+    b.setAttribute("aria-expanded",on?"true":"false");
+    b.textContent=on?"收起高级调试 ▴":"高级调试 ▾";
+  };
+})();
+</script>
 <script>
 // 自动生成：发布包仅内置 1 套内置默认 60fps 经典皮肤 + 给 AI 用的空白模板 my_theme.js
 window.BUILTIN_THEMES = {
@@ -312,7 +439,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     night: true,
     acc: false,
     coldStart: false,
-    oemGuides: true,
+    oemGuides: false,
     lockMap20fps: true,
     smooth60: true,
     parkingBypass: false // 调试用：是否允许行驶中编辑皮肤
@@ -1776,18 +1903,72 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   }
 
   // ==================== 8. 原车遮挡参考线（实车 1920×639 正视标定） + OK 连击判定提示 + 报错安全横幅 ====================
+  // 纯净原车仪表边框与顶栏（常驻显示，无红黄工程标尺干扰）
+  function drawOemChrome(bus) {
+    const c = g2d;
+    c.save();
+
+    // 1. 顶部原车状态栏 (y=0..82) + 半透明导航信息栏 (y=82..148)
+    c.fillStyle = "rgba(5,8,14,0.96)";
+    c.fillRect(0, 0, W, 82);
+    if (bus.nav.live) {
+      c.fillStyle = "rgba(8,14,24,0.58)";
+      c.fillRect(0, 82, W, 64);
+    }
+
+    const now = new Date();
+    const hm = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+    c.fillStyle = "#f1f5f9";
+    c.font = "700 24px -apple-system,SF Pro Display,sans-serif";
+    c.textAlign = "center";
+    c.fillText("▲ 东       " + hm + "       " + bus.outside + "°C", 965, 50);
+    if (bus.nav.live) {
+      c.fillStyle = "rgba(241,245,249,0.90)";
+      c.font = "600 21px -apple-system,PingFang SC,sans-serif";
+      c.fillText(bus.nav.remDistKm.toFixed(1) + " km   ·   " + bus.nav.road + "   ·   " + bus.nav.eta, 965, 122);
+    }
+
+    // 2. 左下原车挡位斜梯形 & 右下车速斜梯形（干净原厂深色质感，无亮色描边）
+    c.fillStyle = "rgba(6,9,15,0.94)";
+    c.strokeStyle = "rgba(255,255,255,0.08)";
+    c.lineWidth = 1.5;
+    c.beginPath(); c.moveTo(0, 518); c.lineTo(314, 518); c.lineTo(468, H); c.lineTo(0, H); c.closePath(); c.fill(); c.stroke();
+    c.beginPath(); c.moveTo(1612, 518); c.lineTo(W, 518); c.lineTo(W, H); c.lineTo(1458, H); c.closePath(); c.fill(); c.stroke();
+
+    c.fillStyle = "#f8fafc";
+    c.font = "800 44px -apple-system,SF Pro Display,sans-serif";
+    c.textAlign = "left"; c.fillText(bus.gear, 36, 598);
+    c.textAlign = "right"; c.fillText(Math.round(bus.speed) + " km/h", W - 36, 598);
+
+    // 3. 底部居中原车 ACC 巡航车道图标（仅开启 ACC 时显示，干净克制）
+    if (env.acc) {
+      c.fillStyle = "rgba(8, 13, 22, 0.86)";
+      c.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      c.lineWidth = 1.5;
+      c.beginPath(); c.roundRect(780, 506, 360, 124, 14); c.fill(); c.stroke();
+      c.strokeStyle = "rgba(56,189,248,0.85)";
+      c.lineWidth = 3;
+      c.beginPath(); c.moveTo(860, 614); c.lineTo(906, 526); c.moveTo(1060, 614); c.lineTo(1014, 526); c.stroke();
+      c.fillStyle = "#38bdf8";
+      c.fillRect(928, 554, 64, 4);
+      c.fillRect(920, 570, 80, 4);
+      c.fillRect(910, 588, 100, 5);
+      c.fillStyle = "#e2e8f0";
+      c.font = "700 17px -apple-system,sans-serif";
+      c.textAlign = "center";
+      c.fillText("ACC 巡航 110 km/h", 960, 618);
+    }
+    c.restore();
+  }
+
+  // 高级调试：原车安全区标尺辅助线（默认关闭，仅在「高级调试」中手动开启）
   function drawOemGuides(bus) {
     const c = g2d;
     c.save();
 
-    // 1. 顶部多层原车遮挡：y=0..82 全黑状态栏 + y=82..154 常态导航栏 + y=154..190 车道指引扩展带 + y=190..200 呼吸缝
-    c.fillStyle = "rgba(0,0,0,0.92)";
-    c.fillRect(0, 0, W, 82);
-    c.fillStyle = "rgba(18,32,26,0.52)";
-    c.fillRect(0, 82, W, 72);
+    // 1. 顶部车道指引扩展带标尺 (y=154..200)
     c.fillStyle = "rgba(245,158,11,0.10)";
     c.fillRect(0, 154, W, 36);
-
     c.strokeStyle = "rgba(56,189,248,0.40)";
     c.setLineDash([8, 6]);
     c.lineWidth = 1.5;
@@ -1797,21 +1978,12 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.strokeStyle = "rgba(52,211,153,0.42)";
     c.beginPath(); c.moveTo(0, 200); c.lineTo(W, 200); c.stroke();
     c.setLineDash([]);
-
-    const now = new Date();
-    const hm = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
-    c.fillStyle = "#e2e8f0";
-    c.font = "700 24px -apple-system,sans-serif";
-    c.textAlign = "center";
-    c.fillText("▲ 东       " + hm + "       " + bus.outside + "°C", 965, 50);
-    c.fillStyle = "rgba(226,232,240,0.88)";
-    c.font = "700 22px -apple-system,PingFang SC,sans-serif";
-    c.fillText(bus.nav.live ? (bus.nav.remDistKm.toFixed(1) + " km   |   " + bus.nav.road + "   |   " + bus.nav.eta) : "原车半透明导航顶栏 (y=82..154)", 965, 126);
     c.fillStyle = "rgba(251,191,36,0.88)";
     c.font = "600 12px -apple-system,sans-serif";
-    c.fillText("▲ 百度/苹果车道指引扩展带 y=154..190 · 全天候组件顶边对齐 y>=200 (时钟中心 x=965)", 965, 178);
+    c.textAlign = "center";
+    c.fillText("▲ 车道指引扩展带 y=154..190 · 全天候组件顶边对齐 y>=200 (时钟中心 x=965)", 965, 178);
 
-    // 2. 左/右翼黄金标准对齐虚线框（295×308，永久避开顶部车道指引带与下方斜梯形，上下均留 10px 呼吸缝）
+    // 2. 左/右翼黄金标准对齐虚线框（295×308）
     c.strokeStyle = "rgba(34,211,238,0.45)";
     c.setLineDash([6, 5]);
     c.lineWidth = 1.5;
@@ -1825,20 +1997,8 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.textAlign = "right";
     c.fillText("右翼黄金框 1620..1915 × 200..508", 1910, 214);
 
-    // 3. 左下原车挡位斜梯形 & 右下车速斜梯形（实车标定：顶 y=518，底宽 468 / 1458）
-    c.fillStyle = "rgba(2,6,14,0.78)";
-    c.strokeStyle = "rgba(56,189,248,0.52)";
-    c.lineWidth = 2;
-    c.beginPath(); c.moveTo(0, 518); c.lineTo(314, 518); c.lineTo(468, H); c.lineTo(0, H); c.closePath(); c.fill(); c.stroke();
-    c.beginPath(); c.moveTo(1612, 518); c.lineTo(W, 518); c.lineTo(W, H); c.lineTo(1458, H); c.closePath(); c.fill(); c.stroke();
-
-    c.fillStyle = "#e2e8f0";
-    c.font = "800 44px -apple-system,sans-serif";
-    c.textAlign = "left"; c.fillText(bus.gear, 36, 598);
-    c.textAlign = "right"; c.fillText(Math.round(bus.speed) + " km/h", W - 36, 598);
-
-    // 4. 底部正中原车小路图标（全天候常驻！即使挂 P 挡 / ACC 关闭也在 y=580..639）
-    c.fillStyle = "rgba(8,14,24,0.82)";
+    // 3. 底部正中原车小路图标标尺 (y=580..639)
+    c.fillStyle = "rgba(8,14,24,0.72)";
     c.strokeStyle = "rgba(248,113,113,0.72)";
     c.lineWidth = 1.8;
     c.setLineDash([5, 4]);
@@ -1846,38 +2006,22 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.moveTo(890, 580); c.lineTo(1035, 580); c.lineTo(1130, H); c.lineTo(795, H);
     c.closePath(); c.fill(); c.stroke();
     c.setLineDash([]);
-    // 透视小路白线示意
-    c.strokeStyle = "rgba(226,232,240,0.78)";
-    c.lineWidth = 2.5;
-    c.beginPath(); c.moveTo(918, 584); c.lineTo(855, 636); c.moveTo(1007, 584); c.lineTo(1070, 636); c.stroke();
     c.fillStyle = "rgba(252,165,165,0.92)";
     c.font = "700 12px -apple-system,PingFang SC,sans-serif";
     c.textAlign = "center";
     c.fillText("常驻原车小路 (y=580..639 禁放文字)", 962, 622);
 
-    // 5. ACC 自适应巡航开启时向上扩大至 x=760..1160, y=495..639
+    // 4. ACC 扩展遮挡区标尺
     if (env.acc) {
-      c.fillStyle = "rgba(10, 18, 30, 0.78)";
-      c.strokeStyle = "rgba(251, 191, 36, 0.88)";
+      c.strokeStyle = "rgba(251, 191, 36, 0.85)";
       c.lineWidth = 2;
       c.setLineDash([7, 5]);
-      c.beginPath(); c.roundRect(760, 495, 400, 140, 14); c.fill(); c.stroke();
+      c.beginPath(); c.roundRect(760, 495, 400, 140, 14); c.stroke();
       c.setLineDash([]);
-
-      c.strokeStyle = "rgba(56,189,248,0.8)";
-      c.lineWidth = 3;
-      c.beginPath(); c.moveTo(855, 622); c.lineTo(902, 526); c.moveTo(1065, 622); c.lineTo(1018, 526); c.stroke();
-      c.fillStyle = "#38bdf8";
-      c.fillRect(928, 558, 64, 5);
-      c.fillRect(920, 574, 80, 5);
-      c.fillRect(910, 592, 100, 6);
       c.fillStyle = "#fbbf24";
-      c.font = "700 15px -apple-system,PingFang SC,sans-serif";
+      c.font = "700 13px -apple-system,PingFang SC,sans-serif";
       c.textAlign = "center";
-      c.fillText("▲ 原车 ACC 巡航扩展遮挡区 (x=760..1160, y=495..639)", 960, 518);
-      c.fillStyle = "#e2e8f0";
-      c.font = "800 18px -apple-system,sans-serif";
-      c.fillText("ACC 巡航 110 km/h", 960, 624);
+      c.fillText("ACC 扩展遮挡区 (x=760..1160, y=495..639)", 960, 514);
     }
     c.restore();
   }
@@ -2017,7 +2161,8 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       }
     }
 
-    // 4. 叠画原车硬件遮挡参考线、OK 连击判定提示与顶部安全横幅
+    // 4. 叠画纯净原车外框（高级调试开启时再叠画安全区标尺辅助线）、OK 连击判定提示与顶部安全横幅
+    drawOemChrome(bus);
     if (env.oemGuides) drawOemGuides(bus);
     drawOkTapHint(now);
     drawTopBanner(now);
@@ -2041,11 +2186,11 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   function updateLiveHudBar(bus) {
     const elFps = document.getElementById("fpsBadge");
     if (elFps) {
-      elFps.textContent = "仪表 " + renderFpsMeasured + " fps · 地图底图 " + (bus.sys.mapLive ? mapFpsMeasured + " fps" : "已断开");
+      elFps.textContent = renderFpsMeasured + " fps · 底图 " + (bus.sys.mapLive ? mapFpsMeasured + " fps" : "断开");
     }
     const elSpd = document.getElementById("liveTele");
     if (elSpd) {
-      const parkTag = bus.speed <= 3 ? "🟢 停车(可改配置)" : "🔴 行驶中(8080停车锁)";
+      const parkTag = bus.speed <= 3 ? "停车" : "行驶中";
       elSpd.textContent = Math.round(bus.speed) + " km/h · " + Math.round(bus.rpmRaw) + " rpm · " + bus.gear + " · " + parkTag;
     }
   }
@@ -2056,13 +2201,13 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     const pill = document.getElementById("healthPill");
     if (pill) {
       if (themeStatus.fallback) {
-        pill.textContent = "保险丝已触发 · 默认皮肤保底中";
+        pill.textContent = "已回退默认皮肤";
         pill.className = "pill err";
       } else if (themeStatus.shader_error) {
-        pill.textContent = "光效已降级关闭 · 主皮肤正常";
+        pill.textContent = "光效已降级";
         pill.className = "pill warn";
       } else {
-        pill.textContent = "运行正常 · " + (themeStatus.theme_name || activeThemeId);
+        pill.textContent = "运行正常";
         pill.className = "pill ok";
       }
     }
@@ -2082,10 +2227,16 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     wrap.innerHTML = "";
     themeOrder.forEach((id) => {
       const t = themeStore[id];
+      const active = id === activeThemeId;
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn" + (id === activeThemeId ? " on" : "");
-      b.textContent = t.meta.name || id;
+      b.className = "btn" + (active ? " on" : "");
+      const nm = document.createElement("span");
+      nm.textContent = (t.meta.name || id).replace(/^[①-⑧]\s*/, "");
+      const tg = document.createElement("span");
+      tg.style.cssText = "font-size:11.5px;font-weight:500;opacity:.75";
+      tg.textContent = active ? "当前启用" : "点击切换";
+      b.append(nm, tg);
       b.onclick = () => {
         if (!checkParkingLock("在 8080 切换皮肤")) return;
         selectThemeById(id, false);
@@ -2217,7 +2368,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       env.hasMapSwitch = e.target.checked;
       okKey.taps = 0; okKey.lastTapAt = 0;
       const sub = document.getElementById("okSub");
-      if (sub) sub.textContent = env.hasMapSwitch ? "双击地图 / 三击切皮肤 (O)" : "双击切皮肤 (O)";
+      if (sub) sub.textContent = env.hasMapSwitch ? "双击/三击 O" : "O";
       showBanner(env.hasMapSwitch ? "已模拟装切原车地图模块：480ms 内双击 OK 切原车地图 [33]，三连击 OK 切皮肤" : "已恢复默认手势：双击 OK（O 键）零延迟切皮肤", "info", 3.2);
     };
     document.getElementById("cbNav").onchange = (e) => { env.navLive = e.target.checked; };
