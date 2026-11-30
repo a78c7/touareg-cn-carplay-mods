@@ -30,15 +30,15 @@
 <div align="center">
   <img src="docs/img/cluster.png" alt="途锐液晶仪表 CarPlay 地图、大字行车数据与路口导航卡效果" width="92%">
   <br>
-  <sub><i>CarPlay 仪表布局：CarPlay 地图自动居中，左右对称显示大字行车数据与路口导航卡。</i></sub>
+  <sub><i>CarPlay 仪表布局：地图自动居中，左右对称显示大字行车数据与路口导航卡，顶部预留原车车道指引扩展栏（车道指引由百度 / 苹果地图下发，高德暂不通过 CarPlay 提供车道数据）。</i></sub>
 </div>
 
 <br>
 
 <div align="center">
-  <img src="docs/img/carlife_preview.png" alt="途锐全屏百度 CarLife 增强、原车经典双仪表与前风挡 W-HUD 联动示意" width="92%">
+  <img src="docs/img/carplay_preview.png" alt="途锐 15 寸全屏无线 CarPlay、原厂黑边对比与前风挡无边框 W-HUD 透射联动示意" width="92%">
   <br>
-  <sub><i>CarLife 增强示意（虚拟 UI 渲染，非实车拍摄）：15 寸中控点对点满屏百度 CarLife + 前风挡 W-HUD 转向联动，12 寸仪表保持原车经典双仪表大途锐主页。</i></sub>
+  <sub><i>15 寸满屏 CarPlay 与前风挡 W-HUD 联动示意（100% 模拟界面、零隐私脱敏展示）：去除原厂两侧黑边铺满中控宽屏，苹果 / 高德 / 百度导航同步透射前风挡抬头显示与 12 寸仪表。</i></sub>
 </div>
 
 <br>
@@ -49,6 +49,21 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
   <sub><i>实车演示视频（点击有声播放，中英双语字幕；前段展示 60fps 自定义仪表皮肤效果）。</i></sub>
 </div>
 
+<br>
+
+<details>
+<summary><b>安卓有线用户可选：展开查看「15" 全屏百度 CarLife 增强 + 风挡 W-HUD」效果示意</b></summary>
+
+<br>
+
+<div align="center">
+  <img src="docs/img/carlife_preview.png" alt="途锐全屏百度 CarLife 增强、原厂黑边对比与前风挡无边框 W-HUD 透射联动示意" width="92%">
+  <br>
+  <sub><i>CarLife 增强示意（100% 模拟界面、零隐私脱敏展示）：15 寸中控点对点满屏百度 CarLife+（原厂 1024×480 大黑边 → 1664×736@20fps）与前风挡无边框透射式 W-HUD 转向联动（仅支持有线，12 寸仪表保持原厂，详见 <a href="docs/08-全屏百度CarLife增强.md">docs/08</a>）。</i></sub>
+</div>
+
+</details>
+
 ---
 
 ## 能实现哪些功能
@@ -58,7 +73,7 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 <div align="center">
   <img src="docs/img/configurator.png" alt="途锐改装设置电脑端离线可视化界面（含实时模拟仪表盘）" width="92%">
   <br>
-  <sub><i>电脑端「改装设置」（全模拟零隐私界面图）：顶部常驻途锐 12 寸模拟仪表实时联动，免翻页配置 51 项数据、氛围灯色与自定义皮肤，一键保存到 U 盘。</i></sub>
+  <sub><i>电脑端「改装设置」（全模拟零隐私界面图）：顶部常驻途锐 12 寸模拟仪表（向下滚动自动吸顶收窄、随时联动预览），免翻页配置 51 项数据、氛围灯色与自定义皮肤，一键保存到 U 盘。</i></sub>
 </div>
 
 <br>
@@ -196,7 +211,7 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 
 仅在需要电脑或 AI 助手（[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) / Claude Code / Cursor / 安卓 [DSH Go](https://github.com/ccch1mneyyy/dsh-go)）连车调试时使用：
 1. 安装时勾上「开启 SSH 无线开发终端」，本车专属 Ed25519 私钥自动保存到桌面 `途锐无线SSH密钥/touareg_ed25519`（不留在 U 盘）。
-2. 需要调试时在 `http://10.174.189.1:8080` → **Wi-Fi/SSH** 点 **「临时开启热点 / SSH（30 分钟）」** 并打开手机热点，到期或重启自动彻底关闭回到零干扰模式。
+2. 需要调试时在 `http://10.174.189.1:8080` → **网络**（临时热点与 SSH）点 **「临时开启热点 / SSH（30 分钟）」** 并打开手机热点，到期或重启自动彻底关闭回到零干扰模式。
 3. **硬件护栏与 AI 免手配连车提示词模板**见 **[`docs/07` 第 11 节](docs/07-无线控制台与SSH开发.md#11-ai-无线开发边界与车机硬件护栏开发者与-ai-必读)**。
 
 ### MH2p 跨品牌开发文档与源码索引

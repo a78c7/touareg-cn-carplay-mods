@@ -2,6 +2,12 @@
 
 [← 目录](README.md)
 
+<div align="center">
+  <img src="img/carplay_preview.png" alt="途锐 15 寸全屏无线 CarPlay、原厂黑边对比与前风挡无边框 W-HUD 透射联动示意" width="92%">
+  <br>
+  <sub><i>15 寸满屏 CarPlay 与前风挡 W-HUD 联动示意（100% 模拟界面、零隐私脱敏展示）。</i></sub>
+</div>
+
 ## 1. 全屏 CarPlay 改了什么
 
 - 原厂 CarPlay 画面是带黑边的小窗。要改两处：

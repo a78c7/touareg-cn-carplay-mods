@@ -56,25 +56,30 @@ h1{font-size:18px;margin:0;font-weight:750;letter-spacing:.2px}
 .card h2{font-size:15.5px;margin:0;font-weight:700;display:flex;align-items:center;gap:8px}
 .hint{color:var(--mute);font-size:12.5px;margin:0}
 
-/* 实时模拟途锐 12 寸全液晶仪表盘（常驻顶部，选功能和调信息框时零翻页直看） */
-.cockpit-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:12px 14px 14px;margin:0 0 14px;box-shadow:var(--shadow)}
-.cockpit-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+/* 实时模拟途锐 12 寸全液晶仪表盘（默认吸顶固定，往下滚改 51 项/车标/皮肤时始终留在眼前！） */
+.cockpit-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:10px 14px 12px;margin:0 0 14px;box-shadow:var(--shadow);transition:box-shadow .16s}
+.cockpit-card.pinned{position:sticky;top:53px;z-index:30;box-shadow:0 10px 28px rgba(15,23,42,.08),0 1px 2px rgba(15,23,42,.04)}
+.cockpit-card.folded .bezel,.cockpit-card.folded .feat-badges{display:none}
+.cockpit-card.folded .cockpit-bar{margin-bottom:0}
+.cockpit-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
 .cockpit-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13.5px;font-weight:700}
 .cockpit-sub{font-size:12px;color:var(--mute);font-weight:500}
 .sim-ctrls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.sim-btn{border:1px solid var(--line);background:#f8fafc;color:var(--sub);border-radius:8px;padding:4px 10px;font:inherit;font-size:12px;font-weight:650;cursor:pointer;transition:.12s}
-.sim-btn:hover{border-color:#cbd5e1;color:var(--ink)}
+.sim-btn{border:1px solid var(--line);background:#ffffff;color:var(--sub);border-radius:99px;padding:4px 11px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:.12s}
+.sim-btn:hover{border-color:#cbd5e1;background:#f8fafc;color:var(--ink)}
 .sim-btn.on{background:var(--acc-weak);border-color:var(--acc-bd);color:var(--acc)}
 
 /* 功能激活实时状态徽标条 */
-.feat-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;align-items:center}
+.feat-badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}
 .fbadge{font-size:11.5px;font-weight:650;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:#f8fafc;color:var(--mute);transition:.15s}
 .fbadge.on{background:var(--acc-weak);border-color:var(--acc-bd);color:var(--acc)}
 .fbadge.warn{background:var(--warn-weak);border-color:var(--warn-bd);color:var(--warn)}
 .fbadge.bad{background:var(--bad-weak);border-color:var(--bad-bd);color:var(--bad)}
 
-/* 1920x639 等比途锐数字驾驶舱模拟屏 */
-.bezel{position:relative;width:100%;aspect-ratio:1920/639;min-height:245px;border-radius:14px;background:#0d131d;border:3px solid #1e293b;overflow:hidden;box-shadow:0 8px 26px rgba(15,23,42,.16),inset 0 0 0 1px rgba(255,255,255,.06);user-select:none}
+/* 1920x639 等比途锐数字驾驶舱模拟屏（页顶满宽展示；向下滚动吸顶后自动微缩控高，兼顾实时预览与下方编辑视野） */
+.bezel{position:relative;width:100%;aspect-ratio:1920/639;margin:0 auto;border-radius:14px;background:#0d131d;border:3px solid #1e293b;overflow:hidden;box-shadow:0 8px 24px rgba(15,23,42,.15),inset 0 0 0 1px rgba(255,255,255,.06);user-select:none;transition:max-height .18s ease}
+.cockpit-card.pinned.is-stuck .bezel{width:auto;max-width:100%;max-height:clamp(180px,26vh,245px)}
+.cockpit-card.pinned.is-stuck .feat-badges{display:none}
 .bezel.night{background:#090d14}
 
 /* 仪表顶栏 */
@@ -277,18 +282,20 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
     </div>
   </div>
 
-  <!-- 常驻顶部：途锐 12 寸全液晶仪表盘实时模拟屏（在 ① 选装功能 和 ② 仪表盘与皮肤 均实时可见，无需翻页！） -->
-  <section class="cockpit-card" id="cockpitStage">
+  <!-- 常驻顶部吸顶：途锐 12 寸全液晶仪表盘实时模拟屏（往下滚改 51 项/车标/皮肤时始终固定在眼前！） -->
+  <section class="cockpit-card pinned" id="cockpitStage">
     <div class="cockpit-bar">
       <div class="cockpit-title">
         <span>途锐 12" 全液晶仪表实时模拟</span>
-        <span class="cockpit-sub" id="cockpitHint">点击模拟屏左框 / 右框可直接切换编辑，改动实时生效</span>
+        <span class="cockpit-sub" id="cockpitHint">点击模拟屏左框 / 右框可直接切换编辑，往下滚动始终固定预览</span>
       </div>
       <div class="sim-ctrls">
-        <button class="sim-btn on" type="button" id="simDay">☀ 日间地图</button>
-        <button class="sim-btn" type="button" id="simNight">🌙 夜间地图</button>
-        <button class="sim-btn on" type="button" id="simNav">🧭 导航中</button>
+        <button class="sim-btn on" type="button" id="simDay">日间地图</button>
+        <button class="sim-btn" type="button" id="simNight">夜间地图</button>
+        <button class="sim-btn on" type="button" id="simNav">导航中</button>
         <button class="sim-btn" type="button" id="simAcc">ACC 巡航</button>
+        <button class="sim-btn on" type="button" id="simPin" title="向下滚动时将模拟仪表固定在顶部">固定顶部</button>
+        <button class="sim-btn" type="button" id="simFold" title="临时折叠或展开模拟仪表">收起</button>
       </div>
     </div>
 
@@ -1033,6 +1040,19 @@ $('simDay').addEventListener('click', () => { simNight = false; applyCockpitMapT
 $('simNight').addEventListener('click', () => { simNight = true; applyCockpitMapTheme(); });
 $('simNav').addEventListener('click', () => { simNav = !simNav; renderDash(); });
 $('simAcc').addEventListener('click', () => { simAcc = !simAcc; applyCockpitMapTheme(); });
+$('simPin').addEventListener('click', () => {
+  const on = $('cockpitStage').classList.toggle('pinned');
+  $('simPin').classList.toggle('on', on);
+  $('simPin').textContent = on ? '固定顶部' : '随页滚动';
+});
+$('simFold').addEventListener('click', () => {
+  const folded = $('cockpitStage').classList.toggle('folded');
+  $('simFold').classList.toggle('on', folded);
+  $('simFold').textContent = folded ? '展开仪表' : '收起';
+});
+window.addEventListener('scroll', () => {
+  $('cockpitStage').classList.toggle('is-stuck', window.scrollY > 48);
+}, {passive: true});
 $('quickEnableCluster').addEventListener('click', () => { setFeat('cluster', 'install'); });
 $('quickEnableCluster2').addEventListener('click', () => { setFeat('cluster', 'install'); });
 $('quickEnableWifi').addEventListener('click', () => { setFeat('wifi', 'install'); });

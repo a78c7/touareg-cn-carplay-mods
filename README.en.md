@@ -30,15 +30,15 @@ Single-USB, no-disassembly, no-firmware-upgrade toolkit unlocking wireless & ful
 <div align="center">
   <img src="docs/img/cluster.png" alt="Touareg Digital Cockpit CarPlay map, bold driving telemetry boxes, and turn-by-turn card" width="92%">
   <br>
-  <sub><i>CarPlay cluster layout: auto-centered CarPlay map flanked by symmetrical bold driving telemetry boxes and a turn-by-turn navigation card.</i></sub>
+  <sub><i>CarPlay cluster layout: auto-centered map flanked by symmetrical bold driving telemetry boxes and a turn-by-turn card, with clearance reserved for the OEM top lane-guidance bar (lane guidance is provided by Baidu / Apple Maps; AMap does not yet send CarPlay lane data).</i></sub>
 </div>
 
 <br>
 
 <div align="center">
-  <img src="docs/img/carlife_preview.png" alt="Touareg full-screen Baidu CarLife enhancement with OEM classic dual-dial Digital Cockpit and Windshield W-HUD mockup" width="92%">
+  <img src="docs/img/carplay_preview.png" alt="Touareg 15-inch full-screen wireless CarPlay, stock side black-bar comparison, and borderless Windshield W-HUD optical projection mockup" width="92%">
   <br>
-  <sub><i>CarLife enhancement preview (synthetic UI mockup, not an in-car photo): edge-to-edge 15" full-screen Baidu CarLife + synchronized Windshield W-HUD turn arrows, while keeping the 12" Digital Cockpit on the clean OEM classic dual-dial Touareg view.</i></sub>
+  <sub><i>15" full-screen CarPlay & Windshield W-HUD preview (100% synthetic UI mockup, zero personal data): removes factory side black bars to fill the 15" display, syncing Apple / AMap / Baidu navigation across the W-HUD and 12" Digital Cockpit.</i></sub>
 </div>
 
 <br>
@@ -49,6 +49,21 @@ https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
   <sub><i>In-car demo video (click for audio; bilingual CN/EN subtitles; opening clip shows a 60 fps custom cluster theme).</i></sub>
 </div>
 
+<br>
+
+<details>
+<summary><b>Optional for Wired Android Owners: Expand "15" Full-Screen Baidu CarLife+ & W-HUD" Preview</b></summary>
+
+<br>
+
+<div align="center">
+  <img src="docs/img/carlife_preview.png" alt="Touareg full-screen Baidu CarLife+ enhancement, stock vs full-screen comparison, and borderless Windshield W-HUD optical projection mockup" width="92%">
+  <br>
+  <sub><i>CarLife enhancement preview (100% synthetic UI mockup, zero personal data): edge-to-edge 15" full-screen Baidu CarLife+ (stock 1024×480 letterboxed → 1664×736@20fps) with borderless optical Windshield W-HUD turn-by-turn projection (wired USB only; 12" Digital Cockpit remains stock; see <a href="docs/08-全屏百度CarLife增强.md">docs/08</a>).</i></sub>
+</div>
+
+</details>
+
 ---
 
 ## Features
@@ -58,7 +73,7 @@ No command line required — double-click the offline configurator on your USB d
 <div align="center">
   <img src="docs/img/configurator.png" alt="Touareg offline desktop configurator UI with live 12-inch simulated Digital Cockpit" width="92%">
   <br>
-  <sub><i>Desktop offline configurator (synthetic UI preview, zero personal data): always-visible 12" simulated Touareg Digital Cockpit with live editing for 51 gauges, ambient colors, and custom themes.</i></sub>
+  <sub><i>Desktop offline configurator (synthetic UI preview, zero personal data): sticky auto-compacting 12" simulated Touareg Digital Cockpit with live editing for 51 gauges, ambient colors, and custom themes.</i></sub>
 </div>
 
 <br>
@@ -185,7 +200,7 @@ No command line required — double-click the offline configurator on your USB d
 
 ### Wireless SSH (`:2012`) & AI Development Guardrails
 
-Enable key-only SSH (`:2012`) in the configurator (per-car Ed25519 key saved to Desktop `途锐无线SSH密钥/touareg_ed25519`, never stored on the USB drive). When debugging is needed, tap **Enable Temporary Hotspot / SSH (30 min)** in `http://10.174.189.1:8080` → **Wi-Fi/SSH** and connect via `root@touareg.local:2012` (auto-cleans after 30 min or reboot). Respect these QNX 6.6 / Tegra K1 hardware guardrails:
+Enable key-only SSH (`:2012`) in the configurator (per-car Ed25519 key saved to Desktop `途锐无线SSH密钥/touareg_ed25519`, never stored on the USB drive). When debugging is needed, tap **Enable Temporary Hotspot / SSH (30 min)** in `http://10.174.189.1:8080` → **网络** (Hotspot / SSH) and connect via `root@touareg.local:2012` (auto-cleans after 30 min or reboot). Respect these QNX 6.6 / Tegra K1 hardware guardrails:
 - **RAM (~2 GB) & `/tmp` (tmpfs)**: Never store large files or unbounded logs in `/tmp`; keep resident helper processes lean.
 - **eMMC flash wear**: Keep `/mnt/app` read-only normally; never write high-frequency telemetry to `/mnt/app` or `/mnt/ota` (use `/tmp/dash.state` & `/tmp/cluster_cp.state`); write atomically via `.new` + `sync && mount -ur /mnt/app`. Never alter `/ifs`, `/mnt/system`, or CAN sleep power management.
 - **Zero-flicker GLES2 rendering**: For custom cluster themes with live CarPlay map & music metadata, use `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + dual private texture ping-pong `RGB565`/ROI zero-flicker engine) or standalone `src/cl_render/gles60.c` (`capture=gles60`, dynamic `eglGetProcAddress`, never link `-lGLESv2`). Never run full-screen CPU loops in `dash.c`.

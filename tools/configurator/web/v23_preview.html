@@ -6,11 +6,13 @@
 <title>途锐 12" 仪表皮肤 1:1 模拟器</title>
 <style>
 :root{
-  --bg:#f5f6f8; --card:#ffffff; --subtle:#f8f9fb; --bd:#e5e7eb; --bd2:#d1d5db;
-  --tx:#111827; --tx2:#4b5563; --mut:#6b7280;
-  --ink:#111827; --acc:#2563eb; --acc-bg:#eff6ff; --acc-bd:#bfdbfe;
-  --ok:#15803d; --warn:#b45309; --err:#b91c1c;
-  --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.03);
+  --bg:#f4f7fb; --card:#ffffff; --subtle:#f8fafc; --bd:#e2e8f0; --bd2:#cbd5e1;
+  --tx:#0f172a; --tx2:#475569; --mut:#64748b;
+  --acc:#2563eb; --acc-h:#1d4ed8; --acc-bg:#eff6ff; --acc-bd:#bfdbfe;
+  --ok:#15803d; --ok-bg:#ecfdf3; --ok-bd:#bbf7d0;
+  --warn:#b45309; --warn-bg:#fefce8; --warn-bd:#fde68a;
+  --err:#b91c1c; --err-bg:#fef2f2; --err-bd:#fecaca;
+  --shadow:0 1px 2px rgba(15,23,42,.04),0 6px 20px rgba(15,23,42,.035);
 }
 *{box-sizing:border-box}
 body{
@@ -18,43 +20,87 @@ body{
   font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
   -webkit-font-smoothing:antialiased;
 }
-.wrap{max-width:1380px;margin:0 auto;padding:18px 24px 40px}
 
-/* 顶部单行极简 Header */
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:14px;flex-wrap:wrap}
-.title-box{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
-header h1{margin:0;font-size:18px;font-weight:750;letter-spacing:-.2px;color:var(--tx)}
-.sub{color:var(--mut);font-size:12.5px}
+/* 通栏纯白 Header — 与桌面「改装设置」100% 家族统一 */
+.topbar{
+  position:sticky;top:0;z-index:30;
+  background:rgba(255,255,255,.95);backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--bd);
+}
+.topbar-in{
+  max-width:1380px;margin:0 auto;padding:10px 24px;
+  display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+}
+.brand{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.logo{
+  width:30px;height:30px;border-radius:9px;
+  background:linear-gradient(135deg,#2563eb,#1d4ed8);
+  color:#ffffff;font-weight:800;font-size:11.5px;letter-spacing:-.2px;
+  display:grid;place-items:center;flex-shrink:0;
+  box-shadow:0 2px 6px rgba(37,99,235,.28);
+}
+.topbar h1{margin:0;font-size:16.5px;font-weight:800;letter-spacing:-.2px;color:var(--tx)}
+.ver-pill{
+  font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:99px;
+  background:var(--acc-bg);color:var(--acc);border:1px solid var(--acc-bd);
+}
 .hdr-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .pill{
   display:inline-flex;align-items:center;gap:6px;
-  font-size:12px;font-weight:550;padding:5px 11px;border-radius:99px;
+  font-size:12px;font-weight:600;padding:4px 11px;border-radius:99px;
   border:1px solid var(--bd);background:var(--card);color:var(--tx2);
   font-variant-numeric:tabular-nums;
 }
-.pill::before{content:"";width:6px;height:6px;border-radius:50%;background:#9ca3af;flex-shrink:0}
-.pill.ok::before{background:#16a34a}
-.pill.warn::before{background:#d97706}
-.pill.err::before{background:#dc2626}
-.pill.err{border-color:#fecaca;background:#fef2f2;color:var(--err)}
-.pill.plain::before{display:none}
+.pill.ok{background:var(--ok-bg);color:var(--ok);border-color:var(--ok-bd)}
+.pill.ok::before{content:"";width:6px;height:6px;border-radius:50%;background:#16a34a;flex-shrink:0}
+.pill.warn{background:var(--warn-bg);color:var(--warn);border-color:var(--warn-bd)}
+.pill.warn::before{content:"";width:6px;height:6px;border-radius:50%;background:#d97706;flex-shrink:0}
+.pill.err{background:var(--err-bg);color:var(--err);border-color:var(--err-bd)}
+.pill.err::before{content:"";width:6px;height:6px;border-radius:50%;background:#dc2626;flex-shrink:0}
 
-/* 仪表盘主展台：干净硬件黑框直嵌浅色画布 */
-.stage{margin-bottom:18px}
+.wrap{max-width:1380px;margin:0 auto;padding:16px 24px 40px}
+
+/* 仪表盘主展台白卡 — 默认顶部吸顶固定，往下滚改代码/配色时仪表始终留在眼前 */
+.stage-card{
+  background:var(--card);border:1px solid var(--bd);border-radius:16px;
+  padding:12px 16px;margin-bottom:16px;box-shadow:var(--shadow);
+}
+.stage-card.pinned{position:sticky;top:51px;z-index:25;box-shadow:0 10px 28px rgba(15,23,42,.08),0 1px 2px rgba(15,23,42,.04)}
+.stage-card.folded .bezel,.stage-card.folded .control-bar,.stage-card.folded .adv-drawer{display:none}
+.stage-card.folded .stage-hd{margin-bottom:0}
+.stage-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-bottom:10px;flex-wrap:wrap;
+}
+.stage-title{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.stage-title b{font-size:14.5px;font-weight:750;color:var(--tx)}
+.sub{color:var(--mut);font-size:12px}
+.mode-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mpill{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:30px;padding:0 12px;border-radius:99px;
+  border:1px solid var(--bd);background:var(--card);color:var(--tx2);
+  font-size:12px;font-weight:600;cursor:pointer;transition:.12s;user-select:none;
+}
+.mpill:hover{background:var(--subtle);border-color:var(--bd2)}
+.mpill.on{background:var(--acc-bg);border-color:var(--acc-bd);color:var(--acc)}
+
 .bezel{
-  background:#0a0d14;border-radius:18px;padding:10px;
-  border:1px solid rgba(15,23,42,.18);
-  box-shadow:0 20px 44px -16px rgba(15,23,42,.26),0 4px 12px rgba(15,23,42,.08);
+  background:#0a0e16;border-radius:14px;padding:8px;
+  border:1px solid #1e293b;
+  box-shadow:0 12px 28px -12px rgba(15,23,42,.24);
+  margin:0 auto;
 }
-canvas#cockpit{width:100%;height:auto;display:block;border-radius:10px;background:#05080f}
+.stage-card.pinned.is-stuck .bezel{width:fit-content;max-width:100%}
+canvas#cockpit{width:100%;height:auto;display:block;border-radius:8px;background:#05080f}
+.stage-card.pinned.is-stuck canvas#cockpit{max-height:clamp(185px,26vh,255px);width:auto;max-width:100%;margin:0 auto}
 
-/* 仪表下方单一紧凑操控条 */
+/* 仪表下方单一紧凑试驾操控条 */
 .control-bar{
-  margin-top:12px;background:var(--card);border:1px solid var(--bd);border-radius:14px;
-  padding:8px 12px;box-shadow:var(--shadow);
-  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  margin-top:12px;padding-top:11px;border-top:1px solid var(--bd);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
 }
-.ctrl-left,.ctrl-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ctrl-left,.ctrl-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .seg-group{
   display:inline-flex;align-items:center;background:var(--subtle);
   border:1px solid var(--bd);border-radius:10px;padding:2px;gap:2px;
@@ -70,42 +116,31 @@ canvas#cockpit{width:100%;height:auto;display:block;border-radius:10px;backgroun
 .pedal:hover{background:#ffffff;border-color:var(--bd)}
 .pedal small{
   font-weight:600;font-size:10.5px;color:var(--mut);
-  padding:0 4px;border-radius:4px;background:#eef0f4;line-height:1.5;
+  padding:0 5px;border-radius:4px;background:#e8edf5;line-height:1.5;
 }
-.pedal.pressed,.pedal:active{transform:translateY(1px);background:var(--ink);color:#ffffff;border-color:var(--ink)}
-.pedal.pressed small,.pedal:active small{background:rgba(255,255,255,.16);color:#e5e7eb}
-.pedal.okkey{background:var(--card);border-color:var(--bd);height:36px;padding:0 12px;border-radius:9px}
+.pedal.pressed,.pedal:active{transform:translateY(1px);background:var(--acc);color:#ffffff;border-color:var(--acc)}
+.pedal.pressed small,.pedal:active small{background:rgba(255,255,255,.22);color:#ffffff}
+.pedal.okkey{background:var(--card);border-color:var(--bd);height:36px;padding:0 12px;border-radius:10px}
 .pedal.okkey:hover{background:var(--subtle);border-color:var(--bd2)}
-.pedal.okkey.pressed,.pedal.okkey:active{background:var(--ink);color:#ffffff;border-color:var(--ink)}
-
-.vsep{width:1px;height:20px;background:var(--bd);margin:0 2px}
-
-.qtoggle{
-  display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 11px;
-  border-radius:9px;border:1px solid var(--bd);background:var(--card);
-  color:var(--tx2);font-size:12.5px;font-weight:550;cursor:pointer;user-select:none;
-  transition:.12s;
-}
-.qtoggle:hover{background:var(--subtle);border-color:var(--bd2)}
-.qtoggle input{width:14px;height:14px;margin:0;accent-color:var(--acc);cursor:pointer}
-.qtoggle:has(input:checked){border-color:var(--acc-bd);background:var(--acc-bg);color:var(--acc)}
+.pedal.okkey.pressed,.pedal.okkey:active{background:var(--acc);color:#ffffff;border-color:var(--acc)}
 
 /* 折叠高级调试抽屉 */
 .adv-drawer{
-  display:none;margin-top:10px;background:var(--card);border:1px solid var(--bd);
-  border-radius:14px;padding:14px 16px;box-shadow:var(--shadow);
+  display:none;margin-top:11px;padding:13px 15px;
+  background:var(--subtle);border:1px solid var(--bd);border-radius:12px;
 }
 .adv-drawer.open{display:block}
 .adv-sec{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
-.adv-sec + .adv-sec{margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)}
-.adv-lbl{font-size:11.5px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.4px;margin-right:4px}
+.adv-sec + .adv-sec{margin-top:11px;padding-top:11px;border-top:1px solid var(--bd)}
+.adv-lbl{font-size:11.5px;font-weight:700;color:var(--mut);letter-spacing:.3px;margin-right:4px}
 label.cb{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:var(--tx2)}
 label.cb input{width:14px;height:14px;margin:0;accent-color:var(--acc)}
+.sr-only-cb{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}
 
-/* 统一克制按钮体系：1 个实心炭黑主按钮，其余纯白细边 */
+/* 全家桶统一克制按钮体系：唯一科技蓝主按钮，其余纯白细边 */
 select,button{font:inherit}
 select{
-  height:36px;background:var(--card);color:var(--tx);border:1px solid var(--bd);
+  height:34px;background:var(--card);color:var(--tx);border:1px solid var(--bd);
   border-radius:9px;padding:0 10px;font-size:12.5px;font-weight:550;cursor:pointer;
 }
 select:hover{border-color:var(--bd2)}
@@ -116,20 +151,20 @@ select:hover{border-color:var(--bd2)}
   font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;white-space:nowrap;
 }
 .btn:hover{background:var(--subtle);border-color:var(--bd2)}
-.btn.sm{height:30px;padding:0 10px;font-size:12px;border-radius:8px}
-.btn.pri{background:var(--ink);border-color:var(--ink);color:#ffffff}
-.btn.pri:hover{background:#1f2937;border-color:#1f2937}
-.btn.on{background:var(--acc-bg);border-color:var(--acc);color:var(--acc)}
-.btn.danger:hover{background:#fef2f2;border-color:#fecaca;color:var(--err)}
-.btn.warn:hover{background:#fffbeb;border-color:#fde68a;color:var(--warn)}
+.btn.sm{height:30px;padding:0 11px;font-size:12px;border-radius:8px}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#ffffff;box-shadow:0 1px 2px rgba(37,99,235,.22)}
+.btn.pri:hover{background:var(--acc-h);border-color:var(--acc-h)}
+.btn.on{background:var(--acc-bg);border-color:var(--acc-bd);color:var(--acc)}
+.btn.danger:hover{background:var(--err-bg);border-color:var(--err-bd);color:var(--err)}
+.btn.warn:hover{background:var(--warn-bg);border-color:var(--warn-bd);color:var(--warn)}
 .btn svg{width:14px;height:14px;flex-shrink:0;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 /* 下半区 4:6 舒展工作台 */
-.grid{display:grid;grid-template-columns:4fr 6fr;gap:18px;align-items:stretch}
+.grid{display:grid;grid-template-columns:4fr 6fr;gap:16px;align-items:stretch}
 @media(max-width:1040px){.grid{grid-template-columns:1fr}}
 .card{
   background:var(--card);border:1px solid var(--bd);border-radius:16px;
-  padding:18px 20px;box-shadow:var(--shadow);display:flex;flex-direction:column;
+  padding:16px 18px;box-shadow:var(--shadow);display:flex;flex-direction:column;
 }
 .card-hd{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
@@ -158,9 +193,7 @@ select:hover{border-color:var(--bd2)}
 .sw-btn i{width:10px;height:10px;border-radius:50%;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
 .io-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--bd)}
 .io-row .btn{width:100%}
-.safety-note{
-  margin-top:auto;padding-top:14px;
-}
+.safety-note{margin-top:auto;padding-top:14px}
 .safety-box{
   background:var(--subtle);border:1px solid var(--bd);border-radius:10px;
   padding:10px 12px;font-size:12px;line-height:1.55;color:var(--tx2);
@@ -168,43 +201,66 @@ select:hover{border-color:var(--bd2)}
 .safety-box b{color:var(--tx)}
 
 textarea#codeEditor{
-  flex:1;width:100%;min-height:380px;resize:vertical;
-  background:#fafafa;color:#111827;border:1px solid var(--bd);border-radius:12px;padding:14px 16px;
+  flex:1;width:100%;min-height:370px;resize:vertical;
+  background:#f8fafc;color:var(--tx);border:1px solid var(--bd);border-radius:12px;padding:14px 16px;
   font:12.5px/1.6 ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;tab-size:2;
 }
-textarea#codeEditor:focus{outline:none;border-color:var(--acc);background:#ffffff;box-shadow:0 0 0 3px rgba(37,99,235,.1)}
+textarea#codeEditor:focus{outline:none;border-color:var(--acc);background:#ffffff;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
 pre#statusJson{
-  margin:8px 0 0;background:var(--subtle);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;
+  margin:8px 0 0;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;
   color:var(--tx2);font:11.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:150px;overflow:auto;
 }
 .hint{color:var(--mut);font-size:12px}
-code{background:#f1f3f5;color:#1f2937;padding:1px 5px;border-radius:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
+code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="title-box">
+<div class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <div class="logo">CR7</div>
       <h1>途锐 12" 仪表皮肤 1:1 模拟器</h1>
-      <span class="sub">W/S 油门刹车 · A/D 转向 · 空格 弹射 · 双击 O 切皮肤 · 直接拖入 <code>.js</code> 文件预览</span>
+      <span class="ver-pill">v24.3</span>
     </div>
     <div class="hdr-right">
       <span class="pill ok" id="healthPill">运行正常</span>
-      <span class="pill plain" id="fpsBadge">60 fps</span>
-      <span class="pill plain" id="liveTele">38 km/h · D3</span>
-      <button class="btn" id="btnSnap" type="button">
+      <span class="pill" id="fpsBadge">60 fps</span>
+      <span class="pill" id="liveTele">38 km/h · D3</span>
+      <button class="btn sm" id="btnSnap" type="button">
         <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         导出截图
       </button>
     </div>
-  </header>
+  </div>
+</div>
 
-  <div class="stage">
+<div class="wrap">
+  <!-- 顶部主展台白卡：默认吸顶固定，往下滚改代码/配色时始终停在眼前 -->
+  <div class="stage-card pinned" id="stageCard">
+    <div class="stage-hd">
+      <div class="stage-title">
+        <b>途锐 12" 全液晶仪表实时试驾</b>
+        <span class="sub">W/S 油门刹车 · A/D 转向 · 空格 弹射 · 双击 O 切皮肤 · 拖入 <code>.js</code> 文件即刻预览</span>
+      </div>
+      <div class="mode-pills">
+        <!-- 隐藏原 Checkbox 保持全部 JS 事件 100% 兼容，前台呈现与改装设置同款的清透药丸按钮 -->
+        <input class="sr-only-cb" type="checkbox" id="cbNight">
+        <input class="sr-only-cb" type="checkbox" id="cbNav" checked>
+        <input class="sr-only-cb" type="checkbox" id="cbAcc">
+        <button class="mpill on" id="pillDay" type="button">日间地图</button>
+        <button class="mpill" id="pillNight" type="button">夜间地图</button>
+        <button class="mpill on" id="pillNav" type="button">导航中</button>
+        <button class="mpill" id="pillAcc" type="button">ACC 巡航</button>
+        <button class="mpill on" id="pillPin" type="button" title="向下滚动时将仪表固定在顶部">固定顶部</button>
+        <button class="mpill" id="pillFold" type="button" title="临时折叠或展开仪表">收起</button>
+      </div>
+    </div>
+
     <div class="bezel">
       <canvas id="cockpit" width="1920" height="639"></canvas>
     </div>
 
-    <!-- 单行紧凑试驾与常用控制条 -->
+    <!-- 单行紧凑试驾操控条 -->
     <div class="control-bar">
       <div class="ctrl-left">
         <div class="seg-group">
@@ -225,15 +281,11 @@ code{background:#f1f3f5;color:#1f2937;padding:1px 5px;border-radius:5px;font-fam
           <option value="auto_offroad">自动 · 山路越野</option>
           <option value="csv">真实行车 CSV 回放</option>
         </select>
-        <span class="vsep"></span>
-        <label class="qtoggle"><input type="checkbox" id="cbNight" checked> 夜间</label>
-        <label class="qtoggle"><input type="checkbox" id="cbNav" checked> 导航</label>
-        <label class="qtoggle"><input type="checkbox" id="cbAcc"> ACC</label>
         <button class="btn" id="btnToggleAdv" type="button" aria-expanded="false">高级调试 ▾</button>
       </div>
     </div>
 
-    <!-- 默认折叠的高级调试抽屉（含全部 11 项调试开关、安全区辅助线与三层保险丝测试） -->
+    <!-- 默认折叠的高级调试抽屉（含全部冷门调试开关、工程标尺辅助线与三层保险丝测试） -->
     <div class="adv-drawer" id="advDrawer">
       <div class="adv-sec">
         <span class="adv-lbl">环境模拟</span>
@@ -324,7 +376,7 @@ code{background:#f1f3f5;color:#1f2937;padding:1px 5px;border-radius:5px;font-fam
   </div>
 </div>
 
-<div id="dropOverlay" style="display:none;position:fixed;inset:0;background:rgba(245,246,248,.92);border:2px dashed #2563eb;z-index:999;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#111827;pointer-events:none">
+<div id="dropOverlay" style="display:none;position:fixed;inset:0;background:rgba(244,247,251,.93);border:2px dashed #2563eb;z-index:999;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#1d4ed8;pointer-events:none">
   松手加载 .js 皮肤、行车 CSV 或地图截图
 </div>
 <script>
@@ -335,6 +387,41 @@ code{background:#f1f3f5;color:#1f2937;padding:1px 5px;border-radius:5px;font-fam
     b.setAttribute("aria-expanded",on?"true":"false");
     b.textContent=on?"收起高级调试 ▴":"高级调试 ▾";
   };
+  function syncPills(){
+    var night=document.getElementById("cbNight").checked;
+    var nav=document.getElementById("cbNav").checked;
+    var acc=document.getElementById("cbAcc").checked;
+    document.getElementById("pillDay").classList.toggle("on",!night);
+    document.getElementById("pillNight").classList.toggle("on",night);
+    document.getElementById("pillNav").classList.toggle("on",nav);
+    document.getElementById("pillAcc").classList.toggle("on",acc);
+  }
+  function triggerCb(id,val){
+    var cb=document.getElementById(id);
+    if(!cb||cb.checked===val)return;
+    cb.checked=val;
+    if(typeof cb.onchange==="function") cb.onchange({target:cb});
+    syncPills();
+  }
+  document.getElementById("pillDay").onclick=function(){triggerCb("cbNight",false);};
+  document.getElementById("pillNight").onclick=function(){triggerCb("cbNight",true);};
+  document.getElementById("pillNav").onclick=function(){triggerCb("cbNav",!document.getElementById("cbNav").checked);};
+  document.getElementById("pillAcc").onclick=function(){triggerCb("cbAcc",!document.getElementById("cbAcc").checked);};
+  var sc=document.getElementById("stageCard"), pPin=document.getElementById("pillPin"), pFold=document.getElementById("pillFold");
+  if(sc&&pPin) pPin.onclick=function(){
+    var on=sc.classList.toggle("pinned");
+    pPin.classList.toggle("on",on);
+    pPin.textContent=on?"固定顶部":"随页滚动";
+  };
+  if(sc&&pFold) pFold.onclick=function(){
+    var f=sc.classList.toggle("folded");
+    pFold.classList.toggle("on",f);
+    pFold.textContent=f?"展开仪表":"收起";
+  };
+  if(sc) window.addEventListener("scroll",function(){
+    sc.classList.toggle("is-stuck",window.scrollY>48);
+  },{passive:true});
+  syncPills();
 })();
 </script>
 <script>
@@ -436,7 +523,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     userNativeMap: false, // 方向盘双击 OK 切回原车地图
     forceLegacy22: false, // 保险丝第 2 层：手动切回 v22.1 经典模式
     navLive: true,
-    night: true,
+    night: false,
     acc: false,
     coldStart: false,
     oemGuides: false,
@@ -832,7 +919,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     // 逼真的高德 CarPlay 夜间/白天仪表地图底图
     const bg = c.createLinearGradient(0, 0, 0, H);
     if (night) { bg.addColorStop(0, "#0b1523"); bg.addColorStop(1, "#122134"); }
-    else { bg.addColorStop(0, "#e5eef4"); bg.addColorStop(1, "#d2e2ec"); }
+    else { bg.addColorStop(0, "#f5f4ef"); bg.addColorStop(1, "#eceae2"); }
     c.fillStyle = bg;
     c.fillRect(0, 0, W, H);
 
@@ -840,7 +927,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     const off = phys.roadOffset;
     const steerShift = (phys.steer / 450) * 180;
     c.save();
-    c.fillStyle = night ? "rgba(16, 48, 54, 0.55)" : "rgba(187, 224, 200, 0.75)";
+    c.fillStyle = night ? "rgba(16, 48, 54, 0.55)" : "rgba(205, 236, 198, 0.92)";
     for (let i = -2; i <= 5; i++) {
       const y = ((i * 220 + off * 0.7) % 1300) - 220;
       c.beginPath();
@@ -849,7 +936,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       c.fill();
     }
     // 蓝色江河
-    c.strokeStyle = night ? "rgba(22, 78, 118, 0.65)" : "rgba(125, 198, 245, 0.85)";
+    c.strokeStyle = night ? "rgba(22, 78, 118, 0.65)" : "rgba(162, 214, 252, 0.95)";
     c.lineWidth = 68;
     c.beginPath();
     c.moveTo(-40, ((off * 0.55) % 900) - 180);
@@ -857,7 +944,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.stroke();
 
     // 纵横城市次干道网
-    c.strokeStyle = night ? "rgba(100, 130, 165, 0.28)" : "rgba(148, 163, 184, 0.55)";
+    c.strokeStyle = night ? "rgba(100, 130, 165, 0.28)" : "rgba(255, 255, 255, 0.92)";
     c.lineWidth = 10;
     for (let i = -3; i <= 8; i++) {
       const y = ((i * 115 + off) % 1050) - 180;

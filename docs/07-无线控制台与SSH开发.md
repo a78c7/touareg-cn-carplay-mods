@@ -109,7 +109,7 @@
 
 ### 11.1 给 AI 编程助手的免手配连车提示词模板
 
-使用电脑端 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) / Claude Code / Cursor，或安卓端 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) 无线连车调试前，先在车机 `http://10.174.189.1:8080` → **Wi-Fi/SSH** 点「临时开启热点 / SSH（30 分钟）」并打开手机热点，再把桌面 `途锐无线SSH密钥/touareg_ed25519` 私钥与下面整段发给 AI：
+使用电脑端 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) / Claude Code / Cursor，或安卓端 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) 无线连车调试前，先在车机 `http://10.174.189.1:8080` → **网络**（临时热点与 SSH）点「临时开启热点 / SSH（30 分钟）」并打开手机热点，再把桌面 `途锐无线SSH密钥/touareg_ed25519` 私钥与下面整段发给 AI：
 
 ```text
 这是我车机的 SSH 私钥文件 `touareg_ed25519`（电脑默认在桌面 `途锐无线SSH密钥/` 文件夹，安卓手机端请直接读取我上传或放在 Download 目录下的 `touareg_ed25519`）。

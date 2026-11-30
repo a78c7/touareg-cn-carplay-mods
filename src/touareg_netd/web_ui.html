@@ -10,10 +10,11 @@ body.dark{--bg:#0b0f17;--card:#141a24;--card2:#0f141d;--bd:#283244;--tx:#eef3fb;
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;padding-bottom:calc(44px + env(safe-area-inset-bottom))}
 header{position:sticky;top:0;z-index:20;background:var(--hdr);backdrop-filter:blur(12px);border-bottom:1px solid var(--bd);padding:11px 14px}
-h1{margin:0;font-size:16px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;letter-spacing:.2px}
-.hdr-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
+h1{margin:0;font-size:15.5px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;letter-spacing:.1px}
+.hdr-l{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.hdr-r{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
 .theme-btn{border:1px solid var(--bd);background:var(--btn-bg);color:var(--mut);border-radius:99px;padding:3px 9px;font-size:11.5px;font-weight:650;cursor:pointer;line-height:1.4;white-space:nowrap;flex-shrink:0}
-.badge{font-size:11px;padding:3px 9px;border-radius:99px;background:var(--badge-bg);color:var(--mut);font-weight:650;white-space:nowrap;border:1px solid var(--bd)}
+.badge{font-size:11px;padding:3px 8px;border-radius:99px;background:var(--badge-bg);color:var(--mut);font-weight:650;white-space:nowrap;border:1px solid var(--bd)}
 .badge.ok{background:#ecfdf3;color:var(--ok);border-color:#bbf7d0}
 body.dark .badge.ok{background:rgba(52,211,153,.15);border-color:rgba(52,211,153,.35)}
 .badge.warn{background:#fefce8;color:var(--warn);border-color:#fde68a}
@@ -21,13 +22,13 @@ body.dark .badge.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,
 .badge.err{background:#fef2f2;color:var(--err);border-color:#fecaca}
 body.dark .badge.err{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.4)}
 .meta{margin-top:5px;font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:4px 12px}
-.tabs{display:flex;gap:5px;padding:10px 14px 2px;max-width:760px;margin:0 auto}
-.tab{flex:1;min-width:0;text-align:center;padding:8px 3px;border-radius:10px;background:var(--card);border:1px solid var(--bd);color:var(--mut);font-size:12.5px;font-weight:650;cursor:pointer;transition:.15s;box-shadow:var(--shadow);white-space:nowrap}
+.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:10px 14px 2px;max-width:760px;margin:0 auto}
+.tab{min-width:0;text-align:center;padding:8px 2px;border-radius:10px;background:var(--card);border:1px solid var(--bd);color:var(--mut);font-size:13px;font-weight:650;cursor:pointer;transition:.15s;box-shadow:var(--shadow);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tab.on{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 3px 12px rgba(31,111,235,.26)}
 main{padding:10px 14px;max-width:760px;margin:0 auto}
 .pane{display:none}.pane.on{display:block}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
-.card h2{margin:0 0 10px;font-size:15px;font-weight:750;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h2{margin:0 0 10px;font-size:15px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px}
 .sub-tag{font-size:11.5px;color:var(--acc);font-weight:700;background:var(--sub-bg);border:1px solid var(--sub-bd);padding:2px 8px;border-radius:99px}
 .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--bd)}
 .row.stack{flex-direction:column;align-items:stretch;gap:6px}
@@ -118,7 +119,7 @@ body.live-fs main{max-width:1200px;padding:10px}
 <div class="foss-bar"><b>免费开源项目 · 严禁倒卖</b>｜官方源码 github.com/a78c7/touareg-cn-carplay-mods｜如花钱购买本程序或改装包请立即退款</div>
 <header>
   <h1>
-    <span>MH2p 无线控制台 <span id="verTxt" class="sub-tag">v24.3</span></span>
+    <span class="hdr-l">MH2p 无线控制台 <span id="verTxt" class="sub-tag">v24.3</span></span>
     <span class="hdr-r">
       <button type="button" class="theme-btn" id="btnTheme" title="切换日间/夜间界面">🌙 夜间</button>
       <span id="spdBadge" class="badge">连接中...</span>
@@ -140,18 +141,18 @@ body.live-fs main{max-width:1200px;padding:10px}
 </div>
 
 <div class="tabs">
-  <div class="tab on" data-t="dash">仪表配置</div>
-  <div class="tab" data-t="live">实时大屏</div>
-  <div class="tab" data-t="ctrl">开关运维</div>
-  <div class="tab" data-t="logs">日志导出</div>
-  <div class="tab" data-t="dev">Wi-Fi/SSH</div>
+  <div class="tab on" data-t="dash">仪表</div>
+  <div class="tab" data-t="live">大屏</div>
+  <div class="tab" data-t="ctrl">运维</div>
+  <div class="tab" data-t="logs">日志</div>
+  <div class="tab" data-t="dev">网络</div>
 </div>
 
 <main>
   <section id="p-dash" class="pane on">
     <div id="noClusterNote" class="card" style="display:none">
       <h2>未检测到途锐仪表模块</h2>
-      <div class="sub">当前车机未安装途锐仪表地图与信息框模块（其它 MH2p 车型或仅安装了无线控制台）。可切换到「日志导出」或「Wi-Fi/SSH」页使用。</div>
+      <div class="sub">当前车机未安装途锐仪表地图与信息框模块（其它 MH2p 车型或仅安装了无线控制台）。可切换到「日志」或「网络」页使用。</div>
     </div>
     <div id="clusterCards">
       <div class="card">
@@ -395,7 +396,7 @@ body.live-fs main{max-width:1200px;padding:10px}
   <section id="p-dev" class="pane">
     <div class="card">
       <h2>
-        <span>按需临时热点 / SSH</span>
+        <span>临时热点与 SSH</span>
         <span id="tempDevBadge" class="badge ok">日常零干扰模式</span>
       </h2>
       <div id="tempDevDesc" class="sub" style="margin-bottom:10px">
@@ -667,10 +668,10 @@ function updateTempDevUi(j){
     bd.textContent='常开热点模式 (auto_bcm2)';
     bd.className='badge warn';
   }else if(active){
-    bd.textContent=j.temp_dev_remain>0?('临时开发已开 · 剩 '+fmtRemain(j.temp_dev_remain)):'临时开发已开启';
+    bd.textContent=j.temp_dev_remain>0?('临时开启 · 剩 '+fmtRemain(j.temp_dev_remain)):'临时热点已开';
     bd.className='badge warn';
   }else{
-    bd.textContent='日常零干扰模式';
+    bd.textContent='日常零干扰';
     bd.className='badge ok';
   }
   const parts=[];
@@ -696,7 +697,7 @@ function updateTempDevUi(j){
 function updateHeaderStatus(j){
   const b=document.getElementById('spdBadge');
   const driving=j.speed>3;
-  if(driving){b.textContent='行驶中 '+j.speed.toFixed(0)+' km/h (只读)';b.className='badge err';}
+  if(driving){b.textContent='行驶 '+j.speed.toFixed(0)+' km/h · 只读';b.className='badge err';}
   else if(j.speed>=0){b.textContent='停车就绪';b.className='badge ok';}
   else{b.textContent='已连接';b.className='badge warn';}
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
