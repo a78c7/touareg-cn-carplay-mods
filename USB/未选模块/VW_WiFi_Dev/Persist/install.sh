@@ -1,6 +1,13 @@
 #!/bin/ksh
-# VW_WiFi_Dev 开机自启守护脚本（ModKit Persist - 稳健防崩版）
-# 停用而不卸载：创建空文件 /mnt/app/eso/bin/apps/wifi_dev/disable
+# VW_WiFi_Dev v24.2 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 按需临时热点/SSH 版）
+# 核心改进：
+#   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
+#      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
+#   2) 8080 手机控制台默认直连 CarPlay 私有链路 bcm0 (10.174.189.1:8080)，自带 HTTP/1.1 Keep-Alive；
+#   3) 在 8080 网页点击「临时开启热点 / SSH（30 分钟）」后（写入 /tmp/wifi_dev_temp_on）才按需拉起
+#      bcm2 + wpa_supplicant + sshd，到期、手动关闭或下次重启车机自动彻底退回零干扰静默模式。
+#   4) 兼容开关：创建 /mnt/app/eso/bin/apps/wifi_dev/auto_bcm2 可恢复旧版开机常开热点行为；
+#      创建 /mnt/app/eso/bin/apps/wifi_dev/disable 可一键停用。
 
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:$PATH
 export LD_LIBRARY_PATH=/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/eso/lib:/lib:/usr/lib
@@ -11,6 +18,8 @@ WPA_BIN=/mnt/app/armle/usr/sbin/wpa_supplicant-2.5-wapi
 HAPD_BIN=/mnt/app/armle/usr/sbin/hostapd-2.5-wapi
 PFCTL=/mnt/app/armle/sbin/pfctl
 ED_KEY=$D/ssh_host_ed25519_key
+TEMP_ON=/tmp/wifi_dev_temp_on
+TEMP_OFF=/tmp/wifi_dev_temp_off
 
 if [ -e "$D/disable" ]; then
     echo "VW_WiFi_Dev disabled" > "$LOG"
@@ -25,9 +34,9 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (v24.2 CarPlay-clean) ===" > "$LOG"
 
-# 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启，绝不陷入重启循环
+# 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
     base_c=$(cat "$D/iopkt_base_cores" 2>/dev/null)
     cur_c=$(ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}')
@@ -37,7 +46,6 @@ if [ -f "$D/iopkt_base_cores" ]; then
     fi
 fi
 
-# 1) 启动/升级 sshd 为 Ed25519 + 原配置 RSA（不重复传 -h rsa，消除 duplicated 告警，且不踢断现有会话）
 ensure_sshd() {
     [ -e "$D/no_ssh" ] && return 0
     if [ -f "$ED_KEY" ]; then
@@ -53,12 +61,17 @@ ensure_sshd() {
     else
         if ! pidin arg 2>/dev/null | grep -q "[/]usr/sbin/sshd"; then
             /usr/sbin/sshd -p 2012 -o ListenAddress=0.0.0.0 -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
+            echo "sshd started (port 2012)" >> "$LOG"
         fi
     fi
 }
 
-# 2) 安全加载 bcm2 pf 规则（限次加载，避免频繁刷新 altq 冲击 io-pkt-v6-hc；
-#    按实车网卡状态选底表，兼容有 ecm0、无 ecm0 及走 pf.mlan0.conf 的同平台 MH2p 车型）
+stop_sshd_listener() {
+    for p in $(pidin arg 2>/dev/null | awk '/\/usr\/sbin\/sshd/ && !/-R/ {print $1}'); do
+        kill "$p" 2>/dev/null
+    done
+}
+
 pf_tries=0
 ensure_pf_bcm2() {
     cur_pf=$("$PFCTL" -sr 2>/dev/null)
@@ -102,7 +115,6 @@ ensure_pf_bcm2() {
         fi
     done
 
-    # 第 3 级兜底：异构固件若静态底表均未命中或预检失败，基于当前在线生效规则叠加 bcm2 放行
     "$PFCTL" -sr 2>/dev/null > /tmp/pf_live_r.tmp
     "$PFCTL" -sn 2>/dev/null > /tmp/pf_live_n.tmp
     "$PFCTL" -sq 2>/dev/null > /tmp/pf_live_q.tmp
@@ -131,7 +143,6 @@ ensure_pf_bcm2() {
         done
     fi
     rm -f /tmp/pf_live_r.tmp /tmp/pf_live_n.tmp /tmp/pf_live_q.tmp
-
     echo "pf bcm2 dry-run failed (#$pf_tries)" >> "$LOG"
     return 1
 }
@@ -142,8 +153,6 @@ stop_bcm2_dhcp() {
     done
 }
 
-# 2.5) RSDB 并发保活：wpa_supplicant 在 bcm2 启动时会重置博通 qwdi 状态导致 bcm0 5GHz AP 退出，
-# 补拉原厂 hostapd-2.5-wapi 后 bcm2 几秒内自动重连，实现 5GHz 无线 CarPlay AP (bcm0) 与 2.4GHz STA (bcm2) 真并发。
 hapd_tries=0
 ensure_hostapd_bcm0() {
     [ -e "$D/no_ap_restore" ] && return 0
@@ -152,7 +161,7 @@ ensure_hostapd_bcm0() {
     if pidin arg 2>/dev/null | grep -q "[h]ostapd-2.5-wapi"; then
         return 0
     fi
-    if [ "$hapd_tries" -ge 3 ]; then
+    if [ "$hapd_tries" -ge 5 ]; then
         return 1
     fi
     hapd_tries=$((hapd_tries + 1))
@@ -160,93 +169,179 @@ ensure_hostapd_bcm0() {
     echo "hostapd restored on bcm0 (#$hapd_tries)" >> "$LOG"
 }
 
+start_temp_dev() {
+    echo "temp_dev: activating on-demand bcm2 hotspot + SSH" >> "$LOG"
+    ensure_sshd
+    ensure_pf_bcm2
+    if [ -s "$D/wpa.conf" ]; then
+        if ! pidin arg 2>/dev/null | grep -q "[w]pa_supplicant-2.5-wapi"; then
+            ( trap "" HUP; exec "$WPA_BIN" -D qwdi -i bcm2 -c "$D/wpa.conf" >/tmp/wpa_bcm2.log 2>&1 ) </dev/null &
+            echo "wpa_supplicant started on bcm2 (on-demand)" >> "$LOG"
+            sleep 3
+            ensure_hostapd_bcm0
+        fi
+    else
+        echo "temp_dev: wpa.conf missing (sshd ready, bcm2 skipped)" >> "$LOG"
+    fi
+}
+
+TEMP_REMAIN=/tmp/wifi_dev_temp_remain
+
+stop_temp_dev() {
+    echo "temp_dev: deactivating bcm2 hotspot + SSH (restoring zero-interference CarPlay)" >> "$LOG"
+    for p in $(pidin arg 2>/dev/null | awk '/wpa_supplicant-2\.5-wapi/ {print $1}'); do
+        kill "$p" 2>/dev/null
+    done
+    stop_bcm2_dhcp
+    old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
+    if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
+        ifconfig bcm2 delete "$old_ip" 2>/dev/null
+    fi
+    stop_sshd_listener
+    rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN"
+    sleep 1
+    ensure_hostapd_bcm0
+}
+
 # 后台独立守护循环
 (
     trap "" HUP
     echo $$ > /tmp/wifi_dev_guard.pid
 
-    # 第 1 步：立刻把 sshd 准备好（不碰无线和 pf，零风险）
-    sleep 3
-    ensure_sshd
-
-    # 第 2 步：等待原车整机开机完成（startupFinishedFlag）+ 额外等 25 秒，
-    # 确保原厂博通 Wi-Fi 固件、hostapd、ecm0 4G 拨号与 pf 初始化全部彻底尘埃落定！
+    # 等待原车整机开机完成（startupFinishedFlag）
     w=0
     while [ $w -lt 60 ]; do
         [ -e /tmp/startupFinishedFlag ] && break
         sleep 1
         w=$((w + 1))
     done
-    sleep 25
+
+    # 若未显式开启 auto_bcm2，仅等 3s 让 bcm0 就绪后立刻启动 touareg_netd，绝不碰 qwdi / hostapd / pf！
+    if [ -e "$D/auto_bcm2" ]; then
+        sleep 20
+    else
+        sleep 3
+    fi
     [ -e "$D/disable" ] && exit 0
 
-    ensure_pf_bcm2
-
-    # 第 3 步：单实例拉起 wpa_supplicant（严格防止双开撞 qwdi 驱动！）
-    if [ -s "$D/wpa.conf" ]; then
-        if ! pidin arg 2>/dev/null | grep -q "[w]pa_supplicant-2.5-wapi"; then
-            ( trap "" HUP; exec "$WPA_BIN" -D qwdi -i bcm2 -c "$D/wpa.conf" >/tmp/wpa_bcm2.log 2>&1 ) </dev/null &
-            echo "wpa_supplicant started on bcm2" >> "$LOG"
-        fi
-    fi
-
-    # 第 3.5 步：等 wpa_supplicant 初始化完 qwdi 后，检查并恢复 bcm0 5GHz AP（无线 CarPlay）
-    sleep 3
-    ensure_hostapd_bcm0
-
-    # 第 4 步：单实例拉起 touareg_netd (mDNS touareg.local + bcm2:8080 Web)
     if [ -x "$D/touareg_netd" ]; then
         if ! pidin arg 2>/dev/null | grep -q "[t]ouareg_netd"; then
             ( trap "" HUP; exec "$D/touareg_netd" >/tmp/touareg_netd.log 2>&1 ) </dev/null &
-            echo "touareg_netd started" >> "$LOG"
+            echo "touareg_netd started (bcm0:8080 primary, zero bcm2 scan)" >> "$LOG"
         fi
     fi
 
-    was_active=0
+    dev_active=0
+    was_bcm2_up=0
     last_dhcp_ts=0
+    last_req_sig=""
+    temp_left=0
     tick=0
 
     while true; do
         [ -e "$D/disable" ] && break
 
-        # 每 30 秒检查一次 pf（限 3 次以内）与守护存活；绝不频繁刷新 pf
-        if [ $((tick % 5)) -eq 0 ]; then
-            ensure_pf_bcm2
+        # 每 24 秒保活 touareg_netd
+        if [ $((tick % 6)) -eq 0 ]; then
             if [ -x "$D/touareg_netd" ] && ! pidin arg 2>/dev/null | grep -q "[t]ouareg_netd"; then
                 ( trap "" HUP; exec "$D/touareg_netd" >/tmp/touareg_netd.log 2>&1 ) </dev/null &
                 echo "touareg_netd restarted" >> "$LOG"
             fi
         fi
 
-        # 检查 bcm2 关联状态与 IPv4（换热点时自动清旧 IP 并重新 DHCP，-n -R 不碰原车 ecm0）
-        ifout=$(ifconfig bcm2 2>/dev/null)
-        if echo "$ifout" | grep -q "status: active"; then
-            cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
-            if [ "$was_active" -eq 0 ] || [ -z "$cur_ip" ] || [ "$cur_ip" = "0.0.0.0" ]; then
-                now=$((tick * 6))
-                if [ $((now - last_dhcp_ts)) -ge 15 ] || [ "$was_active" -eq 0 ]; then
-                    ensure_pf_bcm2
+        # 纯 ksh 倒计时判定临时开发模式（不依赖 date +%s，抗 GPS 校时跳变）
+        want_dev=0
+        if [ -e "$D/auto_bcm2" ]; then
+            want_dev=1
+            temp_left=0
+        elif [ -e "$TEMP_OFF" ]; then
+            rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN"
+            temp_left=0
+            last_req_sig=""
+            want_dev=0
+        elif [ -f "$TEMP_ON" ]; then
+            cur_sig=$(cat "$TEMP_ON" 2>/dev/null)
+            if [ -n "$cur_sig" ] && [ "$cur_sig" != "$last_req_sig" ]; then
+                last_req_sig="$cur_sig"
+                temp_left=1800
+            fi
+            if [ "$temp_left" -gt 0 ]; then
+                want_dev=1
+                echo "$temp_left" > "$TEMP_REMAIN"
+                temp_left=$((temp_left - 4))
+                if [ "$temp_left" -le 0 ]; then
+                    rm -f "$TEMP_ON" "$TEMP_REMAIN"
+                    temp_left=0
+                    last_req_sig=""
+                fi
+            else
+                rm -f "$TEMP_ON" "$TEMP_REMAIN"
+                last_req_sig=""
+                want_dev=0
+            fi
+        else
+            temp_left=0
+            last_req_sig=""
+            want_dev=0
+        fi
+
+        # 按需启停 bcm2 热点 + SSH
+        if [ "$want_dev" -eq 1 ]; then
+            if [ "$dev_active" -eq 0 ]; then
+                start_temp_dev
+                dev_active=1
+                was_bcm2_up=0
+            fi
+
+            if [ $((tick % 6)) -eq 0 ]; then
+                ensure_pf_bcm2
+            fi
+
+            # 仅在临时开发模式激活时管理 bcm2 DHCP（双保险兼容 P2497 老博通驱动不报 status: active 的情况）
+            ifout=$(ifconfig bcm2 2>/dev/null)
+            bcm2_linked=0
+            if echo "$ifout" | grep -q "status: active"; then
+                bcm2_linked=1
+            elif [ -f /tmp/wpa_bcm2.log ]; then
+                last_wpa=$(grep -E "CTRL-EVENT-CONNECTED|CTRL-EVENT-DISCONNECTED|QWDI_EVENT_DISASSOC" /tmp/wpa_bcm2.log 2>/dev/null | tail -n 1)
+                case "$last_wpa" in
+                    *CTRL-EVENT-CONNECTED*) bcm2_linked=1 ;;
+                esac
+            fi
+            if [ "$bcm2_linked" -eq 1 ]; then
+                cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
+                if [ "$was_bcm2_up" -eq 0 ] || [ -z "$cur_ip" ] || [ "$cur_ip" = "0.0.0.0" ]; then
+                    now_t=$((tick * 4))
+                    if [ $((now_t - last_dhcp_ts)) -ge 15 ] || [ "$was_bcm2_up" -eq 0 ]; then
+                        ensure_pf_bcm2
+                        stop_bcm2_dhcp
+                        ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
+                        last_dhcp_ts=$now_t
+                        echo "bcm2 active -> dhcp requested (prev_ip=$cur_ip)" >> "$LOG"
+                    fi
+                fi
+                was_bcm2_up=1
+            else
+                if [ "$was_bcm2_up" -eq 1 ]; then
                     stop_bcm2_dhcp
-                    ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
-                    last_dhcp_ts=$now
-                    echo "bcm2 active -> dhcp requested (prev_ip=$cur_ip)" >> "$LOG"
+                    old_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
+                    if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
+                        ifconfig bcm2 delete "$old_ip" 2>/dev/null
+                    fi
+                    echo "bcm2 disconnected (cleared $old_ip)" >> "$LOG"
+                    was_bcm2_up=0
                 fi
             fi
-            was_active=1
         else
-            if [ "$was_active" -eq 1 ]; then
-                stop_bcm2_dhcp
-                old_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
-                if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
-                    ifconfig bcm2 delete "$old_ip" 2>/dev/null
-                fi
-                echo "bcm2 disconnected (cleared $old_ip)" >> "$LOG"
-                was_active=0
+            if [ "$dev_active" -eq 1 ]; then
+                stop_temp_dev
+                dev_active=0
+                was_bcm2_up=0
             fi
         fi
 
         # 控制内存日志大小 <= 512 KB
-        if [ $((tick % 10)) -eq 0 ]; then
+        if [ $((tick % 15)) -eq 0 ]; then
             for lf in /tmp/wpa_bcm2.log /tmp/hostapd_bcm0.log /tmp/touareg_netd.log /tmp/dhcp_bcm2.log "$LOG"; do
                 if [ -f "$lf" ]; then
                     set -- $(ls -l "$lf")
@@ -256,8 +351,8 @@ ensure_hostapd_bcm0() {
         fi
 
         tick=$((tick + 1))
-        sleep 6
+        sleep 4
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev guard spawned"
+echo "VW_WiFi_Dev v24.2 guard spawned (default CarPlay-clean)"

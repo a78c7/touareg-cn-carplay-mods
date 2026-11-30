@@ -117,7 +117,24 @@ typedef struct {
     v23_rgba_t color, glow_col;
 } v23_text_opts_t;
 
-/* 显卡/测试后端统一绘制回调表（17 个 ctx 方法 1:1 映射） */
+typedef struct {
+    float alpha, darken, vignette;
+} v23_cover_blur_opts_t;
+
+typedef struct {
+    float radius, alpha, border_width;
+    v23_rgba_t border_col;
+} v23_cover_opts_t;
+
+typedef struct {
+    float size, max_width, shadow;
+    int   bold;
+    int   align;    /* 0=left, 1=center, 2=right */
+    int   baseline; /* 0=alphabetic, 1=middle, 2=top */
+    v23_rgba_t color;
+} v23_media_text_opts_t;
+
+/* 显卡/测试后端统一绘制回调表（20 个 ctx 方法 1:1 映射） */
 typedef struct {
     void *user;
     void (*clear)(void *u, float r, float g, float b, float a);
@@ -137,6 +154,9 @@ typedef struct {
     void (*draw_dash_box)(void *u, float x, float y, float w, int side);
     void (*draw_nav_card)(void *u, float x, float y, float w, float h, int alpha);
     void (*draw_turn_arrow)(void *u, float x, float y, float size, const char *type, v23_rgba_t col);
+    void (*draw_cover_blur)(void *u, const v23_cover_blur_opts_t *o);
+    void (*draw_cover)(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o);
+    void (*draw_media_text)(void *u, int slot, const char *str, float x, float y, const v23_media_text_opts_t *o);
 } v23_draw_ops_t;
 
 /* 统一 60fps 车辆/导航/系统数据总线 */
@@ -169,6 +189,11 @@ typedef struct {
     /* 兼容 dash.conf */
     int    conf_show, conf_r_show, conf_bars, conf_alpha, conf_nav_box, conf_tank_l;
     char   conf_nav_side[12], conf_accent[12];
+
+    /* 实时媒体与歌词状态（来自 /tmp/media.state） */
+    int    media_active, media_playing, media_has_cover, media_cover_seq;
+    double media_pos_ms, media_dur_ms;
+    char   media_source[16], media_app[64], media_title[256], media_artist[256], media_album[200];
 } v23_bus_t;
 
 typedef struct {
@@ -1008,25 +1033,98 @@ static JSValue v23_fn_turn_arrow(JSContext *ctx, JSValueConst th, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+static JSValue v23_fn_draw_cover_blur(JSContext *ctx, JSValueConst th, int argc, JSValueConst *argv) {
+    (void)th;
+    v23_guard_t *g = (v23_guard_t *)JS_GetContextOpaque(ctx);
+    if (!g) return JS_UNDEFINED;
+    g->draw_calls++;
+    if (g->ops && g->ops->draw_cover_blur) {
+        JSValueConst opt = (argc > 0) ? argv[0] : JS_UNDEFINED;
+        v23_cover_blur_opts_t o;
+        o.alpha    = v23_opt_f(ctx, opt, "alpha", 1.0f);
+        o.darken   = v23_opt_f(ctx, opt, "darken", 0.24f);
+        o.vignette = v23_opt_f(ctx, opt, "vignette", 0.22f);
+        g->ops->draw_cover_blur(g->ops->user, &o);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue v23_fn_draw_cover(JSContext *ctx, JSValueConst th, int argc, JSValueConst *argv) {
+    (void)th;
+    v23_guard_t *g = (v23_guard_t *)JS_GetContextOpaque(ctx);
+    if (!g) return JS_UNDEFINED;
+    g->draw_calls++;
+    if (g->ops && g->ops->draw_cover) {
+        float x = v23_arg_f(ctx, argc, argv, 0, 0.0f);
+        float y = v23_arg_f(ctx, argc, argv, 1, 0.0f);
+        float w = v23_arg_f(ctx, argc, argv, 2, 320.0f);
+        float h = v23_arg_f(ctx, argc, argv, 3, 320.0f);
+        JSValueConst opt = (argc > 4) ? argv[4] : JS_UNDEFINED;
+        v23_rgba_t none = { 0, 0, 0, 0, 0 };
+        v23_cover_opts_t o;
+        o.radius       = v23_opt_f(ctx, opt, "radius", 22.0f);
+        o.alpha        = v23_opt_f(ctx, opt, "alpha", 1.0f);
+        o.border_width = v23_opt_f(ctx, opt, "borderWidth", 0.0f);
+        o.border_col   = v23_opt_col(ctx, opt, "borderColor", none);
+        g->ops->draw_cover(g->ops->user, x, y, w, h, &o);
+    }
+    return JS_UNDEFINED;
+}
+
+static JSValue v23_fn_draw_media_text(JSContext *ctx, JSValueConst th, int argc, JSValueConst *argv) {
+    (void)th;
+    v23_guard_t *g = (v23_guard_t *)JS_GetContextOpaque(ctx);
+    if (!g) return JS_UNDEFINED;
+    g->draw_calls++;
+    if (g->ops && g->ops->draw_media_text && argc > 1) {
+        int slot = (int)v23_arg_f(ctx, argc, argv, 0, 0.0f);
+        const char *str = JS_ToCString(ctx, argv[1]);
+        if (str) {
+            float x = v23_arg_f(ctx, argc, argv, 2, 0.0f);
+            float y = v23_arg_f(ctx, argc, argv, 3, 0.0f);
+            JSValueConst opt = (argc > 4) ? argv[4] : JS_UNDEFINED;
+            v23_rgba_t white = { 1, 1, 1, 1, 1 };
+            v23_media_text_opts_t o;
+            memset(&o, 0, sizeof(o));
+            o.size      = v23_opt_f(ctx, opt, "size", 42.0f);
+            o.bold      = v23_opt_bool(ctx, opt, "bold", 1);
+            o.max_width = v23_opt_f(ctx, opt, "maxWidth", 860.0f);
+            o.shadow    = v23_opt_f(ctx, opt, "shadow", 0.40f);
+            o.color     = v23_opt_col(ctx, opt, "color", white);
+            char al[16], bl[16];
+            v23_opt_str(ctx, opt, "align", al, sizeof(al), "center");
+            v23_opt_str(ctx, opt, "baseline", bl, sizeof(bl), "middle");
+            o.align    = (strcmp(al, "center") == 0) ? 1 : (strcmp(al, "right") == 0 ? 2 : 0);
+            o.baseline = (strcmp(bl, "middle") == 0) ? 1 : (strcmp(bl, "top") == 0 ? 2 : 0);
+            g->ops->draw_media_text(g->ops->user, slot, str, x, y, &o);
+            JS_FreeCString(ctx, str);
+        }
+    }
+    return JS_UNDEFINED;
+}
+
 static JSValue v23_build_draw_ctx(JSContext *ctx) {
     static const struct { const char *name; JSCFunction *fn; int argc; } tab[] = {
-        { "clear",         v23_fn_clear,      4 },
-        { "drawMap",       v23_fn_draw_map,   5 },
-        { "drawShader",    v23_fn_draw_shader,1 },
-        { "rect",          v23_fn_rect,       5 },
-        { "circle",        v23_fn_circle,     4 },
-        { "line",          v23_fn_line,       5 },
-        { "poly",          v23_fn_poly,       2 },
-        { "arc",           v23_fn_arc,        6 },
-        { "ticks",         v23_fn_ticks,      8 },
-        { "needle",        v23_fn_needle,     6 },
-        { "segBar",        v23_fn_segbar,     6 },
-        { "biBar",         v23_fn_bibar,      6 },
-        { "rangeBar",      v23_fn_rangebar,   6 },
-        { "text",          v23_fn_text,       4 },
-        { "drawDashBox",   v23_fn_dash_box,   4 },
-        { "drawNavCard",   v23_fn_nav_card,   5 },
-        { "drawTurnArrow", v23_fn_turn_arrow, 5 },
+        { "clear",         v23_fn_clear,           4 },
+        { "drawMap",       v23_fn_draw_map,        5 },
+        { "drawShader",    v23_fn_draw_shader,     1 },
+        { "rect",          v23_fn_rect,            5 },
+        { "circle",        v23_fn_circle,          4 },
+        { "line",          v23_fn_line,            5 },
+        { "poly",          v23_fn_poly,            2 },
+        { "arc",           v23_fn_arc,             6 },
+        { "ticks",         v23_fn_ticks,           8 },
+        { "needle",        v23_fn_needle,          6 },
+        { "segBar",        v23_fn_segbar,          6 },
+        { "biBar",         v23_fn_bibar,           6 },
+        { "rangeBar",      v23_fn_rangebar,        6 },
+        { "text",          v23_fn_text,            4 },
+        { "drawDashBox",   v23_fn_dash_box,        4 },
+        { "drawNavCard",   v23_fn_nav_card,        5 },
+        { "drawTurnArrow", v23_fn_turn_arrow,      5 },
+        { "drawCoverBlur", v23_fn_draw_cover_blur, 1 },
+        { "drawCover",     v23_fn_draw_cover,      5 },
+        { "drawMediaText", v23_fn_draw_media_text, 5 },
     };
     JSValue obj = JS_NewObject(ctx);
     for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
@@ -1155,6 +1253,20 @@ static JSValue v23_marshal_bus(JSContext *ctx, const v23_bus_t *in) {
     JS_SetPropertyStr(ctx, conf, "nav_side", JS_NewString(ctx, in->conf_nav_side[0] ? in->conf_nav_side : "right"));
     JS_SetPropertyStr(ctx, conf, "accent",   JS_NewString(ctx, in->conf_accent[0] ? in->conf_accent : "#22d3ee"));
     JS_SetPropertyStr(ctx, b, "conf", conf);
+
+    JSValue media = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, media, "active",   JS_NewBool(ctx, in->media_active));
+    JS_SetPropertyStr(ctx, media, "playing",  JS_NewBool(ctx, in->media_playing));
+    JS_SetPropertyStr(ctx, media, "hasCover", JS_NewBool(ctx, in->media_has_cover));
+    JS_SetPropertyStr(ctx, media, "coverSeq", JS_NewInt32(ctx, in->media_cover_seq));
+    JS_SetPropertyStr(ctx, media, "posMs",    JS_NewFloat64(ctx, in->media_pos_ms));
+    JS_SetPropertyStr(ctx, media, "durMs",    JS_NewFloat64(ctx, in->media_dur_ms));
+    JS_SetPropertyStr(ctx, media, "source",   JS_NewString(ctx, in->media_source));
+    JS_SetPropertyStr(ctx, media, "app",      JS_NewString(ctx, in->media_app));
+    JS_SetPropertyStr(ctx, media, "title",    JS_NewString(ctx, in->media_title));
+    JS_SetPropertyStr(ctx, media, "artist",   JS_NewString(ctx, in->media_artist));
+    JS_SetPropertyStr(ctx, media, "album",    JS_NewString(ctx, in->media_album));
+    JS_SetPropertyStr(ctx, b, "media", media);
 
     return b;
 }

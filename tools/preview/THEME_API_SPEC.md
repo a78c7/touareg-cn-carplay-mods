@@ -73,6 +73,11 @@ function render(ctx, bus, state) {
 - `bus.ready`: `{ power, torque, oil, gearbox, tires, t100, alt, cabin, wheels }`（车机端强制保证所有数值字段永远为有限数字、绝不传 `null`/`NaN`；部分车型出厂网关不上报功率/扭矩时 `power`/`torque` 自动置 `false`，皮肤可据此自动切换显示其他真数据）
 - `bus.conf`: 读取车机 `dash.conf`（`items`, `r_items`, `show`, `r_show`, `bars`, `alpha`, `nav_box`, `nav_side`, `tank_l`, `accent`；其中 `accent` 为车主在「改装设置」或 `8080` 控制台选定的氛围灯同款主题色 `#RRGGBB`，默认 `"#22d3ee"`）
 
+### 3.4 实时媒体与封面 `bus.media`（CarPlay / CarLife `NowPlaying` 同步）
+- `bus.media.active` (boolean 是否有活跃媒体会话), `bus.media.playing` (boolean 是否正在播放), `bus.media.hasCover` (boolean 专辑封面纹理是否已解码就绪), `bus.media.coverSeq` (number 封面更新序号)
+- `bus.media.posMs` (播放进度 ms，车机端已做满帧平滑插值), `bus.media.durMs` (曲目总时长 ms，电台直播流为 `0`)
+- `bus.media.source` (`"carplay"` / `"carlife"`), `bus.media.app` (播放器名，如 `"汽水音乐"` / `"QQ音乐"` / `"音乐"`), `bus.media.title` (歌名或实时歌词), `bus.media.artist` (歌手或 `"歌名 · 歌手"`), `bus.media.album` (专辑名)
+
 > 提示：单个 `.js` 文件既支持单皮肤（`const THEME = {...}; function render(ctx, bus, state) {...}`），也支持多皮肤包（`const THEMES = [ { id, name, shader, render(ctx, bus, state) {...} }, ... ]`，最多 8 套，见 [`my_theme.js`](./my_theme.js)）。实车切换手势：默认双击方向盘 `OK` 键零延迟切换下一套皮肤；若同时选装了「切原车地图」模块（`VW_HUD_4_OkMapSwitch`），则双击 `OK` 切原车地图、三连击 `OK` 切下一套皮肤（亦可在手机 `8080` 控制台一键点选）。
 
 ---
@@ -97,6 +102,9 @@ function render(ctx, bus, state) {
 - `ctx.drawDashBox(x, y, w, side, opts)` — 渲染兼容 `dash.conf` 的左/右信息框（`side: "left"|"right"`）
 - `ctx.drawNavCard(x, y, w, h, opts)` — 渲染大字 CarPlay 导航卡
 - `ctx.drawTurnArrow(x, y, size, turnType, opts)` — 单独绘制高德/苹果风格转向矢量图标
+- `ctx.drawCoverBlur(opts)` — 渲染全屏专辑封面光学毛玻璃背景（硬件双线性模糊 + 切歌 0.65s 叠化 + 左侧柔暗护目蒙版）；`opts`: `{ alpha, darken, vignette }`
+- `ctx.drawCover(x, y, w, h, opts)` — 绘制圆角高清专辑封面（384×384 居中裁方）；`opts`: `{ radius, alpha, borderWidth, borderColor }`
+- `ctx.drawMediaText(slot, str, x, y, opts)` — 在独立 2 槽动态歌词纹理（`slot`: `0` 主行 / `1` 副行）中绘制高频刷新歌词/歌名，**不挤占主 512 槽表盘字形图集**，内置自动缩字与省略号截断；`opts`: `{ size, bold, color, align, baseline, maxWidth, shadow }`
 
 ---
 

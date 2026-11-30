@@ -350,6 +350,70 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_DASH_STATE_PATH");
     }
 
+    /* 12) v24.2 HTTP/1.1 Keep-Alive reuse (defeats QNX pf max-src-conn 8 on bcm0:8080)
+     *     + on-demand temp_dev_on / temp_dev_off + status telemetry fields */
+    {
+        char td_on[320], td_off[320], td_rem[320];
+        snprintf(td_on, sizeof(td_on), "%s/temp_on", tmpdir);
+        snprintf(td_off, sizeof(td_off), "%s/temp_off", tmpdir);
+        snprintf(td_rem, sizeof(td_rem), "%s/temp_rem", tmpdir);
+        setenv("NETD_TEMP_ON_PATH", td_on, 1);
+        setenv("NETD_TEMP_OFF_PATH", td_off, 1);
+        setenv("NETD_TEMP_REM_PATH", td_rem, 1);
+
+        int fds[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+        uint32_t bcm2_none = 0;
+
+        /* Request #1 on persistent socket: POST temp_dev_on with HTTP/1.1 Keep-Alive */
+        const char *ka1 =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 15\r\n\r\nact=temp_dev_on";
+        assert(write(fds[0], ka1, strlen(ka1)) == (ssize_t)strlen(ka1));
+        assert(handle_http_one_req(fds[1], bcm2_none, ip_owner, 1) == 1);
+        ssize_t n1 = read(fds[0], resp, sizeof(resp) - 1);
+        assert(n1 > 0);
+        resp[n1] = '\0';
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "Connection: keep-alive") != NULL);
+        assert(file_exists(td_on));
+        assert(file_exists(td_rem));
+
+        /* Request #2 on THE SAME socket: GET /api/status must see temp_dev_active=1 & bcm0_ip */
+        const char *ka2 =
+            "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        assert(write(fds[0], ka2, strlen(ka2)) == (ssize_t)strlen(ka2));
+        assert(handle_http_one_req(fds[1], bcm2_none, ip_owner, 1) == 1);
+        ssize_t n2 = read(fds[0], resp, sizeof(resp) - 1);
+        assert(n2 > 0);
+        resp[n2] = '\0';
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "Connection: keep-alive") != NULL);
+        assert(strstr(resp, "\"bcm0_ip\":\"10.174.189.1\"") != NULL);
+        assert(strstr(resp, "\"temp_dev_active\":1") != NULL);
+        assert(strstr(resp, "\"temp_dev_remain\":1800") != NULL);
+
+        /* Request #3 on THE SAME socket: POST temp_dev_off with Connection: close */
+        const char *ka3 =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nConnection: close\r\nContent-Length: 16\r\n\r\nact=temp_dev_off";
+        assert(write(fds[0], ka3, strlen(ka3)) == (ssize_t)strlen(ka3));
+        assert(handle_http_one_req(fds[1], bcm2_none, ip_owner, 1) == 0);
+        ssize_t n3 = read(fds[0], resp, sizeof(resp) - 1);
+        assert(n3 > 0);
+        resp[n3] = '\0';
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "Connection: close") != NULL);
+        assert(!file_exists(td_on));
+        assert(file_exists(td_off));
+
+        close(fds[0]);
+        close(fds[1]);
+        unsetenv("NETD_TEMP_ON_PATH");
+        unsetenv("NETD_TEMP_OFF_PATH");
+        unsetenv("NETD_TEMP_REM_PATH");
+    }
+
     /* Cleanup */
     char rmcmd[384];
     snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);

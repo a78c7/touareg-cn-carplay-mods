@@ -747,8 +747,11 @@ int run_canim_splash(int argc, char **argv, int default_duration_s);
 static int run_gles60_mode(int argc, char **argv);
 static volatile int g_v23_mode = 0;
 static int v23_map_setup(int w, int h);
-static void v23_map_on_decoded_frame(int didx, const int *blit_attribs);
+static int v23_map_on_decoded_frame(int didx, const int *blit_attribs);
 static void v23_map_shutdown(void);
+static void v23_probe_init_classic(void);
+static void v23_probe_enqueue_blit(int didx, const int *blit_attribs);
+static int v23_classic_should_shield(int didx, int have_clean_frame);
 static int run_v23_idle_mode(int argc, char **argv);
 #endif
 
@@ -768,11 +771,21 @@ static uint64_t now_us(void);
 int main(int argc, char **argv) {
     int rc, i;
 
-    /* v23.8: 默认保持原厂 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（与 v23.0~v23.6 及原厂 MH2p 一致），
-     * 避免对 displaymanager 接管窗口 58 注入非原厂 SCREEN_MODE_FIFO 引发单帧整屏黑闪 (#14)；建 v23_nvwsi_fifo 可实验开启。 */
-    if (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
-        access("/tmp/v23_nvwsi_fifo", F_OK) == 0) {
-        setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
+    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（与原厂 dio_manager win-59 一致：生产端 MAILBOX 最新帧直达，
+     * 避免 FIFO 在 rate30 节流窗下积压队列并覆盖主屏唤醒 WFD_COMMIT_ENTIRE_DEVICE 阻塞窗）；
+     * 跨上下文半帧撕裂由 v23_gles.c / gles60.c 在 eglSwapBuffers 前强制 glFinish() + 全屏地图零 glClear 根治。 */
+    {
+        int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
+                       access("/tmp/v23_no_fifo", F_OK) == 0 ||
+                       access("/mnt/app/eso/bin/apps/cluster/v23_no_nvwsi_fifo", F_OK) == 0 ||
+                       access("/tmp/v23_no_nvwsi_fifo", F_OK) == 0);
+        int force_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
+                          access("/tmp/v23_nvwsi_fifo", F_OK) == 0);
+        if (force_fifo && !no_fifo) {
+            setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
+        } else {
+            unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
+        }
     }
 
     /* Parse verbose= early so log_open() can take effect before any LOG calls. */
@@ -1797,12 +1810,18 @@ static int setup_screen(int width, int height) {
 #endif
         int vis = (g_render_stage == STAGE_PREPARE) ? 0 : 1;
         int transp = SCREEN_TRANSPARENCY_NONE;
+        int bg_col = (int)0xff000000u;
         screen_set_window_property_iv(g_dec.post_win, 0x28, win_size);   /* SIZE */
         screen_set_window_property_iv(g_dec.post_win, 0x05, win_size);   /* BUFFER_SIZE = same as SIZE for RGBA */
         screen_set_window_property_iv(g_dec.post_win, 0x0e, &pfmt);      /* FORMAT=RGBX8888 */
         screen_set_window_property_iv(g_dec.post_win, 0x30, &pusage);    /* USAGE=OPENGL_ES2 */
-        /* 显式锁定窗口 58 为完全不透明（NONE），杜绝底层原车地图窗口 33 在合成时透底闪出 */
+        /* 显式锁定窗口 58 为完全不透明（NONE）且窗口背景底色为纯黑 #000000（覆盖 /sbin/screen 默认 #cfcfcf 浅灰白底色） */
         screen_set_window_property_iv(g_dec.post_win, SCREEN_PROPERTY_TRANSPARENCY, &transp);
+#ifdef SCREEN_PROPERTY_COLOR
+        screen_set_window_property_iv(g_dec.post_win, SCREEN_PROPERTY_COLOR, &bg_col);
+#else
+        screen_set_window_property_iv(g_dec.post_win, 93, &bg_col);
+#endif
         int id_rc = screen_set_window_property_cv(g_dec.post_win,
                                                    SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
         int vis_rc = screen_set_window_property_iv(g_dec.post_win,
@@ -2057,6 +2076,9 @@ static int setup_screen(int width, int height) {
             sigprocmask(SIG_SETMASK, &old_sig_mask, NULL);
             return -1;
         }
+    } else {
+        v23_probe_init_classic();
+        screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
     }
 #endif
     g_dec.scr_ready = 1;
@@ -2502,12 +2524,16 @@ static void dash_overlay_buf(screen_buffer_t dst) {
 static void cl_flush_blits_idle(void) {
     static int (*flush_blits)(screen_context_t, int) = NULL;
     static int looked = 0;
+    int frc;
     if (!looked) {
         looked = 1;
         flush_blits = (int (*)(screen_context_t, int))dlsym(RTLD_DEFAULT, "screen_flush_blits");
     }
-    if (flush_blits) flush_blits(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
-    else screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
+    if (flush_blits) {
+        do { frc = flush_blits(g_dec.scr_ctx, SCREEN_WAIT_IDLE); } while (frc < 0 && errno == EINTR);
+    } else {
+        do { frc = screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE); } while (frc < 0 && errno == EINTR);
+    }
 }
 
 static screen_buffer_t g_last_posted_buf = NULL;
@@ -2967,21 +2993,35 @@ static int cb_display_picture(void* user, void* disp_info) {
     };
     carpos_tick(didx);
 #ifdef USE_DASH
-    if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;
-    g_pinned_didx = didx;
-    g_last_clean_didx = didx;
-    memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
-    g_have_clean_didx = 1;
     if (g_v23_mode) {
-        v23_map_on_decoded_frame(didx, blit_attribs);
+        if (v23_map_on_decoded_frame(didx, blit_attribs)) {
+            if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;
+            g_pinned_didx = didx;
+            g_last_clean_didx = didx;
+            memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+            g_have_clean_didx = 1;
+        }
         return 1;
     }
 #endif
-    /* 若 Wi-Fi 抖动积压导致距上次送显不足 20ms，合并跳过中间帧 Blit/Post，保留已锁定的最新解码帧在满 20ms 时送显 */
+    /* 若 Wi-Fi 抖动积压导致距上次送显不足 20ms，合并跳过中间帧主画布 Blit/Post，
+     * 仅做 40KB 微型探针校验：通过空帧护盾后才更新锁定帧，在满 20ms 时送显 */
     if (g_render_stage == STAGE_RENDERING &&
         g_last_posted_pidx >= 0 &&
         g_last_real_post_ms > 0 &&
         (now_us() / 1000ULL) - g_last_real_post_ms < 20) {
+#ifdef USE_DASH
+        v23_probe_enqueue_blit(didx, blit_attribs);
+        cl_flush_blits_idle();
+        if (v23_classic_should_shield(didx, g_have_clean_didx)) {
+            return 1;
+        }
+        if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;
+        g_pinned_didx = didx;
+        g_last_clean_didx = didx;
+        memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+        g_have_clean_didx = 1;
+#endif
         g_batch_deferred = 1;
         return 1;
     }
@@ -2992,11 +3032,22 @@ static int cb_display_picture(void* user, void* disp_info) {
     int mr = screen_blit(g_dec.scr_ctx, dst_buf,
                          g_dec.decode_bufs[didx], blit_attribs);
 #ifdef USE_DASH
+    v23_probe_enqueue_blit(didx, blit_attribs);
     dash_tick();
     dash_overlay_buf(dst_buf);
 #endif
     /* 同步等待 GPU 2D Blit 完成（~1ms）：确保送显缓冲 100% 绘制完毕，且返回后解码表面释放不会被下一圈硬件解码提前覆写 */
     cl_flush_blits_idle();
+#ifdef USE_DASH
+    if (v23_classic_should_shield(didx, g_have_clean_didx)) {
+        return 1;
+    }
+    if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;
+    g_pinned_didx = didx;
+    g_last_clean_didx = didx;
+    memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+    g_have_clean_didx = 1;
+#endif
 #elif defined(USE_NVMEDIA2D)
     pidx = cl_pick_next_pidx();
     screen_buffer_t dst_buf = g_dec.post_bufs[pidx];
@@ -3512,9 +3563,7 @@ int run_h264_mode(int argc, char** argv) {
     }
 
 #ifdef USE_DASH
-    if (g_v23_mode) {
-        v23_map_shutdown();
-    }
+    v23_map_shutdown();
 #endif
     return 0;
 }

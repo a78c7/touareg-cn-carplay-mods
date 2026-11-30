@@ -11,15 +11,16 @@ All independent original components in `a78c7/touareg-cn-carplay-mods` (`src/hud
 
 ## 2. `fifthBro/mh2p-cluster` & `fifthBro/pcm5-androidauto-connect-fix` (CC BY-NC-SA 4.0 / Non-Commercial)
 - Attribution: Copyright (c) 2026 fifthBro (<https://fifthbro.github.io>) — <https://github.com/fifthBro/mh2p-cluster>, <https://github.com/fifthBro/pcm5-androidauto-connect-fix>
-- Components: `USB/未选模块/VW_HUD_1_RouteGuidance/Update/dio_cluster.so` (v0034), the entire adapted `src/cl_render/` codebase derived from `cluster.c` and its compiled binary `cl_render` (distributed as a whole under **CC BY-NC-SA 4.0** without imposing `LICENSE.ADDITIONAL-TERMS.md`; its embedded third-party files `dash_font.h`, `stb_truetype.h`, and `quickjs/` retain their respective original licenses below), and `aafix.jar` / `fix_partition_1008` inside the optional `AndroidAuto` module.
+- Components: `USB/未选模块/VW_HUD_1_RouteGuidance/Update/dio_cluster.so` (v0034), the entire adapted `src/cl_render/` codebase derived from `cluster.c` and its compiled binary `cl_render` (distributed as a whole under **CC BY-NC-SA 4.0** without imposing `LICENSE.ADDITIONAL-TERMS.md`; its embedded third-party files `dash_font.h`, `stb_truetype.h`, `stb_image.h`, and `quickjs/` retain their respective original licenses below), and `aafix.jar` / `fix_partition_1008` inside the optional `AndroidAuto` module.
 - License text: [`CC-BY-NC-SA-4.0.md`](CC-BY-NC-SA-4.0.md).
 
 ## 3. Noto Sans CJK SC (SIL OFL 1.1)
 - Pre-rendered bitmap glyph tables (`src/cl_render/dash_font.h`) generated from Noto Sans CJK SC.
 - License text: [`NotoSansCJK_OFL.md`](NotoSansCJK_OFL.md).
 
-## 4. `stb_truetype.h` (Public Domain / MIT)
-- Used by `src/cl_render/navbox.c` and `src/cl_render/v23_gles.c` for runtime vector glyph rasterization.
+## 4. `stb_truetype.h` & `stb_image.h` (Public Domain / MIT)
+- Attribution: Sean Barrett (<https://github.com/nothings/stb>).
+- Used by `src/cl_render/navbox.c` and `src/cl_render/v23_gles.c` for runtime vector glyph rasterization, and by `src/cl_render/v23_media.h` for CarPlay/CarLife album artwork decoding.
 - License text: [`stb_PUBLIC_DOMAIN.md`](stb_PUBLIC_DOMAIN.md).
 
 ## 5. `zlib` 1.3.1 (zlib License)

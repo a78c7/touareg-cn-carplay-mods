@@ -1376,6 +1376,108 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
           }
         });
         c.restore();
+      },
+
+      drawCoverBlur(opts) {
+        opts = opts || {};
+        const alpha = opts.alpha !== undefined ? opts.alpha : 1.0;
+        const darken = opts.darken !== undefined ? opts.darken : 0.24;
+        const vig = opts.vignette !== undefined ? opts.vignette : 0.22;
+        c.save();
+        c.globalAlpha = Math.max(0, Math.min(1, alpha));
+        const g = c.createLinearGradient(0, 0, W, H);
+        if (bus.media && bus.media.hasCover) {
+          g.addColorStop(0, "#1d2638");
+          g.addColorStop(0.55, "#423244");
+          g.addColorStop(1, "#6b4744");
+        } else {
+          g.addColorStop(0, "#1c212b");
+          g.addColorStop(1, "#0d0f17");
+        }
+        c.fillStyle = g;
+        c.fillRect(0, 0, W, H);
+        if (darken > 0) {
+          const lg = c.createLinearGradient(0, 0, W * 0.8, 0);
+          lg.addColorStop(0, "rgba(0,0,0," + Math.min(0.85, darken + 0.12).toFixed(3) + ")");
+          lg.addColorStop(1, "rgba(0,0,0," + Math.min(0.85, darken).toFixed(3) + ")");
+          c.fillStyle = lg;
+          c.fillRect(0, 0, W, H);
+        }
+        if (vig > 0.001) {
+          const rg = c.createRadialGradient(W * 0.54, H * 0.5, H * 0.2, W * 0.54, H * 0.5, W * 0.65);
+          rg.addColorStop(0, "rgba(0,0,0,0)");
+          rg.addColorStop(1, "rgba(8,9,13," + Math.min(0.85, vig).toFixed(3) + ")");
+          c.fillStyle = rg;
+          c.fillRect(0, 0, W, H);
+        }
+        c.restore();
+      },
+
+      drawCover(x, y, w, h, opts) {
+        opts = opts || {};
+        if (!bus.media || !bus.media.hasCover || w <= 1 || h <= 1) return;
+        const rad = opts.radius !== undefined ? opts.radius : 22;
+        const alpha = opts.alpha !== undefined ? opts.alpha : 1.0;
+        c.save();
+        c.globalAlpha = Math.max(0, Math.min(1, alpha));
+        c.beginPath();
+        c.roundRect(x, y, w, h, rad);
+        c.clip();
+        const cg = c.createLinearGradient(x, y, x + w, y + h);
+        cg.addColorStop(0, "#f59e0b");
+        cg.addColorStop(0.45, "#ec4899");
+        cg.addColorStop(1, "#3b82f6");
+        c.fillStyle = cg;
+        c.fillRect(x, y, w, h);
+        const og = c.createRadialGradient(x + w * 0.35, y + h * 0.32, 12, x + w * 0.5, y + h * 0.5, w * 0.72);
+        og.addColorStop(0, "rgba(255,255,255,0.42)");
+        og.addColorStop(1, "rgba(15,23,42,0.35)");
+        c.fillStyle = og;
+        c.fillRect(x, y, w, h);
+        c.fillStyle = "rgba(255,255,255,0.92)";
+        c.font = "800 " + Math.round(h * 0.12) + "px -apple-system,PingFang SC,sans-serif";
+        c.textAlign = "center";
+        c.textBaseline = "middle";
+        c.fillText("CarPlay", x + w * 0.5, y + h * 0.44);
+        c.fillStyle = "rgba(255,255,255,0.78)";
+        c.font = "600 " + Math.round(h * 0.068) + "px -apple-system,PingFang SC,sans-serif";
+        c.fillText("ALBUM ART", x + w * 0.5, y + h * 0.58);
+        c.restore();
+        if (opts.borderWidth > 0 && opts.borderColor) {
+          c.save();
+          c.strokeStyle = opts.borderColor;
+          c.lineWidth = opts.borderWidth;
+          c.beginPath();
+          c.roundRect(x, y, w, h, rad);
+          c.stroke();
+          c.restore();
+        }
+      },
+
+      drawMediaText(slot, str, x, y, opts) {
+        opts = opts || {};
+        if (!str) return;
+        const size = Math.max(14, Math.min(64, opts.size || 42));
+        const maxW = opts.maxWidth || 860;
+        const weight = opts.bold === false ? "500" : "800";
+        c.save();
+        let useSize = size;
+        c.font = weight + " " + useSize + "px -apple-system,PingFang SC,sans-serif";
+        let tw = c.measureText(String(str)).width;
+        if (tw > maxW && tw > 0) {
+          useSize = Math.max(Math.max(22, Math.round(size * 0.72)), Math.floor(size * maxW / tw));
+          c.font = weight + " " + useSize + "px -apple-system,PingFang SC,sans-serif";
+        }
+        c.textAlign = opts.align || "center";
+        c.textBaseline = opts.baseline || "middle";
+        if ((opts.shadow || 0) > 0.01) {
+          c.shadowColor = "rgba(0,0,0," + Math.min(0.85, opts.shadow).toFixed(2) + ")";
+          c.shadowBlur = 4;
+          c.shadowOffsetY = 2.5;
+        }
+        c.fillStyle = opts.color || "#ffffff";
+        c.fillText(String(str), x, y, maxW);
+        c.restore();
       }
     };
     return api;
@@ -1649,6 +1751,27 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       height: H
     };
     smoothBus.conf = dashConf;
+    const demoLyrics = [
+      "找个肩膀借我依靠 哭湿他的枕头",
+      "风吹过晚霞 把回忆留在路口",
+      "夜色正温柔 霓虹在车窗外流走",
+      "此刻的心跳 与引擎一起共振"
+    ];
+    const mDur = 223000;
+    const mPos = (Math.floor(simClock * 1000) % mDur);
+    smoothBus.media = {
+      active: env.carplayConnected,
+      playing: env.carplayConnected,
+      hasCover: env.carplayConnected,
+      coverSeq: env.carplayConnected ? 1 : 0,
+      posMs: env.carplayConnected ? mPos : 0,
+      durMs: env.carplayConnected ? mDur : 0,
+      source: env.carplayConnected ? "carplay" : "",
+      app: env.carplayConnected ? "QQ音乐" : "",
+      title: env.carplayConnected ? demoLyrics[Math.floor(simClock / 4) % demoLyrics.length] : "",
+      artist: env.carplayConnected ? "言不由衷 (Demo版) · 南木禾" : "",
+      album: ""
+    };
     return smoothBus;
   }
 

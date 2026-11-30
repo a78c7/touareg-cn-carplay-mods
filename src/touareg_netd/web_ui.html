@@ -378,8 +378,23 @@ body.live-fs main{max-width:1200px;padding:10px}
 
   <section id="p-dev" class="pane">
     <div class="card">
+      <h2>
+        <span>按需临时热点 / SSH</span>
+        <span id="tempDevBadge" class="badge ok">日常零干扰模式</span>
+      </h2>
+      <div id="tempDevDesc" class="sub" style="margin-bottom:10px">
+        日常开机默认不扫手机热点、不改防火墙、不开 SSH，本控制台直接走无线 CarPlay（<code>http://10.174.189.1:8080</code>），根治 10 秒重启后无线 CarPlay 要连多次的问题。仅在需要电脑 SSH 调试时点击下方按钮临时开启 30 分钟，到期或重启车机自动彻底关闭。
+      </div>
+      <div id="tempDevMeta" class="sub" style="margin-bottom:8px"></div>
+      <div class="actions">
+        <button class="btn pri write-act" type="button" id="btnTempDevOn" onclick="doAct('temp_dev_on',this)">临时开启热点 / SSH（30 分钟）</button>
+        <button class="btn dan write-act" type="button" id="btnTempDevOff" onclick="doAct('temp_dev_off',this)">立即关闭</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>SSH 连接信息</h2>
-      <div id="sshHint" class="sub" style="margin-bottom:8px">使用「改装设置」导出的本车专属 Ed25519 私钥连接（若安卓端不解析 .local，请直连下方车机 IP）：</div>
+      <div id="sshHint" class="sub" style="margin-bottom:8px">使用「改装设置」导出的本车专属 Ed25519 私钥连接（开启上方临时热点/SSH 后生效）：</div>
       <div id="sshBox" class="code">ssh -p 2012 root@touareg.local</div>
       <div class="actions">
         <button class="btn sm" type="button" onclick="copyText(document.getElementById('sshBox').textContent)">复制 SSH 命令</button>
@@ -618,6 +633,50 @@ function renderFileList(elId,files,type,emptyTxt){
   });
 }
 
+function fmtRemain(sec){
+  const s=Math.max(0,Math.floor(Number(sec)||0));
+  const m=Math.floor(s/60), r=s%60;
+  return m>0?(m+'分'+String(r).padStart(2,'0')+'秒'):(r+'秒');
+}
+
+function updateTempDevUi(j){
+  const bd=document.getElementById('tempDevBadge');
+  const mt=document.getElementById('tempDevMeta');
+  const bOff=document.getElementById('btnTempDevOff');
+  const box=document.getElementById('sshBox');
+  if(!bd||!mt)return;
+  const active=!!j.temp_dev_active||!!j.wpa_running||!!j.sshd_running;
+  const hasIp=j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0';
+  if(j.auto_bcm2){
+    bd.textContent='常开热点模式 (auto_bcm2)';
+    bd.className='badge warn';
+  }else if(active){
+    bd.textContent=j.temp_dev_remain>0?('临时开发已开 · 剩 '+fmtRemain(j.temp_dev_remain)):'临时开发已开启';
+    bd.className='badge warn';
+  }else{
+    bd.textContent='日常零干扰模式';
+    bd.className='badge ok';
+  }
+  const parts=[];
+  parts.push('CarPlay直连: '+(j.bcm0_ip||'10.174.189.1')+':8080');
+  parts.push('热点(bcm2): '+(hasIp?j.bcm2_ip:(j.wpa_running?'扫描连接中...':'未启动')));
+  parts.push('SSH(2012): '+(j.sshd_running?'监听中':'已休眠'));
+  if(!j.has_wpa_conf)parts.push('尚未配置手机热点（可在下方追加）');
+  mt.textContent=parts.join(' ｜ ');
+  if(bOff)bOff.disabled=(j.speed>3)||busy||(!active&&!j.auto_bcm2);
+  if(box){
+    if(j.ssh_enabled===0){
+      box.textContent='当前未启用 SSH（仅开启网页控制台）。如需 SSH 自由开发，请在 U 盘「改装设置」里勾选开启 SSH。';
+    }else if(!active&&!j.auto_bcm2){
+      box.textContent='当前为日常零干扰模式（SSH 与热点已休眠，CarPlay 无干扰）。\n如需电脑 SSH：先点上方「临时开启热点 / SSH（30 分钟）」并打开手机热点：\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
+    }else if(hasIp){
+      box.textContent='ssh -i touareg_ed25519 -p 2012 root@touareg.local\n# 若不解析 .local，直连当前热点 IP：\nssh -i touareg_ed25519 -p 2012 root@'+j.bcm2_ip;
+    }else{
+      box.textContent='临时热点 / SSH 已触发（约 5 秒就绪），请打开手机「个人热点」等待车机连入...\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
+    }
+  }
+}
+
 function updateHeaderStatus(j){
   const b=document.getElementById('spdBadge');
   const driving=j.speed>3;
@@ -629,9 +688,12 @@ function updateHeaderStatus(j){
   if(rb)rb.disabled=driving||busy||!j.has_ota_backup;
   document.getElementById('verTxt').textContent=j.ota_ver||j.version||'v23.5';
   document.getElementById('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'v23.5');
-  document.getElementById('ipTxt').textContent='地址: touareg.local ('+(j.bcm2_ip||'--')+')';
+  const b0=j.bcm0_ip||'10.174.189.1';
+  const b2=(j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0')?(' · 热点: '+j.bcm2_ip):'';
+  document.getElementById('ipTxt').textContent='CarPlay直连: '+b0+':8080'+b2;
   document.getElementById('procTxt').textContent='进程: clusterd='+(j.clusterd?'开':'关')+' render='+(j.cl_render?'开':'关');
   document.getElementById('odoTxt').textContent=j.odo>0?('总里程: '+j.odo.toFixed(1)+' km'):'';
+  updateTempDevUi(j);
   const sm=j.safe_mode||{};
   const reasons=[];
   if(sm.manual)reasons.push('手动安全模式已开启');
@@ -688,11 +750,6 @@ async function loadStatus(){
     }
     S=j;
     updateHeaderStatus(S);
-    if(S.ssh_enabled===0){
-      document.getElementById('sshBox').textContent='当前未启用 SSH（仅开启网页控制台）。如需 SSH 自由开发，请在 U 盘「改装设置」里勾选开启 SSH。';
-    }else{
-      document.getElementById('sshBox').textContent='ssh -i touareg_ed25519 -p 2012 root@touareg.local\n# 安卓端若不解析 .local，请直连 IP：\nssh -i touareg_ed25519 -p 2012 root@'+S.bcm2_ip;
-    }
 
     const hasCl=S.has_cluster_mod!==0;
     document.getElementById('noClusterNote').style.display=hasCl?'none':'block';

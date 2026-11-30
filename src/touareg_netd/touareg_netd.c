@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -36,7 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define IFACE_DEFAULT     "bcm2"
+#define IFACE_PRIMARY     "bcm0"
+#define IFACE_HOTSPOT     "bcm2"
 #define HTTP_PORT_DEFAULT 8080
 #define MDNS_PORT         5353
 #define MDNS_MCAST_IP     "224.0.0.251"
@@ -50,12 +52,17 @@
 #define WEB_PIN_PATH      "/mnt/app/eso/bin/apps/wifi_dev/web.pin"
 #define SETUP_PIN_PATH    "/tmp/touareg_setup_pin"
 #define DASH_STATE_PATH   "/tmp/dash.state"
+#define TEMP_DEV_ON_PATH  "/tmp/wifi_dev_temp_on"
+#define TEMP_DEV_OFF_PATH "/tmp/wifi_dev_temp_off"
+#define TEMP_DEV_REM_PATH "/tmp/wifi_dev_temp_remain"
 
 static int g_dry_test = 0;
+static int g_conn_keepalive = 0;
+static uint32_t g_bcm0_ip = 0;
 
 #ifndef TOUAREG_NETD_NO_MAIN
 static volatile sig_atomic_t g_stop = 0;
-static const char *g_iface = IFACE_DEFAULT;
+static const char *g_iface = IFACE_PRIMARY;
 static int g_http_port = HTTP_PORT_DEFAULT;
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
@@ -72,7 +79,7 @@ static void nlog(const char *fmt, ...) {
 
 static uint32_t get_iface_ipv4(const char *ifname) {
     const char *override = getenv("NETD_BIND_ADDR");
-    if (override && override[0]) {
+    if (override && override[0] && strcmp(ifname, g_iface) == 0) {
         struct in_addr a;
         if (inet_aton(override, &a)) return a.s_addr;
     }
@@ -101,6 +108,19 @@ static void ip_to_str(uint32_t ip, char *buf, size_t sz) {
 /* ==================== mDNS Responder (touareg.local) ==================== */
 
 #ifndef TOUAREG_NETD_NO_MAIN
+static void mdns_set_mcast_if(int fd, uint32_t if_ip, int add_membership) {
+    if (fd < 0 || if_ip == 0) return;
+    struct ip_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    mreq.imr_multiaddr.s_addr = inet_addr(MDNS_MCAST_IP);
+    mreq.imr_interface.s_addr = if_ip;
+    if (add_membership > 0) {
+        (void)setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    } else if (add_membership < 0) {
+        (void)setsockopt(fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+}
+
 static int open_mdns_sock(uint32_t if_ip) {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
@@ -119,14 +139,12 @@ static int open_mdns_sock(uint32_t if_ip) {
         close(fd);
         return -1;
     }
-    struct ip_mreq mreq;
-    memset(&mreq, 0, sizeof(mreq));
-    mreq.imr_multiaddr.s_addr = inet_addr(MDNS_MCAST_IP);
-    mreq.imr_interface.s_addr = if_ip;
-    (void)setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
-    struct in_addr out_if;
-    out_if.s_addr = if_ip;
-    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &out_if, sizeof(out_if));
+    if (if_ip != 0) {
+        mdns_set_mcast_if(fd, if_ip, 1);
+        struct in_addr out_if;
+        out_if.s_addr = if_ip;
+        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &out_if, sizeof(out_if));
+    }
     unsigned char ttl = 255, loop = 0;
     setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
     setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop));
@@ -135,6 +153,9 @@ static int open_mdns_sock(uint32_t if_ip) {
 
 static void send_mdns_reply(int fd, uint32_t ip_net, uint16_t txid, const struct sockaddr_in *unicast_to) {
     if (fd < 0 || ip_net == 0) return;
+    struct in_addr out_if;
+    out_if.s_addr = ip_net;
+    (void)setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &out_if, sizeof(out_if));
     unsigned char pkt[64];
     size_t p = 0;
     pkt[p++] = (unsigned char)(txid >> 8);
@@ -202,12 +223,24 @@ static int dns_read_name(const unsigned char *buf, size_t len, size_t *pos, char
 }
 
 #ifndef TOUAREG_NETD_NO_MAIN
-static void handle_mdns_pkt(int fd, uint32_t ip_net) {
+static void handle_mdns_pkt(int fd, uint32_t bcm0_ip, uint32_t bcm2_ip) {
     unsigned char buf[1500];
     struct sockaddr_in from;
     socklen_t flen = sizeof(from);
     ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&from, &flen);
-    if (n < 12 || ip_net == 0 || (buf[2] & 0x80)) return;
+    if (n < 12 || (bcm0_ip == 0 && bcm2_ip == 0) || (buf[2] & 0x80)) return;
+    /* 根据来源 IP 的 /24 网段精确选择回包接口（避免 bcm0/bcm2 双网卡串 IP） */
+    uint32_t mask24 = htonl(0xFFFFFF00u);
+    uint32_t reply_ip = 0;
+    if (bcm2_ip != 0 && (from.sin_addr.s_addr & mask24) == (bcm2_ip & mask24)) {
+        reply_ip = bcm2_ip;
+    } else if (bcm0_ip != 0 && (from.sin_addr.s_addr & mask24) == (bcm0_ip & mask24)) {
+        reply_ip = bcm0_ip;
+    } else {
+        reply_ip = (bcm0_ip != 0) ? bcm0_ip : bcm2_ip;
+    }
+    if (reply_ip == 0) return;
+
     uint16_t txid = (uint16_t)((buf[0] << 8) | buf[1]);
     uint16_t qdcount = (uint16_t)((buf[4] << 8) | buf[5]);
     size_t pos = 12;
@@ -220,11 +253,11 @@ static void handle_mdns_pkt(int fd, uint32_t ip_net) {
         if (strcmp(name, "touareg.local") == 0) {
             int want_unicast = (qclass & 0x8000) || (ntohs(from.sin_port) != MDNS_PORT);
             if (qtype == 1 || qtype == 255) {
-                send_mdns_reply(fd, ip_net, want_unicast ? txid : 0, want_unicast ? &from : NULL);
+                send_mdns_reply(fd, reply_ip, want_unicast ? txid : 0, want_unicast ? &from : NULL);
                 return;
             } else if (qtype == 28) {
                 if (want_unicast) send_mdns_nodata(fd, txid, &from);
-                send_mdns_reply(fd, ip_net, 0, NULL);
+                send_mdns_reply(fd, reply_ip, 0, NULL);
                 return;
             }
         }
@@ -241,15 +274,15 @@ static int file_exists(const char *p) {
 
 /* Single-command cached process snapshot (replaces 3x pidin|grep fork storms on every 8s poll) */
 static uint64_t g_ps_cache_ts = 0;
-static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0;
+static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0, g_ps_wpa = 0, g_ps_sshd = 0;
 
 static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio) {
-    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; return; }
+    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_sshd = 0; return; }
     struct timespec ts;
     uint64_t now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (uint64_t)ts.tv_sec : (uint64_t)time(NULL);
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
         g_ps_cache_ts = now;
-        g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0;
+        g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_sshd = 0;
         if (system("pidin -F '%n' >/tmp/.netd_ps 2>/dev/null") == 0) {
             FILE *fp = fopen("/tmp/.netd_ps", "r");
             if (fp) {
@@ -258,6 +291,8 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
                     if (strstr(line, "clusterd")) g_ps_clusterd = 1;
                     else if (strstr(line, "cl_render")) g_ps_render = 1;
                     else if (strstr(line, "dio_manager")) g_ps_dio = 1;
+                    else if (strstr(line, "wpa_supplicant")) g_ps_wpa = 1;
+                    else if (strstr(line, "sshd")) g_ps_sshd = 1;
                 }
                 fclose(fp);
             }
@@ -266,6 +301,50 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
     *out_clusterd = g_ps_clusterd;
     *out_render = g_ps_render;
     *out_dio = g_ps_dio;
+}
+
+static const char *get_temp_dev_on_path(void) {
+    const char *p = getenv("NETD_TEMP_ON_PATH");
+    return (p && p[0]) ? p : TEMP_DEV_ON_PATH;
+}
+
+static const char *get_temp_dev_off_path(void) {
+    const char *p = getenv("NETD_TEMP_OFF_PATH");
+    return (p && p[0]) ? p : TEMP_DEV_OFF_PATH;
+}
+
+static const char *get_temp_dev_rem_path(void) {
+    const char *p = getenv("NETD_TEMP_REM_PATH");
+    return (p && p[0]) ? p : TEMP_DEV_REM_PATH;
+}
+
+static int get_temp_dev_remain_sec(void) {
+    static int s_last_good_rem = 0;
+    const char *onp = get_temp_dev_on_path();
+    if (!file_exists(onp)) {
+        s_last_good_rem = 0;
+        return 0;
+    }
+    const char *remp = get_temp_dev_rem_path();
+    /* /tmp 位于 QNX /dev/shmem（严禁 rename），install.sh 覆写瞬间可能短暂截断为 0 字节；
+     * 若未读到完整换行行则短重试最多 3 次，避免偶发误报 1s。 */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        FILE *fp = fopen(remp, "r");
+        if (!fp) return s_last_good_rem > 0 ? s_last_good_rem : 1800;
+        char buf[32];
+        buf[0] = '\0';
+        char *got = fgets(buf, sizeof(buf), fp);
+        fclose(fp);
+        if (got && strchr(buf, '\n') != NULL) {
+            int v = atoi(buf);
+            if (v > 0) {
+                s_last_good_rem = v;
+                return v;
+            }
+        }
+        if (attempt < 2) usleep(2000);
+    }
+    return s_last_good_rem > 0 ? s_last_good_rem : 1;
 }
 
 static void read_dash_state(double *out_spd, double *out_odo) {
@@ -995,8 +1074,9 @@ static void send_resp(int fd, int code, const char *status, const char *ctype, c
         "Content-Type: %s\r\n"
         "Content-Length: %lu\r\n"
         "Cache-Control: no-store\r\n"
-        "Connection: close\r\n\r\n",
-        code, status, ctype, (unsigned long)blen);
+        "%s\r\n\r\n",
+        code, status, ctype, (unsigned long)blen,
+        g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close");
     if (hl > 0 && send_all(fd, hdr, (size_t)hl) == 0 && blen > 0) send_all(fd, body, blen);
 }
 
@@ -1020,7 +1100,8 @@ static const char *SYS_LOG_ALLOW[] = {
     "cl_probe.log", "cl_wired.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
     "dio_cluster.log", "dash.state", "cluster_cp.state", "cl_render_dbg", "cl_car_dbg",
     "v23_diag.log", "v23_fallback_v22", "theme_status.json",
-    "vw_popup_filter.log", "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log",
+    "vw_popup_filter.log",
+    "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log",
     "touareg_netd.log", "wifi_dev_persist.log", NULL
 };
 
@@ -1053,15 +1134,18 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v23.5");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.2");
 
+    char bcm0_str[32];
+    if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
+    else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
     l += (size_t)snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
-        "netd_version=v24.1 ota_version=%s bcm2_ip=%s\n"
+        "netd_version=v24.2 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
         "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d\n\n",
-        ota_ver, ipstr,
+        ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         file_exists(CLUSTER_DIR "/safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
@@ -1142,7 +1226,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], esc1[320], esc2[320], ota_ver[48], esc_ov[64];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v23.5");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.2");
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
@@ -1158,10 +1242,19 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
 
     int p_cld = 0, p_ren = 0, p_dio = 0;
     refresh_proc_flags(&p_cld, &p_ren, &p_dio);
+    char bcm0_str[32];
+    if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
+    else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
+    int temp_rem = get_temp_dev_remain_sec();
+    int auto_bcm2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
+    int temp_act = (temp_rem > 0 || auto_bcm2) ? 1 : 0;
+    int has_wpa = (count_wifi_networks() > 0) ? 1 : 0;
 
     l += (size_t)snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"v23.5\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
-        "\"bcm2_ip\":\"%s\",\"speed\":%.1f,\"odo\":%.1f,"
+        "{\"ok\":true,\"version\":\"v24.2\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
+        "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
+        "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,"
+        "\"speed\":%.1f,\"odo\":%.1f,"
         "\"has_cluster_mod\":%d,\"ssh_enabled\":%d,"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d},"
@@ -1172,7 +1265,9 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
         "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
-        ipstr, spd, odo, has_cl, ssh_on,
+        bcm0_str, ipstr,
+        temp_act, temp_rem, g_ps_wpa, g_ps_sshd, has_wpa, auto_bcm2,
+        spd, odo, has_cl, ssh_on,
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
         file_exists(CLUSTER_DIR "/safe_mode"),
@@ -1341,7 +1436,7 @@ static void handle_download(int fd, const char *query) {
     close(ffd);
 }
 
-static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
+static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int allow_ka) {
     struct timeval tv;
     tv.tv_sec = 5; tv.tv_usec = 0;
     setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -1359,7 +1454,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         hdr_end = strstr(req, "\r\n\r\n");
         if (hdr_end) break;
     }
-    if (!hdr_end) return;
+    if (!hdr_end) { g_conn_keepalive = 0; return 0; }
 
     size_t hdr_len = (size_t)(hdr_end - req) + 4;
     size_t clen = 0;
@@ -1373,53 +1468,68 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         if (!nl) break;
         p = nl + 2;
     }
-    char method[16], target[512];
-    if (sscanf(req, "%15s %511s", method, target) != 2) return;
+    char method[16], target[512], proto[16];
+    proto[0] = '\0';
+    if (sscanf(req, "%15s %511s %15s", method, target, proto) < 2) { g_conn_keepalive = 0; return 0; }
     char *q = strchr(target, '?');
     const char *query = "";
     if (q) { *q = '\0'; query = q + 1; }
+
+    /* 判断 HTTP/1.1 Keep-Alive（规避 bcm0:8080 上 QNX pf max-src-states 9 / tcp.finwait=45s 限流） */
+    char conn_hdr[64];
+    header_get(req, hdr_end, "Connection", conn_hdr, sizeof(conn_hdr));
+    for (char *cp = conn_hdr; *cp; cp++) *cp = (char)tolower((unsigned char)*cp);
+    int is_h11 = (strcmp(proto, "HTTP/1.1") == 0);
+    int want_ka = allow_ka && (is_h11 ? (strstr(conn_hdr, "close") == NULL) : (strstr(conn_hdr, "keep-alive") != NULL));
+    if (got > hdr_len + clen) want_ka = 0; /* 含流水线粘包数据时本轮回复后安全断开 */
+    g_conn_keepalive = want_ka;
 
     /* 首页外壳免口令下发，其余全部 /api/ 接口强制校验 web.pin（fail-closed） */
     if ((strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) &&
         (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0)) {
         if (method[0] == 'H') {
-            char hdr[256];
+            char hdr[320];
             int hl = snprintf(hdr, sizeof(hdr),
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                "Content-Length: %lu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                (unsigned long)WEB_UI_HTML_LEN);
+                "Content-Length: %lu\r\nCache-Control: no-store\r\n%s\r\n\r\n",
+                (unsigned long)WEB_UI_HTML_LEN,
+                g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close");
             send_all(cfd, hdr, (size_t)hl);
         } else {
             send_resp(cfd, 200, "OK", "text/html; charset=utf-8", WEB_UI_HTML, WEB_UI_HTML_LEN);
         }
-        return;
+        return g_conn_keepalive;
     }
 
     uint64_t wait_sec = 0;
     int auth = check_pin_auth(req, hdr_end, peer_ip, &wait_sec);
     if (auth == -2) {
+        if (clen > 0 && got < hdr_len + clen) g_conn_keepalive = 0;
         const char *ubody = "{\"ok\":false,\"pin_unconfigured\":true,\"msg\":\"车机未配置管理口令 web.pin，控制台已拒绝访问。请用「改装设置」重刷，或（含未装仪表模块的 MH2p 车型）通过 SSH 写入 /mnt/app/eso/bin/apps/wifi_dev/web.pin\"}";
         send_resp(cfd, 503, "Service Unavailable", "application/json; charset=utf-8", ubody, strlen(ubody));
-        return;
+        return g_conn_keepalive;
     }
     if (auth == -1) {
+        if (clen > 0 && got < hdr_len + clen) g_conn_keepalive = 0;
         char lmsg[128];
         snprintf(lmsg, sizeof(lmsg), "口令连续输错次数过多，请等待 %lu 秒后再试", (unsigned long)(wait_sec > 0 ? wait_sec : 30));
         send_json(cfd, 429, 0, lmsg);
-        return;
+        return g_conn_keepalive;
     }
     if (auth != 1) {
+        if (clen > 0 && got < hdr_len + clen) g_conn_keepalive = 0;
         send_need_pin(cfd);
-        return;
+        return g_conn_keepalive;
     }
 
-    /* Streaming offline OTA upload (POST /api/ota/upload): writes directly to /mnt/app/.ota_stage, never /tmp RAM */
+    /* Streaming offline OTA upload (POST /api/ota/upload): closes after transfer */
     if (strcmp(method, "POST") == 0 && strcmp(target, "/api/ota/upload") == 0) {
+        g_conn_keepalive = 0;
         char xrw[64];
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
-        if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return; }
-        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return; }
-        if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return; }
+        if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
+        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return 0; }
+        if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return 0; }
         const char *app_root = getenv("NETD_APP_ROOT");
         if (!app_root || !app_root[0]) app_root = "/mnt/app";
         char stage_dir[320], tar_path[384];
@@ -1428,7 +1538,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         mount_app_rw();
         mkdir(stage_dir, 0755);
         int tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (tfd < 0) { mount_app_ro(); send_json(cfd, 500, 0, "无法创建车机暂存文件"); return; }
+        if (tfd < 0) { mount_app_ro(); send_json(cfd, 500, 0, "无法创建车机暂存文件"); return 0; }
         size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
         if (pre > clen) pre = clen;
         size_t written = 0;
@@ -1460,21 +1570,20 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         }
         mount_app_ro();
         send_json(cfd, rc == 0 ? 200 : 400, rc == 0, msg);
-        return;
+        return 0;
     }
 
-    /* Streaming v23 JS theme upload (up to 128 KB):
-     *   /api/theme/live -> writes ONLY to RAM /tmp/theme_live.js (0 eMMC wear, <1s hot reload)
-     *   /api/theme/save -> writes to <app_root>/eso/bin/apps/cluster/themes_user/my_theme.js */
+    /* Streaming v23 JS theme upload (up to 128 KB): closes after transfer */
     if (strcmp(method, "POST") == 0 &&
         (strcmp(target, "/api/theme/live") == 0 || strcmp(target, "/api/theme/save") == 0)) {
+        g_conn_keepalive = 0;
         char xrw[64];
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
-        if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return; }
-        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再操作皮肤"); return; }
+        if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
+        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再操作皮肤"); return 0; }
         if (clen == 0 || clen > THEME_MAX_BYTES) {
             send_json(cfd, 413, 0, "皮肤文件大小超限（需 1 B ～ 128 KB）");
-            return;
+            return 0;
         }
         int is_save = (strcmp(target, "/api/theme/save") == 0);
         char dst_path[384];
@@ -1495,7 +1604,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         if (tfd < 0) {
             if (is_save) mount_app_ro();
             send_json(cfd, 500, 0, "无法写入皮肤文件");
-            return;
+            return 0;
         }
         size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
         if (pre > clen) pre = clen;
@@ -1532,16 +1641,16 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
             send_json(cfd, 200, 1, is_save ? "已固化保存 my_theme.js 到车机，约 1 秒自动热加载"
                                            : "已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效");
         }
-        return;
+        return 0;
     }
 
-    if (clen > 4096 || hdr_len + clen >= sizeof(req)) { send_json(cfd, 413, 0, "请求过大"); return; }
+    if (clen > 4096 || hdr_len + clen >= sizeof(req)) { g_conn_keepalive = 0; send_json(cfd, 413, 0, "请求过大"); return 0; }
     while (got < hdr_len + clen && got + 1 < sizeof(req)) {
         size_t rem_body = hdr_len + clen - got;
         size_t rem_buf = sizeof(req) - 1 - got;
         size_t want = rem_body < rem_buf ? rem_body : rem_buf;
         ssize_t r = recv(cfd, req + got, want, 0);
-        if (r <= 0) break;
+        if (r <= 0) { g_conn_keepalive = 0; break; }
         got += (size_t)r;
     }
     req[got] = '\0';
@@ -1550,8 +1659,8 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
     if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
         if (strcmp(target, "/api/status") == 0) handle_status(cfd, bcm2_ip);
         else if (strcmp(target, "/api/live") == 0) handle_live(cfd);
-        else if (strcmp(target, "/api/dl") == 0) handle_download(cfd, query);
-        else if (strcmp(target, "/api/diag") == 0) handle_diag_bundle(cfd, bcm2_ip);
+        else if (strcmp(target, "/api/dl") == 0) { g_conn_keepalive = 0; handle_download(cfd, query); }
+        else if (strcmp(target, "/api/diag") == 0) { g_conn_keepalive = 0; handle_diag_bundle(cfd, bcm2_ip); }
         else if (strcmp(target, "/api/theme/status") == 0) {
             char tbuf[4096];
             FILE *tf = fopen("/tmp/theme_status.json", "r");
@@ -1565,7 +1674,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
                 send_resp(cfd, 200, "OK", "application/json; charset=utf-8", defj, strlen(defj));
             }
         } else send_json(cfd, 404, 0, "未找到路径");
-        return;
+        return g_conn_keepalive;
     }
 
     if (strcmp(method, "POST") == 0) {
@@ -1573,11 +1682,11 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
         if (strcmp(xrw, "touareg-webui") != 0) {
             send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
-            return;
+            return g_conn_keepalive;
         }
         if (is_driving_now()) {
             send_json(cfd, 403, 0, "车辆行驶中，请停车后再修改车机设置");
-            return;
+            return g_conn_keepalive;
         }
         if (strcmp(target, "/api/dash") == 0) {
             int rc = save_dash_conf(body);
@@ -1600,7 +1709,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
                 strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_force_zerocopy") != 0 &&
                 strcmp(name, "safe_mode") != 0) {
                 send_json(cfd, 400, 0, "不支持的开关");
-                return;
+                return g_conn_keepalive;
             }
             char path[256];
             snprintf(path, sizeof(path), "%s/%s", CLUSTER_DIR, name);
@@ -1656,6 +1765,7 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
                 }
             }
         } else if (strcmp(target, "/api/ota/rollback") == 0) {
+            g_conn_keepalive = 0;
             const char *app_root = getenv("NETD_APP_ROOT");
             if (!app_root || !app_root[0]) app_root = "/mnt/app";
             char msg[256];
@@ -1663,7 +1773,9 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
             int rc = ota_rollback_backup(app_root, msg, sizeof(msg));
             mount_app_ro();
             send_json(cfd, rc == 0 ? 200 : 400, rc == 0, msg);
+            return 0;
         } else if (strcmp(target, "/api/action") == 0) {
+            static unsigned int s_temp_dev_seq = 0;
             char act[32];
             form_get(body, "act", act, sizeof(act));
             if (strcmp(act, "toggle_map") == 0) {
@@ -1672,6 +1784,22 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
                     if (tf >= 0) close(tf);
                 }
                 send_json(cfd, 200, 1, "已触发仪表地图切换（CarPlay ↔ 原车）");
+            } else if (strcmp(act, "temp_dev_on") == 0) {
+                s_temp_dev_seq++;
+                unlink(get_temp_dev_off_path());
+                char sbuf[32];
+                int sl = snprintf(sbuf, sizeof(sbuf), "seq=%u\n", s_temp_dev_seq);
+                int tf = open(get_temp_dev_on_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (tf >= 0) { if (sl > 0 && write(tf, sbuf, (size_t)sl) < 0) {} close(tf); }
+                int rf = open(get_temp_dev_rem_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (rf >= 0) { if (write(rf, "1800\n", 5) < 0) {} close(rf); }
+                send_json(cfd, 200, 1, "已按需开启临时热点与 SSH（约 5 秒就绪，30 分钟后或重启车机自动关闭）");
+            } else if (strcmp(act, "temp_dev_off") == 0) {
+                unlink(get_temp_dev_on_path());
+                unlink(get_temp_dev_rem_path());
+                int tf = open(get_temp_dev_off_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (tf >= 0) { if (write(tf, "1\n", 2) < 0) {} close(tf); }
+                send_json(cfd, 200, 1, "已关闭临时热点与 SSH，无线 CarPlay 恢复零干扰模式");
             } else if (strcmp(act, "restart_render") == 0) {
                 if (!g_dry_test) {
                     unlink("/tmp/cl_render_fused");
@@ -1701,23 +1829,32 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
             } else if (strcmp(act, "reboot_hu") == 0) {
+                g_conn_keepalive = 0;
                 send_json(cfd, 200, 1, "正在软重启车机...");
                 if (!g_dry_test) {
                     sync();
                     int ofd = open("/dev/ooc/system", O_WRONLY);
                     if (ofd >= 0) { if (write(ofd, "gem-reset\n", 10) < 0) {} close(ofd); }
                 }
+                return 0;
             } else send_json(cfd, 400, 0, "未知操作");
         } else if (strcmp(target, "/api/wifi") == 0) {
             int rc = append_wifi_conf(body);
-            if (rc == 0) send_json(cfd, 200, 1, "热点已追加并备份原配置，下次切换/重启后生效");
+            if (rc == 0) send_json(cfd, 200, 1, "热点已追加并备份原配置，点击上方「临时开启热点 / SSH」即可连入");
             else if (rc == -2) send_json(cfd, 400, 0, "热点名或密码格式不合法（密码需 8~63 位可见 ASCII 且不含引号）");
             else send_json(cfd, 500, 0, "写入 wpa.conf 失败");
         } else send_json(cfd, 404, 0, "未知接口");
-        return;
+        return g_conn_keepalive;
     }
     send_json(cfd, 405, 0, "Method Not Allowed");
+    return g_conn_keepalive;
 }
+
+#ifdef TOUAREG_NETD_NO_MAIN
+static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
+    (void)handle_http_one_req(cfd, bcm2_ip, peer_ip, 0);
+}
+#endif
 
 #ifndef TOUAREG_NETD_NO_MAIN
 static int open_http_sock(uint32_t bind_ip, int port) {
@@ -1829,6 +1966,56 @@ static int wpa_set_scan_interval(const char *ifname, int sec) {
 }
 #endif
 
+#define MAX_HTTP_CLIENTS 6
+#define HTTP_KA_IDLE_SEC 25
+#define HTTP_KA_MAX_REQS 200
+
+typedef struct {
+    int      fd;
+    uint32_t peer_ip;
+    time_t   last_active;
+    int      req_count;
+    int      iface_tag; /* 0 = primary (bcm0), 2 = hotspot (bcm2) */
+} http_slot_t;
+
+static void close_http_slots_by_iface(http_slot_t *slots, int iface_tag) {
+    for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
+        if (slots[i].fd >= 0 && (iface_tag < 0 || slots[i].iface_tag == iface_tag)) {
+            close(slots[i].fd);
+            slots[i].fd = -1;
+        }
+    }
+}
+
+static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, time_t now) {
+    struct sockaddr_in peer;
+    socklen_t plen = sizeof(peer);
+    int cfd = accept(lfd, (struct sockaddr *)&peer, &plen);
+    if (cfd < 0) return;
+
+    int one = 1;
+    (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+    int pick = -1;
+    for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
+        if (slots[i].fd < 0) { pick = i; break; }
+    }
+    if (pick < 0) {
+        /* 连接池满：淘汰最早空闲的连接，确保总连接数严格低于 QNX pf max-src-conn 8 上限 */
+        pick = 0;
+        for (int i = 1; i < MAX_HTTP_CLIENTS; i++) {
+            if (slots[i].last_active < slots[pick].last_active) pick = i;
+        }
+        close(slots[pick].fd);
+        slots[pick].fd = -1;
+    }
+    slots[pick].fd = cfd;
+    slots[pick].peer_ip = peer.sin_addr.s_addr;
+    slots[pick].last_active = now;
+    slots[pick].req_count = 0;
+    slots[pick].iface_tag = iface_tag;
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_sig);
@@ -1839,8 +2026,10 @@ int main(void) {
     const char *env_port = getenv("NETD_PORT");
     if (env_port && atoi(env_port) > 0) g_http_port = atoi(env_port);
     if (getenv("NETD_DRY_TEST")) g_dry_test = 1;
+    int watch_hotspot = (strcmp(g_iface, IFACE_HOTSPOT) != 0 && !getenv("NETD_BIND_ADDR"));
 
-    nlog("touareg_netd v24.1 started (iface=%s port=%d) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods", g_iface, g_http_port);
+    nlog("touareg_netd v24.2 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
+         g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
 
     int pin_init_rc = ensure_web_pin_boot();
     if (pin_init_rc == 1) {
@@ -1849,81 +2038,162 @@ int main(void) {
         nlog("WARNING: web.pin missing and could not be created; HTTP /api/ remains fail-closed (503)");
     }
 
-    uint32_t cur_ip = 0;
-    int http_fd = -1, mdns_fd = -1;
+    uint32_t cur_ip0 = 0, cur_ip2 = 0;
+    int http0_fd = -1, http2_fd = -1, mdns_fd = -1;
     time_t last_check = 0, last_ann = 0;
     time_t unassoc_since = time(NULL);
     int cur_scan_iv = 5;
+
+    http_slot_t clients[MAX_HTTP_CLIENTS];
+    for (int i = 0; i < MAX_HTTP_CLIENTS; i++) clients[i].fd = -1;
 
     while (!g_stop) {
         time_t now = time(NULL);
         if (now - last_check >= 3) {
             last_check = now;
-            uint32_t ip = get_iface_ipv4(g_iface);
-            if (ip != cur_ip) {
+
+            /* 1) 主监听接口（默认 bcm0 = 10.174.189.1，走无线 CarPlay 原生零干扰链路） */
+            uint32_t ip0 = get_iface_ipv4(g_iface);
+            if (ip0 != cur_ip0) {
                 char s_old[32], s_new[32];
-                ip_to_str(cur_ip, s_old, sizeof(s_old));
-                ip_to_str(ip, s_new, sizeof(s_new));
+                ip_to_str(cur_ip0, s_old, sizeof(s_old));
+                ip_to_str(ip0, s_new, sizeof(s_new));
                 nlog("%s ip changed: %s -> %s", g_iface, s_old, s_new);
-                if (http_fd >= 0) { close(http_fd); http_fd = -1; }
-                if (mdns_fd >= 0) { close(mdns_fd); mdns_fd = -1; }
-                cur_ip = ip;
-                unassoc_since = now;
-                if (cur_ip != 0) {
-                    if (cur_scan_iv != 5 && wpa_set_scan_interval(g_iface, 5) == 0) cur_scan_iv = 5;
-                    http_fd = open_http_sock(cur_ip, g_http_port);
-                    mdns_fd = open_mdns_sock(cur_ip);
-                    if (http_fd >= 0) nlog("http listening on %s:%d", s_new, g_http_port);
+                if (http0_fd >= 0) { close(http0_fd); http0_fd = -1; }
+                close_http_slots_by_iface(clients, 0);
+                if (mdns_fd >= 0 && cur_ip0 != 0) mdns_set_mcast_if(mdns_fd, cur_ip0, -1);
+                cur_ip0 = ip0;
+                g_bcm0_ip = cur_ip0;
+                if (cur_ip0 != 0) {
+                    http0_fd = open_http_sock(cur_ip0, g_http_port);
+                    if (http0_fd >= 0) nlog("http (primary %s) listening on %s:%d", g_iface, s_new, g_http_port);
+                    if (mdns_fd < 0) mdns_fd = open_mdns_sock(cur_ip0);
+                    else mdns_set_mcast_if(mdns_fd, cur_ip0, 1);
                     if (mdns_fd >= 0) {
-                        send_mdns_reply(mdns_fd, cur_ip, 0, NULL);
+                        send_mdns_reply(mdns_fd, cur_ip0, 0, NULL);
                         last_ann = now;
-                        nlog("mdns advertising %s.local -> %s", MDNS_HOST_LABEL, s_new);
+                        nlog("mdns advertising %s.local -> %s (%s)", MDNS_HOST_LABEL, s_new, g_iface);
                     }
-                } else {
-                    if (cur_scan_iv != 5 && wpa_set_scan_interval(g_iface, 5) == 0) cur_scan_iv = 5;
                 }
-            } else if (cur_ip != 0 && mdns_fd >= 0 && now - last_ann >= 60) {
-                send_mdns_reply(mdns_fd, cur_ip, 0, NULL);
+            }
+
+            /* 2) 按需副监听接口（bcm2 手机热点，仅在手动点击临时开启或 auto_bcm2 时拉起） */
+            if (watch_hotspot) {
+                uint32_t ip2 = get_iface_ipv4(IFACE_HOTSPOT);
+                if (ip2 == cur_ip0) ip2 = 0;
+                if (ip2 != cur_ip2) {
+                    char s_old[32], s_new[32];
+                    ip_to_str(cur_ip2, s_old, sizeof(s_old));
+                    ip_to_str(ip2, s_new, sizeof(s_new));
+                    nlog("%s ip changed: %s -> %s", IFACE_HOTSPOT, s_old, s_new);
+                    if (http2_fd >= 0) { close(http2_fd); http2_fd = -1; }
+                    close_http_slots_by_iface(clients, 2);
+                    if (mdns_fd >= 0 && cur_ip2 != 0) mdns_set_mcast_if(mdns_fd, cur_ip2, -1);
+                    cur_ip2 = ip2;
+                    unassoc_since = now;
+                    if (cur_ip2 != 0) {
+                        if (cur_scan_iv != 5 && wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) cur_scan_iv = 5;
+                        http2_fd = open_http_sock(cur_ip2, g_http_port);
+                        if (http2_fd >= 0) nlog("http (hotspot %s) listening on %s:%d", IFACE_HOTSPOT, s_new, g_http_port);
+                        if (mdns_fd < 0) mdns_fd = open_mdns_sock(cur_ip2);
+                        else mdns_set_mcast_if(mdns_fd, cur_ip2, 1);
+                        if (mdns_fd >= 0) {
+                            send_mdns_reply(mdns_fd, cur_ip2, 0, NULL);
+                            last_ann = now;
+                            nlog("mdns advertising %s.local -> %s (%s)", MDNS_HOST_LABEL, s_new, IFACE_HOTSPOT);
+                        }
+                    } else {
+                        if (cur_scan_iv != 5 && file_exists("/var/run/wpa_supplicant/" IFACE_HOTSPOT) &&
+                            wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
+                            cur_scan_iv = 5;
+                        }
+                    }
+                } else if (cur_ip2 == 0 && file_exists("/var/run/wpa_supplicant/" IFACE_HOTSPOT)) {
+                    time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
+                    double spd = -1.0, odo = -1.0;
+                    read_dash_state(&spd, &odo);
+                    int cp_busy = is_carplay_streaming();
+                    int want_iv = 5;
+                    if (idle_s >= 45) {
+                        want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
+                    }
+                    if (want_iv != cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
+                        cur_scan_iv = want_iv;
+                        nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
+                             (unsigned long)idle_s, cp_busy, spd, want_iv);
+                    }
+                }
+            }
+
+            if (mdns_fd >= 0 && cur_ip0 == 0 && cur_ip2 == 0) {
+                close(mdns_fd);
+                mdns_fd = -1;
+            } else if (mdns_fd >= 0 && now - last_ann >= 60) {
+                if (cur_ip0 != 0) send_mdns_reply(mdns_fd, cur_ip0, 0, NULL);
+                if (cur_ip2 != 0) send_mdns_reply(mdns_fd, cur_ip2, 0, NULL);
                 last_ann = now;
-            } else if (cur_ip == 0) {
-                time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
-                double spd = -1.0, odo = -1.0;
-                read_dash_state(&spd, &odo);
-                int cp_busy = is_carplay_streaming();
-                int want_iv = 5;
-                if (idle_s >= 45) {
-                    want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
-                }
-                if (want_iv != cur_scan_iv && wpa_set_scan_interval(g_iface, want_iv) == 0) {
-                    cur_scan_iv = want_iv;
-                    nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
-                         (unsigned long)idle_s, cp_busy, spd, want_iv);
+            }
+
+            /* 清理空闲超过 25s 的 HTTP Keep-Alive 连接 */
+            for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
+                if (clients[i].fd >= 0 && now >= clients[i].last_active + HTTP_KA_IDLE_SEC) {
+                    close(clients[i].fd);
+                    clients[i].fd = -1;
                 }
             }
         }
 
-        struct pollfd pfds[2];
-        int nfds = 0, idx_http = -1, idx_mdns = -1;
-        if (http_fd >= 0) { idx_http = nfds; pfds[nfds].fd = http_fd; pfds[nfds].events = POLLIN; nfds++; }
-        if (mdns_fd >= 0) { idx_mdns = nfds; pfds[nfds].fd = mdns_fd; pfds[nfds].events = POLLIN; nfds++; }
+        struct pollfd pfds[3 + MAX_HTTP_CLIENTS];
+        int slot_map[3 + MAX_HTTP_CLIENTS];
+        int nfds = 0, idx_h0 = -1, idx_h2 = -1, idx_mdns = -1;
+        if (http0_fd >= 0) { idx_h0 = nfds; pfds[nfds].fd = http0_fd; pfds[nfds].events = POLLIN; slot_map[nfds] = -1; nfds++; }
+        if (http2_fd >= 0) { idx_h2 = nfds; pfds[nfds].fd = http2_fd; pfds[nfds].events = POLLIN; slot_map[nfds] = -1; nfds++; }
+        if (mdns_fd >= 0)  { idx_mdns = nfds; pfds[nfds].fd = mdns_fd; pfds[nfds].events = POLLIN; slot_map[nfds] = -1; nfds++; }
+        for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
+            if (clients[i].fd >= 0) {
+                pfds[nfds].fd = clients[i].fd;
+                pfds[nfds].events = POLLIN;
+                slot_map[nfds] = i;
+                nfds++;
+            }
+        }
 
         if (nfds == 0) { sleep(2); continue; }
         int r = poll(pfds, (nfds_t)nfds, 1000);
         if (r <= 0) continue;
 
-        if (idx_mdns >= 0 && (pfds[idx_mdns].revents & POLLIN)) handle_mdns_pkt(mdns_fd, cur_ip);
-        if (idx_http >= 0 && (pfds[idx_http].revents & POLLIN)) {
-            struct sockaddr_in peer;
-            socklen_t plen = sizeof(peer);
-            int cfd = accept(http_fd, (struct sockaddr *)&peer, &plen);
-            if (cfd >= 0) {
-                handle_http_client(cfd, cur_ip, peer.sin_addr.s_addr);
-                close(cfd);
+        time_t ev_now = time(NULL);
+        if (idx_mdns >= 0 && (pfds[idx_mdns].revents & POLLIN)) {
+            handle_mdns_pkt(mdns_fd, cur_ip0, cur_ip2);
+        }
+        if (idx_h0 >= 0 && (pfds[idx_h0].revents & POLLIN)) {
+            accept_into_pool(http0_fd, 0, clients, ev_now);
+        }
+        if (idx_h2 >= 0 && (pfds[idx_h2].revents & POLLIN)) {
+            accept_into_pool(http2_fd, 2, clients, ev_now);
+        }
+        for (int p = 0; p < nfds; p++) {
+            int si = slot_map[p];
+            if (si < 0 || clients[si].fd < 0) continue;
+            short rev = pfds[p].revents;
+            if (rev & POLLIN) {
+                int keep = handle_http_one_req(clients[si].fd, cur_ip2, clients[si].peer_ip, 1);
+                clients[si].req_count++;
+                clients[si].last_active = time(NULL);
+                if (!keep || clients[si].req_count >= HTTP_KA_MAX_REQS) {
+                    close(clients[si].fd);
+                    clients[si].fd = -1;
+                }
+            } else if (rev & (POLLHUP | POLLERR | POLLNVAL)) {
+                close(clients[si].fd);
+                clients[si].fd = -1;
             }
         }
     }
 
-    if (http_fd >= 0) close(http_fd);
+    close_http_slots_by_iface(clients, -1);
+    if (http0_fd >= 0) close(http0_fd);
+    if (http2_fd >= 0) close(http2_fd);
     if (mdns_fd >= 0) close(mdns_fd);
     return 0;
 }

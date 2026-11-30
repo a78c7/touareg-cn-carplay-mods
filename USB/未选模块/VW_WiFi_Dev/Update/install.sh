@@ -180,8 +180,7 @@ if [ "$SSH_MODE" -eq 1 ]; then
 fi
 
 if [ ! -f "$MOD_PATH/wpa.conf" ] && [ ! -f "$D/wpa.conf" ]; then
-    echo "abort: wpa.conf missing - run configurator first"
-    exit 0
+    echo "info: no wpa.conf on USB (CarPlay bcm0 10.174.189.1:8080 console works out of the box; hotspot can be added later in 8080 web UI)"
 fi
 mount -uw /mnt/app
 
@@ -252,7 +251,7 @@ else
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v24.1" > "$D/ota_version"
+echo "v24.2" > "$D/ota_version"
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh

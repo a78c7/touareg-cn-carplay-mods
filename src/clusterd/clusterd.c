@@ -260,6 +260,33 @@ static int vision_va(const char *app, int nav, int base, int cur) {
     return w;
 }
 
+static void set_child_nvwsi_env(void) {
+    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（与原厂 dio_manager win-59 一致：生产端 MAILBOX 最新帧直达，
+     * 避免 FIFO 在 rate30 节流窗下积压 str-17 back=[3,0,1] 并覆盖主屏唤醒 WFD_COMMIT_ENTIRE_DEVICE 阻塞窗）；
+     * 跨上下文半帧撕裂由 cl_render 端 eglSwapBuffers 前强制 glFinish() + 全屏地图零 glClear 根治。
+     * 仅显式建 v23_nvwsi_fifo 时才开启实验性严格 FIFO。 */
+    int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
+                   access("/tmp/v23_no_fifo", F_OK) == 0 ||
+                   access("/mnt/app/eso/bin/apps/cluster/v23_no_nvwsi_fifo", F_OK) == 0 ||
+                   access("/tmp/v23_no_nvwsi_fifo", F_OK) == 0);
+    int force_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
+                      access("/tmp/v23_nvwsi_fifo", F_OK) == 0);
+    if (force_fifo && !no_fifo) {
+        setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
+    } else {
+        unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
+    }
+    /* 防复发自愈：若从裸 SSH 会话手动启动 clusterd 未继承 Persist/install.sh 的 LD_LIBRARY_PATH，
+     * 自动补齐 /mnt/app/armle/usr/lib 等路径，杜绝子进程 cl_render 找不到 libz.so.2 退出触发误熔断。 */
+    {
+        const char *ldp = getenv("LD_LIBRARY_PATH");
+        if (!ldp || !strstr(ldp, "/mnt/app/armle/usr/lib")) {
+            setenv("LD_LIBRARY_PATH",
+                   "/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/mnt/app/armle/graphics:/eso/lib:/lib:/usr/lib", 1);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     signal(SIGHUP, SIG_IGN);
@@ -295,9 +322,17 @@ int main(int argc, char **argv) {
                access("/tmp/v23_rate10", F_OK) == 0) {
         disp_rate = "rate10";
     }
-    char show_seq[64]; snprintf(show_seq, sizeof show_seq, "hold%s,33;%s;st", did, disp_rate);   /* ours on top, native 33 kept underneath */
+    /* 实车冷启动验证（2026-11-29）：开机早期发出 vis0（setMapViewerClusterInvisible）会把尚未完成初始化的原车仪表地图
+     * 状态机卡死在 vis=false, inst=1、阻断 win-33 挂入 displaymanager，导致仪表盘地图整块黑屏，且对 #14 闪屏无改善。
+     * 因此默认绝不发送 vis0（保持稳定原厂行为 hold58,33;rate30;st）；仅显式建 v23_force_vis0 时才用于定向调试。 */
+    int force_vis0 = (access("/mnt/app/eso/bin/apps/cluster/v23_force_vis0", F_OK) == 0 ||
+                      access("/tmp/v23_force_vis0", F_OK) == 0) &&
+                     (access("/mnt/app/eso/bin/apps/cluster/v23_keep_vis1", F_OK) != 0 &&
+                      access("/tmp/v23_keep_vis1", F_OK) != 0);
+    char show_seq[64];
+    snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v23.8 start", getpid());
+    logm("clusterd v24.2 start", getpid());
     for (;;) {
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||
@@ -392,12 +427,7 @@ int main(int argc, char **argv) {
             if (child <= 0) {
                 child = fork();
                 if (child == 0) {
-                    /* v23.8: 默认回归原厂 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（仅建 v23_nvwsi_fifo 时实验启用），
-                     * 避免对 displaymanager 接管窗口 58 注入非原厂 SCREEN_MODE_FIFO 引发 P2869 单帧整屏黑闪 (#14)。 */
-                    if (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
-                        access("/tmp/v23_nvwsi_fifo", F_OK) == 0) {
-                        setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
-                    }
+                    set_child_nvwsi_env();
                     if (want_v23) {
                         char *vargv[32];
                         int n = 0;
@@ -503,6 +533,7 @@ int main(int argc, char **argv) {
             if (child <= 0) {
                 child = fork();
                 if (child == 0) {
+                    set_child_nvwsi_env();
                     char *gargv[] = { argv[1], (char *)(want_v23 ? "capture=v23_idle" : "capture=gles60"), (char *)"xres=1920", (char *)"yres=639", NULL };
                     execv(argv[1], gargv);
                     _exit(127);

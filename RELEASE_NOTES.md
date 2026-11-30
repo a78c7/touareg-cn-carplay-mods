@@ -1,5 +1,27 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.2
+> **手机无线控制台重构为「CarPlay 零干扰 + 按需临时热点/SSH」模式 + `v23` 零闪屏仪表引擎 `RGB565`/动态 ROI 提帧与 CarPlay 音乐封面歌词桥接 + `cl_probe.so` 非阻塞防卡死诊断增强 + 去除默认 `vis0` 防黑屏全套对齐**：`VW_WiFi_Dev v24.2` 开机默认不再扫描 `bcm2` 热点、不再改写原厂 `pf` 防火墙、不再常驻 `sshd`，彻底消除博通单芯片后台扫频对无线 CarPlay（`bcm0`）的干扰；手机连无线 CarPlay 直接打开 `http://10.174.189.1:8080`（HTTP/1.1 Keep-Alive 长连接复用）即可调表与升级，仅在需要电脑 SSH 调试时点击网页「临时开启热点 / SSH（30 分钟）」按需拉起并自动回收。同时 `cl_render` 在 `v24.1` 零黑闪双纹理基础上升级 `RGB565` 上传、动态可见区 ROI 裁剪、智能 `glFinish` 及 CarPlay 音乐封面/歌名/歌词主题接口；`cl_probe.so` 接收循环改非阻塞 `poll(200ms)` 防止静默期阻塞唤醒命令；`clusterd` 与 `VWClusterNav_v6.jar` 同步去除默认 `vis0` 强制切屏。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.2.tar` 并点「软重启车机」即可完成核心组件离线升级；若要同时启用新版零干扰开机守护脚本，推荐通过 U 盘覆盖刷入 `VW_WiFi_Dev` 一次。
+
+- **手机无线控制台重构为「CarPlay 零干扰 + 按需临时热点/SSH」（`src/touareg_netd/` + `USB/未选模块/VW_WiFi_Dev/`）**：
+  - **开机默认零 `bcm2` 扫频、零 `pfctl` 改写、零 `sshd`**：`touareg_netd v24.2` 主监听 CarPlay 无线网卡 `bcm0`（`10.174.189.1:8080`，6 槽 HTTP/1.1 Keep-Alive 池，不触碰原厂 `pf` `max-src-conn 8` 限流），无需开手机热点即可直接调仪表与传皮肤；无 `wpa.conf` 时亦允许直接刷入安装，热点配置可在 8080 网页后补；
+  - **按需临时开启热点 / SSH（30 分钟自动回收）**：在 8080 网页「开发 / SSH」页点一下按钮即按需拉起 `sshd`（端口 2012）、`pf bcm2` 规则与 `wpa_supplicant`（纯 `ksh` 算术倒计时，不依赖墙上时钟），点击「立即关闭」、倒计时结束或车机重启后自动彻底清理回到零干扰状态（兼容老用户建 `auto_bcm2` 保持开机常开热点）；
+  - **跨固件与可靠性加固**：`Persist/install.sh` 补充 `P2497` 固件通过 `/tmp/wpa_bcm2.log`（`CTRL-EVENT-CONNECTED`）判定热点联机的兜底逻辑；`touareg_netd` 加固 `/dev/shmem` 倒计时文件读取防止并发截断闪烁。
+- **`v23` 仪表渲染引擎提帧与 CarPlay 音乐封面/歌词桥接（`src/cl_render/` + `src/hud-java/vwcn/MediaBridge.java` + `tools/preview/`）**：
+  - **零闪屏提帧通道（`RGB565` + 动态 ROI + 智能 `glFinish`）**：在 `v24.1` 纯 Pitch-Linear + 双私有纹理乒乓零闪屏基础上，自动探测 Tegra VIC `YV12 -> RGB565` 硬件转换（带宽减半）并结合主题实际可见区域动态裁剪 ROI + 缓存 RAM Pack，全屏不透明地图跳过阻塞式 `glFinish`（仅局部透明/清屏帧自动同步），在保持 30fps 零闪屏的同时显著降低 GPU 负载；
+  - **CarPlay 音乐封面与歌词主题接口**：新增 `MediaBridge.java` 监听原车媒体信息并通过 `/tmp/media_cp.state` 与 `v23_media.h`（内置公有领域 `stb_image.h` 解码）向自定义主题暴露歌名、歌手、专辑、进度与封面纹理，配套 `tools/preview/apple_music_demo.js` 范例与预览器/文档更新。
+- **`cl_probe.so v24.2` 接收防阻塞与断链诊断增强（`src/cluster-probe/cl_probe.c`）**：
+  - 将流 111 接收主循环改为 `poll(200 ms)` 非阻塞轮询，流静默期间仍及时处理 `/tmp/cl_alt_cmd`（使 `clusterd` 看门狗发送的 `wake` 唤醒命令真正生效），并在静默期输出每 2 秒心跳与慢写耗时诊断日志；端口优选列表调整为 `6200 / 6100 / 5010 / 6000`（避开 `7100` 等其它本机端口）。
+- **`clusterd v24.2` + `VWClusterNav_v6.jar` 防黑屏全套对齐（`src/clusterd/clusterd.c` + `src/hud-java/vwcn/Rebind.java`）**：
+  - 统一去除默认 `vis0` 强制切屏并增加 `clusterd` `LD_LIBRARY_PATH` 自愈，降低切屏黑屏概率。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
+  - `cl_probe.so`（`56,940 B`）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
+  - `cl_render`（`1,522,308 B`）：`0830f71e579cc054be702f227c4701377f274525e418ade5a4f7403f7b8eb6e0`
+  - `clusterd`（`28,532 B`）：`bc70fbd5881aec2ddcbed5df9bd3e2df88156e60575379a0c6069436b9335174`
+  - `VWClusterNav_v6.jar`（`85,194 B`）：`d2d3b7f72c6fbb23f456475ce3999563cc223202cd3638e611f83d64d327aa39`
+  - `touareg_netd`（`145,268 B`）：`bbfb1efc17dfe4351e70288ba22f82de8fe3566a2d7ce15cf03d9100dffa0b94`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.1` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
 ## v24.1
 > **彻底根治 `v23` 皮肤引擎偶发单帧黑闪（#14 经 9 轮实车 A/B 对照 100% 锁定根因）+ 双私有纹理乒乓缓冲优化帧率 + 修复偶发 44~54 ms 调度抖动导致的 1 帧换肤变形闪动**：通过国行 `P2869` 实车 9 轮严谨对照（含同开机开关翻转与 `glFinish()` 复测），100% 坐实 Tegra K1 上跨上下文 `EGL_KHR_image_pixmap` 硬件零拷贝是引起偶发单帧黑闪的唯一根因，而纯 Pitch-Linear + `glTexSubImage2D` 路径全程 0 闪屏。`v24.1` 默认切回 0 闪屏的 `glTexSubImage2D` 路径并升级为**双私有纹理交替上传（`map_tex_fb[2]`）**解除单纹理 CPU/GPU 互等掉帧；同时将单帧脚本硬中断阈值从 `35 ms` 放宽至 `80 ms`，并将偶发 1~2 帧超时改为**直接跳过本帧送显稳住上一帧用户皮肤**，彻底消除临时切画默认皮肤造成的 1 帧变形闪动。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.1.tar` 并点「软重启车机」即可完成升级。
 

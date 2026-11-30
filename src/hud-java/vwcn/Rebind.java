@@ -61,7 +61,10 @@ public final class Rebind implements Runnable {
     static volatile boolean restoreNeeded;
     static volatile String lastSeenCluster;
     static volatile long lastAssertAt;
+    static volatile int lastHoldRate = 30;
     static int ctxLogCnt;
+    static long lastCtxLogAt;
+    static int fallbackHoldCnt;
 
     /** 判断目标顶层窗口列表（如 [58,33]）在 Display 4 上是否仍然在位：
      *  在 P2869 等固件上，当底层原车地图 33 处于不可见状态时，showDisplayablesResult 会仅回报可见前缀 [58]。
@@ -79,10 +82,9 @@ public final class Rebind implements Runnable {
 
     private static synchronized void ensureDsiWatcher() {
         if (dsiWatchInstalled) return;
-        dsiWatchInstalled = true;
         try {
             DSIProxy p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
-            if (p == null) { Log.log("rebind: DSIProxy null, using fallback hold"); return; }
+            if (p == null) { Log.log("rebind: DSIProxy null, will retry on next hold (fallback active)"); return; }
             Class lsnCls = Class.forName("org.dsi.ifc.displaymanagement.DSIDisplayManagementListener");
             Class targetCls = Class.forName("de.vw.mib.genericevents.Target");
             ClassLoader cl = lsnCls.getClassLoader();
@@ -113,11 +115,13 @@ public final class Rebind implements Runnable {
                         } else if ("activeContext".equals(name) && args != null && args.length >= 2
                             && args[0] instanceof Number && args[1] instanceof Number) {
                             int did = ((Number) args[1]).intValue();
+                            long nowMs = System.currentTimeMillis();
                             if (did == CLUSTER_DISPLAY && hold != null
-                                && (System.currentTimeMillis() - lastAssertAt) >= 600L) {
-                                if (ctxLogCnt < 10) {
-                                    ctxLogCnt++;
-                                    Log.log("rebind: display 4 activeContext=" + args[0] + " -> restore");
+                                && (nowMs - lastAssertAt) >= 600L) {
+                                ctxLogCnt++;
+                                if (ctxLogCnt <= 10 || (nowMs - lastCtxLogAt) >= 5000L) {
+                                    lastCtxLogAt = nowMs;
+                                    Log.log("rebind: display 4 activeContext=" + args[0] + " (#" + ctxLogCnt + ") -> restore");
                                 }
                                 lastSeenCluster = "ctx=" + args[0];
                                 restoreNeeded = true;
@@ -135,6 +139,7 @@ public final class Rebind implements Runnable {
             Method mAdd = p.getClass().getMethod("addResponseListener", new Class[] { targetCls, Class.class, DSIListener.class });
             try {
                 mAdd.invoke(p, new Object[] { null, lsnCls, dsiLsn });
+                dsiWatchInstalled = true;
                 Log.log("rebind: DSIDisplayManagementListener registered (null target)");
             } catch (Throwable t1) {
                 Object dummyTarget = Proxy.newProxyInstance(cl, new Class[] { targetCls }, new InvocationHandler() {
@@ -151,6 +156,7 @@ public final class Rebind implements Runnable {
                     }
                 });
                 mAdd.invoke(p, new Object[] { dummyTarget, lsnCls, dsiLsn });
+                dsiWatchInstalled = true;
                 Log.log("rebind: DSIDisplayManagementListener registered (proxy target)");
             }
         } catch (Throwable t) {
@@ -197,8 +203,15 @@ public final class Rebind implements Runnable {
         } else {
             userNative = false;
             setNativeFlag(false);
-            Log.log("switch: native -> CarPlay map " + list(sh));
-            rebind("hold" + csv(sh) + ";rate10;st");
+            int r = lastHoldRate >= 10 ? lastHoldRate : 30;
+            /* 实车验证默认绝不发送 vis0（避免原车地图状态机卡死 inst=1 导致仪表地图黑屏），仅显式建 v23_force_vis0 时启用 */
+            boolean forceVis0 = (new File("/mnt/app/eso/bin/apps/cluster/v23_force_vis0").exists()
+                || new File("/tmp/v23_force_vis0").exists())
+                && !new File("/mnt/app/eso/bin/apps/cluster/v23_keep_vis1").exists()
+                && !new File("/tmp/v23_keep_vis1").exists();
+            String visCmd = forceVis0 ? ";vis0" : "";
+            Log.log("switch: native -> CarPlay map " + list(sh) + visCmd + " rate" + r);
+            rebind("hold" + csv(sh) + visCmd + ";rate" + r + ";st");
         }
     }
     static String readSeq(File f) {
@@ -252,6 +265,7 @@ public final class Rebind implements Runnable {
                 }
                 if (g.startsWith("rate")) {
                     final int rate = Integer.parseInt(g.substring(4).trim());
+                    if (hold != null && rate >= 10) lastHoldRate = rate;
                     s.setUpdateRate(CLUSTER_DISPLAY, rate, new de.vw.mib.display.DisplayManagementResponse() {
                         public void finished(int r) { Log.log("rebind: rate " + rate + " finished " + r); }
                         public void setResult(int[] a) { }
@@ -341,9 +355,16 @@ public final class Rebind implements Runnable {
                             Log.log("rebind: restored display " + CLUSTER_DISPLAY + " -> " + list(h) + (prev != null ? " (was " + prev + ")" : ""));
                         } catch (Throwable t) { Log.log("hold restore error: " + t); }
                     } else if (!dsiWatchConfirmed && (now - lastHold) >= HOLD_FALLBACK_MS) {
+                        if (!dsiWatchInstalled) ensureDsiWatcher();
                         lastHold = now;
                         lastAssertAt = now;
-                        try { holdSvc.showDisplayables(CLUSTER_DISPLAY, h); } catch (Throwable t) { Log.log("hold error: " + t); }
+                        fallbackHoldCnt++;
+                        try {
+                            holdSvc.showDisplayables(CLUSTER_DISPLAY, h);
+                            if (fallbackHoldCnt <= 5 || (fallbackHoldCnt % 12) == 0) {
+                                Log.log("rebind: fallback hold #" + fallbackHoldCnt + " -> " + list(h));
+                            }
+                        } catch (Throwable t) { Log.log("hold error: " + t); }
                     }
                 }
             } catch (Throwable t) { Log.log("rebind loop error: " + t); }

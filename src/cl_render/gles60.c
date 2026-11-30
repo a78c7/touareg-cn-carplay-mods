@@ -25,6 +25,7 @@ typedef void (*PFN_Uniform4f)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
 typedef void (*PFN_Enable)(GLenum);
 typedef void (*PFN_Disable)(GLenum);
 typedef void (*PFN_BlendFunc)(GLenum, GLenum);
+typedef void (*PFN_Finish)(void);
 
 static volatile sig_atomic_t g_gles60_stop = 0;
 static void gles60_on_sig(int sig) { (void)sig; g_gles60_stop = 1; }
@@ -177,12 +178,18 @@ static int run_gles60_mode(int argc, char **argv) {
     int fmt = SCREEN_FORMAT_RGBX8888;
     int usage = SCREEN_USAGE_OPENGL_ES2;
     int transp = SCREEN_TRANSPARENCY_NONE;
+    int bg_col = (int)0xff000000u;
     int vis = 1;
     screen_set_window_property_iv(win, SCREEN_PROPERTY_SIZE, sz);
     screen_set_window_property_iv(win, SCREEN_PROPERTY_BUFFER_SIZE, sz);
     screen_set_window_property_iv(win, SCREEN_PROPERTY_FORMAT, &fmt);
     screen_set_window_property_iv(win, SCREEN_PROPERTY_USAGE, &usage);
     screen_set_window_property_iv(win, SCREEN_PROPERTY_TRANSPARENCY, &transp);
+#ifdef SCREEN_PROPERTY_COLOR
+    screen_set_window_property_iv(win, SCREEN_PROPERTY_COLOR, &bg_col);
+#else
+    screen_set_window_property_iv(win, 93, &bg_col);
+#endif
     screen_set_window_property_iv(win, SCREEN_PROPERTY_VISIBLE, &vis);
     screen_flush_context(ctx, 0);
     if (screen_create_window_buffers(win, 2) != 0) {
@@ -216,6 +223,9 @@ static int run_gles60_mode(int argc, char **argv) {
     PFN_Enable    gl_Enable    = (PFN_Enable)gles60_sym("glEnable");
     PFN_Disable   gl_Disable   = (PFN_Disable)gles60_sym("glDisable");
     PFN_BlendFunc gl_BlendFunc = (PFN_BlendFunc)gles60_sym("glBlendFunc");
+    PFN_Finish    gl_Finish    = (PFN_Finish)gles60_sym("glFinish");
+    int want_gl_finish = (access("/mnt/app/eso/bin/apps/cluster/v23_no_gl_finish", F_OK) != 0 &&
+                          access("/tmp/v23_no_gl_finish", F_OK) != 0);
     if (!gl_CreateShader || !gl_DrawArrays || !gl_Uniform1f || !gl_Uniform2f) {
         LOG("gles60: missing GLES2 symbols\n");
         return 18;
@@ -379,6 +389,7 @@ static int run_gles60_mode(int argc, char **argv) {
             }
         }
 
+        if (want_gl_finish && gl_Finish) gl_Finish();
         eglSwapBuffers(edpy, esurf);
     }
 

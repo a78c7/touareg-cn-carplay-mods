@@ -48,7 +48,8 @@ static void m_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgb
 static v23_draw_ops_t make_ops(mock_rec_t *m) {
     v23_draw_ops_t ops = {
         m, m_clear, m_map, m_shader, m_rect, m_circle, m_line, m_poly,
-        m_arc, m_ticks, m_needle, m_seg, m_bi, m_rng, m_text, m_dash, m_nav, m_arrow
+        m_arc, m_ticks, m_needle, m_seg, m_bi, m_rng, m_text, m_dash, m_nav, m_arrow,
+        NULL, NULL, NULL
     };
     return ops;
 }

@@ -190,7 +190,7 @@ static void init_once(void) {
     p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
     p_cc_decrypt_all = (fn_cc_decrypt_all_64x64_t)dlsym(RTLD_DEFAULT, "chacha20_poly1305_decrypt_all_64x64");
     if (g_alt) shm_init_early = 1;
-    plog("cl_alt v23.7 loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
+    plog("cl_alt v24.2 loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
          getpid(), getuid(), g_log, g_alt, g_safe_mode, p_cc_decrypt_all != NULL);
 }
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
@@ -492,16 +492,57 @@ static volatile int g_rx_stop, g_rx_running;
 static volatile long long g_last_rx_ms;   /* CLOCK_MONOTONIC ms of the last packet on stream 111 (keep-alive hold) */
 static long long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static pthread_mutex_t g_rx_lk = PTHREAD_MUTEX_INITIALIZER;
-static int read_exact(int fd, uint8_t *p, size_t n) {
+static int read_exact_timed(int fd, uint8_t *p, size_t n, const char *what, int *err_out) {
+    long long stall_start = 0, last_warn = 0;
     while (n) {
         struct pollfd pf = { fd, POLLIN, 0 };
         int r = poll(&pf, 1, 500);
-        if (g_rx_stop) return -1;
-        if (r <= 0) { if (r < 0 && errno != EINTR) return -1; continue; }
+        if (g_rx_stop) { if (err_out) *err_out = -2; return -1; }
+        if (r == 0) {
+            long long nm = mono_ms();
+            if (!stall_start) stall_start = nm;
+            if (nm - stall_start >= 2000 && nm - last_warn >= 2000) {
+                last_warn = nm;
+                plog("rx: stall %lldms mid-%s rem=%u", nm - stall_start, what, (unsigned)n);
+            }
+            continue;
+        }
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            if (err_out) *err_out = errno;
+            return -1;
+        }
         ssize_t k = read(fd, p, n);
-        if (k <= 0) { if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue; return -1; }
-        p += k; n -= k;
+        if (k == 0) { if (err_out) *err_out = 0; return -1; }
+        if (k < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            if (err_out) *err_out = errno;
+            return -1;
+        }
+        p += k; n -= (size_t)k;
+        stall_start = 0;
     }
+    return 0;
+}
+/* 包边界非阻塞轮询读 128B 包头：返回 0=读满完整包头，1=timeout_ms 内无包（安全回到循环执行命令/心跳），-1=断开或停止 */
+static int read_hdr_poll(int fd, uint8_t *hdr, int timeout_ms, int *err_out) {
+    struct pollfd pf = { fd, POLLIN, 0 };
+    int r = poll(&pf, 1, timeout_ms);
+    if (g_rx_stop) { if (err_out) *err_out = -2; return -1; }
+    if (r == 0) return 1;
+    if (r < 0) {
+        if (errno == EINTR) return 1;
+        if (err_out) *err_out = errno;
+        return -1;
+    }
+    ssize_t k = read(fd, hdr, 128);
+    if (k == 0) { if (err_out) *err_out = 0; return -1; }
+    if (k < 0) {
+        if (errno == EINTR || errno == EAGAIN) return 1;
+        if (err_out) *err_out = errno;
+        return -1;
+    }
+    if (k < 128) return read_exact_timed(fd, hdr + k, (size_t)(128 - k), "hdr_rest", err_out);
     return 0;
 }
 static void *rx_thread(void *arg) {
@@ -535,97 +576,124 @@ static void *rx_thread(void *arg) {
      * at once (again every 2 s while waiting). The phone otherwise sends key frames only when asked (3 in 14 min), so
      * one is also requested every 30 s: any damage we cannot detect clears within 30 s. */
     int wait_idr = 0; long long kf_req_ms = 0, last_idr_ms = 0, wait_since_ms = 0;
+    long long last_idle_log_ms = 0;
+    const char *end_reason = "stop";
+    int end_err = 0;
+    g_last_rx_ms = mono_ms();
     while (!g_rx_stop) {
-        if (read_exact(fd, hdr, 128)) break;
-        uint32_t bs = hdr[0] | hdr[1] << 8 | hdr[2] << 16 | (uint32_t)hdr[3] << 24;
-        unsigned op = hdr[4];
-        if (bs > 4u << 20) { plog("rx: bodySize %u too big, abort", bs); break; }
-        if (bs > cap) { body = realloc(body, bs); cap = bs; }
-        if (bs && read_exact(fd, body, bs)) break;
-        bytes += bs; opc[op & 255]++;
-        /* v21.1: update liveness heartbeat on EVERY received stream-111 packet (incl. op=5 keepalive & wait_idr),
-         * stored in upper 24 bits of g_shm->flags so clusterd never mistakes a static screen for a dead dio_manager. */
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        g_last_rx_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
-        if (g_shm) {
-            shm_hb = (shm_hb + 1u) & 0x00ffffffu;
-            if (shm_hb == 0u) shm_hb = 1u;
-            g_shm->flags = (shm_hb << 8) | 1u;
+        int hrc = read_hdr_poll(fd, hdr, 200, &end_err);
+        if (hrc < 0) {
+            end_reason = (end_err == -2) ? "stop" : (end_err == 0 ? "eof" : "hdr_err");
+            break;
         }
-        if ((op != 0 && op != 5 && opc[op] <= 5) || (op == 0 && bs <= 16 && ++small0 <= 5))
-            plog("rx: op=%u body=%u hdr=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", op, bs, hdr[4],hdr[5],hdr[6],hdr[7],hdr[8],hdr[9],hdr[10],hdr[11],hdr[12],hdr[13],hdr[14],hdr[15]);
-        if (op == 1 && bs >= 7) {           /* avcC: keep SPS/PPS as Annex-B */
-            cfg++; lensz = (body[4] & 3) + 1; psn = 0;
-            size_t p = 5; int ns = body[p++] & 0x1f;
-            for (int k = 0; k < ns && p + 2 <= bs; k++) { int n = body[p] << 8 | body[p + 1]; p += 2; if (p + n <= bs && psn + 4 + n <= sizeof ps) { memcpy(ps + psn, sc, 4); memcpy(ps + psn + 4, body + p, n); psn += 4 + n; } p += n; }
-            if (p < bs) { int np = body[p++]; for (int k = 0; k < np && p + 2 <= bs; k++) { int n = body[p] << 8 | body[p + 1]; p += 2; if (p + n <= bs && psn + 4 + n <= sizeof ps) { memcpy(ps + psn, sc, 4); memcpy(ps + psn + 4, body + p, n); psn += 4 + n; } p += n; } }
-            if (cfg <= 3) plog("rx: avcC lensz=%d ps=%u bytes", lensz, (unsigned)psn);
-        } else if (op == 0 && bs == 16 && g_have_ckey) {
-            /* v21.1: 0-byte encrypted frame with 16-byte AEAD tag still consumes a ChaCha20 nonce */
-            nonce++;
-        } else if (op == 0 && bs > 16 && g_have_ckey) {
-            uint32_t n = bs - 16;
-            uint64_t cur_nonce = nonce++;
-            int aead_rc = 0;
-            if (use_hw_aead && p_cc_decrypt_all) {
-                uint8_t nbuf[8];
-                for (int ni = 0; ni < 8; ni++) nbuf[ni] = (uint8_t)(cur_nonce >> (ni * 8));
-                aead_rc = p_cc_decrypt_all(g_ckey, nbuf, hdr, 128, body, n, body, body + n);
-                if (aead_rc != 0 && frames < 3 && ++aead_boot_fails >= 3) {
-                    /* 若未来异构固件包头 AAD 约定不同，首 3 帧自动回退纯流解密保底，绝不断流 */
-                    plog("rx: hw_aead startup mismatch (%d), falling back to stream chacha", aead_rc);
-                    use_hw_aead = 0;
+        if (hrc == 0) {
+            uint32_t bs = hdr[0] | hdr[1] << 8 | hdr[2] << 16 | (uint32_t)hdr[3] << 24;
+            unsigned op = hdr[4];
+            if (bs > 4u << 20) { plog("rx: bodySize %u too big, abort", bs); end_reason = "oversize"; break; }
+            if (bs > cap) { body = realloc(body, bs); cap = bs; }
+            if (bs && read_exact_timed(fd, body, bs, "body", &end_err)) {
+                end_reason = (end_err == -2) ? "stop" : (end_err == 0 ? "body_eof" : "body_err");
+                break;
+            }
+            bytes += bs; opc[op & 255]++;
+            last_idle_log_ms = 0;
+            /* v21.1: update liveness heartbeat on EVERY received stream-111 packet (incl. op=5 keepalive & wait_idr),
+             * stored in upper 24 bits of g_shm->flags so clusterd never mistakes a static screen for a dead dio_manager. */
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            g_last_rx_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+            if (g_shm) {
+                shm_hb = (shm_hb + 1u) & 0x00ffffffu;
+                if (shm_hb == 0u) shm_hb = 1u;
+                g_shm->flags = (shm_hb << 8) | 1u;
+            }
+            if ((op != 0 && op != 5 && opc[op] <= 5) || (op == 0 && bs <= 16 && ++small0 <= 5))
+                plog("rx: op=%u body=%u hdr=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", op, bs, hdr[4],hdr[5],hdr[6],hdr[7],hdr[8],hdr[9],hdr[10],hdr[11],hdr[12],hdr[13],hdr[14],hdr[15]);
+            if (op == 1 && bs >= 7) {           /* avcC: keep SPS/PPS as Annex-B */
+                cfg++; lensz = (body[4] & 3) + 1; psn = 0;
+                size_t p = 5; int ns = body[p++] & 0x1f;
+                for (int k = 0; k < ns && p + 2 <= bs; k++) { int n = body[p] << 8 | body[p + 1]; p += 2; if (p + n <= bs && psn + 4 + n <= sizeof ps) { memcpy(ps + psn, sc, 4); memcpy(ps + psn + 4, body + p, n); psn += 4 + n; } p += n; }
+                if (p < bs) { int np = body[p++]; for (int k = 0; k < np && p + 2 <= bs; k++) { int n = body[p] << 8 | body[p + 1]; p += 2; if (p + n <= bs && psn + 4 + n <= sizeof ps) { memcpy(ps + psn, sc, 4); memcpy(ps + psn + 4, body + p, n); psn += 4 + n; } p += n; } }
+                if (cfg <= 3) plog("rx: avcC lensz=%d ps=%u bytes", lensz, (unsigned)psn);
+            } else if (op == 0 && bs == 16 && g_have_ckey) {
+                /* v21.1: 0-byte encrypted frame with 16-byte AEAD tag still consumes a ChaCha20 nonce */
+                nonce++;
+            } else if (op == 0 && bs > 16 && g_have_ckey) {
+                uint32_t n = bs - 16;
+                uint64_t cur_nonce = nonce++;
+                int aead_rc = 0;
+                if (use_hw_aead && p_cc_decrypt_all) {
+                    uint8_t nbuf[8];
+                    for (int ni = 0; ni < 8; ni++) nbuf[ni] = (uint8_t)(cur_nonce >> (ni * 8));
+                    aead_rc = p_cc_decrypt_all(g_ckey, nbuf, hdr, 128, body, n, body, body + n);
+                    if (aead_rc != 0 && frames < 3 && ++aead_boot_fails >= 3) {
+                        /* 若未来异构固件包头 AAD 约定不同，首 3 帧自动回退纯流解密保底，绝不断流 */
+                        plog("rx: hw_aead startup mismatch (%d), falling back to stream chacha", aead_rc);
+                        use_hw_aead = 0;
+                        cc_aead_decrypt(g_ckey, cur_nonce, body, n);
+                        aead_rc = 0;
+                    }
+                } else {
                     cc_aead_decrypt(g_ckey, cur_nonce, body, n);
-                    aead_rc = 0;
                 }
-            } else {
-                cc_aead_decrypt(g_ckey, cur_nonce, body, n);
-            }
-            frames++;
-            if (abcap < n + psn + 64) { abcap = n + psn + 64; ab = realloc(ab, abcap); }
-            size_t p = 0, w = 0; int isidr = 0, good = (aead_rc == 0);
-            while (good && p + (size_t)lensz <= n) {
-                uint32_t L = 0; for (int i = 0; i < lensz; i++) L = (L << 8) | body[p + i];
-                p += (size_t)lensz;
-                if (!L || p + L > n) { good = 0; break; }
-                if ((body[p] & 0x1f) == 5) isidr = 1;
-                memcpy(ab + w, sc, 4); memcpy(ab + w + 4, body + p, L); w += 4 + L; p += L;
-            }
-            if (good && (p != n || w == 0)) good = 0;
-            if (good) {
-                memcpy(ab + w, au_tail, sizeof(au_tail));
-                w += sizeof(au_tail);
-            }
-            {
-                struct timespec tn; clock_gettime(CLOCK_MONOTONIC, &tn);
-                long long nm = (long long)tn.tv_sec * 1000 + tn.tv_nsec / 1000000;
-                if (!last_idr_ms) last_idr_ms = nm;
-                if (!good) {
-                    badnal++; if (badnal <= 3 || badnal % 100 == 0) plog("rx: bad AEAD/NAL frame %lu (aead_rc=%d p=%u n=%u)", frames, aead_rc, (unsigned)p, (unsigned)n);
-                    if (!wait_idr) { wait_idr = 1; wait_since_ms = nm; plog("rx: frame dropped -> holding the picture until a key frame"); }
+                frames++;
+                if (abcap < n + psn + 64) { abcap = n + psn + 64; ab = realloc(ab, abcap); }
+                size_t p = 0, w = 0; int isidr = 0, good = (aead_rc == 0);
+                while (good && p + (size_t)lensz <= n) {
+                    uint32_t L = 0; for (int i = 0; i < lensz; i++) L = (L << 8) | body[p + i];
+                    p += (size_t)lensz;
+                    if (!L || p + L > n) { good = 0; break; }
+                    if ((body[p] & 0x1f) == 5) isidr = 1;
+                    memcpy(ab + w, sc, 4); memcpy(ab + w + 4, body + p, L); w += 4 + L; p += L;
                 }
-                if (wait_idr && !isidr && nm - kf_req_ms >= 2000) { kf_req_ms = nm; send_cmd("forceKeyFrame", NULL); }
-                /* v23.7: 稳态行车彻底解耦 g_gop_valid / 6MB 水位（cl_render 启动时已主动请求 idr），
-                 * 停止白天高德 4~7.4Mbps 下每 30.0s 周期强插大 IDR 帧，仅保留 300s 超长周期温和兜底。 */
-                else if (!wait_idr && nm - last_idr_ms >= 300000 && nm - kf_req_ms >= 30000) {
-                    kf_req_ms = nm;
-                    send_cmd("forceKeyFrame", NULL);
+                if (good && (p != n || w == 0)) good = 0;
+                if (good) {
+                    memcpy(ab + w, au_tail, sizeof(au_tail));
+                    w += sizeof(au_tail);
                 }
-                if (!good) continue;
-                if (wait_idr && !isidr) continue;          /* P frames without their reference: do not decode */
-                if (wait_idr) { wait_idr = 0; plog("rx: key frame after %lld ms, picture resumes", nm - wait_since_ms); }
-                if (isidr) last_idr_ms = nm;
+                {
+                    struct timespec tn; clock_gettime(CLOCK_MONOTONIC, &tn);
+                    long long nm = (long long)tn.tv_sec * 1000 + tn.tv_nsec / 1000000;
+                    if (!last_idr_ms) last_idr_ms = nm;
+                    if (!good) {
+                        badnal++; if (badnal <= 3 || badnal % 100 == 0) plog("rx: bad AEAD/NAL frame %lu (aead_rc=%d p=%u n=%u)", frames, aead_rc, (unsigned)p, (unsigned)n);
+                        if (!wait_idr) { wait_idr = 1; wait_since_ms = nm; plog("rx: frame dropped -> holding the picture until a key frame"); }
+                    }
+                    if (wait_idr && !isidr && nm - kf_req_ms >= 2000) { kf_req_ms = nm; send_cmd("forceKeyFrame", NULL); }
+                    /* v23.7: 稳态行车彻底解耦 g_gop_valid / 6MB 水位（cl_render 启动时已主动请求 idr），
+                     * 停止白天高德 4~7.4Mbps 下每 30.0s 周期强插大 IDR 帧，仅保留 300s 超长周期温和兜底。 */
+                    else if (!wait_idr && nm - last_idr_ms >= 300000 && nm - kf_req_ms >= 30000) {
+                        kf_req_ms = nm;
+                        send_cmd("forceKeyFrame", NULL);
+                    }
+                    if (!good) continue;
+                    if (wait_idr && !isidr) continue;          /* P frames without their reference: do not decode */
+                    if (wait_idr) { wait_idr = 0; plog("rx: key frame after %lld ms, picture resumes", nm - wait_since_ms); }
+                    if (isidr) last_idr_ms = nm;
+                }
+                long long shm_t0 = mono_ms();
+                if (isidr) {
+                    idr++; st_idr = idr;
+                    gop_reset();
+                    if (psn) { shm_write(ps, psn); gop_add(ps, psn); }
+                    if (idr <= 5 || idr % 20 == 0) plog("rx: IDR #%lu at frame %lu", idr, frames);
+                }
+                shm_write(ab, w); gop_add(ab, w);
+                long long shm_dt = mono_ms() - shm_t0;
+                if (shm_dt >= 25) plog("rx: slow shm_write %lldms (frame=%lu bytes=%u)", shm_dt, frames, (unsigned)w);
             }
-            if (isidr) {
-                idr++; st_idr = idr;
-                gop_reset();
-                if (psn) { shm_write(ps, psn); gop_add(ps, psn); }
-                if (idr <= 5 || idr % 20 == 0) plog("rx: IDR #%lu at frame %lu", idr, frames);
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            g_last_rx_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+        } else {
+            /* 包边界静默等待：不刷新 g_last_rx_ms 与 shm 心跳，保留真断链检测，但持续执行命令轮询并每 2s 打诊断心跳 */
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            long long nm = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+            long long silent_ms = nm - g_last_rx_ms;
+            if (silent_ms >= 2000 && nm - last_idle_log_ms >= 2000) {
+                last_idle_log_ms = nm;
+                plog("rx: idle %lldms waiting hdr (frames=%lu idr=%lu shm_total=%u op0=%lu op5=%lu)",
+                     silent_ms, frames, idr, g_shm ? g_shm->total_bytes : 0, opc[0], opc[5]);
             }
-            shm_write(ab, w); gop_add(ab, w);
         }
-        clock_gettime(CLOCK_MONOTONIC, &t);
-        g_last_rx_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         long el = t.tv_sec - t0.tv_sec;
         st_frames = frames;
         if (!ui_sent && idr > 0) {
@@ -640,11 +708,11 @@ static void *rx_thread(void *arg) {
             kf_retry++; plog("rx: no IDR after %lds (frames=%lu), forceKeyFrame #%d", el, frames, kf_retry);
             send_cmd("forceKeyFrame", NULL);
         }
-        if (t.tv_sec - last_status >= 2) { last_status = t.tv_sec; write_status("rx"); }
+        if (t.tv_sec - last_status >= 2) { last_status = t.tv_sec; write_status(hrc == 1 ? "rx_idle" : "rx"); }
         (void)kf1; (void)kf2;
         /* command file: written by root / the HMI plug-in, never deleted by us (uid 1037 cannot).
          * v19.2: polled every 100 ms and acted on when its content or mtime changes (writers add "#<seq>" so repeated
-         * commands differ); before, once a second on mtime only (1 s resolution), which made steering-wheel zoom laggy */
+         * commands differ); v24.2: runs even during packet silence so watchdog 'wake 2' actually fires. */
         long long now_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         if (ui_sent) {
             int cur_sui = g_suggest_ui_seq;
@@ -674,6 +742,7 @@ static void *rx_thread(void *arg) {
                 else {
                     int raw_n = 1; char w[16] = ""; int has_n = (sscanf(cb, "%15s %d", w, &raw_n) >= 2);
                     int n = raw_n < 1 ? 1 : (raw_n > 10 ? 10 : raw_n);
+                    long long cmd_t0 = mono_ms();
                     plog("cmd file: %s %d", w, has_n ? raw_n : 1);
                     if (!strcmp(w, "idr")) send_cmd("forceKeyFrame", NULL);
                     else if (!strcmp(w, "va")) {      /* "va N": switch safe-area preset live */
@@ -709,6 +778,8 @@ static void *rx_thread(void *arg) {
                             plog("rx: replayed GOP %u bytes", g_gopn);
                         } else plog("rx: replay unavailable (valid=%d n=%u)", g_gop_valid, g_gopn);
                     }
+                    long long cmd_dt = mono_ms() - cmd_t0;
+                    if (cmd_dt >= 250) plog("cmd file: %s took %lldms", w, cmd_dt);
                 }
             }
         }
@@ -717,7 +788,7 @@ static void *rx_thread(void *arg) {
             plog("rx: %lds frames=%lu idr=%lu badnal=%lu bytes=%lu shm_total=%u op0=%lu op1=%lu op2=%lu op3=%lu op4=%lu op5=%lu other=%lu small0=%lu", el, frames, idr, badnal, bytes, g_shm ? g_shm->total_bytes : 0, opc[0], opc[1], opc[2], opc[3], opc[4], opc[5], bytes ? 0UL : 0UL, small0);
         }
     }
-    plog("rx: ended frames=%lu idr=%lu badnal=%lu", frames, idr, badnal);
+    plog("rx: ended (%s err=%d) frames=%lu idr=%lu badnal=%lu", end_reason, end_err, frames, idr, badnal);
     st_rx = 0; write_status("rx_ended");
     if (g_shm) g_shm->flags = 0u;
     free(body); free(ab);
@@ -737,8 +808,9 @@ static int rx_start(void) {
     int s = socket(AF_INET6, SOCK_STREAM, 0);
     if (s < 0) { plog("rx: socket errno=%d", errno); return -1; }
     int on = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    /* head unit pf only passes fixed ports on carplay0/bcm0; 6030 is stock 110, 7000 is RTSP */
-    static const int ports[] = { 6200, 6100, 7100, 5010 };
+    /* head unit pf only passes fixed ports on carplay0/bcm0; 6030 is stock 110, 7000 is RTSP;
+     * 避开 7100/6001 保留给其他本机服务，优先用 6200 / 6100 / 5010 / 6000 */
+    static const int ports[] = { 6200, 6100, 5010, 6000 };
     struct sockaddr_in6 a; int bound = 0;
     for (unsigned i = 0; i < sizeof ports / sizeof ports[0] && !bound; i++) {
         memset(&a, 0, sizeof a); a.sin6_len = sizeof a; a.sin6_family = AF_INET6; a.sin6_port = htons(ports[i]);

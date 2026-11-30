@@ -43,6 +43,12 @@ public class Activator implements BundleActivator {
         } catch (Throwable t) {
             Log.log("siri short-press start error: " + t);
         }
+        try {
+            MediaBridge.start();
+            Log.log("mediabridge thread started");
+        } catch (Throwable t) {
+            Log.log("mediabridge start error: " + t);
+        }
     }
 
     public void stop(BundleContext ctx) throws Exception {
@@ -52,6 +58,7 @@ public class Activator implements BundleActivator {
             Rebind.stop = true;
             KeyProbe.stop = true;
             SiriShort.stop = true;
+            MediaBridge.stop = true;
             Bridge.stopThread();
         } catch (Throwable t) {
             Log.log("Activator.stop error: " + t);
