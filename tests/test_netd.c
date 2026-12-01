@@ -434,6 +434,20 @@ typedef struct {
     int  ap_scan_val;
     int  ap_scan_set_1_cnt;
     int  ap_scan_restore_0_cnt;
+    int  filter_ssids_val;
+    int  filter_ssids_cleared;
+    int  filter_ssids_restored;
+    char freq_list_val[64];
+    int  freq_list_cleared;
+    int  freq_list_restored;
+    int  ssid_quoted_fix_cnt;
+    int  wpa2_proto_cnt;
+    int  wpa2_pmf0_cnt;
+    int  attach_cnt;
+    int  detach_cnt;
+    int  has_mon;
+    struct sockaddr_un mon_peer;
+    socklen_t mon_plen;
     int  stock_net0_removed;
     int  status_calls;
 } mock_wpa_srv_t;
@@ -458,6 +472,29 @@ static void *mock_wpa_thread(void *arg) {
             snprintf(rep, sizeof(rep), "%d\n", s->ap_scan_val);
         } else if (strcmp(buf, "GET country") == 0) {
             snprintf(rep, sizeof(rep), "CN\n");
+        } else if (strcmp(buf, "GET filter_ssids") == 0) {
+            snprintf(rep, sizeof(rep), "%d\n", s->filter_ssids_val);
+        } else if (strcmp(buf, "SET filter_ssids 0") == 0) {
+            s->filter_ssids_val = 0;
+            s->filter_ssids_cleared++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "SET filter_ssids 1") == 0) {
+            s->filter_ssids_val = 1;
+            s->filter_ssids_restored++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "GET freq_list") == 0) {
+            snprintf(rep, sizeof(rep), "%s\n", s->freq_list_val);
+        } else if (strncmp(buf, "SET freq_list ", 14) == 0) {
+            if (buf[14] == '\0') {
+                s->freq_list_val[0] = '\0';
+                s->freq_list_cleared++;
+            } else {
+                snprintf(s->freq_list_val, sizeof(s->freq_list_val), "%s", buf + 14);
+                s->freq_list_restored++;
+            }
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "GET pmf") == 0) {
+            snprintf(rep, sizeof(rep), "1\n");
         } else if (strncmp(buf, "AP_SCAN ", 8) == 0) {
             int v = atoi(buf + 8);
             s->ap_scan_val = v;
@@ -468,7 +505,15 @@ static void *mock_wpa_thread(void *arg) {
             int nid = s->next_id++;
             s->added_cnt++;
             snprintf(rep, sizeof(rep), "%d\n", nid);
+        } else if (strncmp(buf, "GET_NETWORK 1 ssid", 18) == 0) {
+            /* 模拟 wpa_supplicant-2.5-wapi 误把十六进制当成字面量字符串返回，验证自动回退引号 ASCII */
+            snprintf(rep, sizeof(rep), "\"41495f5a54455f4d494649\"\n");
+        } else if (strncmp(buf, "GET_NETWORK 2 ssid", 18) == 0) {
+            snprintf(rep, sizeof(rep), "\"PhoneHotspot\"\n");
         } else if (strncmp(buf, "SET_NETWORK ", 12) == 0) {
+            if (strstr(buf, "1 ssid \"AI_ZTE_MIFI\"") != NULL) s->ssid_quoted_fix_cnt++;
+            if (strstr(buf, " proto RSN WPA") != NULL) s->wpa2_proto_cnt++;
+            if (strstr(buf, " ieee80211w 0") != NULL) s->wpa2_pmf0_cnt++;
             snprintf(rep, sizeof(rep), "OK\n");
         } else if (strncmp(buf, "ENABLE_NETWORK ", 15) == 0) {
             s->enabled_cnt++;
@@ -486,8 +531,28 @@ static void *mock_wpa_thread(void *arg) {
         } else if (strcmp(buf, "RECONNECT") == 0) {
             s->reconnect_cnt++;
             snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strncmp(buf, "SELECT_NETWORK ", 15) == 0) {
+            snprintf(rep, sizeof(rep), "OK\n");
         } else if (strcmp(buf, "REASSOCIATE") == 0) {
             s->reassociate_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+            if (s->has_mon) {
+                const char *ev1 = "<3>Trying to associate with aa:bb:cc:dd:ee:ff (SSID='AI_ZTE_MIFI' freq=2462 MHz)";
+                const char *ev2 = "<3>CTRL-EVENT-ASSOC-REJECT bssid=aa:bb:cc:dd:ee:ff status_code=1";
+                const char *ev3 = "<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed [id=1]";
+                (void)sendto(s->fd, ev1, strlen(ev1), 0, (struct sockaddr *)&s->mon_peer, s->mon_plen);
+                (void)sendto(s->fd, ev2, strlen(ev2), 0, (struct sockaddr *)&s->mon_peer, s->mon_plen);
+                (void)sendto(s->fd, ev3, strlen(ev3), 0, (struct sockaddr *)&s->mon_peer, s->mon_plen);
+            }
+        } else if (strcmp(buf, "ATTACH") == 0) {
+            s->attach_cnt++;
+            s->has_mon = 1;
+            s->mon_peer = peer;
+            s->mon_plen = plen;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "DETACH") == 0) {
+            s->detach_cnt++;
+            s->has_mon = 0;
             snprintf(rep, sizeof(rep), "OK\n");
         } else if (strcmp(buf, "SCAN") == 0) {
             snprintf(rep, sizeof(rep), "OK\n");
@@ -557,10 +622,12 @@ static void test_wpa_ctrl_zero_kill(void) {
     srv.fd = sfd;
     srv.next_id = 1;     /* 预留 id=0 模拟原厂既有网络，断言绝不误删 */
     srv.ap_scan_val = 0; /* 模拟原厂默认 ap_scan=0，验证注入升至 1 且清理恢复为 0 */
+    srv.filter_ssids_val = 1;
+    snprintf(srv.freq_list_val, sizeof(srv.freq_list_val), "2412 2437 2462");
     pthread_t th;
     assert(pthread_create(&th, NULL, mock_wpa_thread, &srv) == 0);
 
-    /* 1) 零杀进程注入 2 条网络（应显式下发 AP_SCAN 1 + RECONNECT + REASSOCIATE） */
+    /* 1) 零杀进程注入 2 条网络（验证 AP_SCAN 1、filter_ssids/freq_list 清空、SSID 引号回退与 WPA2 参数） */
     int added = wpa_ctrl_inject_from_file(srv_path, tmpdir, conf_path, ids_path);
     assert(added == 2);
     assert(g_ctrl_injected_cnt == 2);
@@ -568,9 +635,57 @@ static void test_wpa_ctrl_zero_kill(void) {
     assert(g_ctrl_orig_ap_scan == 0);
     assert(srv.added_cnt == 2 && srv.enabled_cnt == 2 && srv.scan_iv_5_cnt == 1);
     assert(srv.reconnect_cnt == 1 && srv.reassociate_cnt == 1 && srv.ap_scan_set_1_cnt == 1);
+    assert(srv.filter_ssids_cleared == 1 && srv.freq_list_cleared == 1);
+    assert(srv.ssid_quoted_fix_cnt == 1);
+    assert(srv.wpa2_proto_cnt == 2 && srv.wpa2_pmf0_cnt == 2);
     assert(strstr(g_ctrl_last_inject_info, "ap_scan=0->1(OK)") != NULL);
     assert(strstr(g_ctrl_last_inject_info, "country=CN") != NULL);
+    assert(strstr(g_ctrl_last_inject_info, "ssid_chk=1/1/0") != NULL);
     assert(file_exists(ids_path));
+
+    /* 1b) 原厂 conf 路径提取、脱敏全局读取与实时 ATTACH 事件抓包（零隐私断言） */
+    {
+        char cp1[128], cp2[128];
+        assert(wpa_extract_conf_path("/armle/usr/sbin/wpa_supplicant-2.5-wapi -tdd -D qwdi -ibcm2 -c/ramdisks/sys/connect/wpa_supplicant.conf", cp1, sizeof(cp1)) == 0);
+        assert(strcmp(cp1, "/ramdisks/sys/connect/wpa_supplicant.conf") == 0);
+        assert(wpa_extract_conf_path("wpa_supplicant -i bcm2 -c /tmp/alt.conf", cp2, sizeof(cp2)) == 0);
+        assert(strcmp(cp2, "/tmp/alt.conf") == 0);
+
+        char stock_conf[128], sc_sum[256];
+        snprintf(stock_conf, sizeof(stock_conf), "%s/stock.conf", tmpdir);
+        FILE *sfp = fopen(stock_conf, "wb");
+        assert(sfp != NULL);
+        fputs("ctrl_interface=/var/run/wpa_supplicant\n"
+              "ap_scan=1\n"
+              "p2p_disabled=1\n"
+              "freq_list=2412 2462\n"
+              "sae_password=NeverLeakMe\n"
+              "network={\n"
+              "    ssid=\"StockHiddenSSID\"\n"
+              "    psk=\"StockSecretKey\"\n"
+              "}\n", sfp);
+        fclose(sfp);
+        int snets = -1;
+        assert(wpa_summarize_stock_conf(stock_conf, sc_sum, sizeof(sc_sum), &snets) == 0);
+        assert(snets == 1);
+        assert(strstr(sc_sum, "p2p_disabled=1") != NULL);
+        assert(strstr(sc_sum, "freq_list=2412 2462") != NULL);
+        assert(strstr(sc_sum, "NeverLeakMe") == NULL);
+        assert(strstr(sc_sum, "StockHiddenSSID") == NULL);
+        assert(strstr(sc_sum, "StockSecretKey") == NULL);
+
+        char ev_buf[512], r_sel[24], r_ra[24];
+        int ec = wpa_ctrl_capture_select_events(srv_path, tmpdir, 1, ev_buf, sizeof(ev_buf),
+                                                r_sel, sizeof(r_sel), r_ra, sizeof(r_ra));
+        assert(ec == 3);
+        assert(strcmp(r_sel, "OK") == 0 && strcmp(r_ra, "OK") == 0);
+        assert(srv.attach_cnt == 1 && srv.detach_cnt == 1);
+        assert(strstr(ev_buf, "CTRL-EVENT-ASSOC-REJECT") != NULL);
+        assert(strstr(ev_buf, "status_code=1") != NULL);
+        assert(strstr(ev_buf, "freq=2462 MHz") != NULL);
+        assert(strstr(ev_buf, "aa:bb:cc") == NULL);
+        assert(strstr(ev_buf, "AI_ZTE_MIFI") == NULL);
+    }
 
     /* 2) 零隐私诊断解析器断言：绝不输出 SSID/BSSID，准确识别禁用状态与 2.4G/5G 命中 */
     {
@@ -627,13 +742,16 @@ static void test_wpa_ctrl_zero_kill(void) {
     assert(wpa_ctrl_poll_status(srv_path, tmpdir, stbuf, sizeof(stbuf)) == 1);
     assert(strcmp(stbuf, "COMPLETED") == 0);
 
-    /* 4) 关闭清理：仅删我们注入的 #1/#2，绝不动原厂 #0，且将 ap_scan 无损还原为 0 */
+    /* 4) 关闭清理：仅删我们注入的 #1/#2，绝不动原厂 #0，且无损还原 ap_scan / filter_ssids / freq_list */
     write_tmp_text_inplace(state_path, "CONNECTED\n");
     wpa_ctrl_cleanup(srv_path, tmpdir, ids_path, state_path);
     assert(g_ctrl_injected_cnt == 0);
     assert(srv.removed_cnt == 2);
     assert(srv.disconnect_cnt == 1);
     assert(srv.ap_scan_restore_0_cnt == 1);
+    assert(srv.filter_ssids_restored == 1);
+    assert(srv.freq_list_restored == 1);
+    assert(strcmp(srv.freq_list_val, "2412 2437 2462") == 0);
     assert(srv.stock_net0_removed == 0);
     assert(!file_exists(ids_path));
     assert(!file_exists(state_path));
