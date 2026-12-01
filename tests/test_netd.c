@@ -489,7 +489,7 @@ static void *mock_wpa_thread(void *arg) {
                 s->freq_list_val[0] = '\0';
                 s->freq_list_cleared++;
             } else {
-                snprintf(s->freq_list_val, sizeof(s->freq_list_val), "%s", buf + 14);
+                snprintf(s->freq_list_val, sizeof(s->freq_list_val), "%.63s", buf + 14);
                 s->freq_list_restored++;
             }
             snprintf(rep, sizeof(rep), "OK\n");

@@ -292,7 +292,7 @@ static int     g_ctrl_connected = 0;
 static int     g_ctrl_orig_ap_scan = -1;
 static int     g_ctrl_orig_filter_ssids = -1;
 static char    g_ctrl_orig_freq_list[128] = "";
-static char    g_ctrl_last_inject_info[384] = "";
+static char    g_ctrl_last_inject_info[512] = "";
 static char    g_ps_stock_wpa_cmd[192] = "";
 
 static void sanitize_wpa_cmdline(const char *src, char *dst, size_t dsz) {
