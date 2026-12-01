@@ -59,7 +59,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.1-test1"
+#define NETD_VERSION "v24.3.2"
 #endif
 
 static int g_dry_test = 0;
@@ -284,17 +284,66 @@ static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0, g_ps_wpa = 0, g_ps_
 
 /* 零杀进程 wpa_ctrl 热注入状态（复用原厂 wpa_supplicant 控制套接字，避免 kill 原厂进程引发 connectionmanager 重载 devnp-qwdi） */
 #define WPA_MAX_NETS 12
-static int  g_ctrl_ids[WPA_MAX_NETS];
-static int  g_ctrl_injected_cnt = 0;
-static int  g_ctrl_connected = 0;
+static int     g_ctrl_ids[WPA_MAX_NETS];
+static uint8_t g_ctrl_ssid_raw[WPA_MAX_NETS][32];
+static size_t  g_ctrl_ssid_len[WPA_MAX_NETS];
+static int     g_ctrl_injected_cnt = 0;
+static int     g_ctrl_connected = 0;
+static int     g_ctrl_orig_ap_scan = -1;
+static char    g_ctrl_last_inject_info[192] = "";
+static char    g_ps_stock_wpa_cmd[192] = "";
+
+static void sanitize_wpa_cmdline(const char *src, char *dst, size_t dsz) {
+    if (!dst || dsz == 0) return;
+    dst[0] = '\0';
+    if (!src || !src[0]) return;
+    size_t pos = 0;
+    const char *p = src;
+    while (*p && pos + 2 < dsz) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!*p) break;
+        const char *tok = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+        size_t tlen = (size_t)(p - tok);
+        if (pos > 0 && pos + 2 < dsz) dst[pos++] = ' ';
+        /* 仅过滤潜在含密码/密钥的 token，其余命令行参数原样保留以便排障 */
+        int sensitive = 0;
+        for (size_t i = 0; i + 2 < tlen; i++) {
+            int c0 = tolower((unsigned char)tok[i]);
+            int c1 = tolower((unsigned char)tok[i + 1]);
+            int c2 = tolower((unsigned char)tok[i + 2]);
+            if ((c0 == 'p' && c1 == 's' && c2 == 'k') ||
+                (c0 == 'p' && c1 == 'a' && c2 == 's' && i + 3 < tlen && tolower((unsigned char)tok[i + 3]) == 's') ||
+                (c0 == 's' && c1 == 'e' && c2 == 'c' && i + 5 < tlen &&
+                 tolower((unsigned char)tok[i + 3]) == 'r' && tolower((unsigned char)tok[i + 4]) == 'e' &&
+                 tolower((unsigned char)tok[i + 5]) == 't')) {
+                sensitive = 1;
+                break;
+            }
+        }
+        if (sensitive) {
+            const char *red = "[REDACTED]";
+            size_t rl = strlen(red);
+            if (pos + rl >= dsz) rl = dsz - 1 - pos;
+            memcpy(dst + pos, red, rl);
+            pos += rl;
+        } else {
+            if (pos + tlen >= dsz) tlen = dsz - 1 - pos;
+            memcpy(dst + pos, tok, tlen);
+            pos += tlen;
+        }
+    }
+    dst[pos] = '\0';
+}
 
 static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio) {
-    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0; return; }
+    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0; g_ps_stock_wpa_cmd[0] = '\0'; return; }
     struct timespec ts;
     uint64_t now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (uint64_t)ts.tv_sec : (uint64_t)time(NULL);
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
         g_ps_cache_ts = now;
         g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0;
+        g_ps_stock_wpa_cmd[0] = '\0';
         if (system("pidin -F '%n %A' >/tmp/.netd_ps 2>/dev/null") == 0) {
             FILE *fp = fopen("/tmp/.netd_ps", "r");
             if (fp) {
@@ -305,7 +354,10 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
                     else if (strstr(line, "dio_manager")) g_ps_dio = 1;
                     else if (strstr(line, "wpa_supplicant")) {
                         if (strstr(line, "wifi_dev/wpa.conf")) g_ps_wpa = 1;
-                        else g_ps_stock_wpa = 1;
+                        else {
+                            g_ps_stock_wpa = 1;
+                            if (!g_ps_stock_wpa_cmd[0]) sanitize_wpa_cmdline(line, g_ps_stock_wpa_cmd, sizeof(g_ps_stock_wpa_cmd));
+                        }
                     }
                     else if (strstr(line, "sshd")) g_ps_sshd = 1;
                 }
@@ -1987,15 +2039,12 @@ static int wpa_ctrl_cmd_path(const char *srv_path, const char *cli_dir,
         pfd.fd = fd;
         pfd.events = POLLIN;
         if (poll(&pfd, 1, 500) > 0 && (pfd.revents & POLLIN)) {
-            char tmp[2048];
-            ssize_t rn = recv(fd, tmp, sizeof(tmp) - 1, 0);
+            char small_tmp[256];
+            char *dst = (reply && rsz > 1) ? reply : small_tmp;
+            size_t dcap = (reply && rsz > 1) ? (rsz - 1) : (sizeof(small_tmp) - 1);
+            ssize_t rn = recv(fd, dst, dcap, 0);
             if (rn > 0) {
-                tmp[rn] = '\0';
-                if (reply && rsz > 0) {
-                    size_t cp = (size_t)rn < (rsz - 1) ? (size_t)rn : (rsz - 1);
-                    memcpy(reply, tmp, cp);
-                    reply[cp] = '\0';
-                }
+                dst[rn] = '\0';
                 rc = 0;
             }
         }
@@ -2003,6 +2052,227 @@ static int wpa_ctrl_cmd_path(const char *srv_path, const char *cli_dir,
     close(fd);
     unlink(cli_path);
     return rc;
+}
+
+static int wpa_hex_nibble(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 将 wpa.conf 中的 ssid 值（"ASCII" 或未加引号的十六进制串）解码为原始字节，绝不打印到日志 */
+static size_t wpa_decode_conf_ssid(const char *val, uint8_t *out, size_t cap) {
+    if (!val || !val[0] || !out || cap == 0) return 0;
+    size_t len = strlen(val);
+    size_t n = 0;
+    if (len >= 2 && val[0] == '"' && val[len - 1] == '"') {
+        for (size_t i = 1; i + 1 < len && n < cap; i++) {
+            if (val[i] == '\\' && i + 2 < len) {
+                char e = val[i + 1];
+                if (e == 'x' && i + 4 < len) {
+                    int hi = wpa_hex_nibble((unsigned char)val[i + 2]);
+                    int lo = wpa_hex_nibble((unsigned char)val[i + 3]);
+                    if (hi >= 0 && lo >= 0) {
+                        out[n++] = (uint8_t)((hi << 4) | lo);
+                        i += 3;
+                        continue;
+                    }
+                }
+                if (e == '"' || e == '\\') { out[n++] = (uint8_t)e; i++; continue; }
+            }
+            out[n++] = (uint8_t)val[i];
+        }
+        return n;
+    }
+    if ((len & 1u) == 0u && len > 0) {
+        size_t i;
+        for (i = 0; i < len; i += 2) {
+            int hi = wpa_hex_nibble((unsigned char)val[i]);
+            int lo = wpa_hex_nibble((unsigned char)val[i + 1]);
+            if (hi < 0 || lo < 0) return 0;
+            if (n < cap) out[n++] = (uint8_t)((hi << 4) | lo);
+        }
+        return n;
+    }
+    return 0;
+}
+
+/* 将 wpa_supplicant SCAN_RESULTS 中经 printf_encode 转义的 SSID 列还原为原始字节 */
+static size_t wpa_decode_scan_ssid(const char *val, size_t vlen, uint8_t *out, size_t cap) {
+    if (!val || !out || cap == 0) return 0;
+    size_t n = 0;
+    for (size_t i = 0; i < vlen && n < cap; i++) {
+        if (val[i] == '\\' && i + 1 < vlen) {
+            char e = val[i + 1];
+            if (e == 'x' && i + 3 < vlen) {
+                int hi = wpa_hex_nibble((unsigned char)val[i + 2]);
+                int lo = wpa_hex_nibble((unsigned char)val[i + 3]);
+                if (hi >= 0 && lo >= 0) {
+                    out[n++] = (uint8_t)((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+            } else if (e == '\\' || e == '"') { out[n++] = (uint8_t)e; i++; continue; }
+            else if (e == 't') { out[n++] = '\t'; i++; continue; }
+            else if (e == 'r') { out[n++] = '\r'; i++; continue; }
+            else if (e == 'n') { out[n++] = '\n'; i++; continue; }
+            else if (e == 'e') { out[n++] = 0x1b; i++; continue; }
+        }
+        out[n++] = (uint8_t)val[i];
+    }
+    return n;
+}
+
+static void wpa_trim_reply_token(const char *rep, char *out, size_t osz) {
+    if (!out || osz == 0) return;
+    out[0] = '\0';
+    if (!rep) return;
+    while (*rep == ' ' || *rep == '\t' || *rep == '\r' || *rep == '\n') rep++;
+    size_t n = 0;
+    while (rep[n] && rep[n] != '\r' && rep[n] != '\n' && n + 1 < osz) {
+        out[n] = rep[n];
+        n++;
+    }
+    while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '\t')) n--;
+    out[n] = '\0';
+}
+
+/* 零隐私解析 LIST_NETWORKS：仅提取 network id 与 flags 状态标记，绝不输出 SSID/BSSID */
+static void wpa_format_list_networks(const char *raw, const int *our_ids, int our_cnt,
+                                     char *out, size_t osz, int *our_present, int *our_disabled) {
+    if (our_present) *our_present = 0;
+    if (our_disabled) *our_disabled = 0;
+    if (out && osz > 0) out[0] = '\0';
+    if (!raw || !raw[0]) {
+        if (out && osz > 0) snprintf(out, osz, "empty");
+        return;
+    }
+    size_t pos = 0;
+    const char *p = raw;
+    int shown = 0;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && p[len - 1] == '\r') len--;
+        if (len > 0 && p[0] >= '0' && p[0] <= '9') {
+            int nid = atoi(p);
+            int is_ours = 0;
+            for (int i = 0; i < our_cnt; i++) {
+                if (our_ids[i] == nid) { is_ours = 1; break; }
+            }
+            /* 找到第 3 个制表符后的第 4 列 flags（跳过 col2=ssid 与 col3=bssid） */
+            const char *flags_p = NULL;
+            size_t flags_l = 0;
+            int tabs = 0;
+            for (size_t i = 0; i < len; i++) {
+                if (p[i] == '\t') {
+                    tabs++;
+                    if (tabs == 3) {
+                        flags_p = p + i + 1;
+                        flags_l = len - (i + 1);
+                        break;
+                    }
+                }
+            }
+            char flg[40];
+            if (flags_p && flags_l > 0) {
+                size_t cp = flags_l < sizeof(flg) - 1 ? flags_l : sizeof(flg) - 1;
+                memcpy(flg, flags_p, cp);
+                flg[cp] = '\0';
+            } else {
+                snprintf(flg, sizeof(flg), "[ENABLED]");
+            }
+            if (is_ours) {
+                if (our_present) (*our_present)++;
+                if (our_disabled && strstr(flg, "DISABLED") != NULL) (*our_disabled)++;
+            }
+            if (out && pos + 20 < osz) {
+                int wn = snprintf(out + pos, osz - pos, "%s%d%s:%s",
+                                  shown > 0 ? " " : "", nid, is_ours ? "*" : "", flg);
+                if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
+                shown++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (shown == 0 && out && osz > 0) snprintf(out, osz, "none");
+}
+
+typedef struct {
+    int  total;
+    int  n_2g;
+    int  n_5g;
+    int  target_hit;
+    int  hit_nid;
+    int  hit_freq;
+    int  hit_rssi;
+    char hit_flags[64];
+} wpa_scan_diag_t;
+
+/* 零隐私解析 SCAN_RESULTS：仅统计 2.4G/5G 频段数与目标热点是否被扫到（绝不输出任何 SSID 或 BSSID） */
+static void wpa_analyze_scan_results(const char *raw, const int *our_ids,
+                                     const uint8_t (*our_ssids)[32], const size_t *our_lens, int our_cnt,
+                                     wpa_scan_diag_t *diag) {
+    if (!diag) return;
+    memset(diag, 0, sizeof(*diag));
+    diag->hit_nid = -1;
+    diag->hit_rssi = -999;
+    if (!raw || !raw[0]) return;
+
+    const char *p = raw;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && p[len - 1] == '\r') len--;
+        /* 跳过表头行（bssid / frequency / ...） */
+        if (len > 0 && strncmp(p, "bssid", 5) != 0) {
+            const char *c1 = NULL, *c2 = NULL, *c3 = NULL, *c4 = NULL;
+            int tabs = 0;
+            for (size_t i = 0; i < len; i++) {
+                if (p[i] == '\t') {
+                    tabs++;
+                    if (tabs == 1) c1 = p + i + 1;
+                    else if (tabs == 2) c2 = p + i + 1;
+                    else if (tabs == 3) c3 = p + i + 1;
+                    else if (tabs == 4) { c4 = p + i + 1; break; }
+                }
+            }
+            if (c1 && c2 && c3) {
+                int freq = atoi(c1);
+                int rssi = atoi(c2);
+                diag->total++;
+                if (freq >= 2400 && freq < 2500) diag->n_2g++;
+                else if (freq >= 5000 && freq < 6000) diag->n_5g++;
+
+                if (c4 && our_cnt > 0 && our_ids && our_ssids && our_lens) {
+                    size_t slen_raw = (size_t)((p + len) - c4);
+                    uint8_t dec[32];
+                    size_t dlen = wpa_decode_scan_ssid(c4, slen_raw, dec, sizeof(dec));
+                    if (dlen > 0) {
+                        for (int k = 0; k < our_cnt; k++) {
+                            if (our_lens[k] == dlen && memcmp(our_ssids[k], dec, dlen) == 0) {
+                                if (!diag->target_hit || rssi > diag->hit_rssi) {
+                                    diag->target_hit = 1;
+                                    diag->hit_nid = our_ids[k];
+                                    diag->hit_freq = freq;
+                                    diag->hit_rssi = rssi;
+                                    size_t flen = (size_t)((c4 - 1) - c3);
+                                    if (flen >= sizeof(diag->hit_flags)) flen = sizeof(diag->hit_flags) - 1;
+                                    memcpy(diag->hit_flags, c3, flen);
+                                    diag->hit_flags[flen] = '\0';
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
 }
 
 static void write_tmp_text_inplace(const char *path, const char *txt) {
@@ -2048,9 +2318,17 @@ static void wpa_ctrl_cleanup(const char *srv_path, const char *cli_dir, const ch
             char rep[64];
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "DISCONNECT", rep, sizeof(rep));
         }
+        /* 无损还原原厂 wpa_supplicant 初始 ap_scan 模式 */
+        if (g_ctrl_orig_ap_scan >= 0 && g_ctrl_orig_ap_scan != 1) {
+            char cmd[32], rep[64];
+            snprintf(cmd, sizeof(cmd), "AP_SCAN %d", g_ctrl_orig_ap_scan);
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+        }
     }
     g_ctrl_injected_cnt = 0;
     g_ctrl_connected = 0;
+    g_ctrl_orig_ap_scan = -1;
+    g_ctrl_last_inject_info[0] = '\0';
     if (ids_path && ids_path[0]) unlink(ids_path);
     if (state_path && state_path[0]) unlink(state_path);
 }
@@ -2066,8 +2344,27 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
     int n = parse_wpa_conf_file(wpa_conf_path, nets, WPA_MAX_NETS);
     if (n <= 0) return 0;
 
+    int saved_orig_ap_scan = g_ctrl_orig_ap_scan;
+    g_ctrl_orig_ap_scan = -1; /* re-inject 期间暂不把 ap_scan 来回切回原值 */
     if (g_ctrl_injected_cnt > 0 || (ids_path && ids_path[0] && file_exists(ids_path))) {
         wpa_ctrl_cleanup(srv_path, cli_dir, ids_path, NULL);
+    }
+    g_ctrl_orig_ap_scan = saved_orig_ap_scan;
+
+    /* 查询原厂 ap_scan 与 country，并显式下发 AP_SCAN 1（修复原厂默认 ap_scan=0/2 导致只扫不连） */
+    char ap_before[24] = "ERR", country_s[24] = "ERR", ap_set[24] = "ERR";
+    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET ap_scan", rep, sizeof(rep)) == 0) {
+        wpa_trim_reply_token(rep, ap_before, sizeof(ap_before));
+        if (g_ctrl_orig_ap_scan < 0 &&
+            (strcmp(ap_before, "0") == 0 || strcmp(ap_before, "1") == 0 || strcmp(ap_before, "2") == 0)) {
+            g_ctrl_orig_ap_scan = ap_before[0] - '0';
+        }
+    }
+    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET country", rep, sizeof(rep)) == 0) {
+        wpa_trim_reply_token(rep, country_s, sizeof(country_s));
+    }
+    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "AP_SCAN 1", rep, sizeof(rep)) == 0) {
+        wpa_trim_reply_token(rep, ap_set, sizeof(ap_set));
     }
 
     int added = 0;
@@ -2107,7 +2404,9 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
             continue;
         }
-        g_ctrl_ids[added++] = nid;
+        g_ctrl_ids[added] = nid;
+        g_ctrl_ssid_len[added] = wpa_decode_conf_ssid(nets[i].ssid, g_ctrl_ssid_raw[added], sizeof(g_ctrl_ssid_raw[added]));
+        added++;
         if (il + 12 < sizeof(id_log)) {
             il += (size_t)snprintf(id_log + il, sizeof(id_log) - il, "%d\n", nid);
         }
@@ -2115,10 +2414,15 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
 
     g_ctrl_injected_cnt = added;
     if (added > 0) {
+        char rec_r[24] = "ERR", reassoc_r[24] = "ERR", scan_r[24] = "ERR";
         if (ids_path && ids_path[0]) write_tmp_text_inplace(ids_path, id_log);
         (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN_INTERVAL 5", rep, sizeof(rep));
-        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "RECONNECT", rep, sizeof(rep));
-        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN", rep, sizeof(rep));
+        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "RECONNECT", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, rec_r, sizeof(rec_r));
+        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "REASSOCIATE", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, reassoc_r, sizeof(reassoc_r));
+        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, scan_r, sizeof(scan_r));
+        snprintf(g_ctrl_last_inject_info, sizeof(g_ctrl_last_inject_info),
+                 "ap_scan=%s->1(%s) country=%s rec=%s reassoc=%s scan=%s",
+                 ap_before, ap_set, country_s, rec_r, reassoc_r, scan_r);
     }
     return added;
 }
@@ -2241,14 +2545,19 @@ static int wpa_set_scan_interval(const char *ifname, int sec) {
     return -1;
 }
 
-/* 每 3s 驱动 bcm2 零杀进程 wpa_ctrl 状态机（复用原厂 wpa_supplicant 控制通道 + 同步连通态给 Persist 触发 DHCP） */
+/* 每 3s 驱动 bcm2 零杀进程 wpa_ctrl 状态机（复用原厂 wpa_supplicant 控制通道 + 零隐私诊断 + 同步连通态给 Persist 触发 DHCP） */
 static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, int *cur_scan_iv) {
     static char   s_last_state[32] = "";
     static time_t s_conf_mt = 0;
     static time_t s_last_try = 0;
+    static time_t s_inject_ts = 0;
+    static time_t s_last_diag = 0;
+    static time_t s_last_select = 0;
+    static int    s_selected_nid = -1;
     static int    s_inject_tries = 0;
     static int    s_reinject_tries = 0;
     static int    s_no_sock_logged = 0;
+    static int    s_cmd_logged = 0;
 
     if (g_dry_test) return;
 
@@ -2270,9 +2579,14 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
         s_last_state[0] = '\0';
         s_conf_mt = 0;
         s_last_try = 0;
+        s_inject_ts = 0;
+        s_last_diag = 0;
+        s_last_select = 0;
+        s_selected_nid = -1;
         s_inject_tries = 0;
         s_reinject_tries = 0;
         s_no_sock_logged = 0;
+        s_cmd_logged = 0;
         return;
     }
 
@@ -2299,6 +2613,10 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
 
     /* 仅在原厂 wpa_supplicant 占槽且未启动我方受管进程时走零杀进程控制通道注入 */
     if (!g_ps_wpa && g_ps_stock_wpa && conf_mt != 0) {
+        if (!s_cmd_logged && g_ps_stock_wpa_cmd[0]) {
+            nlog("wpa_ctrl: stock cmd=[%s]", g_ps_stock_wpa_cmd);
+            s_cmd_logged = 1;
+        }
         if (conf_mt != s_conf_mt) {
             s_inject_tries = 0;
             s_reinject_tries = 0;
@@ -2310,8 +2628,12 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
             int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
             if (added > 0) {
                 s_conf_mt = conf_mt;
+                s_inject_ts = now;
+                s_last_diag = 0;
+                s_selected_nid = -1;
                 *cur_scan_iv = 5;
-                nlog("wpa_ctrl: injected %d hotspot network(s) into stock wpa_supplicant via %s (zero-kill)", added, ctrl_sock);
+                nlog("wpa_ctrl: injected %d hotspot network(s) into stock wpa via %s (%s)",
+                     added, ctrl_sock, g_ctrl_last_inject_info);
             } else {
                 nlog("wpa_ctrl: inject attempt #%d failed (rc=%d, sock=%s)", s_inject_tries, added, ctrl_sock);
             }
@@ -2322,7 +2644,8 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
     char wstate[32];
     int st_rc = wpa_ctrl_poll_status(ctrl_sock, "/var/run", wstate, sizeof(wstate));
     if (st_rc >= 0) {
-        if (strcmp(wstate, s_last_state) != 0) {
+        int state_changed = (strcmp(wstate, s_last_state) != 0);
+        if (state_changed) {
             nlog("bcm2 wpa_state: %s -> %s (mode=%s)",
                  s_last_state[0] ? s_last_state : "INIT",
                  wstate[0] ? wstate : "UNKNOWN",
@@ -2339,14 +2662,91 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
                 unlink(WPA_CTRL_STATE_PATH);
                 g_ctrl_connected = 0;
             }
-            if (!g_ps_wpa && g_ps_stock_wpa && g_ctrl_injected_cnt > 0 &&
-                strcmp(wstate, "INACTIVE") == 0 && s_reinject_tries < 3 &&
-                (s_last_try == 0 || now >= s_last_try + 15)) {
-                s_reinject_tries++;
-                s_last_try = now;
-                nlog("wpa_ctrl: stock wpa entered INACTIVE -> re-injecting (#%d)", s_reinject_tries);
-                int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
-                if (added > 0) *cur_scan_iv = 5;
+            /* 零隐私深度诊断与自动拉起：首次扫完 ~6s、掉进 DISCONNECTED/INACTIVE、或每 24s 未连上时采样一次 */
+            if (!g_ps_wpa && g_ps_stock_wpa && g_ctrl_injected_cnt > 0) {
+                int in_fail_st = (strcmp(wstate, "INACTIVE") == 0 || strcmp(wstate, "DISCONNECTED") == 0);
+                int want_diag = 0;
+                if (s_last_diag == 0 && s_inject_ts > 0 && now >= s_inject_ts + 6) want_diag = 1;
+                else if (state_changed && in_fail_st && (s_last_diag == 0 || now >= s_last_diag + 6)) want_diag = 1;
+                else if (s_last_diag > 0 && now >= s_last_diag + 24) want_diag = 1;
+
+                if (want_diag) {
+                    s_last_diag = now;
+                    char ap_now[24] = "ERR", rep_ln[1024], ln_fmt[192];
+                    if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "GET ap_scan", rep_ln, sizeof(rep_ln)) == 0) {
+                        wpa_trim_reply_token(rep_ln, ap_now, sizeof(ap_now));
+                    }
+                    int our_pres = 0, our_dis = 0;
+                    if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "LIST_NETWORKS", rep_ln, sizeof(rep_ln)) == 0) {
+                        wpa_format_list_networks(rep_ln, g_ctrl_ids, g_ctrl_injected_cnt,
+                                                 ln_fmt, sizeof(ln_fmt), &our_pres, &our_dis);
+                    } else {
+                        snprintf(ln_fmt, sizeof(ln_fmt), "ERR");
+                    }
+                    static char scan_raw[8192];
+                    wpa_scan_diag_t sdiag;
+                    memset(&sdiag, 0, sizeof(sdiag));
+                    int scan_ok = (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "SCAN_RESULTS", scan_raw, sizeof(scan_raw)) == 0);
+                    if (scan_ok) {
+                        wpa_analyze_scan_results(scan_raw, g_ctrl_ids,
+                                                 (const uint8_t (*)[32])g_ctrl_ssid_raw,
+                                                 g_ctrl_ssid_len, g_ctrl_injected_cnt, &sdiag);
+                    }
+                    if (sdiag.target_hit) {
+                        nlog("wpa_diag: st=%s ap_scan=%s(orig=%d) nets=[%s] scan=%d(2.4G=%d 5G=%d) hit=1(net#%d freq=%d rssi=%d %s)",
+                             wstate, ap_now, g_ctrl_orig_ap_scan, ln_fmt,
+                             scan_ok ? sdiag.total : -1, sdiag.n_2g, sdiag.n_5g,
+                             sdiag.hit_nid, sdiag.hit_freq, sdiag.hit_rssi, sdiag.hit_flags);
+                    } else {
+                        nlog("wpa_diag: st=%s ap_scan=%s(orig=%d) nets=[%s] scan=%d(2.4G=%d 5G=%d) hit=0",
+                             wstate, ap_now, g_ctrl_orig_ap_scan, ln_fmt,
+                             scan_ok ? sdiag.total : -1, sdiag.n_2g, sdiag.n_5g);
+                    }
+
+                    /* 若扫到了目标热点且当前不在握手阶段，显式 AP_SCAN 1 + SELECT_NETWORK + REASSOCIATE 强制拉起 */
+                    int in_assoc = (strcmp(wstate, "ASSOCIATING") == 0 || strcmp(wstate, "ASSOCIATED") == 0 ||
+                                    strcmp(wstate, "4WAY_HANDSHAKE") == 0 || strcmp(wstate, "GROUP_HANDSHAKE") == 0);
+                    if (our_pres == 0 && s_reinject_tries < 3 && (s_last_try == 0 || now >= s_last_try + 12)) {
+                        s_reinject_tries++;
+                        s_last_try = now;
+                        nlog("wpa_ctrl: injected networks vanished from stock wpa -> re-injecting (#%d)", s_reinject_tries);
+                        int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
+                        if (added > 0) { s_inject_ts = now; *cur_scan_iv = 5; }
+                    } else if (!in_assoc && sdiag.target_hit && sdiag.hit_nid >= 0 &&
+                               (s_selected_nid != sdiag.hit_nid || now >= s_last_select + 18)) {
+                        char cmd[64], r_ap[24] = "ERR", r_sel[24] = "ERR", r_ra[24] = "ERR", rep[64];
+                        if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "AP_SCAN 1", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_ap, sizeof(r_ap));
+                        snprintf(cmd, sizeof(cmd), "SELECT_NETWORK %d", sdiag.hit_nid);
+                        if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", cmd, rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_sel, sizeof(r_sel));
+                        if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "REASSOCIATE", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_ra, sizeof(r_ra));
+                        s_selected_nid = sdiag.hit_nid;
+                        s_last_select = now;
+                        nlog("wpa_ctrl: target net#%d visible (freq=%d) -> AP_SCAN=1(%s) SELECT(%s) REASSOC(%s)",
+                             sdiag.hit_nid, sdiag.hit_freq, r_ap, r_sel, r_ra);
+                    } else if (!in_assoc && (our_dis > 0 || strcmp(ap_now, "1") != 0 || strcmp(wstate, "INACTIVE") == 0)) {
+                        /* 若此前 SELECT_NETWORK 仅锁单网或被原厂置回 DISABLED/ap_scan!=1，恢复全注入网络并重扫 */
+                        char rep[64];
+                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "AP_SCAN 1", rep, sizeof(rep));
+                        for (int i = 0; i < g_ctrl_injected_cnt; i++) {
+                            char cmd[64];
+                            snprintf(cmd, sizeof(cmd), "ENABLE_NETWORK %d", g_ctrl_ids[i]);
+                            (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", cmd, rep, sizeof(rep));
+                        }
+                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "RECONNECT", rep, sizeof(rep));
+                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "REASSOCIATE", rep, sizeof(rep));
+                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "SCAN", rep, sizeof(rep));
+                        s_selected_nid = -1;
+                        nlog("wpa_ctrl: nudged stock wpa (ap_scan=%s our_dis=%d st=%s) -> AP_SCAN 1 + ENABLE_ALL + REASSOC",
+                             ap_now, our_dis, wstate);
+                    }
+                } else if (strcmp(wstate, "INACTIVE") == 0 && s_reinject_tries < 3 &&
+                           (s_last_try == 0 || now >= s_last_try + 15)) {
+                    s_reinject_tries++;
+                    s_last_try = now;
+                    nlog("wpa_ctrl: stock wpa entered INACTIVE -> re-injecting (#%d)", s_reinject_tries);
+                    int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
+                    if (added > 0) { s_inject_ts = now; *cur_scan_iv = 5; }
+                }
             }
         }
     }

@@ -58,9 +58,12 @@ public final class Rebind implements Runnable {
      * 一旦原车把仪表屏切走，<=100ms 立刻拉回；若特定固件挂不上监听器，自动退回 5 秒兜底（零 NPE）。 */
     static volatile boolean dsiWatchInstalled;
     static volatile boolean dsiWatchConfirmed;
+    static final Object RESTORE_LOCK = new Object();
     static volatile boolean restoreNeeded;
+    static volatile boolean restoreFromCtx;
     static volatile String lastSeenCluster;
     static volatile long lastAssertAt;
+    static volatile long lastCtxCheckAt;
     static volatile int lastHoldRate = 30;
     static int ctxLogCnt;
     static long lastCtxLogAt;
@@ -108,8 +111,11 @@ public final class Rebind implements Runnable {
                                 }
                                 int[] h = hold;
                                 if (h != null && !isActivePrefix(ids, h)) {
-                                    lastSeenCluster = list(ids);
-                                    restoreNeeded = true;
+                                    synchronized (RESTORE_LOCK) {
+                                        lastSeenCluster = list(ids);
+                                        restoreFromCtx = false; /* 已由 showDisplayablesResult 确证不在位，优先级高于 activeContext */
+                                        restoreNeeded = true;
+                                    }
                                 }
                             }
                         } else if ("activeContext".equals(name) && args != null && args.length >= 2
@@ -117,14 +123,19 @@ public final class Rebind implements Runnable {
                             int did = ((Number) args[1]).intValue();
                             long nowMs = System.currentTimeMillis();
                             if (did == CLUSTER_DISPLAY && hold != null
-                                && (nowMs - lastAssertAt) >= 600L) {
+                                && (nowMs - lastAssertAt) >= 600L && (nowMs - lastCtxCheckAt) >= 600L) {
                                 ctxLogCnt++;
                                 if (ctxLogCnt <= 10 || (nowMs - lastCtxLogAt) >= 5000L) {
                                     lastCtxLogAt = nowMs;
-                                    Log.log("rebind: display 4 activeContext=" + args[0] + " (#" + ctxLogCnt + ") -> restore");
+                                    Log.log("rebind: display 4 activeContext=" + args[0] + " (#" + ctxLogCnt + ") -> check/restore");
                                 }
-                                lastSeenCluster = "ctx=" + args[0];
-                                restoreNeeded = true;
+                                synchronized (RESTORE_LOCK) {
+                                    if (!restoreNeeded) {
+                                        lastSeenCluster = "ctx=" + args[0];
+                                        restoreFromCtx = true;
+                                        restoreNeeded = true;
+                                    }
+                                }
                             }
                         }
                     } catch (Throwable t) {
@@ -283,14 +294,25 @@ public final class Rebind implements Runnable {
                     setNativeFlag(false);
                     hold = parsed;
                     holdSvc = s;
-                    restoreNeeded = false;
+                    synchronized (RESTORE_LOCK) {
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                    }
                     lastAssertAt = System.currentTimeMillis();
                     s.showDisplayables(CLUSTER_DISPLAY, hold);
                     Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(hold));
                     Thread.sleep(400);
                     continue;
                 }
-                if (g.equals("unhold")) { hold = null; streamHold = null; userNative = false; setNativeFlag(false); restoreNeeded = false; Log.log("rebind: unhold"); continue; }
+                if (g.equals("unhold")) {
+                    hold = null; streamHold = null; userNative = false; setNativeFlag(false);
+                    synchronized (RESTORE_LOCK) {
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                    }
+                    Log.log("rebind: unhold");
+                    continue;
+                }
                 if (g.startsWith("sleep")) { Thread.sleep(Integer.parseInt(g.substring(5).trim())); continue; }
                 int[] ids = parse(g);
                 s.showDisplayables(CLUSTER_DISPLAY, ids);
@@ -344,12 +366,41 @@ public final class Rebind implements Runnable {
                 }
                 int[] h = hold;
                 if (h != null && holdSvc != null) {
-                    if (restoreNeeded && (now - lastAssertAt) >= 500L) {
-                        restoreNeeded = false;
+                    boolean doRestore = false;
+                    boolean fromCtx = false;
+                    String prev = null;
+                    synchronized (RESTORE_LOCK) {
+                        if (restoreNeeded) {
+                            long refTs = restoreFromCtx
+                                ? (lastAssertAt > lastCtxCheckAt ? lastAssertAt : lastCtxCheckAt)
+                                : lastAssertAt;
+                            if ((now - refTs) >= 500L) {
+                                doRestore = true;
+                                fromCtx = restoreFromCtx;
+                                restoreFromCtx = false;
+                                restoreNeeded = false;
+                                prev = lastSeenCluster;
+                                lastSeenCluster = null;
+                            }
+                        }
+                    }
+                    if (doRestore) {
+                        /* 防御性核验（放在后台线程绝不阻塞 DSI 回调）：若仅因 activeContext 触发，先实时查询是否在位；
+                         * 仅刷新 lastCtxCheckAt 而不污染 lastAssertAt，避免漏检随后 500ms 内的真实抢屏；
+                         * 途锐固件上 getActiveDisplayables(4) 可能抛 NPE，捕获后 cur=null 仍照常执行恢复。 */
+                        if (fromCtx) {
+                            lastCtxCheckAt = now;
+                            int[] cur = null;
+                            try {
+                                DisplayManager m = dm();
+                                if (m != null) cur = m.getActiveDisplayables(CLUSTER_DISPLAY);
+                            } catch (Throwable ignore) { cur = null; }
+                            if (cur != null && isActivePrefix(cur, h)) {
+                                continue;
+                            }
+                        }
                         lastAssertAt = now;
                         lastHold = now;
-                        String prev = lastSeenCluster;
-                        lastSeenCluster = null;
                         try {
                             holdSvc.showDisplayables(CLUSTER_DISPLAY, h);
                             Log.log("rebind: restored display " + CLUSTER_DISPLAY + " -> " + list(h) + (prev != null ? " (was " + prev + ")" : ""));

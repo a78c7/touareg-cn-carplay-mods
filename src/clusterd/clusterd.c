@@ -261,9 +261,8 @@ static int vision_va(const char *app, int nav, int base, int cur) {
 }
 
 static void set_child_nvwsi_env(void) {
-    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（与原厂 dio_manager win-59 一致：生产端 MAILBOX 最新帧直达，
-     * 避免 FIFO 在 rate30 节流窗下积压 str-17 back=[3,0,1] 并覆盖主屏唤醒 WFD_COMMIT_ENTIRE_DEVICE 阻塞窗）；
-     * 跨上下文半帧撕裂由 cl_render 端 eglSwapBuffers 前强制 glFinish() + 全屏地图零 glClear 根治。
+    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
+     * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait(2000) + displaymanager 消费端 glFinish() 双向封闭同步）。
      * 仅显式建 v23_nvwsi_fifo 时才开启实验性严格 FIFO。 */
     int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
                    access("/tmp/v23_no_fifo", F_OK) == 0 ||
@@ -332,7 +331,7 @@ int main(int argc, char **argv) {
     char show_seq[64];
     snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v24.2 start", getpid());
+    logm("clusterd v24.3.2 start", getpid());
     for (;;) {
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||

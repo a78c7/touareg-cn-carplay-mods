@@ -743,9 +743,18 @@ int run_h264_mode(int argc, char **argv);
 int run_test_mode(int argc, char **argv);
 int run_idle_logo(int argc, char **argv, int default_duration_s);
 int run_canim_splash(int argc, char **argv, int default_duration_s);
+static const cluster_h264_shm_base_t *g_shm_ro = NULL;
+static volatile uint32_t g_shm_last_total = 0;
+static volatile uint32_t g_shm_overrun_cnt = 0;
+static int g_h264_exit_code = 0;
+
+static inline uint32_t cl_shm_live_backlog(void) {
+    return cluster_shm_backlog_bytes(g_shm_ro, g_shm_last_total);
+}
 #ifdef USE_DASH
 static int run_gles60_mode(int argc, char **argv);
 static volatile int g_v23_mode = 0;
+static volatile sig_atomic_t g_v23_stop = 0;
 static int v23_map_setup(int w, int h);
 static int v23_map_on_decoded_frame(int didx, const int *blit_attribs);
 static void v23_map_shutdown(void);
@@ -771,9 +780,8 @@ static uint64_t now_us(void);
 int main(int argc, char **argv) {
     int rc, i;
 
-    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（与原厂 dio_manager win-59 一致：生产端 MAILBOX 最新帧直达，
-     * 避免 FIFO 在 rate30 节流窗下积压队列并覆盖主屏唤醒 WFD_COMMIT_ENTIRE_DEVICE 阻塞窗）；
-     * 跨上下文半帧撕裂由 v23_gles.c / gles60.c 在 eglSwapBuffers 前强制 glFinish() + 全屏地图零 glClear 根治。 */
+    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
+     * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait(2000) + displaymanager 消费端 glFinish() 双向封闭同步）。 */
     {
         int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
                        access("/tmp/v23_no_fifo", F_OK) == 0 ||
@@ -1494,9 +1502,17 @@ typedef enum { STAGE_PREPARE = 0, STAGE_RENDERING = 1, STAGE_PAUSED = 2 } render
 static volatile sig_atomic_t g_render_stage = STAGE_RENDERING;
 static volatile sig_atomic_t g_resume_requested = 0;
 static volatile sig_atomic_t g_pause_requested  = 0;
+static volatile sig_atomic_t g_term_req         = 0;
 
 static void on_sigusr1(int sig) { (void)sig; g_resume_requested = 1; }
 static void on_sigusr2(int sig) { (void)sig; g_pause_requested  = 1; }
+static void on_sigterm(int sig) {
+    (void)sig;
+    g_term_req = 1;
+#ifdef USE_DASH
+    g_v23_stop = 1;
+#endif
+}
 
 /* Heartbeat re-post: when the decoder goes idle (phone stops sending H.264,
  * e.g. CarPlay / overseas AA loading splash → wait for user nav), cb_display_picture stops
@@ -2130,7 +2146,15 @@ static int cb_begin_sequence(void* user, int* si) {
     if (!g_dec.scr_ready) {
         g_dec.width = w;
         g_dec.height = h;
-        setup_screen(w, h);
+        if (setup_screen(w, h) != 0) {
+            if (!g_term_req) g_h264_exit_code = 1;
+            rdbg_err("BeginSequence: setup_screen(%dx%d) failed -> exiting with rc=%d\n", w, h, g_h264_exit_code);
+            g_term_req = 1;
+#ifdef USE_DASH
+            g_v23_stop = 1;
+#endif
+            return 0;
+        }
     }
 
     int avail_surfs = (g_dec.alloc_surfaces > 0) ? g_dec.alloc_surfaces : MAX_SURFACES;
@@ -2150,8 +2174,19 @@ static int cb_begin_sequence(void* user, int* si) {
     LOG("BeginSequence: %dx%d n_dec=%d prog=%d max_refs=%d in_bufs=%d nbuf=%d bs_size=0x%x\n",
         w, h, n_dec, prog_seq, max_refs, in_bufs, nbuf, bs_size);
 
-    /* 若运行期分辨率或所需参考帧上限增大，安全销毁旧硬解实例重建 */
-    if (g_dec.decoder && (w != g_dec.width || h != g_dec.height || max_refs > g_dec.max_refs)) {
+    /* 若运行期流中途变更分辨率（scr_ready && decoder 均已就绪）：不可复用旧维度 decode_bufs/g_v23_map（会导致 stride 错位花屏），
+     * 触发优雅退出（返回码 0，绝不触发 clusterd 30s Layer-2 熔断回退）交由 clusterd 无缝重启重建全部表面。 */
+    if (g_dec.scr_ready && g_dec.decoder && (w != g_dec.width || h != g_dec.height)) {
+        rdbg_err("BeginSequence: mid-stream resolution changed %dx%d -> %dx%d, requesting clean restart\n",
+                 g_dec.width, g_dec.height, w, h);
+        g_term_req = 1;
+#ifdef USE_DASH
+        g_v23_stop = 1;
+#endif
+        return 0;
+    }
+    /* 若仅所需参考帧上限增大，安全销毁旧硬解实例重建 */
+    if (g_dec.decoder && max_refs > g_dec.max_refs) {
         LOG("  recreating decoder (%dx%d refs=%d -> %dx%d refs=%d)\n",
             g_dec.width, g_dec.height, g_dec.max_refs, w, h, max_refs);
         if (nv.DecoderDestroy) nv.DecoderDestroy(g_dec.decoder);
@@ -2281,12 +2316,16 @@ static int cb_decode_picture(void* user, void* pic_info) {
     void* target_surface = (void*)curr_pic[2];
     if (!target_surface) return 1;
 
-    int slot = 0;
+    int slot = -1;
     for (int i = 0; i < MAX_SURFACES; i++) {
         if (g_dec.decode_siblings[i] == target_surface) {
             slot = i;
             break;
         }
+    }
+    if (slot < 0) {
+        rdbg_err("DecodePicture ERROR: unmatched target_surface=%p -> dropping frame\n", target_surface);
+        return 1;
     }
 
     /* gal writes a frame counter to pCurrPic[5] before DecoderRender
@@ -2521,7 +2560,7 @@ static void dash_overlay_buf(screen_buffer_t dst) {
 }
 #endif /* USE_DASH */
 
-static void cl_flush_blits_idle(void) {
+static int cl_flush_blits_idle(void) {
     static int (*flush_blits)(screen_context_t, int) = NULL;
     static int looked = 0;
     int frc;
@@ -2534,6 +2573,7 @@ static void cl_flush_blits_idle(void) {
     } else {
         do { frc = screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE); } while (frc < 0 && errno == EINTR);
     }
+    return frc;
 }
 
 static screen_buffer_t g_last_posted_buf = NULL;
@@ -2894,7 +2934,10 @@ static int cb_display_picture(void* user, void* disp_info) {
     for (int i = 0; i < MAX_SURFACES; i++) {
         if (g_dec.decode_siblings[i] == yuv_surface) { didx = i; break; }
     }
-    if (didx < 0) didx = 0;
+    if (didx < 0) {
+        rdbg_err("DisplayPicture: unmatched yuv_surface=%p -> dropping frame\n", yuv_surface);
+        return 1;
+    }
     if (sw_rc != 0 || g_surf_decode_bad[didx]) {
         rdbg_err("DisplayPicture: skip dirty YV12 surface didx=%d sw_rc=%d dec_bad=%u frame=%d\n",
                  didx, sw_rc, (unsigned)g_surf_decode_bad[didx], g_dec.frames_displayed);
@@ -3012,7 +3055,7 @@ static int cb_display_picture(void* user, void* disp_info) {
         (now_us() / 1000ULL) - g_last_real_post_ms < 20) {
 #ifdef USE_DASH
         v23_probe_enqueue_blit(didx, blit_attribs);
-        cl_flush_blits_idle();
+        if (cl_flush_blits_idle() != 0) return 1;
         if (v23_classic_should_shield(didx, g_have_clean_didx)) {
             return 1;
         }
@@ -3032,12 +3075,17 @@ static int cb_display_picture(void* user, void* disp_info) {
     int mr = screen_blit(g_dec.scr_ctx, dst_buf,
                          g_dec.decode_bufs[didx], blit_attribs);
 #ifdef USE_DASH
-    v23_probe_enqueue_blit(didx, blit_attribs);
+    /* 先连续完成同目标 dst_buf（底图 + 信息框）再最后 blit 探针画板，避免 screen-nvidia.so 切换目标把 VIC 劈成 3 次串行 flush */
     dash_tick();
     dash_overlay_buf(dst_buf);
+    v23_probe_enqueue_blit(didx, blit_attribs);
 #endif
-    /* 同步等待 GPU 2D Blit 完成（~1ms）：确保送显缓冲 100% 绘制完毕，且返回后解码表面释放不会被下一圈硬件解码提前覆写 */
-    cl_flush_blits_idle();
+    /* 同步等待 GPU 2D Blit 完成（~1ms）并严格校验 VIC 错误码，杜绝失败旧槽上屏 */
+    int fl_rc = cl_flush_blits_idle();
+    if (mr != 0 || fl_rc != 0) {
+        rdbg_err("DisplayPicture: classic VIC blit/flush failed mr=%d fl_rc=%d errno=%d didx=%d\n", mr, fl_rc, errno, didx);
+        return 1;
+    }
 #ifdef USE_DASH
     if (v23_classic_should_shield(didx, g_have_clean_didx)) {
         return 1;
@@ -3250,6 +3298,8 @@ int run_h264_mode(int argc, char** argv) {
         }
         signal(SIGUSR1, on_sigusr1);
         signal(SIGUSR2, on_sigusr2);
+        signal(SIGTERM, on_sigterm);
+        signal(SIGINT,  on_sigterm);
         LOG("h264 stage=%s (SIGUSR1=resume SIGUSR2=pause SIGTERM=exit)\n",
             prepare_mode ? "PREPARE" : "RENDERING");
     }
@@ -3272,17 +3322,31 @@ int run_h264_mode(int argc, char** argv) {
         g_h264_args.mode, g_h264_args.zoomX, g_h264_args.zoomY,
         g_h264_args.panX, g_h264_args.panY, g_h264_args.xres, g_h264_args.yres);
 
-    /* Open SHM */
+    /* Open SHM（等待写端 ftruncate 完成 >= CLUSTER_SHM_BASE_SIZE 再 fstat 判版本与 mmap，彻底消除冷启动 0 字节 SIGBUS 竞态） */
     LOG("waiting for SHM %s...\n", CLUSTER_SHM_NAME);
     int sfd = -1;
-    while (sfd < 0) { sfd = shm_open(CLUSTER_SHM_NAME, O_RDONLY, 0); usleep(500000); }
-    cluster_h264_shm_t* shm = (cluster_h264_shm_t*)mmap(NULL, sizeof(*shm),
-        PROT_READ, MAP_SHARED, sfd, 0);
+    while (sfd < 0 && !g_term_req) { sfd = shm_open(CLUSTER_SHM_NAME, O_RDONLY, 0); if (sfd < 0) usleep(500000); }
+    if (g_term_req) { if (sfd >= 0) close(sfd); return 0; }
+    struct stat shm_st;
+    memset(&shm_st, 0, sizeof(shm_st));
+    while (!g_term_req) {
+        if (fstat(sfd, &shm_st) == 0 && shm_st.st_size >= (off_t)CLUSTER_SHM_BASE_SIZE) break;
+        usleep(50000);
+    }
+    if (g_term_req) { close(sfd); return 0; }
+    int shm_has_ext = (shm_st.st_size >= (off_t)sizeof(cluster_h264_shm_t)) ? 1 : 0;
+    size_t shm_map_sz = shm_has_ext ? sizeof(cluster_h264_shm_t) : (size_t)CLUSTER_SHM_BASE_SIZE;
+    void *shm_raw = mmap(NULL, shm_map_sz, PROT_READ, MAP_SHARED, sfd, 0);
     close(sfd);
-    if (shm == MAP_FAILED) { perror("mmap"); return 1; }
+    if (shm_raw == MAP_FAILED) { perror("mmap"); return 1; }
+    const cluster_h264_shm_base_t *shm = (const cluster_h264_shm_base_t *)shm_raw;
+    const cluster_h264_shm_ext_t *shm_ext = shm_has_ext
+        ? (const cluster_h264_shm_ext_t *)((const uint8_t *)shm_raw + CLUSTER_SHM_BASE_SIZE)
+        : NULL;
 
-    while (shm->magic != CLUSTER_SHM_MAGIC) usleep(100000);
-    LOG("SHM active\n");
+    while (shm->magic != CLUSTER_SHM_MAGIC && !g_term_req) usleep(100000);
+    if (g_term_req) { munmap(shm_raw, shm_map_sz); return 0; }
+    LOG("SHM active (ext_v2_map=%d sz=%u)\n", shm_has_ext, (unsigned)shm_map_sz);
 
     /* Dump mode */
     if (dump_mode) {
@@ -3314,6 +3378,7 @@ int run_h264_mode(int argc, char** argv) {
             if ((dump_bytes%(100*1024))<1000) LOG("  %d KB\n", dump_bytes/1024);
         }
         close(out_fd);
+        munmap(shm_raw, shm_map_sz);
         LOG("done: %d bytes\n", dump_bytes);
         return 0;
     }
@@ -3412,7 +3477,11 @@ int run_h264_mode(int argc, char** argv) {
         LOG("key frame requested (decoder listening)\n");
     }
 
-    while (1) {
+    g_shm_ro = shm;
+    g_shm_last_total = last_total;
+    g_h264_exit_code = 0;
+
+    while (!g_term_req) {
         /* Apply pause/resume signals here too — when AA is paused, the phone
          * stops sending H.264 frames, so the decoder's cb_display_picture
          * stops firing and pause handling stuck inside that callback would
@@ -3427,16 +3496,16 @@ int run_h264_mode(int argc, char** argv) {
         __sync_synchronize();
 
         uint32_t delta = total - last_total;
-        /* v19.5: the writer does not wait for us. If more than the ring holds was written since the last read, the
-         * unread part was overwritten and what is left is a mix of old and new data: decoding it garbles the map
-         * until the next key frame. Skip to the newest data and wait for a key frame instead (picture stays). */
+        /* v19.5+: 若写入量逼近 2MB 环容量，直接跳过并请求 IDR，杜绝解码损坏帧 */
         if (delta > CLUSTER_RING_SIZE - 65536u) {
             total = shm->total_bytes;
             __sync_synchronize();
+            g_shm_overrun_cnt++;
             rdbg_err("ring overrun: %u bytes behind, skipping to the newest data and waiting for a key frame\n",
                      (unsigned)delta);
             read_pos = total & (CLUSTER_RING_SIZE - 1u);
             last_total = total;
+            g_shm_last_total = last_total;
             g_wait_idr = 1;
             request_key_frame("overrun");
             continue;
@@ -3456,11 +3525,14 @@ int run_h264_mode(int argc, char** argv) {
             memcpy(chunk + first, shm->ring, avail - first);
         }
         __sync_synchronize();
-        if ((uint32_t)(shm->total_bytes - last_total) > CLUSTER_RING_SIZE - 16384u) {
+        /* 精确检测写入中覆盖（共享生产内联函数：V2 核验 write_begin，旧 cl_probe 自动回退 512KB 保守警戒带） */
+        if (cluster_shm_check_mid_overrun(shm, shm_ext, last_total)) {
             free(chunk);
             uint32_t newest = shm->total_bytes;
             __sync_synchronize();
+            g_shm_overrun_cnt++;
             last_total = newest;
+            g_shm_last_total = last_total;
             read_pos = newest & (CLUSTER_RING_SIZE - 1u);
             g_wait_idr = 1;
             request_key_frame("overrun-midread");
@@ -3468,6 +3540,7 @@ int run_h264_mode(int argc, char** argv) {
         }
         read_pos = (read_pos + avail) & (CLUSTER_RING_SIZE - 1u);
         last_total += avail;
+        g_shm_last_total = last_total;
 
         /* Feed directly to parser — it handles NAL discovery internally.
          * Log first chunks and any NAL start codes we see for diagnostics. */
@@ -3565,7 +3638,9 @@ int run_h264_mode(int argc, char** argv) {
 #ifdef USE_DASH
     v23_map_shutdown();
 #endif
-    return 0;
+    g_shm_ro = NULL;
+    munmap(shm_raw, shm_map_sz);
+    return g_h264_exit_code;
 }
 
 /* ====================================================================

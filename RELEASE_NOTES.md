@@ -1,5 +1,31 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.3.2
+> **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速（3 槽缓存内存预拷贝 + 3 槽私有纹理池）+ SHM V2 防覆盖/防假死全链路加固 + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，彻底消除临时热点闪断 CarPlay，Discussion #19）+ 老用户覆盖升级复用既有主机密钥修复（Issue #21）**：本版一次性合并 5 个车机核心组件的底层提速、抗白闪与网络稳定性大升级。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.2.tar`** 并点「软重启车机」即可无缝更新全部 5 个核心组件；如需同步生效零杀进程 `bcm2` 开机守护脚本与升级旧密钥复用修复，建议顺手下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
+
+- **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速与稳定性全链路加固（`src/cl_render/v23_gles.c` + `cluster.c` + `v23_media.h`）**：
+  - **高德纯白瓦片重绘护盾 v2（`WHITE_SHIELD`，经典 `v22` 与 `v23` 共用）**：针对实车抓拍证实的高德白天瓦片重绘瞬间突变为 99% 纯白帧现象，在经典白底空帧规则外新增 `tile_whiteout` 突变检测（高亮度 ≥ 240、亮像素 ≥ 94%、边缘锐减至上帧 1/3 以下且亮占比骤增 ≥ 15%），最长护盾保持 650 ms / 20 帧无缝稳住上一有效帧；持续超 650 ms 的正常浅白界面自动放行防卡死；默认禁止解码线程同步写 PPM（仅显式建 `/tmp/v23_dump_shield` 时抓拍）；
+  - **渲染路径大提速（卸载 GL 非缓存读阻塞 + 省 ~15 MB 显存）**：非零拷贝路径升级为 **1 块 `nvmap` 暂存 + 3 槽常规 cached 内存（`cpu_buf[3]`）**，由解码线程完成 uncached VRAM → cached RAM 预拷贝，配合 **3 槽私有 GL 纹理池**与默认全图直传（建 `v23_map_roi` 可启实验局部 ROI），大幅降低单帧地图上传耗时；`/tmp/theme_status.json` 升级 `engine_ver: "v24.3.2-music"` 并新增 `map_copy_ms` / `map_roi_mode` / `shm_overruns` 字段；
+  - **GL 与硬解边界加固**：新增字形图集帧头 75% 高水位预重置并孤立旧存储（`v23_atlas_orphan_and_reset`）杜绝帧中覆写；`force_clear_next` 防止跳帧后半成品残留；运行中分辨率变化由 `BeginSequence` 优雅退出交由 `clusterd` 无缝重建而不误触熔断；`DecodePicture`/`DisplayPicture` 严格校验表面索引与 VIC Blit 错误码；补齐 `SIGTERM`/`SIGINT` 优雅退出与 `v23_media.h` 后台线程信号屏蔽。
+- **SHM V2 防写入中覆盖扩展区 + `cl_probe.so v24.3.2` 防回绕/防假死硬化（`src/cl_render/cluster_h264_shm.h` + `src/cluster-probe/cl_probe.c` + `cl_nal_pack.h`）**：
+  - **100% 向后兼容的 SHM V2 尾部扩展区（`ext_magic` + `write_begin`）**：写端 `memcpy` 入环前先原子宣告 `write_begin`，读端 `memcpy` 后调用共享 `cluster_shm_check_mid_overrun()` 精确捕获高码率 IDR 写中覆盖（与旧版 `cl_probe.so` 混装时自动退回 512 KB 保守警戒带，绝不越界访问）；冷启动先等待 `fstat >= CLUSTER_SHM_BASE_SIZE` 消除 0 字节 `SIGBUS` 竞态；
+  - **`cl_probe.so` 协议与网络硬化**：抽出独立 `cl_nal_pack.h` 防御 32 位整数回绕并严校 `lensz=1/2/4` 扩展边界；TCP 半包持续 30 s 无字节（连接假死）时自动中止重连而不误杀正常静默画面；逐包心跳写入全程保留 `EXT_V2` 标志位。
+- **`VWClusterNav_v6.jar` 与 `clusterd v24.3.2` 防误抢屏精修（`src/hud-java/vwcn/Rebind.java` + `src/clusterd/clusterd.c`）**：
+  - `Rebind.java` 引入 `RESTORE_LOCK` 串行保护恢复状态；仅由 `activeContext` 事件触发时在后台线程先实时查 `getActiveDisplayables(4)` 确认仪表屏确实离位再下发 `showDisplayables`（已在位直接跳过，减少无谓重绘抖动，同时捕获途锐固件偶发 NPE 兜底）；`clusterd` 同步更新至 `v24.3.2`。
+- **`touareg_netd v24.3.2` + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，#19）与升级旧密钥复用修复（#21）**：
+  - **零杀进程热注入、彻底消除临时热点闪断 CarPlay（#19）**：检测到开启中控 WLAN 后的原厂空配置 `wpa_supplicant` 占槽 `bcm2` 时，**严禁 `kill` 原厂进程**（避免触发 `connectionmanager` 重载博通 `devnp-qwdi` 顶断 `bcm0` 4 秒），改为由 `touareg_netd` 直接经 `/var/run/wpa_supplicant/bcm2` 控制套接字动态下发 `ADD_NETWORK` / `SET_NETWORK` / `ENABLE_NETWORK`，关闭时仅 `REMOVE_NETWORK` + `DISCONNECT` 并还原原厂 `ap_scan`，原厂进程毫发无伤；
+  - **显式 `AP_SCAN 1` + `SELECT_NETWORK` 强拉与零隐私 `wpa_diag`**：注入前查询原厂 `ap_scan`/`country` 并显式下发 `AP_SCAN 1` + `RECONNECT` + `REASSOCIATE`（修复原厂 `ap_scan=0/2` 导致只扫不连）；未联机时节流输出零隐私 `wpa_diag`（`ap_scan`、`LIST_NETWORKS` 状态、2.4G/5G 扫描数及目标热点命中频段/信号/加密方式，严禁输出任何 SSID/MAC/密码），扫到目标热点自动补发 `SELECT_NETWORK`；
+  - **修复老用户覆盖升级 `VW_WiFi_Dev` 误报 `host key missing` 导致 `8080` 拒连（#21）**：`USB/未选模块/VW_WiFi_Dev/Update/install.sh` 改为同时检查 U 盘与车机既有 `$D/ssh_host_ed25519_key`（`-s` 非空），已装旧版的老用户覆盖升级不再提前退出，根除新版 `Persist` 与旧版 `touareg_netd` 错配；`Persist/install.sh` 与 `ota_version` 统一同步至 `v24.3.2`。
+- **主机端 ASan + UBSan 单元测试扩充至 5/5（`tests/test_glitch_fixes.c` + `tests/test_netd.c` + `tests/run_c_tests.sh`）**：
+  - 新增 `test_glitch_fixes` 验证 SHM V2 ABI / 写中覆盖 / 旧版回退、`cl_nal_pack.h` 回绕防御与 `v23` 3 槽池 / `WHITE_SHIELD` / 图集保护；`test_netd` 扩充真实 `AF_UNIX` 模拟原厂 `wpa_supplicant`（验证 `AP_SCAN 1` 切换与还原、`LIST_NETWORKS`/`SCAN_RESULTS` 零隐私脱敏及 UTF-8 SSID 匹配）。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部实测通过 `/usr/lib/ldqnx.so.2`、`DT_HASH+GNU_HASH`、零直接 `gl*` 未定义符号与 Java `48.0` 校验）**：
+  - `cl_render`（`1,526,440 B`，高德纯白闪护盾 v2 + 3 槽缓存预拷贝/私有纹理池提速 + SHM V2 + `v24.3.2-music`）：`d37491bf85414fcc49030e4e0118797765b2f8f1c34320a0803254293264be44`
+  - `cl_probe.so`（`56,900 B`，SHM V2 `write_begin` + `cl_nal_pack.h` + TCP 30s 假死保护 + `v24.3.2`）：`6b494d0a59b182490dc08fbf284ce344081009874eb2d6667621b03dad2b2914`
+  - `clusterd`（`28,532 B`，`v24.3.2` 对齐）：`04d59e4ab005e4f08ca45df0a6184be2237ec46ce2c72c3256cb9a843d430d6f`
+  - `VWClusterNav_v6.jar`（`85,717 B`，`Rebind.java` 防误抢屏后台核验 + Java 1.4 `48.0`）：`a73433ad6ba2a1dd9d63a1b714e506d2b8d8f5ea523a11646461c41e42493d4a`
+  - `touareg_netd`（`157,564 B`，标准 QNX `ldqnx.so.2` + 零杀进程 `wpa_ctrl` `AP_SCAN 1` 与零隐私诊断 + `v24.3.2`）：`04703251c8f7d123b77c1ec67d3e31c0f09638030a5a8a19b7ca3dcf32856114`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.3.1` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
 ## v24.3.1
 > **实车日志锁定 3 项关键热修（`v23` 专辑封面/毛玻璃永远黑框 + `v24.3` `touareg_netd` QNX 链接器 ABI 修正 + `VW_WiFi_Dev` 临时热点被原厂 `wpa_supplicant` 拦截/180s 降频与 `P2838` 8080 启动干等 63s，Discussion #19 & Issue #21）+ 全系 CR7 浅色 UI 统一 / 吸顶模拟仪表 / 手机 5 列 2 字防重叠控制台 / 零隐私主页新图**：本补丁版直接合并了社区实车诊断包锁定的底层 Bug 热修与最新交互视觉翻新。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 **`touareg-ota-v24.3.1.tar`** 并点「软重启车机」即可立刻点亮 `v23` 专辑封面毛玻璃底图并启用新版防重叠控制台（`v24.3` 误带 Linux 链接器的 `touareg_netd` 已在本版彻底重建为标准 QNX 6.6 `/usr/lib/ldqnx.so.2`）；如需同步生效「临时开启热点 / SSH」与 `P2838` 快速就绪脚本修复，请下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
 

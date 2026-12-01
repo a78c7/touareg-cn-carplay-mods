@@ -430,6 +430,10 @@ typedef struct {
     int  disconnect_cnt;
     int  scan_iv_5_cnt;
     int  reconnect_cnt;
+    int  reassociate_cnt;
+    int  ap_scan_val;
+    int  ap_scan_set_1_cnt;
+    int  ap_scan_restore_0_cnt;
     int  stock_net0_removed;
     int  status_calls;
 } mock_wpa_srv_t;
@@ -447,9 +451,19 @@ static void *mock_wpa_thread(void *arg) {
         ssize_t n = recvfrom(s->fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&peer, &plen);
         if (n <= 0) continue;
         buf[n] = '\0';
-        char rep[256];
+        char rep[512];
         if (strcmp(buf, "PING") == 0) {
             snprintf(rep, sizeof(rep), "PONG\n");
+        } else if (strcmp(buf, "GET ap_scan") == 0) {
+            snprintf(rep, sizeof(rep), "%d\n", s->ap_scan_val);
+        } else if (strcmp(buf, "GET country") == 0) {
+            snprintf(rep, sizeof(rep), "CN\n");
+        } else if (strncmp(buf, "AP_SCAN ", 8) == 0) {
+            int v = atoi(buf + 8);
+            s->ap_scan_val = v;
+            if (v == 1) s->ap_scan_set_1_cnt++;
+            else if (v == 0) s->ap_scan_restore_0_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
         } else if (strcmp(buf, "ADD_NETWORK") == 0) {
             int nid = s->next_id++;
             s->added_cnt++;
@@ -471,6 +485,9 @@ static void *mock_wpa_thread(void *arg) {
             snprintf(rep, sizeof(rep), "OK\n");
         } else if (strcmp(buf, "RECONNECT") == 0) {
             s->reconnect_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "REASSOCIATE") == 0) {
+            s->reassociate_cnt++;
             snprintf(rep, sizeof(rep), "OK\n");
         } else if (strcmp(buf, "SCAN") == 0) {
             snprintf(rep, sizeof(rep), "OK\n");
@@ -538,31 +555,85 @@ static void test_wpa_ctrl_zero_kill(void) {
     mock_wpa_srv_t srv;
     memset(&srv, 0, sizeof(srv));
     srv.fd = sfd;
-    srv.next_id = 1; /* 预留 id=0 模拟原厂既有网络，断言绝不误删 */
+    srv.next_id = 1;     /* 预留 id=0 模拟原厂既有网络，断言绝不误删 */
+    srv.ap_scan_val = 0; /* 模拟原厂默认 ap_scan=0，验证注入升至 1 且清理恢复为 0 */
     pthread_t th;
     assert(pthread_create(&th, NULL, mock_wpa_thread, &srv) == 0);
 
-    /* 1) 零杀进程注入 2 条网络 */
+    /* 1) 零杀进程注入 2 条网络（应显式下发 AP_SCAN 1 + RECONNECT + REASSOCIATE） */
     int added = wpa_ctrl_inject_from_file(srv_path, tmpdir, conf_path, ids_path);
     assert(added == 2);
     assert(g_ctrl_injected_cnt == 2);
     assert(g_ctrl_ids[0] == 1 && g_ctrl_ids[1] == 2);
-    assert(srv.added_cnt == 2 && srv.enabled_cnt == 2 && srv.scan_iv_5_cnt == 1 && srv.reconnect_cnt == 1);
+    assert(g_ctrl_orig_ap_scan == 0);
+    assert(srv.added_cnt == 2 && srv.enabled_cnt == 2 && srv.scan_iv_5_cnt == 1);
+    assert(srv.reconnect_cnt == 1 && srv.reassociate_cnt == 1 && srv.ap_scan_set_1_cnt == 1);
+    assert(strstr(g_ctrl_last_inject_info, "ap_scan=0->1(OK)") != NULL);
+    assert(strstr(g_ctrl_last_inject_info, "country=CN") != NULL);
     assert(file_exists(ids_path));
 
-    /* 2) 轮询 STATUS：先 SCANNING(0)，再 COMPLETED(1) */
+    /* 2) 零隐私诊断解析器断言：绝不输出 SSID/BSSID，准确识别禁用状态与 2.4G/5G 命中 */
+    {
+        char ln_out[128];
+        int pres = 0, dis = 0;
+        const char *mock_ln =
+            "network id / ssid / bssid / flags\n"
+            "0\tSecretStockSSID\tany\t[DISABLED]\n"
+            "1\tAI_ZTE_MIFI\tany\t[TEMP-DISABLED]\n"
+            "2\tPhoneHotspot\tany\t\n";
+        wpa_format_list_networks(mock_ln, g_ctrl_ids, g_ctrl_injected_cnt, ln_out, sizeof(ln_out), &pres, &dis);
+        assert(pres == 2 && dis == 1);
+        assert(strstr(ln_out, "0:[DISABLED]") != NULL);
+        assert(strstr(ln_out, "1*:[TEMP-DISABLED]") != NULL);
+        assert(strstr(ln_out, "2*:[ENABLED]") != NULL);
+        assert(strstr(ln_out, "SecretStockSSID") == NULL);
+        assert(strstr(ln_out, "AI_ZTE_MIFI") == NULL);
+        assert(strstr(ln_out, "PhoneHotspot") == NULL);
+
+        const char *mock_scan =
+            "bssid / frequency / signal level / flags / ssid\n"
+            "11:22:33:44:55:66\t2437\t-60\t[WPA2-PSK-CCMP][ESS]\tNeighbor24G\n"
+            "aa:bb:cc:dd:ee:ff\t5745\t-46\t[WPA2-PSK-CCMP][ESS]\tAI_ZTE_MIFI\n"
+            "77:88:99:aa:bb:cc\t5180\t-72\t[WPA2-PSK-CCMP][ESS]\t\\xe9\\x80\\x94\\xe9\\x94\\x90\n";
+        wpa_scan_diag_t sd;
+        wpa_analyze_scan_results(mock_scan, g_ctrl_ids,
+                                 (const uint8_t (*)[32])g_ctrl_ssid_raw,
+                                 g_ctrl_ssid_len, g_ctrl_injected_cnt, &sd);
+        assert(sd.total == 3 && sd.n_2g == 1 && sd.n_5g == 2);
+        assert(sd.target_hit == 1 && sd.hit_nid == 1 && sd.hit_freq == 5745 && sd.hit_rssi == -46);
+        assert(strstr(sd.hit_flags, "WPA2-PSK") != NULL);
+        assert(strstr(sd.hit_flags, "AI_ZTE_MIFI") == NULL);
+        assert(strstr(sd.hit_flags, "aa:bb") == NULL);
+
+        /* 验证 UTF-8 十六进制 SSID 与 SCAN_RESULTS \xNN 转义还原完全一致 */
+        uint8_t utf8_conf[32], utf8_scan[32];
+        size_t l1 = wpa_decode_conf_ssid("e98094e99490", utf8_conf, sizeof(utf8_conf));
+        size_t l2 = wpa_decode_scan_ssid("\\xe9\\x80\\x94\\xe9\\x94\\x90", 24, utf8_scan, sizeof(utf8_scan));
+        assert(l1 == 6 && l2 == 6 && memcmp(utf8_conf, utf8_scan, 6) == 0);
+
+        /* 验证原厂命令行脱敏（正常参数保留，敏感字段打码） */
+        char cmd_san[128];
+        sanitize_wpa_cmdline("wpa_supplicant-2.5-wapi -D qwdi -i bcm2 -c /tmp/wpa.conf psk=TopSecret123\n",
+                             cmd_san, sizeof(cmd_san));
+        assert(strstr(cmd_san, "-D qwdi -i bcm2 -c /tmp/wpa.conf") != NULL);
+        assert(strstr(cmd_san, "TopSecret123") == NULL);
+        assert(strstr(cmd_san, "[REDACTED]") != NULL);
+    }
+
+    /* 3) 轮询 STATUS：先 SCANNING(0)，再 COMPLETED(1) */
     char stbuf[32];
     assert(wpa_ctrl_poll_status(srv_path, tmpdir, stbuf, sizeof(stbuf)) == 0);
     assert(strcmp(stbuf, "SCANNING") == 0);
     assert(wpa_ctrl_poll_status(srv_path, tmpdir, stbuf, sizeof(stbuf)) == 1);
     assert(strcmp(stbuf, "COMPLETED") == 0);
 
-    /* 3) 关闭清理：仅删我们注入的 #1/#2，绝不动原厂 #0 */
+    /* 4) 关闭清理：仅删我们注入的 #1/#2，绝不动原厂 #0，且将 ap_scan 无损还原为 0 */
     write_tmp_text_inplace(state_path, "CONNECTED\n");
     wpa_ctrl_cleanup(srv_path, tmpdir, ids_path, state_path);
     assert(g_ctrl_injected_cnt == 0);
     assert(srv.removed_cnt == 2);
     assert(srv.disconnect_cnt == 1);
+    assert(srv.ap_scan_restore_0_cnt == 1);
     assert(srv.stock_net0_removed == 0);
     assert(!file_exists(ids_path));
     assert(!file_exists(state_path));

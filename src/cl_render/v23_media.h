@@ -424,6 +424,8 @@ static void *v23_media_worker_entry(void *arg) {
     sigemptyset(&sm);
     sigaddset(&sm, SIGUSR1);
     sigaddset(&sm, SIGUSR2);
+    sigaddset(&sm, SIGTERM);
+    sigaddset(&sm, SIGINT);
     pthread_sigmask(SIG_BLOCK, &sm, NULL);
 
     uint8_t *local_cov  = (uint8_t *)malloc((size_t)V23_COVER_SZ * (size_t)V23_COVER_SZ * 4u);

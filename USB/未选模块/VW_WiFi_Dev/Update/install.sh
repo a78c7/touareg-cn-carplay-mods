@@ -173,7 +173,7 @@ if [ "$SSH_MODE" -eq 1 ]; then
         echo "abort: sshd not found"
         exit 0
     fi
-    if [ ! -f "$MOD_PATH/ssh_host_ed25519_key" ]; then
+    if [ ! -s "$MOD_PATH/ssh_host_ed25519_key" ] && [ ! -s "$D/ssh_host_ed25519_key" ]; then
         echo "abort: host key missing - run configurator first"
         exit 0
     fi
@@ -212,7 +212,7 @@ fi
 # 5) 按模式配置终端开发开关与密钥
 if [ "$SSH_MODE" -eq 1 ]; then
     rm -f "$D/no_ssh"
-    if [ ! -f "$D/ssh_host_ed25519_key" ]; then
+    if [ ! -s "$D/ssh_host_ed25519_key" ]; then
         cp -v "$MOD_PATH/ssh_host_ed25519_key" "$D/ssh_host_ed25519_key.new" && chmod 600 "$D/ssh_host_ed25519_key.new" && mv -f "$D/ssh_host_ed25519_key.new" "$D/ssh_host_ed25519_key"
         [ -f "$MOD_PATH/ssh_host_ed25519_key.pub" ] && cp -v "$MOD_PATH/ssh_host_ed25519_key.pub" "$D/ssh_host_ed25519_key.pub" && chmod 644 "$D/ssh_host_ed25519_key.pub"
     else
@@ -251,7 +251,7 @@ else
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v24.3.1" > "$D/ota_version"
+echo "v24.3.2" > "$D/ota_version"
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh

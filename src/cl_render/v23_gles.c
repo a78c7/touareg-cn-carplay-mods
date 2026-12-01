@@ -37,6 +37,7 @@ typedef void  (*V23_PFN_GetProgramInfoLog)(GLuint, GLsizei, GLsizei *, GLchar *)
 typedef void  (*V23_PFN_DeleteShader)(GLuint);
 typedef void  (*V23_PFN_DeleteProgram)(GLuint);
 typedef void  (*V23_PFN_DeleteTextures)(GLsizei, const GLuint *);
+typedef void  (*V23_PFN_DisableVertexAttribArray)(GLuint);
 typedef void  (*V23_PFN_PixelStorei)(GLenum, GLint);
 typedef void  (*V23_PFN_Finish)(void);
 typedef void *(*V23_PFN_EglCreateImageKHR)(EGLDisplay, EGLContext, EGLenum, EGLClientBuffer, const EGLint *);
@@ -76,6 +77,7 @@ static struct {
     V23_PFN_DeleteShader       DeleteShader;
     V23_PFN_DeleteProgram      DeleteProgram;
     V23_PFN_DeleteTextures     DeleteTextures;
+    V23_PFN_DisableVertexAttribArray DisableVertexAttribArray;
     V23_PFN_PixelStorei        PixelStorei;
     V23_PFN_Finish             Finish;
     V23_PFN_EglCreateImageKHR  EglCreateImageKHR;
@@ -126,6 +128,7 @@ static int v23_load_extra_gl(void) {
     v23gl.DeleteShader       = (V23_PFN_DeleteShader)v23_sym("glDeleteShader");
     v23gl.DeleteProgram      = (V23_PFN_DeleteProgram)v23_sym("glDeleteProgram");
     v23gl.DeleteTextures     = (V23_PFN_DeleteTextures)v23_sym("glDeleteTextures");
+    v23gl.DisableVertexAttribArray = (V23_PFN_DisableVertexAttribArray)v23_sym("glDisableVertexAttribArray");
     v23gl.PixelStorei        = (V23_PFN_PixelStorei)v23_sym("glPixelStorei");
     v23gl.Finish             = (V23_PFN_Finish)v23_sym("glFinish");
     v23gl.EglCreateImageKHR  = (V23_PFN_EglCreateImageKHR)v23_sym("eglCreateImageKHR");
@@ -144,13 +147,21 @@ static int v23_load_extra_gl(void) {
  *   - 同上下文伴生 160x64 (40 KB) 纯 Pitch-Linear (READ|WRITE|NATIVE) 微型画板 g_v23_probe，
  *     共用同一次 cl_flush_blits_idle() 完成零开销昼夜测光与每帧三帧脉冲像素黑匣子 (/tmp/glitch_0..2.ppm)。 */
 #define V23_MAP_SLOTS   5
+#define V23_CPU_SLOTS   3
+#define V23_MAP_FB_BUFS 3
 #define V23_WIN_BUFFERS 4
 #define V23_PROBE_W     160
 #define V23_PROBE_H     64
 #define V23_PROBE_RING  16
 
-static volatile sig_atomic_t g_v23_stop = 0;
+/* g_v23_stop 定义在 cluster.c 顶部以便 SIGTERM/分辨率变更处理器同步通知 GL 线程即时退出 */
 static void v23_on_sig(int sig) { (void)sig; g_v23_stop = 1; }
+
+static inline void v23_disable_attr(GLint loc) {
+    if (loc >= 0 && v23gl.DisableVertexAttribArray) {
+        v23gl.DisableVertexAttribArray((GLuint)loc);
+    }
+}
 
 typedef struct {
     pthread_mutex_t mx;
@@ -162,12 +173,19 @@ typedef struct {
     screen_buffer_t buf[V23_MAP_SLOTS];
     uint8_t        *ptr[V23_MAP_SLOTS];
     int             stride[V23_MAP_SLOTS];
-    int             free_idx;     /* 解码线程独占写入槽 */
+    /* 非零拷贝模式（zc_alloc==0）采用 1 块 nvmap 暂存 pix[0] + 3 槽常规缓存内存 cpu_buf[3]：
+     * 解码线程完成 uncached VRAM -> cached RAM 预拷贝，节省 ~15MB 连续显存并彻底卸载 GL 线程非缓存读阻塞 */
+    uint8_t        *cpu_buf[V23_CPU_SLOTS];
+    int             cpu_free;
+    int             cpu_ready;
+    int             cpu_front;
+    float           copy_ms_ema;
+    int             free_idx;     /* 零拷贝模式下解码线程独占写入槽 */
     int             ready_idx;    /* 最新已完成待取槽 */
     int             front_idx;    /* GL 线程当前显示槽 */
     int             retired1_idx; /* 一级退役冷却槽 */
     int             retired2_idx; /* 二级退役冷却槽（排空 >= 2 轮晋升后才归还 ready 池） */
-    int             has_fresh;    /* ready_idx 是否存有尚未晋升的新帧 */
+    int             has_fresh;    /* ready 槽是否存有尚未晋升的新帧 */
     uint32_t        seq;          /* 每次新帧 +1 */
     uint32_t        frames_in;
     int             auto_night;   /* 亮度滞回自动昼夜 (0=昼, 1=夜) */
@@ -178,6 +196,7 @@ typedef struct {
 static v23_map_bridge_t g_v23_map = {
     .mx = PTHREAD_MUTEX_INITIALIZER,
     .initialized = 0, .zc_alloc = 0,
+    .cpu_free = 0, .cpu_ready = 1, .cpu_front = 2,
     .free_idx = 0, .ready_idx = 1, .front_idx = 2, .retired1_idx = 3, .retired2_idx = 4, .has_fresh = 0,
     .auto_night = 1
 };
@@ -204,12 +223,14 @@ typedef struct {
     volatile uint32_t traps;
     uint64_t        last_trap_ms;
     time_t          last_dump_mt;
-    /* 250ms 瞬态白底空帧护盾状态（经典 v22 与 v23 GLES 共用）：
-     * 当上一帧为真实地图（edges>=45, blks>=4）而当前帧突变为无纹理浅白空帧（或仅剩中心车标、底图瓦片全白）时，
-     * 最多稳住上一帧干净画面 8 帧 / 250ms，彻底吞掉上游 0.1~0.2s 偶发重绘白闪且绝不永久卡死。 */
+    /* 650ms 瞬态白底空帧 / 高德纯白瓦片重绘护盾状态（经典 v22 与 v23 GLES 共用）：
+     * 实车 glitch_0.ppm 实证：高德白天瓦片重绘时全屏突变为 99% 纯白 (mean_l=254, nbright=99%)，
+     * 残留淡灰路名与蓝车标分布在 4~5/8 分区 (edges=24~55)，且驻车 4fps 下 2 帧持续 ~500ms；
+     * 最多稳住上一帧干净画面 20 帧 / 650ms，彻底吞掉上游瞬态白闪且绝不永久卡死正常浅白界面。 */
     int             last_valid_slot;
     uint16_t        last_valid_edges;
     uint8_t         last_valid_blks;
+    uint8_t         last_valid_nbright;
     uint8_t         shield_hold_frames;
     uint64_t        shield_start_ms;
     volatile uint32_t shield_blocked;
@@ -331,31 +352,46 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
         g_v23_probe.edge_hist[cur_slot]   = (uint16_t)(roi_edges > 65535 ? 65535 : roi_edges);
         g_v23_probe.blk_hist[cur_slot]    = (uint8_t)roi_active_blks;
     }
-    g_v23_probe.count = idx + 1u;
-
-    /* 防线①：250ms 瞬态浅白空帧主动护盾（建 v23_no_white_shield 可关闭） */
+    /* 防线①：650ms 瞬态浅白空帧 / 高德 95%+ 纯白瓦片重绘主动护盾（建 v23_no_white_shield 可关闭）
+     * 注意：必须在递增 g_v23_probe.count 之前判定，避免被拦截空帧写入并污染脉冲历史环；
+     * 默认严禁在解码主线程同步写 PPM 阻塞消费（仅显式存在 /tmp/v23_dump_shield 调试开关时落盘）。 */
     int shield_disabled = (access("/mnt/app/eso/bin/apps/cluster/v23_no_white_shield", F_OK) == 0 ||
                            access("/tmp/v23_no_white_shield", F_OK) == 0);
-    int is_blank_bright = (roi_mean_l >= 202 && roi_nbright_pct >= 94 &&
-                           roi_edges <= 24 && roi_active_blks <= 2);
+    int is_blank_classic = (roi_mean_l >= 202 && roi_nbright_pct >= 94 &&
+                            roi_edges <= 24 && roi_active_blks <= 2);
+    int is_tile_whiteout = (roi_mean_l >= 240 && roi_nbright_pct >= 94 &&
+                            roi_edges <= 60 &&
+                            (uint32_t)roi_edges * 3u <= (uint32_t)g_v23_probe.last_valid_edges &&
+                            roi_nbright_pct >= (int)g_v23_probe.last_valid_nbright + 15);
+    int is_blank_bright = (is_blank_classic || is_tile_whiteout);
     int had_valid_map   = (g_v23_probe.last_valid_edges >= 45u && g_v23_probe.last_valid_blks >= 4u);
     if (!shield_disabled && had_valid_map && is_blank_bright) {
         if (g_v23_probe.shield_hold_frames == 0u) {
             g_v23_probe.shield_start_ms = now_ms;
         }
-        if (g_v23_probe.shield_hold_frames < 8u &&
-            (now_ms - g_v23_probe.shield_start_ms) <= 250ULL) {
+        if (g_v23_probe.shield_hold_frames < 20u &&
+            (now_ms - g_v23_probe.shield_start_ms) <= 650ULL) {
             if (g_v23_probe.shield_hold_frames == 0u) {
                 uint32_t eid = g_v23_probe.shield_events++;
                 if (eid < 3u || now_ms - g_v23_probe.last_shield_dump_ms >= 10000ULL) {
                     g_v23_probe.last_shield_dump_ms = now_ms;
-                    char spath[48];
-                    snprintf(spath, sizeof(spath), "/tmp/shielded_flash_%u.ppm", (unsigned)(eid % 3u));
-                    int s2[2] = { g_v23_probe.last_valid_slot, cur_slot };
-                    v23_probe_write_ppm(spath, s2, 2);
-                    v23_diag("WHITE_SHIELD #%u held blank frame -> %s: didx=%d luma=%d nbright=%d%% edges=%d(prev=%u) blks=%d/8",
-                             (unsigned)eid, spath, didx, roi_mean_l, roi_nbright_pct,
-                             roi_edges, (unsigned)g_v23_probe.last_valid_edges, roi_active_blks);
+                    if (access("/tmp/v23_dump_shield", F_OK) == 0) {
+                        char spath[48];
+                        snprintf(spath, sizeof(spath), "/tmp/shielded_flash_%u.ppm", (unsigned)(eid % 3u));
+                        if (g_v23_probe.last_valid_slot != cur_slot) {
+                            int s2[2] = { g_v23_probe.last_valid_slot, cur_slot };
+                            v23_probe_write_ppm(spath, s2, 2);
+                        }
+                        v23_diag("WHITE_SHIELD #%u held %s -> %s: didx=%d luma=%d nbright=%d%%(prev=%u%%) edges=%d(prev=%u) blks=%d/8",
+                                 (unsigned)eid, is_blank_classic ? "blank" : "tile_whiteout", spath, didx,
+                                 roi_mean_l, roi_nbright_pct, (unsigned)g_v23_probe.last_valid_nbright,
+                                 roi_edges, (unsigned)g_v23_probe.last_valid_edges, roi_active_blks);
+                    } else {
+                        v23_diag("WHITE_SHIELD #%u held %s: didx=%d luma=%d nbright=%d%%(prev=%u%%) edges=%d(prev=%u) blks=%d/8",
+                                 (unsigned)eid, is_blank_classic ? "blank" : "tile_whiteout", didx,
+                                 roi_mean_l, roi_nbright_pct, (unsigned)g_v23_probe.last_valid_nbright,
+                                 roi_edges, (unsigned)g_v23_probe.last_valid_edges, roi_active_blks);
+                    }
                 }
             }
             g_v23_probe.shield_hold_frames++;
@@ -363,18 +399,21 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
             if (out_shield_hold) *out_shield_hold = 1;
             return prev_night;
         }
-        /* 持续超过 8 帧或 250ms 的真实浅白界面：自动放行并解除护盾，绝不卡死正常画面 */
+        /* 持续超过 20 帧或 650ms 的真实浅白界面：自动放行并解除护盾，绝不卡死正常画面 */
         g_v23_probe.shield_hold_frames = 0u;
         g_v23_probe.last_valid_edges   = (uint16_t)roi_edges;
         g_v23_probe.last_valid_blks    = (uint8_t)roi_active_blks;
+        g_v23_probe.last_valid_nbright = (uint8_t)roi_nbright_pct;
     } else {
         g_v23_probe.shield_hold_frames = 0u;
         if (roi_edges >= 45 && roi_active_blks >= 4) {
-            g_v23_probe.last_valid_slot  = cur_slot;
-            g_v23_probe.last_valid_edges = (uint16_t)roi_edges;
-            g_v23_probe.last_valid_blks  = (uint8_t)roi_active_blks;
+            g_v23_probe.last_valid_slot    = cur_slot;
+            g_v23_probe.last_valid_edges   = (uint16_t)roi_edges;
+            g_v23_probe.last_valid_blks    = (uint8_t)roi_active_blks;
+            g_v23_probe.last_valid_nbright = (uint8_t)roi_nbright_pct;
         }
     }
+    g_v23_probe.count = idx + 1u;
 
     int night = prev_night;
     if ((idx % 10u) == 0u) {
@@ -484,7 +523,7 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
                             int nbk = (int)g_v23_probe.nbright_pct[sk];
                             int lk  = (int)g_v23_probe.luma_hist[sk];
                             int ek  = (int)g_v23_probe.edge_hist[sk];
-                            if (lk < 202 || nbk < 92 || ek > 30 || ek * 3 > base_e) {
+                            if (lk < 202 || nbk < 92 || ek > 55 || ek * 3 > base_e) {
                                 all_blank = 0;
                                 break;
                             }
@@ -565,14 +604,26 @@ static int v23_classic_should_shield(int didx, int have_clean_frame) {
     return (have_clean_frame && hold) ? 1 : 0;
 }
 
-/* 由 setup_screen() 在 g_v23_mode==1 末尾调用：创建 5 个离屏 pixmap + 160x64 伴生探针画板，启动 GL 线程 */
+/* 由 setup_screen() 在 g_v23_mode==1 末尾调用：创建离屏 pixmap（非零拷贝 1 块+3 槽 cpu_buf；零拷贝 5 块）+ 伴生探针画板，启动 GL 线程 */
 static int v23_map_setup(int w, int h) {
     if (g_v23_map.initialized) return 0;
+    if (g_term_req) return -1;
     v23_diag_reset();
     if (w <= 0) w = V23_CANVAS_W;
     if (h <= 0) h = V23_CANVAS_H;
     g_v23_map.width = w;
     g_v23_map.height = h;
+    for (int i = 0; i < V23_MAP_SLOTS; i++) {
+        g_v23_map.pix[i] = NULL;
+        g_v23_map.buf[i] = NULL;
+        g_v23_map.ptr[i] = NULL;
+        g_v23_map.stride[i] = 0;
+    }
+    for (int i = 0; i < V23_CPU_SLOTS; i++) g_v23_map.cpu_buf[i] = NULL;
+    g_v23_map.cpu_free = 0;
+    g_v23_map.cpu_ready = 1;
+    g_v23_map.cpu_front = 2;
+    g_v23_map.copy_ms_ema = 0.0f;
     g_v23_map.free_idx = 0;
     g_v23_map.ready_idx = 1;
     g_v23_map.front_idx = 2;
@@ -582,13 +633,15 @@ static int v23_map_setup(int w, int h) {
     g_v23_map.seq = 0;
     g_v23_map.frames_in = 0;
     g_v23_map.auto_night = 1;
+    g_v23_map.initialized = 0;
+    g_v23_map.gl_started = 0;
     g_v23_stop = 0;
 
-    /* v24.2 零闪屏提帧通道（在零黑闪 Pitch-Linear + 双纹理乒乓 + 音乐封面基础上）：
-     * 1) 非零拷贝下默认优先启用 16-bit SCREEN_FORMAT_RGB565（由 Tegra VIC 硬件 YV12->RGB565 直接输出，
-     *    上传数据量立减 50%：4.91 MB -> 2.45 MB），并在 pix[0] 建完后立刻做 16x16 实机 screen_blit 自检，
-     *    若硬件不支持则零延迟自动回退 RGBX8888；建 v23_map_rgba32 标志可强制 32 位；
-     * 2) 仅显式创建 v23_force_zerocopy（且无 v23_no_zerocopy）时才启用实验性 EGLImage 零拷贝。 */
+    /* 零闪屏提帧通道：
+     * 1) 非零拷贝下默认仅建 1 块 nvmap 暂存 pix[0] + 3 槽常规缓存内存 cpu_buf[3]（解码线程预拷贝，
+     *    省 ~15MB 连续显存并彻底卸载 GL 线程 uncached 读阻塞）；默认优先 16-bit RGB565 并严格核验
+     *    screen_blit + cl_flush_blits_idle() 返回码，失败自动回退 RGBX8888；建 v23_map_rgba32 强制 32 位；
+     * 2) 仅显式创建 v23_force_zerocopy（且无 v23_no_zerocopy）时才启用实验性 5 槽 EGLImage 零拷贝。 */
     int want_zc = ((access("/mnt/app/eso/bin/apps/cluster/v23_force_zerocopy", F_OK) == 0 ||
                     access("/tmp/v23_force_zerocopy", F_OK) == 0) &&
                    access("/mnt/app/eso/bin/apps/cluster/v23_no_zerocopy", F_OK) != 0 &&
@@ -600,12 +653,14 @@ static int v23_map_setup(int w, int h) {
     int sz[2] = { w, h };
     g_v23_map.zc_alloc = want_zc ? 1 : 0;
     g_v23_map.is_rgb565 = use_565;
-    v23_diag("v24.3.1-music map_setup start %dx%d slots=%d want_zc=%d try_rgb565=%d", w, h, V23_MAP_SLOTS, want_zc, use_565);
+    int n_pix = g_v23_map.zc_alloc ? V23_MAP_SLOTS : 1;
+    v23_diag("v24.3.2-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
+             w, h, n_pix, V23_CPU_SLOTS, want_zc, use_565);
 
-    for (int i = 0; i < V23_MAP_SLOTS; i++) {
+    for (int i = 0; i < n_pix; i++) {
         if (screen_create_pixmap(&g_v23_map.pix[i], g_dec.scr_ctx) != 0) {
             v23_diag("v23: screen_create_pixmap[%d] failed errno=%d", i, errno);
-            return -1;
+            goto fail;
         }
         /* 纯 SCREEN_USAGE_OPENGL_ES2 (0x20)：绝不混入 READ/WRITE/NATIVE (0x0E)，驱动零报错且 GPU 零拷贝满帧 60fps */
         int usage = g_v23_map.zc_alloc ? SCREEN_USAGE_OPENGL_ES2
@@ -617,12 +672,13 @@ static int v23_map_setup(int w, int h) {
         do { rc = screen_create_pixmap_buffer(g_v23_map.pix[i]); } while (rc < 0 && errno == EINTR);
         if (rc != 0 && g_v23_map.zc_alloc && i == 0) {
             g_v23_map.zc_alloc = 0;
+            n_pix = 1;
             int fb_usage = SCREEN_USAGE_NATIVE | SCREEN_USAGE_WRITE | SCREEN_USAGE_READ;
             screen_set_pixmap_property_iv(g_v23_map.pix[i], SCREEN_PROPERTY_USAGE, &fb_usage);
             do { rc = screen_create_pixmap_buffer(g_v23_map.pix[i]); } while (rc < 0 && errno == EINTR);
         }
         if (rc == 0 && g_v23_map.is_rgb565 && i == 0) {
-            /* 实机硬件自检：核验 RGB565 缓冲指针/步幅以及 VIC YV12->RGB565 screen_blit 真正可用，否则当场无感降级 RGBX8888 */
+            /* 实机硬件自检：核验 RGB565 缓冲指针/步幅以及 VIC YV12->RGB565 screen_blit + flush 返回码，失败无感降级 RGBX8888 */
             screen_buffer_t tb = NULL;
             void *tp = NULL; int tst = 0;
             screen_get_pixmap_property_pv(g_v23_map.pix[0], SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&tb);
@@ -640,9 +696,9 @@ static int v23_map_setup(int w, int h) {
                     SCREEN_BLIT_END
                 };
                 int brc = screen_blit(g_dec.scr_ctx, tb, g_dec.decode_bufs[0], probe_blit);
-                cl_flush_blits_idle();
-                if (brc != 0) {
-                    v23_diag("v24.2: YV12->RGB565 probe screen_blit failed rc=%d errno=%d -> fallback RGBX8888", brc, errno);
+                int frc = cl_flush_blits_idle();
+                if (brc != 0 || frc != 0) {
+                    v23_diag("v24.3.2: YV12->RGB565 probe failed brc=%d frc=%d errno=%d -> fallback RGBX8888", brc, frc, errno);
                     blit_ok = 0;
                 }
             }
@@ -653,22 +709,22 @@ static int v23_map_setup(int w, int h) {
                 fmt = SCREEN_FORMAT_RGBX8888;
                 if (screen_create_pixmap(&g_v23_map.pix[0], g_dec.scr_ctx) != 0) {
                     v23_diag("v23: fallback RGBX8888 create_pixmap[0] failed errno=%d", errno);
-                    return -1;
+                    goto fail;
                 }
                 screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_FORMAT, &fmt);
                 screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_USAGE, &usage);
                 screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_BUFFER_SIZE, sz);
                 do { rc = screen_create_pixmap_buffer(g_v23_map.pix[0]); } while (rc < 0 && errno == EINTR);
             } else {
-                v23_diag("v24.2: YV12->RGB565 hardware probe ok (stride=%d)", tst);
+                v23_diag("v24.3.2: YV12->RGB565 hardware probe ok (stride=%d)", tst);
             }
         } else if (rc != 0 && g_v23_map.is_rgb565 && i == 0) {
-            v23_diag("v24.2: RGB565 pixmap alloc failed rc=%d errno=%d -> fallback RGBX8888", rc, errno);
+            v23_diag("v24.3.2: RGB565 pixmap alloc failed rc=%d errno=%d -> fallback RGBX8888", rc, errno);
             screen_destroy_pixmap(g_v23_map.pix[0]);
             g_v23_map.pix[0] = NULL;
             g_v23_map.is_rgb565 = 0;
             fmt = SCREEN_FORMAT_RGBX8888;
-            if (screen_create_pixmap(&g_v23_map.pix[0], g_dec.scr_ctx) != 0) return -1;
+            if (screen_create_pixmap(&g_v23_map.pix[0], g_dec.scr_ctx) != 0) goto fail;
             screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_FORMAT, &fmt);
             screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_USAGE, &usage);
             screen_set_pixmap_property_iv(g_v23_map.pix[0], SCREEN_PROPERTY_BUFFER_SIZE, sz);
@@ -676,29 +732,52 @@ static int v23_map_setup(int w, int h) {
         }
         if (rc != 0) {
             v23_diag("v23: pixmap_buffer[%d] failed rc=%d errno=%d", i, rc, errno);
-            return -1;
+            goto fail;
         }
         g_v23_map.buf[i] = NULL;
         screen_get_pixmap_property_pv(g_v23_map.pix[i], SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&g_v23_map.buf[i]);
+        if (!g_v23_map.buf[i]) {
+            v23_diag("v23: pixmap[%d] RENDER_BUFFERS NULL", i);
+            goto fail;
+        }
         if (!g_v23_map.zc_alloc) {
             void *p = NULL; int st = 0;
+            int min_st = w * (g_v23_map.is_rgb565 ? 2 : 4);
             screen_get_buffer_property_pv(g_v23_map.buf[i], SCREEN_PROPERTY_POINTER, &p);
             screen_get_buffer_property_iv(g_v23_map.buf[i], SCREEN_PROPERTY_STRIDE, &st);
+            if (!p || st < min_st) {
+                v23_diag("v23: pixmap[%d] CPU mapping invalid (ptr=%p stride=%d min=%d)", i, p, st, min_st);
+                goto fail;
+            }
             g_v23_map.ptr[i] = (uint8_t *)p;
             g_v23_map.stride[i] = st;
-            if (p && st > 0) memset(p, 0, (size_t)st * (size_t)h);
+            memset(p, 0, (size_t)st * (size_t)h);
         } else {
             g_v23_map.ptr[i] = NULL;
             g_v23_map.stride[i] = 0;
         }
     }
 
+    /* 非零拷贝路径分配 3 槽常规 cached RAM 缓冲环，供解码线程预拷贝、GL 线程直传 glTexSubImage2D */
+    if (!g_v23_map.zc_alloc) {
+        size_t bpp = g_v23_map.is_rgb565 ? 2u : 4u;
+        size_t csz = (size_t)w * (size_t)h * bpp;
+        for (int c = 0; c < V23_CPU_SLOTS; c++) {
+            g_v23_map.cpu_buf[c] = (uint8_t *)calloc(1, csz);
+            if (!g_v23_map.cpu_buf[c]) {
+                v23_diag("v23: cpu_buf[%d] alloc failed (%u bytes)", c, (unsigned)csz);
+                goto fail;
+            }
+        }
+    }
+
     v23_probe_init_classic();
 
-    /* 在启动独立 GL 线程跨上下文执行 eglCreateImageKHR 前，强制将 g_dec.scr_ctx 上的 5 个 pixmap 提交到服务端就绪 */
+    /* 在启动独立 GL 线程跨上下文执行 eglCreateImageKHR 前，强制将 g_dec.scr_ctx 上的 pixmap 提交到服务端就绪 */
     screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
-    v23_diag("v23: %d pixmaps ready (zc_alloc=%d rgb565=%d stride0=%d ptr0=%p) probe=%d (%dx%d stride=%d)",
-             V23_MAP_SLOTS, g_v23_map.zc_alloc, g_v23_map.is_rgb565, g_v23_map.stride[0], (void *)g_v23_map.ptr[0],
+    v23_diag("v23: %d pixmap(s) + %d cpu_buf(s) ready (zc_alloc=%d rgb565=%d stride0=%d ptr0=%p) probe=%d (%dx%d stride=%d)",
+             n_pix, g_v23_map.zc_alloc ? 0 : V23_CPU_SLOTS,
+             g_v23_map.zc_alloc, g_v23_map.is_rgb565, g_v23_map.stride[0], (void *)g_v23_map.ptr[0],
              g_v23_probe.ready, V23_PROBE_W, V23_PROBE_H, g_v23_probe.stride);
 
     g_v23_map.initialized = 1;
@@ -709,11 +788,38 @@ static int v23_map_setup(int w, int h) {
     pthread_attr_destroy(&pattr);
     if (pt_rc != 0) {
         v23_diag("v23: pthread_create render thread failed rc=%d", pt_rc);
-        return -1;
+        goto fail;
     }
     g_v23_map.gl_started = 1;
     v23_diag("v23: gl render thread spawned (stack=1MB, isolated own_ctx)");
     return 0;
+
+fail:
+    if (g_v23_probe.pix) {
+        screen_destroy_pixmap(g_v23_probe.pix);
+        g_v23_probe.pix = NULL;
+        g_v23_probe.buf = NULL;
+        g_v23_probe.ptr = NULL;
+        g_v23_probe.ready = 0;
+    }
+    for (int k = 0; k < V23_MAP_SLOTS; k++) {
+        if (g_v23_map.pix[k]) {
+            screen_destroy_pixmap(g_v23_map.pix[k]);
+            g_v23_map.pix[k] = NULL;
+            g_v23_map.buf[k] = NULL;
+            g_v23_map.ptr[k] = NULL;
+            g_v23_map.stride[k] = 0;
+        }
+    }
+    for (int k = 0; k < V23_CPU_SLOTS; k++) {
+        if (g_v23_map.cpu_buf[k]) {
+            free(g_v23_map.cpu_buf[k]);
+            g_v23_map.cpu_buf[k] = NULL;
+        }
+    }
+    g_v23_map.initialized = 0;
+    g_v23_map.gl_started = 0;
+    return -1;
 }
 
 static void v23_map_shutdown(void) {
@@ -738,23 +844,99 @@ static void v23_map_shutdown(void) {
                 g_v23_map.ptr[i] = NULL;
             }
         }
+        for (int c = 0; c < V23_CPU_SLOTS; c++) {
+            if (g_v23_map.cpu_buf[c]) {
+                free(g_v23_map.cpu_buf[c]);
+                g_v23_map.cpu_buf[c] = NULL;
+            }
+        }
         g_v23_map.initialized = 0;
     }
 }
 
 /* 由 cb_display_picture() 在 g_v23_mode==1 时调用（仅运行在解码主线程，独占 g_dec.scr_ctx）：
- * 同批投递主 1920x639 槽位与 160x64 探针画板的 VIC screen_blit，单次 cl_flush_blits_idle() 等待空闲；
- * 若 250ms 瞬态空帧护盾判定当前帧为白底空帧，则不交换 ready_idx（稳住上一帧干净地图）并返回 0。 */
+ * - 非零拷贝（zc_alloc==0）：带两级防 SHM 堆积背压护栏；固定 blit 至唯一暂存槽 pix[0] 并严格校验
+ *   cl_flush_blits_idle() 返回码，通过白帧护盾后把 uncached VRAM 预拷贝进 cached cpu_buf[cpu_free] 交换给 GL 线程；
+ * - 零拷贝（zc_alloc==1）：沿用 5 槽纯 OPENGL_ES2 两级退役池并严格校验 VIC flush 返回码。 */
 static int v23_map_on_decoded_frame(int didx, const int *blit_attribs) {
     if (!g_v23_map.initialized || didx < 0 || didx >= MAX_SURFACES) return 0;
+
+    if (!g_v23_map.zc_alloc) {
+        /* 背压护栏①：每次回调实时读取 SHM 当前积压字节，超过 256 KB 立即跳过 blit+拷贝，优先排空 H.264 环防撑爆 2MB 环 */
+        if (g_v23_map.frames_in > 0u && cl_shm_live_backlog() > 262144u) {
+            return 0;
+        }
+        if (!g_v23_map.buf[0] || !g_v23_map.ptr[0]) return 0;
+        int rc = screen_blit(g_dec.scr_ctx, g_v23_map.buf[0], g_dec.decode_bufs[didx], blit_attribs);
+        if (rc == 0) {
+            v23_probe_enqueue_blit(didx, blit_attribs);
+        }
+        int frc = cl_flush_blits_idle();
+        if (rc != 0 || frc != 0) {
+            rdbg_err("v23_map_on_decoded_frame: VIC blit/flush failed rc=%d frc=%d errno=%d didx=%d\n", rc, frc, errno, didx);
+            return 0;
+        }
+
+        int night = g_v23_map.auto_night;
+        int shield_hold = 0;
+        if (g_v23_probe.ready) {
+            night = v23_probe_scan_and_luma(didx, night, &shield_hold);
+            if (shield_hold && g_v23_map.frames_in > 0u) {
+                return 0;
+            }
+        } else if (!g_v23_map.is_rgb565 && (g_v23_map.frames_in % 10u) == 0u &&
+                   g_v23_map.ptr[0] && g_v23_map.stride[0] >= g_v23_map.width * 4) {
+            night = v23_detect_night_rgbx(g_v23_map.ptr[0], g_v23_map.width, g_v23_map.height,
+                                          g_v23_map.stride[0], night);
+        }
+
+        /* 背压护栏②：GL 线程尚未取走上一帧就绪图（has_fresh==1）时，跳过本次 uncached VRAM 拷贝 */
+        pthread_mutex_lock(&g_v23_map.mx);
+        int skip_copy = (g_v23_map.frames_in > 0u && g_v23_map.has_fresh);
+        int cslot = g_v23_map.cpu_free;
+        g_v23_map.auto_night = night;
+        pthread_mutex_unlock(&g_v23_map.mx);
+        if (skip_copy) return 1;
+
+        uint8_t *dst = g_v23_map.cpu_buf[cslot];
+        const uint8_t *src = g_v23_map.ptr[0];
+        int st = g_v23_map.stride[0];
+        int bpp = g_v23_map.is_rgb565 ? 2 : 4;
+        size_t row_bytes = (size_t)g_v23_map.width * (size_t)bpp;
+        if (!dst || !src || st < (int)row_bytes) return 0;
+
+        uint64_t tc0 = v23_now_us();
+        if (st == (int)row_bytes) {
+            memcpy(dst, src, row_bytes * (size_t)g_v23_map.height);
+        } else {
+            for (int y = 0; y < g_v23_map.height; y++) {
+                memcpy(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)st, row_bytes);
+            }
+        }
+        float c_ms = (float)(v23_now_us() - tc0) * 0.001f;
+
+        pthread_mutex_lock(&g_v23_map.mx);
+        int old_ready = g_v23_map.cpu_ready;
+        g_v23_map.cpu_ready = cslot;
+        g_v23_map.cpu_free = old_ready;
+        g_v23_map.has_fresh = 1;
+        g_v23_map.seq++;
+        g_v23_map.frames_in++;
+        g_v23_map.auto_night = night;
+        g_v23_map.copy_ms_ema = (g_v23_map.copy_ms_ema <= 0.01f) ? c_ms : (g_v23_map.copy_ms_ema * 0.8f + c_ms * 0.2f);
+        pthread_mutex_unlock(&g_v23_map.mx);
+        return 1;
+    }
+
     int slot = g_v23_map.free_idx;
     int rc = screen_blit(g_dec.scr_ctx, g_v23_map.buf[slot], g_dec.decode_bufs[didx], blit_attribs);
     if (rc == 0) {
         v23_probe_enqueue_blit(didx, blit_attribs);
     }
-    cl_flush_blits_idle();
-    if (rc != 0) {
-        rdbg_err("v23_map_on_decoded_frame: screen_blit failed rc=%d errno=%d slot=%d didx=%d\n", rc, errno, slot, didx);
+    int frc = cl_flush_blits_idle();
+    if (rc != 0 || frc != 0) {
+        rdbg_err("v23_map_on_decoded_frame: zc VIC blit/flush failed rc=%d frc=%d errno=%d slot=%d didx=%d\n",
+                 rc, frc, errno, slot, didx);
         return 0;
     }
 
@@ -765,10 +947,6 @@ static int v23_map_on_decoded_frame(int didx, const int *blit_attribs) {
         if (shield_hold && g_v23_map.frames_in > 0u) {
             return 0;
         }
-    } else if (!g_v23_map.is_rgb565 && (g_v23_map.frames_in % 10u) == 0u &&
-               g_v23_map.ptr[slot] && g_v23_map.stride[slot] >= g_v23_map.width * 4) {
-        night = v23_detect_night_rgbx(g_v23_map.ptr[slot], g_v23_map.width, g_v23_map.height,
-                                      g_v23_map.stride[slot], night);
     }
 
     pthread_mutex_lock(&g_v23_map.mx);
@@ -1034,66 +1212,6 @@ static void v23_atlas_init(v23_atlas_t *at) {
     at->inited = 1;
 }
 
-static const v23_aglyph_t *v23_atlas_get(v23_atlas_t *at, uint32_t cp, int px, int bold, int *did_upload) {
-    if (!at->inited) return NULL;
-    if (px < 10) px = 10;
-    if (px > 180) px = 180;
-    uint16_t upx = (uint16_t)px;
-    uint8_t  ubd = (uint8_t)(bold ? 1 : 0);
-
-    uint32_t h = v23_atlas_hash(cp, upx, ubd);
-    for (int step = 0; step < V23_ATLAS_HSZ; step++) {
-        uint16_t e = at->htab[(h + (uint32_t)step) & V23_ATLAS_HMASK];
-        if (e == 0) break;
-        v23_aglyph_t *g = &at->slots[e - 1u];
-        if (g->used && g->cp == cp && g->px == upx && g->bold == ubd) return g;
-    }
-
-    int prefer_lat = (cp < 0x2000u) ? 1 : 0;
-    const nav_glyph_ent_t *ng = nav_get_glyph(cp, px, ubd, prefer_lat);
-    if (!ng) return NULL;
-
-    if (at->count >= V23_ATLAS_MAX) v23_atlas_reset(at);
-    int gw = ng->w, gh = ng->h;
-    if (gw > 0 && gh > 0 && ng->bm) {
-        if (at->cur_x + gw + 2 >= V23_ATLAS_SZ) {
-            at->cur_x = 2;
-            at->cur_y += at->row_h + 2;
-            at->row_h = 0;
-        }
-        if (at->cur_y + gh + 2 >= V23_ATLAS_SZ) {
-            v23_atlas_reset(at);
-        }
-    }
-    int idx = at->count++;
-    v23_aglyph_t *g = &at->slots[idx];
-    g->cp = cp; g->px = upx; g->bold = ubd; g->used = 1;
-    g->w = gw; g->h = gh; g->xoff = ng->xoff; g->yoff = ng->yoff; g->adv = ng->adv;
-    if (gw > 0 && gh > 0 && ng->bm) {
-        gl_BindTexture(GL_TEXTURE_2D, at->tex);
-        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        gl_TexSubImage2D(GL_TEXTURE_2D, 0, at->cur_x, at->cur_y, gw, gh, GL_ALPHA, GL_UNSIGNED_BYTE, ng->bm);
-        if (did_upload) *did_upload = 1;
-        g->u0 = (float)at->cur_x / (float)V23_ATLAS_SZ;
-        g->v0 = (float)at->cur_y / (float)V23_ATLAS_SZ;
-        g->u1 = (float)(at->cur_x + gw) / (float)V23_ATLAS_SZ;
-        g->v1 = (float)(at->cur_y + gh) / (float)V23_ATLAS_SZ;
-        at->cur_x += gw + 2;
-        if (gh > at->row_h) at->row_h = gh;
-    } else {
-        g->u0 = g->v0 = g->u1 = g->v1 = 0.0f;
-    }
-    uint32_t ih = v23_atlas_hash(cp, upx, ubd);
-    for (int step = 0; step < V23_ATLAS_HSZ; step++) {
-        uint32_t slot = (ih + (uint32_t)step) & V23_ATLAS_HMASK;
-        if (at->htab[slot] == 0) {
-            at->htab[slot] = (uint16_t)(idx + 1);
-            break;
-        }
-    }
-    return g;
-}
-
 #include "v23_media.h"
 
 /* ---- 预缓存全部内置与用户 Shader 的 Attrib / Uniform 句柄（渲染循环零字符串查询） ---- */
@@ -1120,13 +1238,14 @@ typedef struct {
     int    user_shader_ok;
     char   shader_err[256];
 
-    /* CarPlay 地图纹理（v24.2 零闪屏 RGB565 + 动态可见区 ROI 裁剪 + 双私有纹理乒乓；显式建 v23_force_zerocopy 才启实验 EGLImage） */
+    /* CarPlay 地图纹理（v24.3.2：默认全图上传 + 解码线程 cached 预拷贝 + 3 槽私有纹理池，建 v23_map_roi 才启实验局部 ROI） */
     int      map_has_stream;
     int      map_zero_copy;
     int      map_rgb565;
+    int      use_roi;
     GLuint   map_tex[V23_MAP_SLOTS];
     void    *map_egl_img[V23_MAP_SLOTS];
-    GLuint   map_tex_fb[2];
+    GLuint   map_tex_fb[V23_MAP_FB_BUFS];
     int      map_fb_idx;
     uint8_t *map_tight_buf;
     uint32_t map_last_seq;
@@ -1135,14 +1254,17 @@ typedef struct {
     int      map_w, map_h;
     int      map_roi_valid, map_roi_x0, map_roi_y0, map_roi_x1, map_roi_y1;
     int      frame_roi_valid, frame_roi_x0, frame_roi_y0, frame_roi_x1, frame_roi_y1;
-    int      fb_cov_x0[2], fb_cov_y0[2], fb_cov_x1[2], fb_cov_y1[2];
+    int      fb_cov_x0[V23_MAP_FB_BUFS], fb_cov_y0[V23_MAP_FB_BUFS];
+    int      fb_cov_x1[V23_MAP_FB_BUFS], fb_cov_y1[V23_MAP_FB_BUFS];
     int      map_full_upload_rem;
     int      map_last_up_w, map_last_up_h;
     float    map_up_ms_ema;
+    float    map_copy_ms;
     int      map_skip_budget;
     int      win_bufs;
-    int      gl_finish;       /* 0=关, 1=自动(仅清屏帧执行防半黑闪，全屏直盖帧跳过避免与原车33争抢GPU), 2=强制全帧开启 */
+    int      gl_finish;       /* 0=默认关闭, 2=建 v23_gl_finish 强制每帧执行 */
     int      pending_clear;
+    int      force_clear_next;/* skip_swap 后强制下一帧清屏，杜绝超时半成品残留 */
     int      did_clear;
     float    clear_r, clear_g, clear_b, clear_a;
     double   last_gl_finish_ms;
@@ -1162,6 +1284,95 @@ typedef struct {
     int      banner_level; /* 0=info, 1=warn, 2=err */
     uint64_t banner_until_us;
 } v23_gl_ctx_t;
+
+/* 孤立旧图集纹理存储（glTexImage2D 全零缓冲）并同步 gc->cur_tex0，防帧中覆写或纹理状态错位 */
+static void v23_atlas_orphan_and_reset(v23_gl_ctx_t *gc, int mid_frame) {
+    if (!gc || !gc->atlas.inited || !gc->atlas.tex) return;
+    if (mid_frame && v23gl.Finish) {
+        v23gl.Finish();
+    }
+    v23_atlas_reset(&gc->atlas);
+    gl_ActiveTexture(GL_TEXTURE0);
+    gl_BindTexture(GL_TEXTURE_2D, gc->atlas.tex);
+    gc->cur_tex0 = gc->atlas.tex;
+    uint8_t *zeros = (uint8_t *)calloc((size_t)V23_ATLAS_SZ * (size_t)V23_ATLAS_SZ, 1);
+    if (zeros) {
+        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, V23_ATLAS_SZ, V23_ATLAS_SZ, 0, GL_ALPHA, GL_UNSIGNED_BYTE, zeros);
+        free(zeros);
+    }
+}
+
+/* 帧头高水位检查（槽位 >= 75% 或行高 cur_y >= 75%），在任何文字绘制前安全重置并孤立旧存储 */
+static void v23_atlas_maybe_reset_frame_start(v23_gl_ctx_t *gc) {
+    if (!gc || !gc->atlas.inited) return;
+    if (gc->atlas.count >= (V23_ATLAS_MAX * 3) / 4 ||
+        gc->atlas.cur_y >= (V23_ATLAS_SZ * 3) / 4) {
+        v23_atlas_orphan_and_reset(gc, 0);
+    }
+}
+
+static const v23_aglyph_t *v23_atlas_get(v23_gl_ctx_t *gc, uint32_t cp, int px, int bold) {
+    if (!gc || !gc->atlas.inited) return NULL;
+    v23_atlas_t *at = &gc->atlas;
+    if (px < 10) px = 10;
+    if (px > 180) px = 180;
+    uint16_t upx = (uint16_t)px;
+    uint8_t  ubd = (uint8_t)(bold ? 1 : 0);
+
+    uint32_t h = v23_atlas_hash(cp, upx, ubd);
+    for (int step = 0; step < V23_ATLAS_HSZ; step++) {
+        uint16_t e = at->htab[(h + (uint32_t)step) & V23_ATLAS_HMASK];
+        if (e == 0) break;
+        v23_aglyph_t *g = &at->slots[e - 1u];
+        if (g->used && g->cp == cp && g->px == upx && g->bold == ubd) return g;
+    }
+
+    int prefer_lat = (cp < 0x2000u) ? 1 : 0;
+    const nav_glyph_ent_t *ng = nav_get_glyph(cp, px, ubd, prefer_lat);
+    if (!ng) return NULL;
+
+    if (at->count >= V23_ATLAS_MAX) v23_atlas_orphan_and_reset(gc, 1);
+    int gw = ng->w, gh = ng->h;
+    if (gw > 0 && gh > 0 && ng->bm) {
+        if (at->cur_x + gw + 2 >= V23_ATLAS_SZ) {
+            at->cur_x = 2;
+            at->cur_y += at->row_h + 2;
+            at->row_h = 0;
+        }
+        if (at->cur_y + gh + 2 >= V23_ATLAS_SZ) {
+            v23_atlas_orphan_and_reset(gc, 1);
+        }
+    }
+    int idx = at->count++;
+    v23_aglyph_t *g = &at->slots[idx];
+    g->cp = cp; g->px = upx; g->bold = ubd; g->used = 1;
+    g->w = gw; g->h = gh; g->xoff = ng->xoff; g->yoff = ng->yoff; g->adv = ng->adv;
+    if (gw > 0 && gh > 0 && ng->bm) {
+        gl_ActiveTexture(GL_TEXTURE0);
+        gl_BindTexture(GL_TEXTURE_2D, at->tex);
+        gc->cur_tex0 = at->tex;
+        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        gl_TexSubImage2D(GL_TEXTURE_2D, 0, at->cur_x, at->cur_y, gw, gh, GL_ALPHA, GL_UNSIGNED_BYTE, ng->bm);
+        g->u0 = (float)at->cur_x / (float)V23_ATLAS_SZ;
+        g->v0 = (float)at->cur_y / (float)V23_ATLAS_SZ;
+        g->u1 = (float)(at->cur_x + gw) / (float)V23_ATLAS_SZ;
+        g->v1 = (float)(at->cur_y + gh) / (float)V23_ATLAS_SZ;
+        at->cur_x += gw + 2;
+        if (gh > at->row_h) at->row_h = gh;
+    } else {
+        g->u0 = g->v0 = g->u1 = g->v1 = 0.0f;
+    }
+    uint32_t ih = v23_atlas_hash(cp, upx, ubd);
+    for (int step = 0; step < V23_ATLAS_HSZ; step++) {
+        uint32_t slot = (ih + (uint32_t)step) & V23_ATLAS_HMASK;
+        if (at->htab[slot] == 0) {
+            at->htab[slot] = (uint16_t)(idx + 1);
+            break;
+        }
+    }
+    return g;
+}
 
 static void v23_ndc_quad(float v[24], float x, float y, float w, float h, float ww, float wh) {
     float x0 = (x / ww) * 2.0f - 1.0f;
@@ -1246,10 +1457,15 @@ static void v23_cache_user_locs(v23_gl_ctx_t *gc) {
 }
 
 static inline void v23_flush_pending_clear(v23_gl_ctx_t *gc) {
-    if (gc->pending_clear) {
+    if (gc->pending_clear || gc->force_clear_next) {
+        float cr = gc->pending_clear ? gc->clear_r : 0.0f;
+        float cg = gc->pending_clear ? gc->clear_g : 0.0f;
+        float cb = gc->pending_clear ? gc->clear_b : 0.0f;
+        float ca = gc->pending_clear ? gc->clear_a : 1.0f;
         gc->pending_clear = 0;
+        gc->force_clear_next = 0;
         gc->did_clear = 1;
-        gl_ClearColor(gc->clear_r, gc->clear_g, gc->clear_b, gc->clear_a);
+        gl_ClearColor(cr, cg, cb, ca);
         gl_Clear(GL_COLOR_BUFFER_BIT);
     }
 }
@@ -1281,6 +1497,8 @@ static void v23_draw_solid_tris(v23_gl_ctx_t *gc, const float *verts, int nverts
     gl_VertexAttribPointer(loc_p, 2, GL_FLOAT, GL_FALSE, 6 * (GLsizei)sizeof(float), verts);
     gl_VertexAttribPointer(loc_c, 4, GL_FLOAT, GL_FALSE, 6 * (GLsizei)sizeof(float), verts + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, nverts);
+    v23_disable_attr(loc_p);
+    v23_disable_attr(loc_c);
 }
 
 static void v23_push_v(float *out, int *cnt, float x, float y, float ww, float wh, v23_rgba_t c) {
@@ -1310,7 +1528,7 @@ static void v23_draw_quad_solid(v23_gl_ctx_t *gc, float x0, float y0, float x1, 
 
 /* ---- 17 个 GLES2 硬件画笔回调 ---- */
 static void v23_op_clear(void *u, float r, float g, float b, float a) {
-    /* 延迟清屏：若紧接着执行全屏不透明 drawMap 且地图首帧已就绪，直接整屏覆盖跳过 glClear，
+    /* 延迟清屏：若紧接着执行全屏不透明 drawMap 且地图首帧已就绪且无需强清，直接整屏覆盖跳过 glClear，
      * 使显存缓冲全程不经过全黑过渡态并省去 4.9MB/帧写带宽；其余任何绘制或空帧则由 v23_flush_pending_clear 正常清屏。 */
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
     gc->pending_clear = 1;
@@ -1325,12 +1543,13 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
     /* 首帧未晋升前绝不采样未初始化的纯 OPENGL_ES2 纹理，保持暗色干净底衬 */
     if (!gc->map_has_stream || !gc->map_ever_flipped || !gc->prog_map || w <= 1.0f || h <= 1.0f) return;
 
-    GLuint tex = gc->map_zero_copy ? gc->map_tex[gc->map_active_slot] : gc->map_tex_fb[gc->map_fb_idx & 1];
+    GLuint tex = gc->map_zero_copy ? gc->map_tex[gc->map_active_slot] : gc->map_tex_fb[gc->map_fb_idx % V23_MAP_FB_BUFS];
     if (!tex) return;
 
-    int is_fullscreen_opaque = (x <= 0.5f && y <= 0.5f &&
-                                w >= (float)gc->win_w - 0.5f && h >= (float)gc->win_h - 0.5f &&
-                                o->alpha >= 0.999f && o->radius <= 0.5f && !o->is_circle &&
+    int is_fullscreen_opaque = (!gc->force_clear_next &&
+                                x <= 0.0f && y <= 0.0f &&
+                                (x + w) >= (float)gc->win_w && (y + h) >= (float)gc->win_h &&
+                                o->alpha >= 0.999f && o->radius <= 0.01f && !o->is_circle &&
                                 o->border_width <= 0.01f);
     if (is_fullscreen_opaque) {
         gc->pending_clear = 0;
@@ -1348,8 +1567,8 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
         v0 = (1.0f - dv) * 0.5f;
     }
 
-    /* 累计本帧所有地图绘制的实际源纹理采样区域（外扩 4px 滤波边距 + 4 像素水平对齐），供下一帧仅上传可见子矩形 */
-    if (!gc->map_zero_copy && gc->map_w > 0 && gc->map_h > 0) {
+    /* 仅在显式启用实验性局部 ROI（v23_map_roi）时累计可见源采样区域 */
+    if (!gc->map_zero_copy && gc->use_roi && gc->map_w > 0 && gc->map_h > 0) {
         int sx0 = (int)(u0 * (float)gc->map_w) - 4;
         int sx1 = (int)((u0 + du) * (float)gc->map_w + 0.999f) + 4;
         int sy0 = (int)(v0 * (float)gc->map_h) - 4;
@@ -1401,6 +1620,8 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
     if (is_fullscreen_opaque && v23gl.Disable) v23gl.Disable(GL_BLEND);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
     if (is_fullscreen_opaque && v23gl.Enable) v23gl.Enable(GL_BLEND);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_op_draw_shader(void *u, const v23_shader_opts_t *o) {
@@ -1425,6 +1646,8 @@ static void v23_op_draw_shader(void *u, const v23_shader_opts_t *o) {
     if (gc->loc.usr_pos >= 0) { gl_EnableVertexAttribArray(gc->loc.usr_pos); gl_VertexAttribPointer(gc->loc.usr_pos, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q); }
     if (gc->loc.usr_uv  >= 0) { gl_EnableVertexAttribArray(gc->loc.usr_uv);  gl_VertexAttribPointer(gc->loc.usr_uv,  2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2); }
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(gc->loc.usr_pos);
+    v23_disable_attr(gc->loc.usr_uv);
 
     if (o->blend_add && v23gl.BlendFunc) v23gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
@@ -1453,6 +1676,8 @@ static void v23_op_rect(void *u, float x, float y, float w, float h, const v23_r
     gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_op_circle(void *u, float cx, float cy, float r, const v23_circle_opts_t *o) {
@@ -1477,6 +1702,8 @@ static void v23_op_circle(void *u, float cx, float cy, float r, const v23_circle
     gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_op_line(void *u, float x1, float y1, float x2, float y2, const v23_line_opts_t *o) {
@@ -1718,18 +1945,15 @@ static void v23_op_text(void *u, const char *str, float x, float y, const v23_te
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
     if (!str || !str[0] || !gc->prog_text || !gc->atlas.inited) return;
     int px = (int)(o->size + 0.5f);
-    if (gc->atlas.count + 48 >= V23_ATLAS_MAX) v23_atlas_reset(&gc->atlas);
 
-    /* 第一遍量总宽并预热字形（O(1) 哈希查找；若触发新字形上传同步更新 cur_tex0） */
-    int did_up = 0;
+    /* 第一遍量总宽并预热字形（O(1) 哈希查找；新字形上传或孤立重置均自动同步 gc->cur_tex0） */
     float total_w = 0.0f;
     const char *p = str;
     uint32_t cp;
     while ((cp = nav_utf8_next(&p)) != 0) {
-        const v23_aglyph_t *g = v23_atlas_get(&gc->atlas, cp, px, o->bold, &did_up);
+        const v23_aglyph_t *g = v23_atlas_get(gc, cp, px, o->bold);
         if (g) total_w += (float)g->adv;
     }
-    if (did_up) gc->cur_tex0 = gc->atlas.tex;
 
     float scale_x = 1.0f;
     if (o->max_width > 4.0f && total_w > o->max_width) scale_x = o->max_width / total_w;
@@ -1758,11 +1982,18 @@ static void v23_op_text(void *u, const char *str, float x, float y, const v23_te
     float ww = (float)gc->win_w, wh = (float)gc->win_h;
     p = str;
     while ((cp = nav_utf8_next(&p)) != 0) {
-        const v23_aglyph_t *g = v23_atlas_get(&gc->atlas, cp, px, o->bold, &did_up);
+        /* 若下一次查槽可能触发帧中孤立重置（按保守 2*px+16 覆盖所有粗体/中文标点高度），先提交当前批次使旧 UV 全部画完 */
+        if (nq > 0 && (gc->atlas.count >= V23_ATLAS_MAX - 1 ||
+                       gc->atlas.cur_y + gc->atlas.row_h + px * 2 + 16 >= V23_ATLAS_SZ)) {
+            gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch);
+            gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch + 2);
+            gl_DrawArrays(GL_TRIANGLES, 0, nq * 6);
+            nq = 0;
+        }
+        const v23_aglyph_t *g = v23_atlas_get(gc, cp, px, o->bold);
         if (!g) continue;
         if (g->w > 0 && g->h > 0) {
             if (nq >= 64) {
-                if (did_up) { gc->cur_tex0 = gc->atlas.tex; did_up = 0; }
                 gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch);
                 gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch + 2);
                 gl_DrawArrays(GL_TRIANGLES, 0, nq * 6);
@@ -1786,11 +2017,12 @@ static void v23_op_text(void *u, const char *str, float x, float y, const v23_te
         pen_x += (float)g->adv * scale_x;
     }
     if (nq > 0) {
-        if (did_up) gc->cur_tex0 = gc->atlas.tex;
         gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch);
         gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), batch + 2);
         gl_DrawArrays(GL_TRIANGLES, 0, nq * 6);
     }
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_draw_bgra_quad(v23_gl_ctx_t *gc, GLuint tex, float x, float y, float w, float h, float alpha) {
@@ -1808,6 +2040,8 @@ static void v23_draw_bgra_quad(v23_gl_ctx_t *gc, GLuint tex, float x, float y, f
     gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_op_dash_box(void *u, float x, float y, float w, int side) {
@@ -1896,6 +2130,8 @@ static void v23_draw_mblur_pass(v23_gl_ctx_t *gc, GLuint tex, float alpha, float
     gl_VertexAttribPointer(mc->blur_pos, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(mc->blur_uv,  2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(mc->blur_pos);
+    v23_disable_attr(mc->blur_uv);
 }
 
 static void v23_op_draw_cover_blur(void *u, const v23_cover_blur_opts_t *o) {
@@ -1955,6 +2191,8 @@ static void v23_op_draw_cover(void *u, float x, float y, float w, float h, const
     gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_draw_mtex_quad(v23_gl_ctx_t *gc, GLuint tex, float dx, float dy, float dw, float dh,
@@ -1977,6 +2215,8 @@ static void v23_draw_mtex_quad(v23_gl_ctx_t *gc, GLuint tex, float dx, float dy,
     gl_VertexAttribPointer(lp, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q);
     gl_VertexAttribPointer(lu, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(float), q + 2);
     gl_DrawArrays(GL_TRIANGLES, 0, 6);
+    v23_disable_attr(lp);
+    v23_disable_attr(lu);
 }
 
 static void v23_op_draw_media_text(void *u, int slot, const char *str, float x, float y, const v23_media_text_opts_t *o) {
@@ -2086,8 +2326,8 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
-        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.1-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
-        "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_up_ms\":%.1f,"
+        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.2-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
+        "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_roi_mode\":%s,\"map_copy_ms\":%.1f,\"map_up_ms\":%.1f,\"shm_overruns\":%u,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
         "\"source\":\"%s\",\"theme_id\":\"%s\",\"theme_name\":\"%s\","
@@ -2095,9 +2335,9 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         "\"map_zero_copy\":%s,\"night\":%s,\"fallback\":%s,\"error\":%s%s%s,\"shader_error\":%s%s%s,\"themes\":[",
         (!fallback && (!err_msg || !err_msg[0])) ? "true" : "false",
         target_fps, nvwsi_on ? "true" : "false",
-        (gc->gl_finish == 2 || (gc->gl_finish == 1 && gc->did_clear)) ? "true" : "false", gc->last_gl_finish_ms,
-        V23_MAP_SLOTS, gc->map_zero_copy ? 0 : 2, gc->win_bufs,
-        mfmt, roiw, roih, (double)gc->map_up_ms_ema,
+        (gc->gl_finish == 2) ? "true" : "false", gc->last_gl_finish_ms,
+        gc->map_zero_copy ? V23_MAP_SLOTS : V23_CPU_SLOTS, gc->map_zero_copy ? 0 : V23_MAP_FB_BUFS, gc->win_bufs,
+        mfmt, roiw, roih, gc->use_roi ? "true" : "false", (double)gc->map_copy_ms, (double)gc->map_up_ms_ema, (unsigned)g_shm_overrun_cnt,
         (unsigned)g_v23_probe.traps, (unsigned)g_v23_probe.shield_blocked, (unsigned)g_v23_probe.shield_events,
         gc->media.cover_valid ? 1 : 0, (unsigned)gc->media.decode_cnt, (unsigned)gc->media.decode_fail_cnt,
         src_e, id_e, name_e, idx, cur_sb ? cur_sb->entry_count : 1,
@@ -2289,15 +2529,16 @@ static void v23_update_telemetry(v23_bus_t *bus, float dt, int map_live, int aut
     snprintf(bus->conf_accent, sizeof(bus->conf_accent), "%s", g_dash_conf.accent[0] ? g_dash_conf.accent : "#22d3ee");
 }
 
-/* 将指定已解码地图槽上传到下一张乒乓私有纹理（支持 RGB565/RGBX8888、顺序突发打包进 cached RAM 及动态可见区 ROI 裁剪） */
+/* 将解码线程已预拷贝至 cached RAM (cpu_buf[sl]) 的地图帧上传到下一张 3 槽私有纹理
+ * （默认全图零二次拷贝直传 GPU，仅显式启用 v23_map_roi 时打包子矩形） */
 static void v23_upload_map_slot(v23_gl_ctx_t *gc, int sl, int force_full) {
-    if (!gc || gc->map_zero_copy || sl < 0 || sl >= V23_MAP_SLOTS || !g_v23_map.ptr[sl]) return;
+    if (!gc || gc->map_zero_copy || sl < 0 || sl >= V23_CPU_SLOTS || !g_v23_map.cpu_buf[sl]) return;
     int bpp = gc->map_rgb565 ? 2 : 4;
-    int st  = g_v23_map.stride[sl];
-    if (st < gc->map_w * bpp) return;
+    int st  = gc->map_w * bpp;
+    if (st <= 0 || gc->map_h <= 0) return;
 
     int rx0 = 0, ry0 = 0, rx1 = gc->map_w, ry1 = gc->map_h;
-    int do_full = (force_full || gc->map_full_upload_rem > 0 || !gc->map_roi_valid) ? 1 : 0;
+    int do_full = (!gc->use_roi || force_full || gc->map_full_upload_rem > 0 || !gc->map_roi_valid) ? 1 : 0;
     if (!do_full) {
         int cw = gc->map_roi_x1 - gc->map_roi_x0;
         int ch = gc->map_roi_y1 - gc->map_roi_y0;
@@ -2308,33 +2549,34 @@ static void v23_upload_map_slot(v23_gl_ctx_t *gc, int sl, int force_full) {
             do_full = 1;
         }
     }
-    if (do_full && gc->map_full_upload_rem > 0) gc->map_full_upload_rem--;
+    if (!force_full && do_full && gc->map_full_upload_rem > 0) gc->map_full_upload_rem--;
 
     int rw = rx1 - rx0;
     int rh = ry1 - ry0;
     size_t row_bytes = (size_t)rw * (size_t)bpp;
-    const uint8_t *src_px = g_v23_map.ptr[sl];
+    const uint8_t *src_px = g_v23_map.cpu_buf[sl];
     const uint8_t *up_ptr = NULL;
 
     uint64_t t0 = v23_now_us();
-    if (gc->map_tight_buf) {
-        if (rx0 == 0 && rw == gc->map_w && st == (int)row_bytes) {
-            memcpy(gc->map_tight_buf, src_px + (size_t)ry0 * (size_t)st, row_bytes * (size_t)rh);
-        } else {
-            size_t xoff = (size_t)rx0 * (size_t)bpp;
-            for (int ry = 0; ry < rh; ry++) {
-                memcpy(gc->map_tight_buf + (size_t)ry * row_bytes,
-                       src_px + (size_t)(ry0 + ry) * (size_t)st + xoff, row_bytes);
-            }
+    if (rx0 == 0 && rw == gc->map_w) {
+        /* 全图或整行子区：cpu_buf[sl] 已紧密排布于 cached RAM，零二次拷贝直接提交 */
+        up_ptr = src_px + (size_t)ry0 * (size_t)st;
+    } else if (gc->map_tight_buf) {
+        size_t xoff = (size_t)rx0 * (size_t)bpp;
+        for (int ry = 0; ry < rh; ry++) {
+            memcpy(gc->map_tight_buf + (size_t)ry * row_bytes,
+                   src_px + (size_t)(ry0 + ry) * (size_t)st + xoff, row_bytes);
         }
         up_ptr = gc->map_tight_buf;
-    } else if (rx0 == 0 && rw == gc->map_w && st == (int)row_bytes) {
-        up_ptr = src_px + (size_t)ry0 * (size_t)st;
     } else {
-        return;
+        /* 未分配 ROI 临时缓冲时安全退回整幅直传，绝不静默丢帧 */
+        rx0 = 0; ry0 = 0; rx1 = gc->map_w; ry1 = gc->map_h;
+        rw = gc->map_w; rh = gc->map_h;
+        row_bytes = (size_t)rw * (size_t)bpp;
+        up_ptr = src_px;
     }
 
-    int next_fb = (gc->map_fb_idx ^ 1) & 1;
+    int next_fb = (gc->map_fb_idx + 1) % V23_MAP_FB_BUFS;
     GLenum gl_fmt  = gc->map_rgb565 ? GL_RGB : GL_RGBA;
     GLenum gl_type = gc->map_rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
     gl_ActiveTexture(GL_TEXTURE0);
@@ -2362,11 +2604,13 @@ static int v23_run_gl_loop(int with_carplay_map) {
     int alloc_win_bufs = 0;
 
     if (with_carplay_map) {
-        /* 屏蔽 GL 子线程的 SIGUSR1/SIGUSR2，确保 clusterd 信号仅由解码主线程接收，绝不打断 libscreen/libEGL 阻塞调用 */
+        /* 屏蔽 GL 子线程的 SIGUSR1/SIGUSR2/SIGTERM/SIGINT，确保全部信号确定性投递给解码主线程，绝不打断 libscreen/libEGL */
         sigset_t gl_sig_mask;
         sigemptyset(&gl_sig_mask);
         sigaddset(&gl_sig_mask, SIGUSR1);
         sigaddset(&gl_sig_mask, SIGUSR2);
+        sigaddset(&gl_sig_mask, SIGTERM);
+        sigaddset(&gl_sig_mask, SIGINT);
         pthread_sigmask(SIG_BLOCK, &gl_sig_mask, NULL);
         ww = (g_post_w > 0) ? g_post_w : V23_CANVAS_W;
         wh = (g_post_h > 0) ? g_post_h : V23_CANVAS_H;
@@ -2493,14 +2737,15 @@ static int v23_run_gl_loop(int with_carplay_map) {
     gc->win_w = ww;
     gc->win_h = wh;
     gc->win_bufs = alloc_win_bufs;
-    /* v24.1：9 轮实测已证伪 glFinish 修复零拷贝（反而诱发 44~54ms 抖动），默认固定关闭，不受旧残留标志影响 */
     gc->gl_finish = 0;
     gc->map_has_stream = with_carplay_map;
     gc->map_w = with_carplay_map ? g_v23_map.width : ww;
     gc->map_h = with_carplay_map ? g_v23_map.height : wh;
-    /* 初始绑定在显槽 front_idx (2)，绝不默认落在解码线程首帧正在写入的 free_idx (0) */
-    gc->map_active_slot = g_v23_map.front_idx;
+    /* 初始绑定在显槽 front（非零拷贝用 cpu_front=2，零拷贝用 front_idx=2），绝不落在解码线程写入槽 0 */
+    gc->map_active_slot = (with_carplay_map && !g_v23_map.zc_alloc) ? g_v23_map.cpu_front : g_v23_map.front_idx;
     gc->map_ever_flipped = 0;
+    gc->use_roi = (access("/mnt/app/eso/bin/apps/cluster/v23_map_roi", F_OK) == 0 ||
+                   access("/tmp/v23_map_roi", F_OK) == 0) ? 1 : 0;
 
     char sh_err[256];
     gc->prog_solid  = v23_compile_prog(v23_vs_solid, v23_fs_solid, sh_err, sizeof(sh_err));
@@ -2524,7 +2769,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
     v23_media_init(&gc->media);
     v23_diag("[7] atlas ok tex=%u media_blur_prog=%u", gc->atlas.tex, gc->media.prog_blur);
 
-    /* 初始化 CarPlay 地图纹理：v24.1 默认走零闪屏 Pitch-Linear + 双私有纹理乒乓 glTexSubImage2D，
+    /* 初始化 CarPlay 地图纹理：v24.3.2 默认走零闪屏 3 槽私有纹理池 + 解码线程预拷贝全图直传，
      * 仅显式建 v23_force_zerocopy 时才启用实验性 EGLImage 零拷贝 */
     if (with_carplay_map && g_v23_map.initialized) {
         int zc_ok = 0;
@@ -2561,14 +2806,14 @@ static int v23_run_gl_loop(int with_carplay_map) {
                     gc->map_egl_img[i] = NULL;
                 }
             }
-            gl_GenTextures(2, gc->map_tex_fb);
-            /* 安全零初始化，绝不传 NULL；双私有纹理乒乓轮换解除单纹理 glTexSubImage2D 与 GPU 上一帧采样的互等卡顿 */
+            gl_GenTextures(V23_MAP_FB_BUFS, gc->map_tex_fb);
+            /* 安全零初始化，绝不传 NULL；3 槽私有纹理池确保上传目标槽距 GPU 在读槽至少隔 2 帧 */
             size_t bpp = gc->map_rgb565 ? 2u : 4u;
             GLenum gl_fmt  = gc->map_rgb565 ? GL_RGB : GL_RGBA;
             GLenum gl_type = gc->map_rgb565 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
             uint8_t *zbuf = (uint8_t *)calloc((size_t)gc->map_w * (size_t)gc->map_h, bpp);
-            if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            for (int b = 0; b < 2; b++) {
+            if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, ((((size_t)gc->map_w * bpp) & 3u) == 0u) ? 4 : 2);
+            for (int b = 0; b < V23_MAP_FB_BUFS; b++) {
                 gl_BindTexture(GL_TEXTURE_2D, gc->map_tex_fb[b]);
                 gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                 gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -2583,26 +2828,22 @@ static int v23_run_gl_loop(int with_carplay_map) {
             free(zbuf);
             gc->map_fb_idx = 0;
             gc->cur_tex0 = 0;
-            gc->map_full_upload_rem = 2;
-            /* 常驻紧凑 CPU 缓冲：既用于动态可见区 ROI 打包，也把非缓存显存顺序突发读进 cached RAM 再送 glTexSubImage2D */
-            gc->map_tight_buf = (uint8_t *)malloc((size_t)gc->map_w * (size_t)gc->map_h * bpp);
-            v23_diag("[8] map_tex glTexSubImage2D ping-pong x2 ready (%dx%d fmt=%s stride=%d tight_buf=%d)",
-                     gc->map_w, gc->map_h, gc->map_rgb565 ? "RGB565" : "RGBX8888",
-                     g_v23_map.stride[0], gc->map_tight_buf ? 1 : 0);
+            gc->map_full_upload_rem = V23_MAP_FB_BUFS;
+            /* 默认全图模式直接从解码线程预拷贝的 cached cpu_buf[sl] 上传（零二次拷贝）；仅显式启 v23_map_roi 才分配打包缓冲 */
+            gc->map_tight_buf = gc->use_roi ? (uint8_t *)malloc((size_t)gc->map_w * (size_t)gc->map_h * bpp) : NULL;
+            v23_diag("[8] map_tex glTexSubImage2D pool x%d ready (%dx%d fmt=%s stride=%d roi=%d tight_buf=%d)",
+                     V23_MAP_FB_BUFS, gc->map_w, gc->map_h, gc->map_rgb565 ? "RGB565" : "RGBX8888",
+                     g_v23_map.stride[0], gc->use_roi, gc->map_tight_buf ? 1 : 0);
         }
     }
-    /* v24.2 兼顾零闪屏与 30fps：
-     * - 全屏不透明地图帧跳过 glClear 直盖，显存永不出现黑底过渡态，无需同步 glFinish 避免与原车地图 33 争抢 GPU 导致掉帧；
-     * - 有实际 glClear 的双表/局部地图帧（配合 ROI 上传体积小）自动执行 glFinish 杜绝半黑/半白撕裂；
-     * - 建 v23_no_gl_finish 可彻底关闭，建 v23_gl_finish 可强制全帧开启。 */
+    /* pre-swap glFinish 策略：默认关闭（消除 auto_on_clear 自相矛盾并对齐 v24.1 2h 0 撕裂基线），
+     * 显式建 v23_gl_finish 时强制每帧执行（供实车非全屏 A/B 验收对比）。 */
     {
-        int no_fin = (access("/mnt/app/eso/bin/apps/cluster/v23_no_gl_finish", F_OK) == 0 ||
-                      access("/tmp/v23_no_gl_finish", F_OK) == 0);
         int force_fin = (access("/mnt/app/eso/bin/apps/cluster/v23_gl_finish", F_OK) == 0 ||
                          access("/tmp/v23_gl_finish", F_OK) == 0);
-        gc->gl_finish = force_fin ? 2 : ((!gc->map_zero_copy && !no_fin) ? 1 : 0);
-        v23_diag("[8b] pre-swap glFinish=%d (0=off 1=auto_on_clear 2=force; zc=%d no_fin=%d force_fin=%d)",
-                 gc->gl_finish, gc->map_zero_copy, no_fin, force_fin);
+        gc->gl_finish = force_fin ? 2 : 0;
+        v23_diag("[8b] pre-swap glFinish=%d (0=off 2=force; zc=%d roi=%d force_fin=%d)",
+                 gc->gl_finish, gc->map_zero_copy, gc->use_roi, force_fin);
     }
 
     /* 读取 dash.conf 并初始化左右信息框与导航卡 GL 纹理（复用 dash.c + navbox.c） */
@@ -2613,6 +2854,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
         dash_read_conf_file(dc);
         dash_layout_all();
     }
+    if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
     gl_GenTextures(2, gc->dash_tex);
     for (int b = 0; b < 2; b++) {
         dash_use(b);
@@ -2637,6 +2879,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gc->nav_w, gc->nav_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_nav_px);
+    gc->cur_tex0 = 0;
     v23_diag("[9] dash/nav tex ok (dash0=%dx%d nav=%dx%d)", gc->dash_w[0], gc->dash_h[0], gc->nav_w, gc->nav_h);
 
     /* 初始化双沙盒：fb_sb 永久持有内置默认皮肤保底；user_sb 运行用户/热重载皮肤 */
@@ -2739,7 +2982,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
                 fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
                 snprintf(cur_source, sizeof(cur_source), "%s", load_src);
                 if (load_path) {
-                    /* 写冷启动哨兵（10 帧稳定后清除） */
+                    /* 写冷启动哨兵（10 帧稳定或受控降级/优雅退出时立即清除） */
                     int sfd = open("/tmp/v23_theme_loading", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                     if (sfd >= 0) close(sfd);
                     boot_sentinel_active = 1; clean_boot_frames = 0;
@@ -2748,12 +2991,14 @@ static int v23_run_gl_loop(int with_carplay_map) {
                     char *fcode = v23_read_theme_file(load_path, &flen);
                     if (!fcode) {
                         fallback_active = 1;
+                        if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                         snprintf(cur_err, sizeof(cur_err), "读取皮肤失败或超过 128KB 上限");
                         v23_set_banner(gc, "皮肤读取失败或超 128KB，已自动回退内置默认经典版", 2, 7);
                         v23_diag("theme load failed: read error (%s)", load_path);
                     } else if (v23_sandbox_init(user_sb, &ops) != 0 ||
                                v23_sandbox_load_code(user_sb, load_path, fcode, flen) != 0) {
                         fallback_active = 1;
+                        if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                         snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err[0] ? user_sb->last_err : "皮肤加载失败");
                         v23_sandbox_destroy(user_sb);
                         char bm[320];
@@ -2770,11 +3015,12 @@ static int v23_run_gl_loop(int with_carplay_map) {
                     }
                     if (fcode) free(fcode);
                 } else {
+                    if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                     v23_compile_user_shader(gc, NULL);
                     v23_set_banner(gc, "已切回内置默认 60fps 经典版", 0, 3);
                 }
                 gc->map_roi_valid = 0;
-                gc->map_full_upload_rem = 2;
+                gc->map_full_upload_rem = V23_MAP_FB_BUFS;
                 if (with_carplay_map && !gc->map_zero_copy && gc->map_ever_flipped) {
                     v23_upload_map_slot(gc, gc->map_active_slot, 1);
                 }
@@ -2815,6 +3061,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
                         if (want < 0) {
                             /* -1 表示暂时切回默认经典 */
                             fallback_active = 1;
+                            if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                             v23_compile_user_shader(gc, NULL);
                             v23_set_banner(gc, "已切回内置默认 60fps 经典版", 0, 3);
                         } else if (want < user_sb->entry_count) {
@@ -2826,7 +3073,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
                             v23_set_banner(gc, bm, 0, 3);
                         }
                         gc->map_roi_valid = 0;
-                        gc->map_full_upload_rem = 2;
+                        gc->map_full_upload_rem = V23_MAP_FB_BUFS;
                         if (with_carplay_map && !gc->map_zero_copy && gc->map_ever_flipped) {
                             v23_upload_map_slot(gc, gc->map_active_slot, 1);
                         }
@@ -2837,12 +3084,13 @@ static int v23_run_gl_loop(int with_carplay_map) {
             }
         }
 
-        /* 2. 五槽两级退役轮转 CarPlay 地图纹理（retired2 <- retired1 <- front <- ready <- old_ret2）：
-         *    非零拷贝通道结合 RGB565 + 动态可见区 ROI + 30fps 速率上限与重负载喘息帧保护，兼顾 0 闪屏与高帧率。 */
+        /* 2. CarPlay 地图帧晋升：
+         *    - 默认非零拷贝：3 槽 cached cpu_buf 置换 (cpu_ready <-> cpu_front) + 3 槽私有纹理全图直传 + 安全背压；
+         *    - 实验零拷贝：5 槽两级退役轮转 (retired2 <- retired1 <- front <- ready <- old_ret2)。 */
         int cur_night = 1;
         if (with_carplay_map && g_v23_map.initialized) {
             int allow_upload = 0;
-            if (!gc->map_ever_flipped) {
+            if (!gc->map_ever_flipped || (!gc->map_zero_copy && gc->map_full_upload_rem > 0)) {
                 allow_upload = 1;
             } else if (gc->map_zero_copy) {
                 allow_upload = (swaps_since_flip >= flip_min_swaps && (t_now - last_flip_us) >= flip_min_us);
@@ -2857,15 +3105,23 @@ static int v23_run_gl_loop(int with_carplay_map) {
 
             pthread_mutex_lock(&g_v23_map.mx);
             cur_night = g_v23_map.auto_night;
+            gc->map_copy_ms = g_v23_map.copy_ms_ema;
             if (g_v23_map.has_fresh && allow_upload) {
                 uint32_t seq = g_v23_map.seq;
-                int old_ret2          = g_v23_map.retired2_idx;
-                g_v23_map.retired2_idx = g_v23_map.retired1_idx;
-                g_v23_map.retired1_idx = g_v23_map.front_idx;
-                g_v23_map.front_idx    = g_v23_map.ready_idx;
-                g_v23_map.ready_idx    = old_ret2;
+                if (gc->map_zero_copy) {
+                    int old_ret2           = g_v23_map.retired2_idx;
+                    g_v23_map.retired2_idx = g_v23_map.retired1_idx;
+                    g_v23_map.retired1_idx = g_v23_map.front_idx;
+                    g_v23_map.front_idx    = g_v23_map.ready_idx;
+                    g_v23_map.ready_idx    = old_ret2;
+                    gc->map_active_slot    = g_v23_map.front_idx;
+                } else {
+                    int old_front          = g_v23_map.cpu_front;
+                    g_v23_map.cpu_front    = g_v23_map.cpu_ready;
+                    g_v23_map.cpu_ready    = old_front;
+                    gc->map_active_slot    = g_v23_map.cpu_front;
+                }
                 g_v23_map.has_fresh    = 0;
-                gc->map_active_slot    = g_v23_map.front_idx;
                 gc->map_last_seq       = seq;
                 gc->map_ever_flipped   = 1;
                 swaps_since_flip       = 0;
@@ -2897,16 +3153,20 @@ static int v23_run_gl_loop(int with_carplay_map) {
             if (dash_poll(now_ms) && g_dash_have) {
                 for (int b = 0; b < 2; b++) {
                     if (gc->dash_en[b]) {
+                        gl_ActiveTexture(GL_TEXTURE0);
                         gl_BindTexture(GL_TEXTURE_2D, gc->dash_tex[b]);
-                        gc->cur_tex0 = 0;
+                        gc->cur_tex0 = gc->dash_tex[b];
+                        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
                         gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, gc->dash_w[b], gc->dash_h[b],
                                          GL_RGBA, GL_UNSIGNED_BYTE, g_dash_pxbuf[b]);
                     }
                 }
             }
             if (nav_poll() && g_nav_active && g_nav_dirty) {
+                gl_ActiveTexture(GL_TEXTURE0);
                 gl_BindTexture(GL_TEXTURE_2D, gc->nav_tex);
-                gc->cur_tex0 = 0;
+                gc->cur_tex0 = gc->nav_tex;
+                if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
                 if (g_nav_w != gc->nav_w || g_nav_h != gc->nav_h) {
                     gc->nav_w = g_nav_w; gc->nav_h = g_nav_h;
                     gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, gc->nav_w, gc->nav_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_nav_px);
@@ -2922,7 +3182,8 @@ static int v23_run_gl_loop(int with_carplay_map) {
         gc->media.allow_cover_decode = (using_user && !fallback_active) ? 1 : 0;
         v23_media_poll_and_update(&gc->media, &gc->cur_bus, dt, t_now, &gc->cur_tex0);
 
-        /* 5. 执行皮肤渲染（带 80ms 硬中断 / 偶发超时稳帧防变形 / 掉帧看门狗 / 故障自动回退默认版保底） */
+        /* 5. 执行皮肤渲染（帧头图集安全水位重置 + 80ms 硬中断 + 脏 backbuffer 清零 + 故障自动回退默认版保底） */
+        v23_atlas_maybe_reset_frame_start(gc);
         gl_Viewport(0, 0, ww, wh);
         if (v23gl.Enable) v23gl.Enable(GL_BLEND);
         if (v23gl.BlendFunc) v23gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -2936,24 +3197,36 @@ static int v23_run_gl_loop(int with_carplay_map) {
             if (rrc != 0) {
                 if (user_sb->guard.timed_out && ++timeout_streak < 3) {
                     /* 偶发 1~2 帧超 80ms（如 QNX 调度/GC/字形首次光栅化毛刺）：
-                     * 首帧已上屏后直接跳过本帧 eglSwapBuffers 保持上一帧用户皮肤不变，避免临时切画默认皮肤导致 1 帧变形闪动 */
+                     * 首帧已上屏后直接跳过本帧 eglSwapBuffers 保持上一帧用户皮肤不变，并设 force_clear_next=1 强制下帧清黑 */
                     if (ready_written) {
                         v23_diag("theme timeout spike (%d/3, %.1fms), holding previous frame", timeout_streak, (double)js_us / 1000.0);
                         gc->pending_clear = 0;
+                        gc->force_clear_next = 1;
                         skip_swap = 1;
                     } else {
                         v23_diag("theme timeout spike (%d/3, %.1fms) before first frame, drawing fallback", timeout_streak, (double)js_us / 1000.0);
+                        gl_ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                        gl_Clear(GL_COLOR_BUFFER_BIT);
+                        gc->pending_clear = 0;
+                        gc->force_clear_next = 0;
+                        gc->did_clear = 1;
                         v23_sandbox_render_frame(fb_sb, &gc->cur_bus, NULL, NULL);
                     }
                 } else {
                     fallback_active = 1;
+                    if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                     snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err);
                     char bm[320];
                     snprintf(bm, sizeof(bm), "AI 皮肤运行异常（%.180s）· 已自动回退内置默认皮肤", cur_err);
                     v23_set_banner(gc, bm, 2, 8);
                     v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, meas_fps, meas_map_fps);
                     v23_diag("theme runtime error: %s", cur_err);
-                    /* 同帧立即用内置默认经典版补画，0 黑帧！ */
+                    /* 同帧先清掉用户脚本可能画了一半的脏 backbuffer，再用内置默认经典版补画，0 黑帧且无重叠残留 */
+                    gl_ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                    gl_Clear(GL_COLOR_BUFFER_BIT);
+                    gc->pending_clear = 0;
+                    gc->force_clear_next = 0;
+                    gc->did_clear = 1;
                     v23_sandbox_render_frame(fb_sb, &gc->cur_bus, NULL, NULL);
                 }
             } else {
@@ -2961,6 +3234,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
                 if (js_us > 32000ULL) {
                     if (++slow_frames >= 60) {
                         fallback_active = 1;
+                        if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                         snprintf(cur_err, sizeof(cur_err), "连续 60 帧 JS 耗时超 32ms，掉帧看门狗已熔断回退默认皮肤");
                         v23_set_banner(gc, cur_err, 2, 8);
                         v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, meas_fps, meas_map_fps);
@@ -2978,14 +3252,14 @@ static int v23_run_gl_loop(int with_carplay_map) {
             v23_sandbox_render_frame(fb_sb, &gc->cur_bus, NULL, NULL);
         }
 
-        if (!skip_swap && with_carplay_map && !gc->map_zero_copy && gc->frame_roi_valid) {
+        if (!skip_swap && with_carplay_map && !gc->map_zero_copy && gc->use_roi && gc->frame_roi_valid) {
             gc->map_roi_valid = 1;
             gc->map_roi_x0 = gc->frame_roi_x0; gc->map_roi_y0 = gc->frame_roi_y0;
             gc->map_roi_x1 = gc->frame_roi_x1; gc->map_roi_y1 = gc->frame_roi_y1;
-            for (int b = 0; b < 2; b++) {
+            for (int b = 0; b < V23_MAP_FB_BUFS; b++) {
                 if (gc->frame_roi_x0 < gc->fb_cov_x0[b] || gc->frame_roi_y0 < gc->fb_cov_y0[b] ||
                     gc->frame_roi_x1 > gc->fb_cov_x1[b] || gc->frame_roi_y1 > gc->fb_cov_y1[b]) {
-                    if (gc->map_full_upload_rem < 2) gc->map_full_upload_rem = 2;
+                    if (gc->map_full_upload_rem < V23_MAP_FB_BUFS) gc->map_full_upload_rem = V23_MAP_FB_BUFS;
                     break;
                 }
             }
@@ -2996,7 +3270,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
         if (!skip_swap) {
             v23_flush_pending_clear(gc);
             v23_draw_banner(gc, t_now);
-            int do_fin = (gc->gl_finish == 2) || (gc->gl_finish == 1 && gc->did_clear);
+            int do_fin = (gc->gl_finish == 2);
             if (do_fin && v23gl.Finish) {
                 uint64_t tf0 = v23_now_us();
                 v23gl.Finish();
@@ -3030,8 +3304,9 @@ static int v23_run_gl_loop(int with_carplay_map) {
             }
             /* 首帧就绪后关闭常规帧流水日志（仅保留 rdbg_err 异常配额），将稳态 /tmp RAMFS 写入降为 0 */
             g_rdbg = 0;
-            v23_diag("[11] first eglSwapBuffers ok -> cl_render_ready written (%dx%d win_bufs=%d slots=%d map=%d zc=%d gl_finish=%d)",
-                     ww, wh, alloc_win_bufs, V23_MAP_SLOTS, with_carplay_map, gc->map_zero_copy, gc->gl_finish);
+            v23_diag("[11] first eglSwapBuffers ok -> cl_render_ready written (%dx%d win_bufs=%d fb_bufs=%d map=%d zc=%d roi=%d gl_finish=%d)",
+                     ww, wh, alloc_win_bufs, gc->map_zero_copy ? 0 : V23_MAP_FB_BUFS,
+                     with_carplay_map, gc->map_zero_copy, gc->use_roi, gc->gl_finish);
         }
 
         if (!skip_swap) fps_frames++;
@@ -3048,14 +3323,22 @@ static int v23_run_gl_loop(int with_carplay_map) {
         }
     }
 
+    /* 退出循环第一时间删除冷启动哨兵，抢在 EGL/QuickJS 清理及 clusterd 300ms SIGKILL 之前完成 */
+    if (boot_sentinel_active) {
+        unlink("/tmp/v23_theme_loading");
+        boot_sentinel_active = 0;
+    }
     if (using_user) v23_sandbox_destroy(user_sb);
     v23_sandbox_destroy(fb_sb);
-    if (boot_sentinel_active) unlink("/tmp/v23_theme_loading");
     for (int i = 0; i < V23_MAP_SLOTS; i++) {
         if (gc->map_egl_img[i] && v23gl.EglDestroyImageKHR) v23gl.EglDestroyImageKHR(edpy, gc->map_egl_img[i]);
     }
-    if (v23gl.DeleteTextures && (gc->map_tex_fb[0] || gc->map_tex_fb[1])) {
-        v23gl.DeleteTextures(2, gc->map_tex_fb);
+    if (v23gl.DeleteTextures) {
+        int has_fb_tex = 0;
+        for (int b = 0; b < V23_MAP_FB_BUFS; b++) {
+            if (gc->map_tex_fb[b]) { has_fb_tex = 1; break; }
+        }
+        if (has_fb_tex) v23gl.DeleteTextures(V23_MAP_FB_BUFS, gc->map_tex_fb);
     }
     v23_media_destroy(&gc->media);
     free(gc->map_tight_buf);
