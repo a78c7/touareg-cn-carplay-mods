@@ -443,8 +443,8 @@ typedef struct {
     int  ssid_quoted_fix_cnt;
     int  wpa2_proto_cnt;
     int  wpa2_pmf0_cnt;
-    int  attach_cnt;
-    int  detach_cnt;
+    volatile int attach_cnt;
+    volatile int detach_cnt;
     int  has_mon;
     struct sockaddr_un mon_peer;
     socklen_t mon_plen;

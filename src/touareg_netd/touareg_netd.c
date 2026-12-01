@@ -2537,7 +2537,14 @@ static int wpa_ctrl_capture_select_events(const char *srv_path, const char *cli_
                 }
             }
         }
-        (void)sendto(mfd, "DETACH", 6, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr));
+        if (sendto(mfd, "DETACH", 6, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr)) == 6) {
+            struct pollfd dpfd;
+            dpfd.fd = mfd; dpfd.events = POLLIN;
+            if (poll(&dpfd, 1, 150) > 0 && (dpfd.revents & POLLIN)) {
+                char drep[64];
+                (void)recv(mfd, drep, sizeof(drep) - 1, 0);
+            }
+        }
     } else if (ev_out && ev_sz > 0) {
         snprintf(ev_out, ev_sz, "attach_failed");
     }
