@@ -52,9 +52,15 @@
 #define WEB_PIN_PATH      "/mnt/app/eso/bin/apps/wifi_dev/web.pin"
 #define SETUP_PIN_PATH    "/tmp/touareg_setup_pin"
 #define DASH_STATE_PATH   "/tmp/dash.state"
-#define TEMP_DEV_ON_PATH  "/tmp/wifi_dev_temp_on"
-#define TEMP_DEV_OFF_PATH "/tmp/wifi_dev_temp_off"
-#define TEMP_DEV_REM_PATH "/tmp/wifi_dev_temp_remain"
+#define TEMP_DEV_ON_PATH    "/tmp/wifi_dev_temp_on"
+#define TEMP_DEV_OFF_PATH   "/tmp/wifi_dev_temp_off"
+#define TEMP_DEV_REM_PATH   "/tmp/wifi_dev_temp_remain"
+#define WPA_CTRL_STATE_PATH "/tmp/wpa_bcm2_ctrl_state"
+#define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
+
+#ifndef NETD_VERSION
+#define NETD_VERSION "v24.3.1-test1"
+#endif
 
 static int g_dry_test = 0;
 static int g_conn_keepalive = 0;
@@ -274,15 +280,21 @@ static int file_exists(const char *p) {
 
 /* Single-command cached process snapshot (replaces 3x pidin|grep fork storms on every 8s poll) */
 static uint64_t g_ps_cache_ts = 0;
-static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0, g_ps_wpa = 0, g_ps_sshd = 0;
+static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0, g_ps_wpa = 0, g_ps_stock_wpa = 0, g_ps_sshd = 0;
+
+/* 零杀进程 wpa_ctrl 热注入状态（复用原厂 wpa_supplicant 控制套接字，避免 kill 原厂进程引发 connectionmanager 重载 devnp-qwdi） */
+#define WPA_MAX_NETS 12
+static int  g_ctrl_ids[WPA_MAX_NETS];
+static int  g_ctrl_injected_cnt = 0;
+static int  g_ctrl_connected = 0;
 
 static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio) {
-    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_sshd = 0; return; }
+    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0; return; }
     struct timespec ts;
     uint64_t now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (uint64_t)ts.tv_sec : (uint64_t)time(NULL);
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
         g_ps_cache_ts = now;
-        g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_sshd = 0;
+        g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0;
         if (system("pidin -F '%n %A' >/tmp/.netd_ps 2>/dev/null") == 0) {
             FILE *fp = fopen("/tmp/.netd_ps", "r");
             if (fp) {
@@ -291,7 +303,10 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
                     if (strstr(line, "clusterd")) g_ps_clusterd = 1;
                     else if (strstr(line, "cl_render")) g_ps_render = 1;
                     else if (strstr(line, "dio_manager")) g_ps_dio = 1;
-                    else if (strstr(line, "wpa_supplicant") && strstr(line, "wifi_dev/wpa.conf")) g_ps_wpa = 1;
+                    else if (strstr(line, "wpa_supplicant")) {
+                        if (strstr(line, "wifi_dev/wpa.conf")) g_ps_wpa = 1;
+                        else g_ps_stock_wpa = 1;
+                    }
                     else if (strstr(line, "sshd")) g_ps_sshd = 1;
                 }
                 fclose(fp);
@@ -1134,7 +1149,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3.1");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), NETD_VERSION);
 
     char bcm0_str[32];
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
@@ -1142,10 +1157,12 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     l += (size_t)snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
-        "netd_version=v24.3.1 ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
+        "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
+        "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
         "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d\n\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
+        g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected,
         file_exists(CLUSTER_DIR "/safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
@@ -1226,7 +1243,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], esc1[320], esc2[320], ota_ver[48], esc_ov[64];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), "v24.3.1");
+    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), NETD_VERSION);
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
@@ -1249,9 +1266,10 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     int auto_bcm2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
     int temp_act = (temp_rem > 0 || auto_bcm2) ? 1 : 0;
     int has_wpa = (count_wifi_networks() > 0) ? 1 : 0;
+    int wpa_up = (g_ps_wpa || g_ctrl_injected_cnt > 0) ? 1 : 0;
 
     l += (size_t)snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"v24.3.1\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
+        "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,"
@@ -1266,7 +1284,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
-        temp_act, temp_rem, g_ps_wpa, g_ps_sshd, has_wpa, auto_bcm2,
+        temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2,
         spd, odo, has_cl, ssh_on,
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
@@ -1856,6 +1874,279 @@ static void handle_http_client(int cfd, uint32_t bcm2_ip, uint32_t peer_ip) {
 }
 #endif
 
+/* ==================== Zero-Kill wpa_supplicant ctrl_interface 注入引擎 ====================
+ * 实车 P2497 日志证实：开启中控 WLAN 后，原厂 /eso/bin/apps/connectionmanager 会在 bcm2 上托管一个空配置
+ * wpa_supplicant-2.5-wapi；若强行 kill 该进程，connectionmanager 会在 1 秒内触发 devnp-qwdi 驱动重载，
+ * 既顶断 bcm0 无线 CarPlay，又瞬间抽掉新进程底层句柄导致连上热点后还未拉 DHCP 即退出。
+ * 此处通过原厂 wpa_supplicant 自带的 /var/run/wpa_supplicant/bcm2 控制套接字（AF_UNIX DGRAM，
+ * 客户端套接字固定建在 /var/run 绝不碰 QNX /dev/shmem /tmp）直接动态下发 ADD_NETWORK / SET_NETWORK /
+ * ENABLE_NETWORK / RECONNECT / STATUS，关闭时仅 REMOVE_NETWORK + DISCONNECT，零杀进程、零断 CarPlay。
+ */
+typedef struct {
+    char ssid[260];
+    char psk[140];
+    char key_mgmt[32];
+    int  scan_ssid;
+} wpa_net_cfg_t;
+
+static int wpa_val_safe(const char *s) {
+    if (!s || !s[0]) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 0;
+    }
+    return 1;
+}
+
+static int parse_wpa_conf_file(const char *path, wpa_net_cfg_t *nets, int max_nets) {
+    if (!path || !nets || max_nets <= 0) return 0;
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    char line[512];
+    int in_blk = 0, cnt = 0;
+    wpa_net_cfg_t cur;
+    memset(&cur, 0, sizeof(cur));
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        char *end = p + strlen(p);
+        while (end > p && (end[-1] == '\r' || end[-1] == '\n' || end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+        if (!*p || *p == '#') continue;
+        if (!in_blk) {
+            if (strncmp(p, "network", 7) == 0 && strchr(p, '{') != NULL) {
+                memset(&cur, 0, sizeof(cur));
+                cur.scan_ssid = 1;
+                in_blk = 1;
+            }
+            continue;
+        }
+        if (*p == '}') {
+            if (cur.ssid[0] && wpa_val_safe(cur.ssid) &&
+                (!cur.psk[0] || wpa_val_safe(cur.psk)) && cnt < max_nets) {
+                if (!cur.key_mgmt[0]) {
+                    snprintf(cur.key_mgmt, sizeof(cur.key_mgmt), "%s", cur.psk[0] ? "WPA-PSK" : "NONE");
+                }
+                if (wpa_val_safe(cur.key_mgmt)) {
+                    nets[cnt++] = cur;
+                }
+            }
+            in_blk = 0;
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = p, *v = eq + 1;
+        char *ke = eq - 1;
+        while (ke >= k && (*ke == ' ' || *ke == '\t')) *ke-- = '\0';
+        while (*v == ' ' || *v == '\t') v++;
+        if (strcmp(k, "ssid") == 0) snprintf(cur.ssid, sizeof(cur.ssid), "%s", v);
+        else if (strcmp(k, "psk") == 0) snprintf(cur.psk, sizeof(cur.psk), "%s", v);
+        else if (strcmp(k, "key_mgmt") == 0) snprintf(cur.key_mgmt, sizeof(cur.key_mgmt), "%s", v);
+        else if (strcmp(k, "scan_ssid") == 0) cur.scan_ssid = atoi(v) ? 1 : 0;
+    }
+    fclose(fp);
+    return cnt;
+}
+
+static int wpa_ctrl_cmd_path(const char *srv_path, const char *cli_dir,
+                             const char *cmd, char *reply, size_t rsz) {
+    static unsigned int s_ctrl_seq = 0;
+    if (reply && rsz > 0) reply[0] = '\0';
+    if (!srv_path || !srv_path[0] || !cli_dir || !cli_dir[0] || !cmd || !cmd[0]) return -1;
+    struct stat st;
+    if (stat(srv_path, &st) != 0) return -1;
+
+    struct sockaddr_un local_addr, dst_addr;
+    if (strlen(srv_path) >= sizeof(dst_addr.sun_path)) return -1;
+    char cli_path[104];
+    s_ctrl_seq++;
+    int cn = snprintf(cli_path, sizeof(cli_path), "%s/wpa_ctrl_netd_%d_%u", cli_dir, (int)getpid(), s_ctrl_seq);
+    if (cn <= 0 || (size_t)cn >= sizeof(cli_path) || (size_t)cn >= sizeof(local_addr.sun_path)) return -1;
+
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+
+    memset(&local_addr, 0, sizeof(local_addr));
+    local_addr.sun_family = AF_UNIX;
+    strncpy(local_addr.sun_path, cli_path, sizeof(local_addr.sun_path) - 1);
+    unlink(cli_path);
+    if (bind(fd, (struct sockaddr *)&local_addr, (socklen_t)sizeof(local_addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)chmod(cli_path, 0666);
+
+    memset(&dst_addr, 0, sizeof(dst_addr));
+    dst_addr.sun_family = AF_UNIX;
+    strncpy(dst_addr.sun_path, srv_path, sizeof(dst_addr.sun_path) - 1);
+
+    size_t clen = strlen(cmd);
+    int rc = -1;
+    if (sendto(fd, cmd, clen, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr)) == (ssize_t)clen) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        if (poll(&pfd, 1, 500) > 0 && (pfd.revents & POLLIN)) {
+            char tmp[2048];
+            ssize_t rn = recv(fd, tmp, sizeof(tmp) - 1, 0);
+            if (rn > 0) {
+                tmp[rn] = '\0';
+                if (reply && rsz > 0) {
+                    size_t cp = (size_t)rn < (rsz - 1) ? (size_t)rn : (rsz - 1);
+                    memcpy(reply, tmp, cp);
+                    reply[cp] = '\0';
+                }
+                rc = 0;
+            }
+        }
+    }
+    close(fd);
+    unlink(cli_path);
+    return rc;
+}
+
+static void write_tmp_text_inplace(const char *path, const char *txt) {
+    if (!path || !txt) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        size_t n = strlen(txt);
+        if (n > 0 && write(fd, txt, n) < 0) {}
+        close(fd);
+    }
+}
+
+static void wpa_ctrl_cleanup(const char *srv_path, const char *cli_dir, const char *ids_path, const char *state_path) {
+    int had_any = (g_ctrl_injected_cnt > 0);
+    if (srv_path && srv_path[0]) {
+        for (int i = 0; i < g_ctrl_injected_cnt; i++) {
+            char cmd[64], rep[64];
+            snprintf(cmd, sizeof(cmd), "DISABLE_NETWORK %d", g_ctrl_ids[i]);
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+            snprintf(cmd, sizeof(cmd), "REMOVE_NETWORK %d", g_ctrl_ids[i]);
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+        }
+        /* 若 touareg_netd 曾重启过，补清持久记录在 /tmp 的注入网络 ID */
+        if (!had_any && ids_path && ids_path[0]) {
+            FILE *fp = fopen(ids_path, "r");
+            if (fp) {
+                char buf[128];
+                while (fgets(buf, sizeof(buf), fp)) {
+                    if (buf[0] >= '0' && buf[0] <= '9') {
+                        int nid = atoi(buf);
+                        char cmd[64], rep[64];
+                        snprintf(cmd, sizeof(cmd), "DISABLE_NETWORK %d", nid);
+                        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+                        snprintf(cmd, sizeof(cmd), "REMOVE_NETWORK %d", nid);
+                        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+                        had_any = 1;
+                    }
+                }
+                fclose(fp);
+            }
+        }
+        if (had_any) {
+            char rep[64];
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "DISCONNECT", rep, sizeof(rep));
+        }
+    }
+    g_ctrl_injected_cnt = 0;
+    g_ctrl_connected = 0;
+    if (ids_path && ids_path[0]) unlink(ids_path);
+    if (state_path && state_path[0]) unlink(state_path);
+}
+
+static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
+                                     const char *wpa_conf_path, const char *ids_path) {
+    char rep[128];
+    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "PING", rep, sizeof(rep)) != 0 ||
+        strncmp(rep, "PONG", 4) != 0) {
+        return -1;
+    }
+    wpa_net_cfg_t nets[WPA_MAX_NETS];
+    int n = parse_wpa_conf_file(wpa_conf_path, nets, WPA_MAX_NETS);
+    if (n <= 0) return 0;
+
+    if (g_ctrl_injected_cnt > 0 || (ids_path && ids_path[0] && file_exists(ids_path))) {
+        wpa_ctrl_cleanup(srv_path, cli_dir, ids_path, NULL);
+    }
+
+    int added = 0;
+    char id_log[160];
+    size_t il = 0;
+    id_log[0] = '\0';
+
+    for (int i = 0; i < n && added < WPA_MAX_NETS; i++) {
+        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "ADD_NETWORK", rep, sizeof(rep)) != 0 ||
+            rep[0] < '0' || rep[0] > '9') {
+            continue;
+        }
+        int nid = atoi(rep);
+        char cmd[512];
+        int ok = 1;
+
+        snprintf(cmd, sizeof(cmd), "SET_NETWORK %d ssid %s", nid, nets[i].ssid);
+        if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
+
+        if (ok) {
+            snprintf(cmd, sizeof(cmd), "SET_NETWORK %d scan_ssid %d", nid, nets[i].scan_ssid ? 1 : 0);
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+
+            snprintf(cmd, sizeof(cmd), "SET_NETWORK %d key_mgmt %s", nid, nets[i].key_mgmt);
+            if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
+        }
+        if (ok && nets[i].psk[0]) {
+            snprintf(cmd, sizeof(cmd), "SET_NETWORK %d psk %s", nid, nets[i].psk);
+            if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
+        }
+        if (ok) {
+            snprintf(cmd, sizeof(cmd), "ENABLE_NETWORK %d", nid);
+            if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
+        }
+        if (!ok) {
+            snprintf(cmd, sizeof(cmd), "REMOVE_NETWORK %d", nid);
+            (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
+            continue;
+        }
+        g_ctrl_ids[added++] = nid;
+        if (il + 12 < sizeof(id_log)) {
+            il += (size_t)snprintf(id_log + il, sizeof(id_log) - il, "%d\n", nid);
+        }
+    }
+
+    g_ctrl_injected_cnt = added;
+    if (added > 0) {
+        if (ids_path && ids_path[0]) write_tmp_text_inplace(ids_path, id_log);
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN_INTERVAL 5", rep, sizeof(rep));
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "RECONNECT", rep, sizeof(rep));
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN", rep, sizeof(rep));
+    }
+    return added;
+}
+
+static int wpa_ctrl_poll_status(const char *srv_path, const char *cli_dir, char *state_out, size_t state_sz) {
+    if (state_out && state_sz > 0) state_out[0] = '\0';
+    char rep[2048];
+    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "STATUS", rep, sizeof(rep)) != 0) return -1;
+    const char *p = rep;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 10 && strncmp(p, "wpa_state=", 10) == 0) {
+            size_t vl = len - 10;
+            while (vl > 0 && (p[10 + vl - 1] == '\r' || p[10 + vl - 1] == ' ')) vl--;
+            if (state_out && state_sz > 0) {
+                size_t cp = vl < (state_sz - 1) ? vl : (state_sz - 1);
+                memcpy(state_out, p + 10, cp);
+                state_out[cp] = '\0';
+            }
+            return (vl == 9 && memcmp(p + 10, "COMPLETED", 9) == 0) ? 1 : 0;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
 #ifndef TOUAREG_NETD_NO_MAIN
 static int open_http_sock(uint32_t bind_ip, int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1915,54 +2206,174 @@ static int is_carplay_streaming(void) {
     return 0;
 }
 
+static int find_wpa_ctrl_path(const char *ifname, char *out, size_t osz) {
+    if (!ifname || !ifname[0] || !out || osz < 32) return -1;
+    out[0] = '\0';
+    int n = snprintf(out, osz, "/var/run/wpa_supplicant/%s", ifname);
+    if (n > 0 && (size_t)n < osz && file_exists(out)) return 0;
+    DIR *d = opendir("/var/run/wpa_supplicant");
+    if (d) {
+        size_t ilen = strlen(ifname);
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            if (strncmp(de->d_name, ifname, ilen) == 0) {
+                n = snprintf(out, osz, "/var/run/wpa_supplicant/%s", de->d_name);
+                closedir(d);
+                return (n > 0 && (size_t)n < osz) ? 0 : -1;
+            }
+        }
+        closedir(d);
+    }
+    out[0] = '\0';
+    return -1;
+}
+
 static int wpa_set_scan_interval(const char *ifname, int sec) {
     if (g_dry_test || !ifname || !ifname[0] || sec <= 0) return -1;
-    char srv_path[104], cli_path[104];
-    int sn = snprintf(srv_path, sizeof(srv_path), "/var/run/wpa_supplicant/%s", ifname);
-    int cn = snprintf(cli_path, sizeof(cli_path), "/var/run/wpa_ctrl_netd_%d", (int)getpid());
-    if (sn <= 0 || (size_t)sn >= sizeof(srv_path) || cn <= 0 || (size_t)cn >= sizeof(cli_path)) return -1;
-    struct stat st;
-    if (stat(srv_path, &st) != 0) return -1;
+    char srv_path[104], cmd[32], rep[64];
+    if (find_wpa_ctrl_path(ifname, srv_path, sizeof(srv_path)) != 0) return -1;
+    snprintf(cmd, sizeof(cmd), "SCAN_INTERVAL %d", sec);
+    if (wpa_ctrl_cmd_path(srv_path, "/var/run", cmd, rep, sizeof(rep)) == 0 &&
+        strncmp(rep, "OK", 2) == 0) {
+        return 0;
+    }
+    return -1;
+}
 
-    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
-    if (fd < 0) return -1;
+/* 每 3s 驱动 bcm2 零杀进程 wpa_ctrl 状态机（复用原厂 wpa_supplicant 控制通道 + 同步连通态给 Persist 触发 DHCP） */
+static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, int *cur_scan_iv) {
+    static char   s_last_state[32] = "";
+    static time_t s_conf_mt = 0;
+    static time_t s_last_try = 0;
+    static int    s_inject_tries = 0;
+    static int    s_reinject_tries = 0;
+    static int    s_no_sock_logged = 0;
 
-    struct sockaddr_un local_addr, dst_addr;
-    memset(&local_addr, 0, sizeof(local_addr));
-    local_addr.sun_family = AF_UNIX;
-    strncpy(local_addr.sun_path, cli_path, sizeof(local_addr.sun_path) - 1);
-    unlink(cli_path);
-    if (bind(fd, (struct sockaddr *)&local_addr, (socklen_t)sizeof(local_addr)) != 0) {
-        close(fd);
-        return -1;
+    if (g_dry_test) return;
+
+    int td_rem = get_temp_dev_remain_sec();
+    int auto_b2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
+    int want_temp = (td_rem > 0 || auto_b2) ? 1 : 0;
+
+    char ctrl_sock[104];
+    int has_sock = (find_wpa_ctrl_path(IFACE_HOTSPOT, ctrl_sock, sizeof(ctrl_sock)) == 0);
+
+    if (!want_temp) {
+        if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
+            nlog("wpa_ctrl: temp_dev ended -> cleaning up %d injected network(s) (stock wpa kept alive)", g_ctrl_injected_cnt);
+            wpa_ctrl_cleanup(has_sock ? ctrl_sock : NULL, "/var/run", WPA_CTRL_IDS_PATH, WPA_CTRL_STATE_PATH);
+        } else if (g_ctrl_connected || file_exists(WPA_CTRL_STATE_PATH)) {
+            unlink(WPA_CTRL_STATE_PATH);
+            g_ctrl_connected = 0;
+        }
+        s_last_state[0] = '\0';
+        s_conf_mt = 0;
+        s_last_try = 0;
+        s_inject_tries = 0;
+        s_reinject_tries = 0;
+        s_no_sock_logged = 0;
+        return;
     }
 
-    memset(&dst_addr, 0, sizeof(dst_addr));
-    dst_addr.sun_family = AF_UNIX;
-    strncpy(dst_addr.sun_path, srv_path, sizeof(dst_addr.sun_path) - 1);
+    if (!has_sock) {
+        if (!s_no_sock_logged) {
+            nlog("wpa_ctrl: temp_dev active, waiting for /var/run/wpa_supplicant/%s", IFACE_HOTSPOT);
+            s_no_sock_logged = 1;
+        }
+        if (g_ctrl_connected || file_exists(WPA_CTRL_STATE_PATH)) {
+            unlink(WPA_CTRL_STATE_PATH);
+            g_ctrl_connected = 0;
+        }
+        return;
+    }
+    s_no_sock_logged = 0;
 
-    char cmd[32];
-    int cmd_len = snprintf(cmd, sizeof(cmd), "SCAN_INTERVAL %d", sec);
-    int rc = -1;
-    if (cmd_len > 0 &&
-        sendto(fd, cmd, (size_t)cmd_len, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr)) == cmd_len) {
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        if (poll(&pfd, 1, 150) > 0 && (pfd.revents & POLLIN)) {
-            char rep[32];
-            ssize_t rn = recv(fd, rep, sizeof(rep) - 1, 0);
-            if (rn > 0) {
-                rep[rn] = '\0';
-                if (strncmp(rep, "OK", 2) == 0) rc = 0;
+    /* 实时刷新一次进程快照，确保准确区分原厂 wpa_supplicant 与我方受管进程 */
+    g_ps_cache_ts = 0;
+    int p1 = 0, p2 = 0, p3 = 0;
+    refresh_proc_flags(&p1, &p2, &p3);
+
+    struct stat wst;
+    time_t conf_mt = (stat(WPA_CONF_PATH, &wst) == 0 && wst.st_size > 0) ? wst.st_mtime : 0;
+
+    /* 仅在原厂 wpa_supplicant 占槽且未启动我方受管进程时走零杀进程控制通道注入 */
+    if (!g_ps_wpa && g_ps_stock_wpa && conf_mt != 0) {
+        if (conf_mt != s_conf_mt) {
+            s_inject_tries = 0;
+            s_reinject_tries = 0;
+        }
+        if ((g_ctrl_injected_cnt == 0 || conf_mt != s_conf_mt) &&
+            s_inject_tries < 5 && (s_last_try == 0 || now >= s_last_try + 10)) {
+            s_last_try = now;
+            s_inject_tries++;
+            int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
+            if (added > 0) {
+                s_conf_mt = conf_mt;
+                *cur_scan_iv = 5;
+                nlog("wpa_ctrl: injected %d hotspot network(s) into stock wpa_supplicant via %s (zero-kill)", added, ctrl_sock);
+            } else {
+                nlog("wpa_ctrl: inject attempt #%d failed (rc=%d, sock=%s)", s_inject_tries, added, ctrl_sock);
             }
-        } else {
-            rc = 0;
         }
     }
-    close(fd);
-    unlink(cli_path);
-    return rc;
+
+    /* 轮询 STATUS，同时覆盖零杀进程注入模式与我方自启模式（兼容 P2497 不报 ifconfig status: active） */
+    char wstate[32];
+    int st_rc = wpa_ctrl_poll_status(ctrl_sock, "/var/run", wstate, sizeof(wstate));
+    if (st_rc >= 0) {
+        if (strcmp(wstate, s_last_state) != 0) {
+            nlog("bcm2 wpa_state: %s -> %s (mode=%s)",
+                 s_last_state[0] ? s_last_state : "INIT",
+                 wstate[0] ? wstate : "UNKNOWN",
+                 g_ctrl_injected_cnt > 0 ? "ctrl_inject" : (g_ps_wpa ? "managed" : "stock"));
+            snprintf(s_last_state, sizeof(s_last_state), "%s", wstate);
+        }
+        if (st_rc == 1) {
+            if (!g_ctrl_connected || !file_exists(WPA_CTRL_STATE_PATH)) {
+                write_tmp_text_inplace(WPA_CTRL_STATE_PATH, "CONNECTED\n");
+                g_ctrl_connected = 1;
+            }
+        } else {
+            if (g_ctrl_connected || file_exists(WPA_CTRL_STATE_PATH)) {
+                unlink(WPA_CTRL_STATE_PATH);
+                g_ctrl_connected = 0;
+            }
+            if (!g_ps_wpa && g_ps_stock_wpa && g_ctrl_injected_cnt > 0 &&
+                strcmp(wstate, "INACTIVE") == 0 && s_reinject_tries < 3 &&
+                (s_last_try == 0 || now >= s_last_try + 15)) {
+                s_reinject_tries++;
+                s_last_try = now;
+                nlog("wpa_ctrl: stock wpa entered INACTIVE -> re-injecting (#%d)", s_reinject_tries);
+                int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
+                if (added > 0) *cur_scan_iv = 5;
+            }
+        }
+    }
+
+    /* 未获取 IP 时维护扫描间隔：临时模式锁定 5s 快扫；仅 auto_bcm2 常驻模式在空闲 45s 后节流 */
+    if (cur_ip2 == 0) {
+        if (td_rem > 0) {
+            if (*cur_scan_iv != 5 && wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
+                *cur_scan_iv = 5;
+                nlog("bcm2 temp_dev active (%ds left): lock wpa SCAN_INTERVAL=5s", td_rem);
+            }
+        } else if (auto_b2) {
+            time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
+            double spd = -1.0, odo = -1.0;
+            read_dash_state(&spd, &odo);
+            int cp_busy = is_carplay_streaming();
+            int want_iv = 5;
+            if (idle_s >= 45) {
+                want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
+            }
+            if (want_iv != *cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
+                *cur_scan_iv = want_iv;
+                nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
+                     (unsigned long)idle_s, cp_busy, spd, want_iv);
+            }
+        }
+    }
 }
 #endif
 
@@ -2028,7 +2439,7 @@ int main(void) {
     if (getenv("NETD_DRY_TEST")) g_dry_test = 1;
     int watch_hotspot = (strcmp(g_iface, IFACE_HOTSPOT) != 0 && !getenv("NETD_BIND_ADDR"));
 
-    nlog("touareg_netd v24.3.1 started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
+    nlog("touareg_netd " NETD_VERSION " started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
          g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
 
     int pin_init_rc = ensure_web_pin_boot();
@@ -2103,38 +2514,14 @@ int main(void) {
                             nlog("mdns advertising %s.local -> %s (%s)", MDNS_HOST_LABEL, s_new, IFACE_HOTSPOT);
                         }
                     } else {
-                        if (cur_scan_iv != 5 && file_exists("/var/run/wpa_supplicant/" IFACE_HOTSPOT) &&
+                        if (cur_scan_iv != 5 &&
+                            (get_temp_dev_remain_sec() > 0 || file_exists(WIFI_DIR "/auto_bcm2")) &&
                             wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
                             cur_scan_iv = 5;
                         }
                     }
-                } else if (cur_ip2 == 0 && file_exists("/var/run/wpa_supplicant/" IFACE_HOTSPOT)) {
-                    int td_rem = get_temp_dev_remain_sec();
-                    int auto_b2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
-                    if (td_rem > 0) {
-                        /* 按需临时开启热点模式：始终维持 5s 快扫，绝不降频至 180s */
-                        if (cur_scan_iv != 5 && wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
-                            cur_scan_iv = 5;
-                            nlog("bcm2 temp_dev active (%ds left): lock wpa SCAN_INTERVAL=5s", td_rem);
-                        }
-                    } else if (auto_b2) {
-                        /* 仅旧版常驻热点模式在空闲 >= 45s 后按 CarPlay/车速节流为 180s / 20s */
-                        time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
-                        double spd = -1.0, odo = -1.0;
-                        read_dash_state(&spd, &odo);
-                        int cp_busy = is_carplay_streaming();
-                        int want_iv = 5;
-                        if (idle_s >= 45) {
-                            want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
-                        }
-                        if (want_iv != cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
-                            cur_scan_iv = want_iv;
-                            nlog("bcm2 unassociated (%lus, cp=%d, spd=%.1f): set wpa SCAN_INTERVAL=%ds",
-                                 (unsigned long)idle_s, cp_busy, spd, want_iv);
-                        }
-                    }
-                    /* 两者均为 0 时彻底不干预原厂 wpa_supplicant */
                 }
+                bcm2_ctrl_tick(now, cur_ip2, unassoc_since, &cur_scan_iv);
             }
 
             if (mdns_fd >= 0 && cur_ip0 == 0 && cur_ip2 == 0) {
@@ -2203,6 +2590,11 @@ int main(void) {
         }
     }
 
+    if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
+        char ctrl_sock[104];
+        int has_sock = (find_wpa_ctrl_path(IFACE_HOTSPOT, ctrl_sock, sizeof(ctrl_sock)) == 0);
+        wpa_ctrl_cleanup(has_sock ? ctrl_sock : NULL, "/var/run", WPA_CTRL_IDS_PATH, WPA_CTRL_STATE_PATH);
+    }
     close_http_slots_by_iface(clients, -1);
     if (http0_fd >= 0) close(http0_fd);
     if (http2_fd >= 0) close(http2_fd);

@@ -420,9 +420,166 @@ static void test_http_security_and_routing(void) {
     if (system(rmcmd) != 0) {}
 }
 
+typedef struct {
+    int  fd;
+    volatile int stop;
+    int  next_id;
+    int  added_cnt;
+    int  enabled_cnt;
+    int  removed_cnt;
+    int  disconnect_cnt;
+    int  scan_iv_5_cnt;
+    int  reconnect_cnt;
+    int  stock_net0_removed;
+    int  status_calls;
+} mock_wpa_srv_t;
+
+static void *mock_wpa_thread(void *arg) {
+    mock_wpa_srv_t *s = (mock_wpa_srv_t *)arg;
+    while (!s->stop) {
+        struct pollfd pfd;
+        pfd.fd = s->fd;
+        pfd.events = POLLIN;
+        if (poll(&pfd, 1, 50) <= 0) continue;
+        char buf[512];
+        struct sockaddr_un peer;
+        socklen_t plen = sizeof(peer);
+        ssize_t n = recvfrom(s->fd, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&peer, &plen);
+        if (n <= 0) continue;
+        buf[n] = '\0';
+        char rep[256];
+        if (strcmp(buf, "PING") == 0) {
+            snprintf(rep, sizeof(rep), "PONG\n");
+        } else if (strcmp(buf, "ADD_NETWORK") == 0) {
+            int nid = s->next_id++;
+            s->added_cnt++;
+            snprintf(rep, sizeof(rep), "%d\n", nid);
+        } else if (strncmp(buf, "SET_NETWORK ", 12) == 0) {
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strncmp(buf, "ENABLE_NETWORK ", 15) == 0) {
+            s->enabled_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strncmp(buf, "DISABLE_NETWORK ", 16) == 0) {
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strncmp(buf, "REMOVE_NETWORK ", 15) == 0) {
+            int nid = atoi(buf + 15);
+            if (nid == 0) s->stock_net0_removed = 1;
+            s->removed_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "SCAN_INTERVAL 5") == 0) {
+            s->scan_iv_5_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "RECONNECT") == 0) {
+            s->reconnect_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "SCAN") == 0) {
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "DISCONNECT") == 0) {
+            s->disconnect_cnt++;
+            snprintf(rep, sizeof(rep), "OK\n");
+        } else if (strcmp(buf, "STATUS") == 0) {
+            s->status_calls++;
+            if (s->status_calls == 1) {
+                snprintf(rep, sizeof(rep), "wpa_state=SCANNING\naddress=ce:30:79:ef:db:b6\n");
+            } else {
+                snprintf(rep, sizeof(rep), "bssid=5c:7d:ae:69:24:36\nssid=TEST_MIFI\nwpa_state=COMPLETED\n");
+            }
+        } else {
+            snprintf(rep, sizeof(rep), "FAIL\n");
+        }
+        (void)sendto(s->fd, rep, strlen(rep), 0, (struct sockaddr *)&peer, plen);
+    }
+    return NULL;
+}
+
+static void test_wpa_ctrl_zero_kill(void) {
+    char tmpdir[] = "/tmp/netd_wpa_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    char conf_path[128], ids_path[128], state_path[128], srv_path[104];
+    snprintf(conf_path, sizeof(conf_path), "%s/wpa.conf", tmpdir);
+    snprintf(ids_path, sizeof(ids_path), "%s/netids", tmpdir);
+    snprintf(state_path, sizeof(state_path), "%s/state", tmpdir);
+    snprintf(srv_path, sizeof(srv_path), "%s/bcm2", tmpdir);
+
+    FILE *fp = fopen(conf_path, "wb");
+    assert(fp != NULL);
+    fputs("ctrl_interface=/var/run/wpa_supplicant\n"
+          "network={\n"
+          "    ssid=41495f5a54455f4d494649\n"
+          "    scan_ssid=1\n"
+          "    psk=\"TestPass1234\"\n"
+          "    key_mgmt=WPA-PSK\n"
+          "}\n"
+          "network={\n"
+          "    ssid=\"PhoneHotspot\"\n"
+          "    psk=\"AnotherPass88\"\n"
+          "}\n", fp);
+    fclose(fp);
+
+    wpa_net_cfg_t parsed[WPA_MAX_NETS];
+    int pn = parse_wpa_conf_file(conf_path, parsed, WPA_MAX_NETS);
+    assert(pn == 2);
+    assert(strcmp(parsed[0].ssid, "41495f5a54455f4d494649") == 0);
+    assert(strcmp(parsed[0].psk, "\"TestPass1234\"") == 0);
+    assert(strcmp(parsed[0].key_mgmt, "WPA-PSK") == 0);
+    assert(parsed[0].scan_ssid == 1);
+    assert(strcmp(parsed[1].ssid, "\"PhoneHotspot\"") == 0);
+    assert(strcmp(parsed[1].key_mgmt, "WPA-PSK") == 0);
+
+    int sfd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    assert(sfd >= 0);
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, srv_path, sizeof(sa.sun_path) - 1);
+    assert(bind(sfd, (struct sockaddr *)&sa, (socklen_t)sizeof(sa)) == 0);
+
+    mock_wpa_srv_t srv;
+    memset(&srv, 0, sizeof(srv));
+    srv.fd = sfd;
+    srv.next_id = 1; /* 预留 id=0 模拟原厂既有网络，断言绝不误删 */
+    pthread_t th;
+    assert(pthread_create(&th, NULL, mock_wpa_thread, &srv) == 0);
+
+    /* 1) 零杀进程注入 2 条网络 */
+    int added = wpa_ctrl_inject_from_file(srv_path, tmpdir, conf_path, ids_path);
+    assert(added == 2);
+    assert(g_ctrl_injected_cnt == 2);
+    assert(g_ctrl_ids[0] == 1 && g_ctrl_ids[1] == 2);
+    assert(srv.added_cnt == 2 && srv.enabled_cnt == 2 && srv.scan_iv_5_cnt == 1 && srv.reconnect_cnt == 1);
+    assert(file_exists(ids_path));
+
+    /* 2) 轮询 STATUS：先 SCANNING(0)，再 COMPLETED(1) */
+    char stbuf[32];
+    assert(wpa_ctrl_poll_status(srv_path, tmpdir, stbuf, sizeof(stbuf)) == 0);
+    assert(strcmp(stbuf, "SCANNING") == 0);
+    assert(wpa_ctrl_poll_status(srv_path, tmpdir, stbuf, sizeof(stbuf)) == 1);
+    assert(strcmp(stbuf, "COMPLETED") == 0);
+
+    /* 3) 关闭清理：仅删我们注入的 #1/#2，绝不动原厂 #0 */
+    write_tmp_text_inplace(state_path, "CONNECTED\n");
+    wpa_ctrl_cleanup(srv_path, tmpdir, ids_path, state_path);
+    assert(g_ctrl_injected_cnt == 0);
+    assert(srv.removed_cnt == 2);
+    assert(srv.disconnect_cnt == 1);
+    assert(srv.stock_net0_removed == 0);
+    assert(!file_exists(ids_path));
+    assert(!file_exists(state_path));
+
+    srv.stop = 1;
+    pthread_join(th, NULL);
+    close(sfd);
+    unlink(srv_path);
+    char rmcmd[256];
+    snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);
+    if (system(rmcmd) != 0) {}
+}
+
 int main(void) {
     test_dns_read_name();
     test_http_security_and_routing();
+    test_wpa_ctrl_zero_kill();
     puts("test_netd: ALL PASSED");
     return 0;
 }

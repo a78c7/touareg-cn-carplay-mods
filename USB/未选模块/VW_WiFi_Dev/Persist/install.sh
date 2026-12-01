@@ -1,5 +1,5 @@
 #!/bin/ksh
-# VW_WiFi_Dev v24.3.1 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 按需临时热点/SSH 版）
+# VW_WiFi_Dev v24.3.1-test1 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/SSH 版）
 # 核心改进：
 #   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
 #      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
@@ -34,7 +34,7 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot (v24.3.1 CarPlay-clean) ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (v24.3.1-test1 CarPlay-clean zero-kill) ===" > "$LOG"
 
 # 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
@@ -174,20 +174,20 @@ start_temp_dev() {
     ensure_sshd
     ensure_pf_bcm2
     if [ -s "$D/wpa.conf" ]; then
-        if ! pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
+        if pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
+            echo "temp_dev: managed wpa_supplicant already running on bcm2" >> "$LOG"
+        else
             stock_wpas=$(pidin arg 2>/dev/null | awk '$2 ~ /wpa_supplicant-2\.5-wapi/ && !/wifi_dev\/wpa\.conf/ {print $1}')
             if [ -n "$stock_wpas" ]; then
-                for sp in $stock_wpas; do
-                    kill "$sp" 2>/dev/null
-                done
-                sleep 1
-                rm -f /var/run/wpa_supplicant/bcm2
-                echo "temp_dev: released stock empty wpa_supplicant on bcm2 (pids=$stock_wpas)" >> "$LOG"
+                # 严禁 kill 原厂 wpa_supplicant（会触发 connectionmanager 重载 devnp-qwdi 顶断 bcm0/CarPlay 并杀掉新进程）
+                # 改为零杀进程模式：由 touareg_netd 直接经 /var/run/wpa_supplicant/bcm2 控制套接字热注入热点配置
+                echo "temp_dev: stock wpa_supplicant active (pids=$stock_wpas) -> zero-kill ctrl_interface mode (delegated to touareg_netd)" >> "$LOG"
+            else
+                ( trap "" HUP; exec "$WPA_BIN" -D qwdi -i bcm2 -c "$D/wpa.conf" >/tmp/wpa_bcm2.log 2>&1 ) </dev/null &
+                echo "wpa_supplicant started on bcm2 (on-demand)" >> "$LOG"
+                sleep 3
+                ensure_hostapd_bcm0
             fi
-            ( trap "" HUP; exec "$WPA_BIN" -D qwdi -i bcm2 -c "$D/wpa.conf" >/tmp/wpa_bcm2.log 2>&1 ) </dev/null &
-            echo "wpa_supplicant started on bcm2 (on-demand)" >> "$LOG"
-            sleep 3
-            ensure_hostapd_bcm0
         fi
     else
         echo "temp_dev: wpa.conf missing (sshd ready, bcm2 skipped)" >> "$LOG"
@@ -204,14 +204,14 @@ stop_temp_dev() {
         had_our_wpa=1
     done
     stop_bcm2_dhcp
-    if [ "$had_our_wpa" -eq 1 ]; then
+    if [ "$had_our_wpa" -eq 1 ] || [ "$was_bcm2_up" -eq 1 ]; then
         old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
         if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
             ifconfig bcm2 delete "$old_ip" 2>/dev/null
         fi
     fi
     stop_sshd_listener
-    rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN"
+    rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN" /tmp/wpa_bcm2_ctrl_state
     if [ "$had_our_wpa" -eq 1 ]; then
         sleep 1
         ensure_hostapd_bcm0
@@ -318,13 +318,15 @@ stop_temp_dev() {
                 ensure_pf_bcm2
             fi
 
-            # 仅在临时开发模式激活时管理 bcm2 DHCP（双保险兼容 P2497 老博通驱动不报 status: active 的情况）
+            # 仅在临时开发模式激活时管理 bcm2 DHCP（三保险：ifconfig status: active / touareg_netd ctrl STATUS / 自启 wpa_bcm2.log）
             ifout=$(ifconfig bcm2 2>/dev/null)
             bcm2_linked=0
             if echo "$ifout" | grep -q "status: active"; then
                 bcm2_linked=1
-            elif [ -f /tmp/wpa_bcm2.log ]; then
-                last_wpa=$(grep -E "CTRL-EVENT-CONNECTED|CTRL-EVENT-DISCONNECTED|QWDI_EVENT_DISASSOC" /tmp/wpa_bcm2.log 2>/dev/null | tail -n 1)
+            elif [ -f /tmp/wpa_bcm2_ctrl_state ] && grep -q "^CONNECTED" /tmp/wpa_bcm2_ctrl_state 2>/dev/null; then
+                bcm2_linked=1
+            elif [ -f /tmp/wpa_bcm2.log ] && pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
+                last_wpa=$(grep -E "CTRL-EVENT-CONNECTED|CTRL-EVENT-DISCONNECTED|QWDI_EVENT_DISASSOC|CTRL-EVENT-TERMINATING" /tmp/wpa_bcm2.log 2>/dev/null | tail -n 1)
                 case "$last_wpa" in
                     *CTRL-EVENT-CONNECTED*) bcm2_linked=1 ;;
                 esac
@@ -335,6 +337,7 @@ stop_temp_dev() {
                     now_t=$((tick * 4))
                     if [ $((now_t - last_dhcp_ts)) -ge 15 ] || [ "$was_bcm2_up" -eq 0 ]; then
                         ensure_pf_bcm2
+                        ifconfig bcm2 up 2>/dev/null
                         stop_bcm2_dhcp
                         ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
                         last_dhcp_ts=$now_t
@@ -376,4 +379,4 @@ stop_temp_dev() {
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev v24.3.1 guard spawned (default CarPlay-clean)"
+echo "VW_WiFi_Dev v24.3.1-test1 guard spawned (default CarPlay-clean zero-kill)"
