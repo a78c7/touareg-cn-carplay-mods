@@ -19,6 +19,7 @@
 #include "cluster_h264_shm.h"
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
+#include "v23_theme_watch.h"
 
 /* ---------------- 1. 真实 SHM V2 协议、实时背压与 ABI 兼容回归 ---------------- */
 
@@ -359,7 +360,113 @@ static void test_v23_state_machines(void) {
         /* 最大粗体字号 px=180 且 cur_y=600, row_h=60 -> 600+60+360+16=1036 >= 1024，提前 flush batch */
         assert((600 + 60 + 180 * 2 + 16 >= ATLAS_SZ) == 1);
     }
-    printf("  [PASS] v23 3-slot MT permutation, 3-buf pool, force_clear_next, WHITE_SHIELD & atlas batch guard\n");
+
+    /* 3f. 非零拷贝 3 槽池 14ms 节拍门槛：30fps VSync ±6ms 抖动下不漏接 20fps 推流（对比旧 28ms 必漏帧） */
+    {
+        /* 模拟上一帧在 39ms 才 swap 完、本帧提前在 66ms swap（dt=27ms），新帧已在 50ms 到达 */
+        uint64_t last_flip_us = 39000ULL;
+        uint64_t t_now = 66000ULL;
+        assert((t_now - last_flip_us) < 28000ULL);   /* 旧 28ms 门槛误拒本帧 */
+        assert((t_now - last_flip_us) >= 14000ULL);  /* 新 14ms 门槛正常接帧 */
+        /* 模拟连续 20 帧 (50ms/帧) 遇 30fps ±6ms 抖动 VSync，累计上传应全部接住 */
+        int uploaded_new = 0;
+        uint64_t lf = 0ULL;
+        for (int k = 1; k <= 20; k++) {
+            uint64_t frame_arrival = (uint64_t)k * 50000ULL;
+            /* 第 1 个 >= frame_arrival 的带抖动 33.3ms VSync 点 */
+            uint64_t vsync_idx = (frame_arrival + 33332ULL) / 33333ULL;
+            int64_t jitter = (vsync_idx & 1u) ? -6000LL : 6000LL;
+            uint64_t t_vsync = (uint64_t)((int64_t)(vsync_idx * 33333ULL) + jitter);
+            if (t_vsync < frame_arrival) t_vsync += 33333ULL;
+            if (lf == 0ULL || (t_vsync - lf) >= 14000ULL) {
+                uploaded_new++;
+                lf = t_vsync;
+            }
+        }
+        assert(uploaded_new == 20);
+    }
+    printf("  [PASS] v23 3-slot MT permutation, 3-buf pool, force_clear_next, WHITE_SHIELD, atlas guard & 14ms pacing\n");
+}
+
+/* ---------------- 4. Issue #14 v23 冷启动顺序门控与固化文件解锁状态机回归 ---------------- */
+
+static void test_v23_theme_watch_boot_and_unlock(void) {
+    v23_file_sig_t empty = { 0, 0, 0, 0 };
+    v23_file_sig_t saved_old = { 1, 1700000100LL, 40960u, 1001u };
+    v23_file_sig_t live_a    = { 1, 1700000200LL, 2048u,  2001u };
+    v23_file_sig_t saved_new = { 1, 1700000250LL, 2048u,  1002u };
+    int cleared = 0;
+
+    /* 场景 1：无哨兵正常冷启动 -> ready_written=0 前绝不加载用户皮肤（防撞 15s 启动超时），首帧报平安后立即加载 */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 0, saved_old);
+        assert(v23_theme_watch_poll(&w, 0, empty, saved_old, &cleared) == V23_WATCH_NONE);
+        assert(cleared == 0);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_NONE);
+    }
+
+    /* 场景 2：冷启动存在残留哨兵时，未改动旧坏 my_theme.js 持续保持跳过（防崩溃死循环） */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 1, saved_old);
+        assert(w.skip_persisted_on_boot == 1);
+        assert(v23_theme_watch_poll(&w, 0, empty, saved_old, &cleared) == V23_WATCH_NONE);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_NONE);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_NONE);
+        assert(w.skip_persisted_on_boot == 1);
+    }
+
+    /* 场景 3：完整复现 Issue #14 现场：哨兵跳过 -> 8080 内存热试跑 -> 固化保存删 live 写新 my_theme.js -> 必须解锁并加载 */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 1, saved_old);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_NONE);
+        /* 用户在 8080 点「内存热试跑」 */
+        assert(v23_theme_watch_poll(&w, 1, live_a, saved_old, &cleared) == V23_WATCH_LOAD_LIVE);
+        assert(w.skip_persisted_on_boot == 1);
+        /* 用户在 8080 点「固化保存」：写入新 my_theme.js 并 unlink theme_live.js */
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_new, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(cleared == 1);
+        assert(w.skip_persisted_on_boot == 0);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_new, &cleared) == V23_WATCH_NONE);
+    }
+
+    /* 场景 4：哨兵跳过后不经过热试跑，直接固化保存（即使同 mtime、同 size、仅 inode 因原子 rename 改变）-> 解锁加载 */
+    {
+        v23_theme_watch_t w;
+        v23_file_sig_t saved_same_sec = saved_old;
+        saved_same_sec.ino = 1099u;
+        v23_theme_watch_init(&w, 1, saved_old);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_same_sec, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(cleared == 1 && w.skip_persisted_on_boot == 0);
+    }
+
+    /* 场景 5：哨兵跳过后原坏文件被重置删除，随后新建完全同指纹文件 -> 也必须解锁加载 */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 1, saved_old);
+        assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_NONE);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(cleared == 1 && w.skip_persisted_on_boot == 0);
+    }
+
+    /* 场景 6：稳态下同秒同大小原子替换 my_theme.js / theme_live.js（仅 ino 变化）-> 正常触发热重载 */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 0, saved_old);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_old, &cleared) == V23_WATCH_LOAD_SAVED);
+        v23_file_sig_t saved_replaced = saved_old;
+        saved_replaced.ino = 1888u;
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_replaced, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(v23_theme_watch_poll(&w, 1, live_a, saved_replaced, &cleared) == V23_WATCH_LOAD_LIVE);
+        v23_file_sig_t live_replaced = live_a;
+        live_replaced.ino = 2888u;
+        assert(v23_theme_watch_poll(&w, 1, live_replaced, saved_replaced, &cleared) == V23_WATCH_LOAD_LIVE);
+    }
+
+    printf("  [PASS] v23_theme_watch boot ordering & skip_persisted_on_boot unlock (Issue #14)\n");
 }
 
 int main(void) {
@@ -367,6 +474,7 @@ int main(void) {
     test_shm_v2_abi_and_live_backlog();
     test_cl_probe_production_nal_and_aead();
     test_v23_state_machines();
+    test_v23_theme_watch_boot_and_unlock();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

@@ -25,6 +25,7 @@ public final class MediaBridge implements Runnable {
     static volatile boolean stop;
 
     private static final String STATE_PATH = "/tmp/media.state";
+    private static final int CP_CLEAR_GRACE_TICKS = 15; // 15 次 1s 循环（不依赖墙上时钟，抗 GPS 校时跳变）
 
     private static final Object LOCK = new Object();
     private static String activeSource = "";
@@ -44,7 +45,8 @@ public final class MediaBridge implements Runnable {
     private static volatile long lastAnyCbMs;
     private static volatile int totalCbCount;
     private static boolean firstCbLogged;
-    private static boolean firstTrackLogged;
+    private static String lastLoggedTrackKey = "";
+    private static int trackLogCount;
     private static boolean firstWriteLogged;
     private static boolean writeErrLogged;
 
@@ -64,6 +66,7 @@ public final class MediaBridge implements Runnable {
         boolean missing;
         boolean subscribed;
         volatile int cbCount;
+        volatile int mediaCbCount;
 
         Slot(String tag, String svcName, String lstName, String[] attrNames, int[] fallbackAttrs) {
             this.tag = tag;
@@ -71,6 +74,14 @@ public final class MediaBridge implements Runnable {
             this.lstName = lstName;
             this.attrNames = attrNames;
             this.fallbackAttrs = fallbackAttrs;
+        }
+
+        private static boolean isMediaCallback(String name) {
+            return "updateNowPlayingData".equals(name)
+                || "updatePlaybackState".equals(name)
+                || "updatePlayposition".equals(name)
+                || "updatePlayPosition".equals(name)
+                || "updateCoverArtUrl".equals(name);
         }
 
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
@@ -81,6 +92,12 @@ public final class MediaBridge implements Runnable {
             if ("hashCode".equals(name)) return new Integer(System.identityHashCode(proxy));
             if ("toString".equals(name)) return "vwcn.MediaBridge$" + tag;
             cbCount++;
+            if (isMediaCallback(name) && args != null && args.length >= 2) {
+                Object vf = args[args.length - 1];
+                if ((vf instanceof Number) && ((Number) vf).intValue() == 1) {
+                    mediaCbCount++;
+                }
+            }
             totalCbCount++;
             lastAnyCbMs = System.currentTimeMillis();
             if (!firstCbLogged) {
@@ -103,6 +120,7 @@ public final class MediaBridge implements Runnable {
             if (missing || proxy == null) return;
             unsubscribe();
             cbCount = 0;
+            mediaCbCount = 0;
             try {
                 if (svcCls == null) svcCls = Class.forName(svcName);
                 if (lstCls == null) lstCls = Class.forName(lstName);
@@ -214,6 +232,21 @@ public final class MediaBridge implements Runnable {
         return false;
     }
 
+    static void pauseSource(String tag) {
+        synchronized (LOCK) {
+            if (!tag.equals(activeSource) || !playing) return;
+            playing = false;
+            seq++;
+            flushStateLocked();
+        }
+    }
+
+    static boolean hasLiveMedia(String tag) {
+        synchronized (LOCK) {
+            return active && tag.equals(activeSource) && (title.length() > 0 || coverPath.length() > 0);
+        }
+    }
+
     static void clearSource(String tag) {
         synchronized (LOCK) {
             if (!tag.equals(activeSource)) return;
@@ -288,9 +321,13 @@ public final class MediaBridge implements Runnable {
                             active = (hasAny || coverPath.length() > 0);
                             seq++;
                             needFlush = true;
-                            if (!firstTrackLogged && hasAny) {
-                                firstTrackLogged = true;
-                                Log.log("mediabridge: track [" + tag + "] title=" + t + " artist=" + ar + " dur=" + d);
+                            if (hasAny && trackLogCount < 8) {
+                                String tkey = tag + "|" + t + "|" + ar;
+                                if (!tkey.equals(lastLoggedTrackKey)) {
+                                    lastLoggedTrackKey = tkey;
+                                    trackLogCount++;
+                                    Log.log("mediabridge: track [" + tag + "] title=" + t + " artist=" + ar + " dur=" + d);
+                                }
                             }
                         }
                     }
@@ -325,7 +362,8 @@ public final class MediaBridge implements Runnable {
                             }
                             playing = isPl;
                             if (app.length() > 0) appName = app;
-                            if (st == 0 && title.length() == 0 && coverPath.length() == 0) active = false;
+                            if (isPl && (title.length() > 0 || coverPath.length() > 0)) active = true;
+                            else if (st == 0 && title.length() == 0 && coverPath.length() == 0) active = false;
                             seq++;
                             needFlush = true;
                         }
@@ -337,6 +375,9 @@ public final class MediaBridge implements Runnable {
                 long p = ((Number) args[0]).longValue();
                 if (p < 0L) p = 0L;
                 long now = System.currentTimeMillis();
+                if (tag.equals(activeSource) && (title.length() > 0 || coverPath.length() > 0)) {
+                    active = true;
+                }
                 posMs = p;
                 if (lastFlushedPos < 0L || p < lastFlushedPos || (p - lastFlushedPos) >= 350L || (now - lastFlushMs) >= 420L) {
                     seq++;
@@ -432,6 +473,7 @@ public final class MediaBridge implements Runnable {
             // 等待车机 HMI 完成主初始化（对照日志：CarPlay/Dash 均在 30s 后才就绪）
             Thread.sleep(15000L);
             boolean prevCpLive = false;
+            int cpDisconnectTicks = 0;
             long lastSubAt = 0L;
             long lastClSubAt = 0L;
             int retryCount = 0;
@@ -444,9 +486,21 @@ public final class MediaBridge implements Runnable {
                 boolean cpJustDisconnected = (!cpLive && prevCpLive);
                 prevCpLive = cpLive;
 
-                if (cpJustDisconnected) {
-                    clearSource("carplay");
-                    Log.log("mediabridge: carplay disconnected -> cleared state");
+                if (cpJustConnected) {
+                    cpDisconnectTicks = 0;
+                } else if (cpJustDisconnected) {
+                    // 短断宽限 15s：无线 CarPlay 偶发 3~10s 闪断重连时先暂停走字并保留歌名/封面缓存，
+                    // 防止手机端音乐 App 未重推 NowPlaying 导致仪表变「未播放音乐」；超 15s 真断开再清空。
+                    cpDisconnectTicks = 1;
+                    pauseSource("carplay");
+                    Log.log("mediabridge: carplay disconnected -> grace hold (15s)");
+                } else if (!cpLive && cpDisconnectTicks > 0) {
+                    cpDisconnectTicks++;
+                    if (cpDisconnectTicks > CP_CLEAR_GRACE_TICKS) {
+                        cpDisconnectTicks = 0;
+                        clearSource("carplay");
+                        Log.log("mediabridge: carplay disconnected (>15s) -> cleared state");
+                    }
                 }
 
                 DSIProxy proxy = null;
@@ -455,16 +509,18 @@ public final class MediaBridge implements Runnable {
                 } catch (Throwable ig) {}
 
                 if (proxy != null) {
-                    long wdInterval = (retryCount < 6) ? 5000L : 30000L;
+                    // 以真实媒体回调 mediaCbCount 为准，避免仅收到 updateDeviceInfo 就让看门狗提前熄火
+                    boolean needMediaPull = (slots[0].mediaCbCount == 0 && !hasLiveMedia("carplay"));
+                    long wdInterval = (retryCount < 4) ? 4000L : 30000L;
                     if (cpJustConnected) {
                         // CarPlay 刚连上/切入仪表（对应 30s 或重连时刻）：强制用最新服务句柄重新订阅！
                         slots[0].resubscribe(proxy, "cp-live", false);
                         lastSubAt = now;
                         retryCount = 0;
-                    } else if (cpLive && slots[0].cbCount == 0 && (now - lastSubAt) >= wdInterval) {
-                        // 自愈看门狗：前 6 次每 5s 重订，之后退避至每 30s 静默重订，避免只导航不放歌时刷屏日志
+                    } else if (cpLive && needMediaPull && (now - lastSubAt) >= wdInterval) {
+                        // 自愈看门狗：前 4 次每 4s 重订补拉（覆盖重连初期 4~16s 窗口），之后退避至每 30s 静默重订
                         retryCount++;
-                        slots[0].resubscribe(proxy, "watchdog#" + retryCount, retryCount > 6);
+                        slots[0].resubscribe(proxy, "watchdog#" + retryCount, retryCount > 4);
                         lastSubAt = now;
                     } else if (!slots[0].subscribed && (now - lastSubAt) >= 15000L) {
                         // 兜底：即使未走 Rebind.hold，开机满 30s 后也订阅一次

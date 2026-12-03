@@ -11,13 +11,16 @@ import org.osgi.framework.BundleActivator;
 import org.osgi.framework.BundleContext;
 
 /**
- * VW MH2p HMI 弹窗过滤插件（Bundle ID 98），由可选模块按开关文件独立启用：
+ * VW MH2p HMI 弹窗过滤插件（Bundle ID 98），由可选模块或 8080 控制台按开关文件独立启用：
  * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_sim_dataonly
  *     屏蔽连接 CarPlay（及欧版/解锁后的 Android Auto；中规改款前原厂不含 AA）时的「SIM 卡仅用于数据连接。」弹窗
  *     (ASLPhoneSystemEventConstants.PHONE_SIM_DATAONLY，P2878 上为 1410020)
  * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_bt_auth
  *     屏蔽蓝牙 OBEX 认证触发的「输入用户名」弹窗 (Busrlo / BLUETOOTH_UID_SPELLER_REQ__LatinOnly)
  *     (ASLPhoneBluetoothSystemEventConstants.BLUETOOTH_CONNECT_AUTH_REQUIRED，P2878 上为 132)
+ * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_online_main_user
+ *     屏蔽车机连手机热点通外网时触发的「欢迎使用众行家 / 已注册主用户」弹窗
+ *     (ASLOnlineSystemEventConstants.ONLINE_NOTIFY_MAIN_USER，P2878 上为 1310038)
  *
  * 原理：
  * 1. 启动时从当前车机 lsd.jxe 动态解析上述事件编号（不硬编码固件版本偏移）。
@@ -40,11 +43,15 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
     private static final String ALT_FLAG_SIM = ALT_FLAG_DIR + "/no_sim_dataonly";
     private static final String FLAG_BT_AUTH = FLAG_DIR + "/no_bt_auth";
     private static final String ALT_FLAG_BT_AUTH = ALT_FLAG_DIR + "/no_bt_auth";
+    private static final String FLAG_ONLINE_MAIN_USER = FLAG_DIR + "/no_online_main_user";
+    private static final String ALT_FLAG_ONLINE_MAIN_USER = ALT_FLAG_DIR + "/no_online_main_user";
 
     private static final String SIM_CONST_CLASS = "generated.de.vw.mib.asl.internal.phone.ASLPhoneSystemEventConstants";
     private static final String SIM_CONST_FIELD = "PHONE_SIM_DATAONLY";
     private static final String BT_CONST_CLASS = "generated.de.vw.mib.asl.internal.phone.bluetooth.ASLPhoneBluetoothSystemEventConstants";
     private static final String BT_CONST_FIELD = "BLUETOOTH_CONNECT_AUTH_REQUIRED";
+    private static final String ONLINE_CONST_CLASS = "generated.de.vw.mib.asl.internal.online.ASLOnlineSystemEventConstants";
+    private static final String ONLINE_CONST_FIELD = "ONLINE_NOTIFY_MAIN_USER";
 
     private static final String SM_CLASS = "de.vw.mib.event.internal.ServiceManager";
     private static final String SM_FIELD = "systemEventSender";
@@ -54,21 +61,24 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
     private volatile boolean bypassed;
     private volatile boolean blockSim;
     private volatile boolean blockBtAuth;
+    private volatile boolean blockOnlineMainUser;
     private volatile int evSim = -1;
     private volatile int evBtAuth = -1;
+    private volatile int evOnlineMainUser = -1;
     private volatile Field senderField;
     private volatile Object origSender;
     private volatile Object proxySender;
     private int droppedSim;
     private int droppedBtAuth;
+    private int droppedOnlineMainUser;
 
     public void start(BundleContext ctx) throws Exception {
         try {
             if (new File(SAFE_MODE_APP).exists() || new File(SAFE_MODE_TMP).exists()) {
-                log("VWPopupFilter v1.1: safe_mode active, bypassing hook");
+                log("VWPopupFilter v1.2: safe_mode active, bypassing hook");
                 return;
             }
-            log("VWPopupFilter v1.1 Activator.start");
+            log("VWPopupFilter v1.2 Activator.start");
             Thread t = new Thread(this, "vw-popup-filter");
             t.setDaemon(true);
             t.start();
@@ -96,13 +106,16 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
         try {
             evSim = resolveConst(SIM_CONST_CLASS, SIM_CONST_FIELD);
             evBtAuth = resolveConst(BT_CONST_CLASS, BT_CONST_FIELD);
+            evOnlineMainUser = resolveConst(ONLINE_CONST_CLASS, ONLINE_CONST_FIELD);
             refreshFlags();
             log("resolved events: PHONE_SIM_DATAONLY=" + evSim
                 + " BLUETOOTH_CONNECT_AUTH_REQUIRED=" + evBtAuth
+                + " ONLINE_NOTIFY_MAIN_USER=" + evOnlineMainUser
                 + " | flags: no_sim_dataonly=" + blockSim
-                + " no_bt_auth=" + blockBtAuth);
+                + " no_bt_auth=" + blockBtAuth
+                + " no_online_main_user=" + blockOnlineMainUser);
 
-            if (evSim < 0 && evBtAuth < 0) {
+            if (evSim < 0 && evBtAuth < 0 && evOnlineMainUser < 0) {
                 log("no target event constants found in this HMI; exiting without hooking");
                 return;
             }
@@ -143,6 +156,8 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
             || new File(SAFE_MODE_TMP).exists();
         blockSim = new File(FLAG_SIM).exists() || new File(ALT_FLAG_SIM).exists();
         blockBtAuth = new File(FLAG_BT_AUTH).exists() || new File(ALT_FLAG_BT_AUTH).exists();
+        blockOnlineMainUser = new File(FLAG_ONLINE_MAIN_USER).exists()
+            || new File(ALT_FLAG_ONLINE_MAIN_USER).exists();
     }
 
     private static int resolveConst(String clsName, String fieldName) {
@@ -213,6 +228,10 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
                 onDroppedBtAuth(id);
                 return null;
             }
+            if (blockOnlineMainUser && evOnlineMainUser >= 0 && id == evOnlineMainUser) {
+                onDroppedOnlineMainUser(id);
+                return null;
+            }
         }
         Object target = origSender;
         if (target == null) {
@@ -236,6 +255,13 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
         droppedBtAuth++;
         if (droppedBtAuth <= 20 || (droppedBtAuth % 50) == 0) {
             log("dropped BLUETOOTH_CONNECT_AUTH_REQUIRED (" + id + ") #" + droppedBtAuth);
+        }
+    }
+
+    private synchronized void onDroppedOnlineMainUser(int id) {
+        droppedOnlineMainUser++;
+        if (droppedOnlineMainUser <= 20 || (droppedOnlineMainUser % 50) == 0) {
+            log("dropped ONLINE_NOTIFY_MAIN_USER (" + id + ") #" + droppedOnlineMainUser);
         }
     }
 

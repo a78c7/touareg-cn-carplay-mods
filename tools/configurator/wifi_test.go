@@ -76,6 +76,35 @@ func TestValidateWifiPinPolicy(t *testing.T) {
 	if err := validateWifi(wifiReq{Networks: nil, Pin: "886622"}); err != nil {
 		t.Fatalf("expected 0 hotspots with valid PIN to pass, got error: %v", err)
 	}
+	// 勾选「开机自动连手机热点」时必须至少填写 1 个热点
+	if err := validateWifi(wifiReq{Networks: nil, Pin: "886622", AutoBcm2: true}); err == nil {
+		t.Fatalf("expected AutoBcm2 without hotspots to be rejected")
+	}
+	if err := validateWifi(wifiReq{Networks: baseNet, Pin: "886622", AutoBcm2: true}); err != nil {
+		t.Fatalf("expected AutoBcm2 with hotspot to pass, got error: %v", err)
+	}
+	// 验证 writeWifi / readWifi 对 auto_bcm2 与 no_auto_bcm2 的往返切换
+	tmp := t.TempDir()
+	p := pkg{Root: tmp}
+	if _, _, err := p.writeWifi(wifiReq{Networks: baseNet, Pin: "886622", AutoBcm2: true}); err != nil {
+		t.Fatalf("writeWifi(AutoBcm2=true): %v", err)
+	}
+	upDir := p.wifiUpdateDir()
+	if !isFile(filepath.Join(upDir, "auto_bcm2")) || isFile(filepath.Join(upDir, "no_auto_bcm2")) {
+		t.Fatalf("expected auto_bcm2 present and no_auto_bcm2 absent")
+	}
+	if st := p.readWifi(); !st.AutoBcm2 {
+		t.Fatalf("expected readWifi AutoBcm2=true, got false")
+	}
+	if _, _, err := p.writeWifi(wifiReq{Networks: baseNet, Pin: "886622", AutoBcm2: false}); err != nil {
+		t.Fatalf("writeWifi(AutoBcm2=false): %v", err)
+	}
+	if isFile(filepath.Join(upDir, "auto_bcm2")) || !isFile(filepath.Join(upDir, "no_auto_bcm2")) {
+		t.Fatalf("expected auto_bcm2 removed and no_auto_bcm2 present")
+	}
+	if st := p.readWifi(); st.AutoBcm2 {
+		t.Fatalf("expected readWifi AutoBcm2=false, got true")
+	}
 	// 若用户填了热点名称但漏填有效密码，仍必须拦截
 	if err := validateWifi(wifiReq{Networks: []wifiNet{{SSID: "MyHotspot", PSK: "123"}}, Pin: "886622"}); err == nil {
 		t.Fatalf("expected short PSK to be rejected")

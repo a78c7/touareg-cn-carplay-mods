@@ -45,6 +45,8 @@
 #define MDNS_HOST_LABEL   "touareg"
 
 #define CLUSTER_DIR       "/mnt/app/eso/bin/apps/cluster"
+#define POPUP_FILTER_DIR  "/mnt/app/eso/hmi/lsd/config/popup_filter"
+#define POPUP_FILTER_JAR  "/mnt/app/eso/hmi/lsd/jars/VWPopupFilter.jar"
 #define DASH_CONF_PATH    "/mnt/app/eso/bin/apps/cluster/dash.conf"
 #define CL_CONF_PATH      "/mnt/app/eso/bin/apps/cluster/cl.conf"
 #define WIFI_DIR          "/mnt/app/eso/bin/apps/wifi_dev"
@@ -59,7 +61,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.2"
+#define NETD_VERSION "v24.3.3-test1"
 #endif
 
 static int g_dry_test = 0;
@@ -339,7 +341,13 @@ static void sanitize_wpa_cmdline(const char *src, char *dst, size_t dsz) {
 }
 
 static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio) {
-    if (g_dry_test) { *out_clusterd = 1; *out_render = 1; *out_dio = 1; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0; g_ps_stock_wpa_cmd[0] = '\0'; return; }
+    if (g_dry_test) {
+        const char *tsw = getenv("NETD_TEST_STOCK_WPA");
+        *out_clusterd = 1; *out_render = 1; *out_dio = 1;
+        g_ps_wpa = 0; g_ps_stock_wpa = (tsw && tsw[0] == '1') ? 1 : 0; g_ps_sshd = 0;
+        g_ps_stock_wpa_cmd[0] = '\0';
+        return;
+    }
     struct timespec ts;
     uint64_t now = (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) ? (uint64_t)ts.tv_sec : (uint64_t)time(NULL);
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
@@ -385,6 +393,33 @@ static const char *get_temp_dev_off_path(void) {
 static const char *get_temp_dev_rem_path(void) {
     const char *p = getenv("NETD_TEMP_REM_PATH");
     return (p && p[0]) ? p : TEMP_DEV_REM_PATH;
+}
+
+static const char *get_wpa_conf_path(void) {
+    const char *p = getenv("NETD_WPA_CONF_PATH");
+    return (p && p[0]) ? p : WPA_CONF_PATH;
+}
+
+static const char *get_auto_bcm2_path(void) {
+    const char *p = getenv("NETD_AUTO_BCM2_PATH");
+    return (p && p[0]) ? p : (WIFI_DIR "/auto_bcm2");
+}
+
+static const char *get_cluster_dir(void) {
+    const char *p = getenv("NETD_CLUSTER_DIR");
+    return (p && p[0]) ? p : CLUSTER_DIR;
+}
+
+static const char *get_popup_filter_dir(void) {
+    const char *p = getenv("NETD_POPUP_FILTER_DIR");
+    return (p && p[0]) ? p : POPUP_FILTER_DIR;
+}
+
+static int dir_file_exists(const char *dir, const char *name) {
+    char p[384];
+    int n = snprintf(p, sizeof(p), "%s/%s", dir, name);
+    if (n <= 0 || (size_t)n >= sizeof(p)) return 0;
+    return file_exists(p);
 }
 
 static int get_temp_dev_remain_sec(void) {
@@ -897,7 +932,7 @@ static void parse_cl_conf(int *wide_on, int *wide, int *view) {
 }
 
 static int count_wifi_networks(void) {
-    FILE *fp = fopen(WPA_CONF_PATH, "r");
+    FILE *fp = fopen(get_wpa_conf_path(), "r");
     if (!fp) return 0;
     char line[256];
     int cnt = 0;
@@ -1208,22 +1243,26 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     char bcm0_str[32];
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
     else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
+    const char *cl_dir = get_cluster_dir();
+    const char *pf_dir = get_popup_filter_dir();
     l += (size_t)snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
-        "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d\n"
+        "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d\n\n",
+        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
-        g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected,
-        file_exists(CLUSTER_DIR "/safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
+        g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
+        dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
-        file_exists(CLUSTER_DIR "/disable"), file_exists(CLUSTER_DIR "/ka_off"),
-        file_exists(CLUSTER_DIR "/zoom_flip"), file_exists(CLUSTER_DIR "/switch_off"),
-        file_exists(CLUSTER_DIR "/siri_short"), file_exists(CLUSTER_DIR "/gles60_mode"),
-        file_exists(CLUSTER_DIR "/v23_mode"), file_exists(CLUSTER_DIR "/v23_force_zerocopy"));
+        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "ka_off"),
+        dir_file_exists(cl_dir, "zoom_flip"), dir_file_exists(cl_dir, "switch_off"),
+        dir_file_exists(cl_dir, "siri_short"), dir_file_exists(cl_dir, "gles60_mode"),
+        dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_force_zerocopy"),
+        dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
+        dir_file_exists(pf_dir, "no_online_main_user"));
 
     /* Include dash.conf & cl.conf (non-sensitive display config) */
     const char *cfgs[] = { DASH_CONF_PATH, CL_CONF_PATH, NULL };
@@ -1302,6 +1341,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
     int has_cl = g_dry_test ? 1 : (file_exists(DASH_CONF_PATH) ? 1 : 0);
+    int has_pf = g_dry_test ? 1 : (file_exists(POPUP_FILTER_JAR) ? 1 : 0);
     int ssh_on = g_dry_test ? 1 : (file_exists(WIFI_DIR "/no_ssh") ? 0 : 1);
     dash_cfg_t dc;
     parse_dash_conf(&dc);
@@ -1317,17 +1357,19 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
     else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
     int temp_rem = get_temp_dev_remain_sec();
-    int auto_bcm2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
+    int auto_bcm2 = file_exists(get_auto_bcm2_path()) ? 1 : 0;
     int temp_act = (temp_rem > 0 || auto_bcm2) ? 1 : 0;
     int has_wpa = (count_wifi_networks() > 0) ? 1 : 0;
     int wpa_up = (g_ps_wpa || g_ctrl_injected_cnt > 0) ? 1 : 0;
 
+    const char *cl_dir = get_cluster_dir();
+    const char *pf_dir = get_popup_filter_dir();
     l += (size_t)snprintf(j + l, 32768 - l,
         "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
-        "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,"
+        "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,"
-        "\"has_cluster_mod\":%d,\"ssh_enabled\":%d,"
+        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"ssh_enabled\":%d,"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d},"
         "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d},"
@@ -1335,14 +1377,14 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
-        temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2,
-        spd, odo, has_cl, ssh_on,
+        temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
+        spd, odo, has_cl, has_pf, ssh_on,
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
-        file_exists(CLUSTER_DIR "/safe_mode"),
+        dir_file_exists(cl_dir, "safe_mode"),
         file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"),
         file_exists("/tmp/vw_cluster_safe_mode"),
@@ -1354,15 +1396,18 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dc.car_up, dc.acc_up, dc.amap_turn, dc.alpha, dc.tank_l, dc.lat_flip, dc.trip_base,
         dc.nav_box, dc.nav_side, dc.nav_tz,
         wide_on, wide, view,
-        file_exists(CLUSTER_DIR "/disable"),
-        file_exists(CLUSTER_DIR "/ka_off"),
-        file_exists(CLUSTER_DIR "/zoom_flip"),
-        file_exists(CLUSTER_DIR "/switch_off"),
-        file_exists(CLUSTER_DIR "/siri_short"),
-        file_exists(CLUSTER_DIR "/gles60_mode"),
-        file_exists(CLUSTER_DIR "/v23_mode"),
-        file_exists(CLUSTER_DIR "/v23_force_zerocopy"),
-        file_exists(CLUSTER_DIR "/safe_mode"));
+        dir_file_exists(cl_dir, "disable"),
+        dir_file_exists(cl_dir, "ka_off"),
+        dir_file_exists(cl_dir, "zoom_flip"),
+        dir_file_exists(cl_dir, "switch_off"),
+        dir_file_exists(cl_dir, "siri_short"),
+        dir_file_exists(cl_dir, "gles60_mode"),
+        dir_file_exists(cl_dir, "v23_mode"),
+        dir_file_exists(cl_dir, "v23_force_zerocopy"),
+        dir_file_exists(cl_dir, "v23_gl_finish"),
+        dir_file_exists(cl_dir, "v23_map_rgba32"),
+        dir_file_exists(pf_dir, "no_online_main_user"),
+        dir_file_exists(cl_dir, "safe_mode"));
 
     /* 扫描 U 盘 drive_logs CSV 文件 */
     int first = 1;
@@ -1658,7 +1703,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             return 0;
         }
         int is_save = (strcmp(target, "/api/theme/save") == 0);
-        char dst_path[384];
+        const char *live_env = getenv("NETD_THEME_LIVE_PATH");
+        const char *live_path = (live_env && live_env[0]) ? live_env : "/tmp/theme_live.js";
+        char dst_path[384], tmp_write_path[400];
         if (is_save) {
             const char *app_root = getenv("NETD_APP_ROOT");
             if (!app_root || !app_root[0]) app_root = "/mnt/app";
@@ -1669,10 +1716,15 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             mount_app_rw();
             mkdir(dir2, 0755);
         } else {
-            const char *tmp_path = getenv("NETD_THEME_LIVE_PATH");
-            snprintf(dst_path, sizeof(dst_path), "%s", (tmp_path && tmp_path[0]) ? tmp_path : "/tmp/theme_live.js");
+            snprintf(dst_path, sizeof(dst_path), "%s", live_path);
         }
-        int tfd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int wn = snprintf(tmp_write_path, sizeof(tmp_write_path), "%s.new", dst_path);
+        if (wn <= 0 || (size_t)wn >= sizeof(tmp_write_path)) {
+            if (is_save) mount_app_ro();
+            send_json(cfd, 500, 0, "皮肤路径过长");
+            return 0;
+        }
+        int tfd = open(tmp_write_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (tfd < 0) {
             if (is_save) mount_app_ro();
             send_json(cfd, 500, 0, "无法写入皮肤文件");
@@ -1697,18 +1749,23 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; break; }
             written += (size_t)r;
         }
-        if (is_save) fsync(tfd);
+        if (io_ok && written == clen && is_save) fsync(tfd);
         close(tfd);
+        int commit_ok = (io_ok && written == clen && rename(tmp_write_path, dst_path) == 0);
+        if (!commit_ok) {
+            unlink(tmp_write_path);
+        }
         if (is_save) {
-            if (io_ok && written == clen) {
-                unlink("/tmp/theme_live.js");
+            if (commit_ok) {
+                unlink(live_path);
                 unlink("/tmp/v23_theme_loading");
             }
             mount_app_ro();
         }
         if (!io_ok || written != clen) {
-            unlink(dst_path);
             send_json(cfd, 400, 0, "皮肤上传中断");
+        } else if (!commit_ok) {
+            send_json(cfd, 500, 0, "替换皮肤文件失败");
         } else {
             send_json(cfd, 200, 1, is_save ? "已固化保存 my_theme.js 到车机，约 1 秒自动热加载"
                                            : "已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效");
@@ -1775,7 +1832,11 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             char name[32], val[8];
             form_get(body, "name", name, sizeof(name));
             form_get(body, "val", val, sizeof(val));
-            if (strcmp(name, "disable") != 0 && strcmp(name, "ka_off") != 0 &&
+            int is_popup = (strcmp(name, "no_online_main_user") == 0);
+            int is_flash_ab = (strcmp(name, "v23_gl_finish") == 0 ||
+                               strcmp(name, "v23_map_rgba32") == 0);
+            if (!is_popup && !is_flash_ab &&
+                strcmp(name, "disable") != 0 && strcmp(name, "ka_off") != 0 &&
                 strcmp(name, "zoom_flip") != 0 && strcmp(name, "switch_off") != 0 &&
                 strcmp(name, "siri_short") != 0 && strcmp(name, "gles60_mode") != 0 &&
                 strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_force_zerocopy") != 0 &&
@@ -1783,11 +1844,19 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 send_json(cfd, 400, 0, "不支持的开关");
                 return g_conn_keepalive;
             }
-            char path[256];
-            snprintf(path, sizeof(path), "%s/%s", CLUSTER_DIR, name);
+            const char *base_dir = is_popup ? get_popup_filter_dir() : get_cluster_dir();
+            char path[384];
+            int pn = snprintf(path, sizeof(path), "%s/%s", base_dir, name);
+            if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+                send_json(cfd, 500, 0, "开关路径过长");
+                return g_conn_keepalive;
+            }
             mount_app_rw();
             int ok = 0;
             if (atoi(val)) {
+                if (is_popup) {
+                    (void)mkdir(base_dir, 0755);
+                }
                 int tf = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 if (tf >= 0) { close(tf); ok = 1; }
             } else {
@@ -1800,7 +1869,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 unlink("/tmp/v23_theme_loading");
                 run_const_cmd("slay -f cl_render >/dev/null 2>&1");
             }
-            send_json(cfd, ok ? 200 : 500, ok, ok ? "开关已更新" : "开关写入失败");
+            const char *ok_msg = is_flash_ab ? "开关已更新，请点「软重启车机」生效" :
+                                 (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" : "开关已更新");
+            send_json(cfd, ok ? 200 : 500, ok, ok ? ok_msg : "开关写入失败");
         } else if (strcmp(target, "/api/theme/select") == 0) {
             static unsigned int s_theme_sel_seq = 0;
             char act[24], idx_s[16];
@@ -1872,6 +1943,40 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 int tf = open(get_temp_dev_off_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 if (tf >= 0) { if (write(tf, "1\n", 2) < 0) {} close(tf); }
                 send_json(cfd, 200, 1, "已关闭临时热点与 SSH，无线 CarPlay 恢复零干扰模式");
+            } else if (strcmp(act, "auto_bcm2_on") == 0) {
+                if (count_wifi_networks() == 0) {
+                    send_json(cfd, 400, 0, "请先在下方追加至少 1 个手机热点，再开启「开机自动连手机热点」");
+                    return g_conn_keepalive;
+                }
+                const char *ap = get_auto_bcm2_path();
+                mount_app_rw();
+                int ok = 0;
+                int tf = open(ap, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (tf >= 0) {
+                    if (write(tf, "1\n", 2) == 2) ok = 1;
+                    close(tf);
+                }
+                mount_app_ro();
+                if (ok) {
+                    unlink(get_temp_dev_off_path());
+                    send_json(cfd, 200, 1, "已开启「开机自动连手机热点」（约 5 秒生效，插 SIM 卡不受影响，下次开机自动连入）");
+                } else {
+                    send_json(cfd, 500, 0, "写入开机自动连热点开关失败");
+                }
+            } else if (strcmp(act, "auto_bcm2_off") == 0) {
+                const char *ap = get_auto_bcm2_path();
+                mount_app_rw();
+                int ok = (unlink(ap) == 0 || errno == ENOENT);
+                mount_app_ro();
+                if (ok) {
+                    unlink(get_temp_dev_on_path());
+                    unlink(get_temp_dev_rem_path());
+                    int tf = open(get_temp_dev_off_path(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (tf >= 0) { if (write(tf, "1\n", 2) < 0) {} close(tf); }
+                    send_json(cfd, 200, 1, "已关闭「开机自动连手机热点」，已恢复日常零干扰 CarPlay 模式");
+                } else {
+                    send_json(cfd, 500, 0, "关闭开机自动连热点开关失败");
+                }
             } else if (strcmp(act, "restart_render") == 0) {
                 if (!g_dry_test) {
                     unlink("/tmp/cl_render_fused");
@@ -2926,7 +3031,7 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
     if (g_dry_test) return;
 
     int td_rem = get_temp_dev_remain_sec();
-    int auto_b2 = file_exists(WIFI_DIR "/auto_bcm2") ? 1 : 0;
+    int auto_b2 = file_exists(get_auto_bcm2_path()) ? 1 : 0;
     int want_temp = (td_rem > 0 || auto_b2) ? 1 : 0;
 
     char ctrl_sock[104];
@@ -3298,7 +3403,7 @@ int main(void) {
                         }
                     } else {
                         if (cur_scan_iv != 5 &&
-                            (get_temp_dev_remain_sec() > 0 || file_exists(WIFI_DIR "/auto_bcm2")) &&
+                            (get_temp_dev_remain_sec() > 0 || file_exists(get_auto_bcm2_path())) &&
                             wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
                             cur_scan_iv = 5;
                         }

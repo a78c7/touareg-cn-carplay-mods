@@ -71,6 +71,9 @@ body.dark .foss-bar b{color:#fff}
 .safe-banner{background:#fefce8;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin:10px 14px 0;max-width:732px;display:none}
 body.dark .safe-banner{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.45)}
 .safe-banner h3{margin:0 0 4px;font-size:14px;color:var(--warn)}
+.warn-box{background:#fefce8;border:1px solid #fde68a;border-radius:10px;padding:9px 11px;margin:8px 0 10px;font-size:12px;line-height:1.5;color:#854d0e;display:none}
+body.dark .warn-box{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.42);color:#fde68a}
+.warn-box.soft{background:var(--sub-bg);border-color:var(--sub-bd);color:var(--tx)}
 .foss-foot{max-width:760px;margin:8px auto 0;padding:10px 14px;font-size:11.5px;color:var(--mut);text-align:center;line-height:1.55;border-top:1px solid var(--bd)}
 details.opt-card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px 14px;margin-bottom:12px;box-shadow:var(--shadow)}
 details.opt-card>summary{cursor:pointer;font-size:14px;font-weight:700;color:var(--mut);list-style:none;display:flex;align-items:center;justify-content:space-between}
@@ -338,6 +341,9 @@ body.live-fs main{max-width:1200px;padding:10px}
       <div class="row"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" onchange="doToggle('siri_short',this.checked)"></div>
       <div class="row"><label>v23 AI 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑 v22.1 经典通道）；开启后支持 CarPlay 地图与自定义皮肤同屏（v24.1 默认双纹理零闪屏渲染），方向盘默认双击 OK 盲切风格（同时开启切原车地图时为双击切图、三连击切皮肤），异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row"><label>独立 60fps GLES2 动画仪表（试验，gles60_mode）<span class="sub">无 CarPlay 地图流时启用独立 OpenGL ES 2.0 60fps 仪表；有 CarPlay 地图流时自动切回地图模式</span></label><input type="checkbox" id="tg_gles60_mode" onchange="doToggle('gles60_mode',this.checked)"></div>
+      <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" onchange="doToggle('no_online_main_user',this.checked)"></div>
+      <div class="row"><label>白闪 A/B 排查：强制每帧 glFinish 同步 (v23_gl_finish)<span class="sub">强制每帧 glFinish 同步，排查全屏级 4 缓冲翻转白闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_gl_finish" onchange="doToggle('v23_gl_finish',this.checked)"></div>
+      <div class="row"><label>白闪 A/B 排查：切回 32 位地图纹理 (v23_map_rgba32)<span class="sub">切回 v24.1 同款 32 位 RGBX8888 地图纹理，排查 RGB565 局部微闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_map_rgba32" onchange="doToggle('v23_map_rgba32',this.checked)"></div>
       <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">勾选后下次重启跳过全部改装插件，快速回归纯原厂状态排障</span></label><input type="checkbox" id="tg_safe_mode" onchange="doToggle('safe_mode',this.checked)"></div>
     </div>
     <div class="card">
@@ -403,9 +409,14 @@ body.live-fs main{max-width:1200px;padding:10px}
         日常开机默认不扫手机热点、不改防火墙、不开 SSH，本控制台直接走无线 CarPlay（<code>http://10.174.189.1:8080</code>），根治 10 秒重启后无线 CarPlay 要连多次的问题。仅在需要电脑 SSH 调试时点击下方按钮临时开启 30 分钟，到期或重启车机自动彻底关闭。
       </div>
       <div id="tempDevMeta" class="sub" style="margin-bottom:8px"></div>
+      <div id="stockWpaWarn" class="warn-box"></div>
       <div class="actions">
         <button class="btn pri write-act" type="button" id="btnTempDevOn" onclick="doAct('temp_dev_on',this)">临时开启热点 / SSH（30 分钟）</button>
         <button class="btn dan write-act" type="button" id="btnTempDevOff" onclick="doAct('temp_dev_off',this)">立即关闭</button>
+      </div>
+      <div class="row" style="margin-top:12px;border-top:1px solid var(--bd);padding:10px 0 0">
+        <label>开机自动连手机热点（旧版常开模式）<span class="sub">适合插物理 SIM 卡激活商务电话、或使用有线 CarPlay 习惯用热点进 8080 的车主（需先在下方存好至少 1 个热点）；无线 CarPlay 车主保持关闭即可，零干扰</span></label>
+        <input type="checkbox" id="tg_auto_bcm2" class="write-act" onchange="doAutoBcm2(this.checked)">
       </div>
     </div>
 
@@ -659,11 +670,15 @@ function fmtRemain(sec){
 function updateTempDevUi(j){
   const bd=document.getElementById('tempDevBadge');
   const mt=document.getElementById('tempDevMeta');
+  const sw=document.getElementById('stockWpaWarn');
+  const bOn=document.getElementById('btnTempDevOn');
   const bOff=document.getElementById('btnTempDevOff');
+  const chkAuto=document.getElementById('tg_auto_bcm2');
   const box=document.getElementById('sshBox');
   if(!bd||!mt)return;
   const active=!!j.temp_dev_active||!!j.wpa_running||!!j.sshd_running;
   const hasIp=j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0';
+  const driving=j.speed>3;
   if(j.auto_bcm2){
     bd.textContent='常开热点模式 (auto_bcm2)';
     bd.className='badge warn';
@@ -680,7 +695,23 @@ function updateTempDevUi(j){
   parts.push('SSH(2012): '+(j.sshd_running?'监听中':'已休眠'));
   if(!j.has_wpa_conf)parts.push('尚未配置手机热点（可在下方追加）');
   mt.textContent=parts.join(' ｜ ');
-  if(bOff)bOff.disabled=(j.speed>3)||busy||(!active&&!j.auto_bcm2);
+  if(sw){
+    if(j.stock_wpa&&!hasIp){
+      sw.style.display='block';
+      if(active||j.auto_bcm2){
+        sw.className='warn-box';
+        sw.textContent='检测到车机原厂「外部热点 / WLAN 客户端」正占用无线网卡：开着该开关时原厂会锁死 2.4GHz 并在 2 秒内踢断外部热点。请在车机中控大屏进入「设置 → WLAN」关闭“连接外部热点 / WLAN 客户端”（只保留无线 CarPlay 即可），几秒后即可正常连上 5GHz / 2.4GHz 手机热点。';
+      }else{
+        sw.className='warn-box soft';
+        sw.textContent='提示：检测到车机中控「设置 → WLAN」外部热点客户端处于开启状态。如需使用手机热点或 SSH，建议先在车机中控关闭该开关以免抢占无线网卡。';
+      }
+    }else{
+      sw.style.display='none';
+    }
+  }
+  if(chkAuto&&!busy)chkAuto.checked=!!j.auto_bcm2;
+  if(bOn)bOn.disabled=driving||busy||!!j.auto_bcm2;
+  if(bOff)bOff.disabled=driving||busy||!active||!!j.auto_bcm2;
   if(box){
     if(j.ssh_enabled===0){
       box.textContent='当前未启用 SSH（仅开启网页控制台）。如需 SSH 自由开发，请在 U 盘「改装设置」里勾选开启 SSH。';
@@ -689,7 +720,7 @@ function updateTempDevUi(j){
     }else if(hasIp){
       box.textContent='ssh -i touareg_ed25519 -p 2012 root@touareg.local\n# 若不解析 .local，直连当前热点 IP：\nssh -i touareg_ed25519 -p 2012 root@'+j.bcm2_ip;
     }else{
-      box.textContent='临时热点 / SSH 已触发（约 5 秒就绪），请打开手机「个人热点」等待车机连入...\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
+      box.textContent=(j.auto_bcm2?'常开热点模式已启用':'临时热点 / SSH 已触发（约 5 秒就绪）')+'，请打开手机「个人热点」等待车机连入...\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
     }
   }
 }
@@ -801,7 +832,16 @@ async function loadStatus(){
     document.getElementById('tg_siri_short').checked=!!tg.siri_short;
     document.getElementById('tg_v23_mode').checked=!!tg.v23_mode;
     document.getElementById('tg_gles60_mode').checked=!!tg.gles60_mode;
+    document.getElementById('tg_no_online_main_user').checked=!!tg.no_online_main_user;
+    document.getElementById('tg_v23_gl_finish').checked=!!tg.v23_gl_finish;
+    document.getElementById('tg_v23_map_rgba32').checked=!!tg.v23_map_rgba32;
     document.getElementById('tg_safe_mode').checked=!!tg.safe_mode;
+    const pfHint=document.getElementById('pfOnlineHint');
+    if(pfHint){
+      pfHint.textContent=S.has_popup_filter===0
+        ?'当前车机尚未安装弹窗屏蔽模块（VWPopupFilter.jar），勾选前请先在 U 盘「改装设置」勾选任意一项弹窗屏蔽模块安装一次'
+        :'连手机热点通外网时自动拦截原厂众行家主用户提示框（已检测到弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）';
+    }
     const v23s=S.v23||{};
     document.getElementById('v23NetStatus').textContent=
       (tg.v23_mode?(v23s.fallback_v22?'⚠️ 本次行车触发第 2 层保险丝，已自动回退 v22.1 经典通道':'✅ v23 60fps 引擎已启用'):'当前未启用 v23（稳跑 v22.1 经典通道）')+
@@ -877,6 +917,25 @@ async function doAct(act){
   try{const j=await postForm('/api/action',{act});toast(j.msg||'已执行');setTimeout(loadStatus,1200);}
   catch(e){toast('执行失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
+}
+
+async function doAutoBcm2(val){
+  const el=document.getElementById('tg_auto_bcm2');
+  if(busy){if(el)el.checked=!val;return;}
+  if(val&&(!S||!S.has_wpa_conf)){
+    if(el)el.checked=false;
+    toast('请先在下方追加至少 1 个手机热点，再开启「开机自动连手机热点」');
+    return;
+  }
+  busy=true;if(S)updateHeaderStatus(S);
+  try{
+    const j=await postForm('/api/action',{act:val?'auto_bcm2_on':'auto_bcm2_off'});
+    toast(j.msg||'已更新');
+    setTimeout(loadStatus,1200);
+  }catch(e){
+    if(el)el.checked=!val;
+    toast('操作失败: '+e.message);
+  }finally{busy=false;if(S)updateHeaderStatus(S);}
 }
 
 document.getElementById('btnOtaUpload').onclick=async()=>{

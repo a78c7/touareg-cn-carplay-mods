@@ -16,7 +16,7 @@ echo "=== VW_NoBtAuthPopup uninstall ($RELEASE_VERSION) ==="
 mount -uw /mnt/app
 rm -fv "$FDIR/$FLAG_NAME"
 
-if [ -f "$FDIR/no_sim_dataonly" ] || [ -f "$FDIR/no_bt_auth" ] || [ -f "$JD/VWNoSimPopup.jar" ]; then
+if [ -f "$FDIR/no_sim_dataonly" ] || [ -f "$FDIR/no_bt_auth" ] || [ -f "$FDIR/no_online_main_user" ] || [ -f "$JD/VWNoSimPopup.jar" ]; then
     echo "other popup filter flag(s) or legacy VWNoSimPopup still active; keeping bundle $BID:"
     ls -la "$FDIR" "$JD"/VW*Popup*.jar 2>/dev/null || true
     sync

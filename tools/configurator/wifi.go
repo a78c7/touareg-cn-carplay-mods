@@ -26,6 +26,7 @@ type wifiNet struct {
 type wifiState struct {
 	Networks  []wifiNet `json:"networks"`
 	Pin       string    `json:"pin"`
+	AutoBcm2  bool      `json:"autoBcm2"`
 	EnableSSH bool      `json:"enableSSH"`
 	HasKeys   bool      `json:"hasKeys"`
 	PubKeyFP  string    `json:"pubKeyFP,omitempty"`
@@ -34,6 +35,7 @@ type wifiState struct {
 type wifiReq struct {
 	Networks  []wifiNet `json:"networks"`
 	Pin       string    `json:"pin"`
+	AutoBcm2  bool      `json:"autoBcm2"`
 	EnableSSH bool      `json:"enableSSH"`
 	RegenKey  bool      `json:"regenKey"`
 }
@@ -90,6 +92,8 @@ func (p pkg) readWifi() wifiState {
 			st.Networks = append(st.Networks, n)
 		}
 	}
+
+	st.AutoBcm2 = isFile(filepath.Join(dir, "auto_bcm2"))
 
 	akPath := filepath.Join(dir, "authorized_keys")
 	hkPath := filepath.Join(dir, "ssh_host_ed25519_key")
@@ -168,6 +172,9 @@ func validateWifi(w wifiReq) error {
 	nets := cleanWifiNets(w.Networks)
 	if len(nets) > 5 {
 		return errors.New("最多填写 5 个热点")
+	}
+	if w.AutoBcm2 && len(nets) == 0 {
+		return errors.New("勾选「开机自动连手机热点」时，请至少填写 1 个手机热点名称和密码")
 	}
 	for i, n := range nets {
 		if n.SSID == "" {
@@ -406,6 +413,21 @@ func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
 	} else {
 		_ = os.Remove(filepath.Join(dir, "wpa.conf"))
 		logs = append(logs, fmt.Sprintf("手机无线控制台：CarPlay 零干扰直连模式（10.174.189.1:8080，未预填热点，后续可在网页按需添加），网页管理口令 %s", pin))
+	}
+
+	autoBcm2Path := filepath.Join(dir, "auto_bcm2")
+	noAutoBcm2Path := filepath.Join(dir, "no_auto_bcm2")
+	if w.AutoBcm2 && len(nets) > 0 {
+		if err := writeFileSync(autoBcm2Path, []byte("1\n"), 0o644); err != nil {
+			return logs, out, err
+		}
+		_ = os.Remove(noAutoBcm2Path)
+		logs = append(logs, "热点连接模式：开机自动连手机热点（旧版常开模式，插 SIM 卡不受影响）")
+	} else {
+		_ = os.Remove(autoBcm2Path)
+		if err := writeFileSync(noAutoBcm2Path, []byte("1\n"), 0o644); err != nil {
+			return logs, out, err
+		}
 	}
 
 	akPath := filepath.Join(dir, "authorized_keys")

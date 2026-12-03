@@ -16,7 +16,7 @@ echo "=== VW_NoSimPopup uninstall ($RELEASE_VERSION) ==="
 mount -uw /mnt/app
 rm -fv "$FDIR/$FLAG_NAME"
 
-if [ -f "$FDIR/no_sim_dataonly" ] || [ -f "$FDIR/no_bt_auth" ]; then
+if [ -f "$FDIR/no_sim_dataonly" ] || [ -f "$FDIR/no_bt_auth" ] || [ -f "$FDIR/no_online_main_user" ]; then
     echo "other popup filter flag(s) still active; keeping VWPopupFilter bundle $BID:"
     ls -la "$FDIR"
     sync

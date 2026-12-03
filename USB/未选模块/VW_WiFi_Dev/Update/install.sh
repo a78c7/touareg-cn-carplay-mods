@@ -209,6 +209,15 @@ else
     echo "warn: wpa.conf missing on USB (keeping existing)"
 fi
 
+# 4.5) 同步开机自动连热点开关（桌面「改装设置」明确下发 auto_bcm2 / no_auto_bcm2 时生效，手动刷旧目录时保留车机原设置）
+if [ -f "$MOD_PATH/auto_bcm2" ]; then
+    : > "$D/auto_bcm2"
+    echo "hotspot mode: auto_bcm2 enabled (always-on at boot)"
+elif [ -f "$MOD_PATH/no_auto_bcm2" ]; then
+    rm -f "$D/auto_bcm2"
+    echo "hotspot mode: CarPlay-clean on-demand (default)"
+fi
+
 # 5) 按模式配置终端开发开关与密钥
 if [ "$SSH_MODE" -eq 1 ]; then
     rm -f "$D/no_ssh"

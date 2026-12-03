@@ -567,6 +567,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
             <input class="winput" id="wssid4" placeholder="热点 5 名称（选填）">
             <input class="winput wpw" type="password" id="wpsk4" placeholder="热点 5 密码（选填）">
           </div>
+          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+            <label class="switch"><input type="checkbox" id="wautobcm2"> <span>开机自动连手机热点（旧版常开模式，需至少填 1 个热点）</span></label>
+            <p class="hint" style="margin-top:6px">适合插物理 SIM 卡激活商务电话、或使用有线 CarPlay 习惯用手机热点进 8080 的车主（绕过原厂 SIM 卡互斥）。无线 CarPlay 车主保持关闭即可，零干扰。</p>
+          </div>
         </div>
 
         <div class="subcard">
@@ -940,11 +944,12 @@ function collectWifi(){
     const ssid = ($('wssid' + i).value || '').trim(), psk = $('wpsk' + i).value || '';
     if (ssid || psk) nets.push({ssid, psk});
   }
-  return {networks: nets, pin: ($('wpin').value || '').trim(), enableSSH: $('wssh').checked, regenKey: $('wregen') ? $('wregen').checked : false};
+  return {networks: nets, pin: ($('wpin').value || '').trim(), autoBcm2: $('wautobcm2').checked, enableSSH: $('wssh').checked, regenKey: $('wregen') ? $('wregen').checked : false};
 }
 function wifiInvalidMsg(){
   if (sel.wifi !== 'install') return '';
   const w = collectWifi();
+  if (w.autoBcm2 && w.networks.length === 0) return '勾选「开机自动连手机热点」时，请至少填写 1 个手机热点';
   for (const n of w.networks) {
     if (!n.ssid) return '已填密码的热点名称不能为空';
     if (n.psk.length < 8 || n.psk.length > 63) return `热点「${n.ssid}」密码需 8～63 位`;
@@ -958,7 +963,7 @@ function renderWifi(){
   const showKeyBox = $('wssh').checked && S.wifi && S.wifi.hasKeys;
   $('wsshkeybox').classList.toggle('hidden', !showKeyBox);
   if (showKeyBox) $('wkeyfp').textContent = 'U 盘已有公钥（' + (S.wifi.pubKeyFP || '已配置') + '）';
-  $('tabWifiCnt').textContent = on ? ($('wssh').checked ? '8080+SSH' : 'CarPlay直连') : '未选';
+  $('tabWifiCnt').textContent = on ? ($('wssh').checked ? '8080+SSH' : ($('wautobcm2').checked ? '常开热点' : 'CarPlay直连')) : '未选';
 }
 
 function renderSummary(){
@@ -1107,6 +1112,7 @@ $('v23clear').addEventListener('click', () => {
 });
 ['wssid0','wpsk0','wssid1','wpsk1','wssid2','wpsk2','wssid3','wpsk3','wssid4','wpsk4','wpin'].forEach(id => $(id).addEventListener('input', () => { renderWifi(); renderSummary(); }));
 $('wssh').addEventListener('change', () => { renderWifi(); renderSummary(); });
+$('wautobcm2').addEventListener('change', () => { renderWifi(); renderSummary(); });
 $('wshowpw').addEventListener('change', e => { document.querySelectorAll('.wpw').forEach(el => el.type = e.target.checked ? 'text' : 'password'); });
 $('wrandpin').addEventListener('click', () => {
   const arr = new Uint32Array(1);
@@ -1202,6 +1208,7 @@ document.addEventListener('click', async e => {
   if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
   if (S.wifi) {
     $('wpin').value = S.wifi.pin || '';
+    $('wautobcm2').checked = !!S.wifi.autoBcm2;
     $('wssh').checked = !!S.wifi.enableSSH;
     (S.wifi.networks || []).slice(0, 5).forEach((n, i) => { $('wssid' + i).value = n.ssid || ''; $('wpsk' + i).value = n.psk || ''; });
   }

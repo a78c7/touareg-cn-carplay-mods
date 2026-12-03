@@ -414,6 +414,192 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_TEMP_REM_PATH");
     }
 
+    /* 13) auto_bcm2_on / auto_bcm2_off 持久化开关（含空热点防误开）+ stock_wpa 状态透出 */
+    {
+        char td_on[320], td_off[320], td_rem[320], wpa_p[320], auto_p[320];
+        snprintf(td_on, sizeof(td_on), "%s/t13_on", tmpdir);
+        snprintf(td_off, sizeof(td_off), "%s/t13_off", tmpdir);
+        snprintf(td_rem, sizeof(td_rem), "%s/t13_rem", tmpdir);
+        snprintf(wpa_p, sizeof(wpa_p), "%s/t13_wpa.conf", tmpdir);
+        snprintf(auto_p, sizeof(auto_p), "%s/t13_auto_bcm2", tmpdir);
+        setenv("NETD_TEMP_ON_PATH", td_on, 1);
+        setenv("NETD_TEMP_OFF_PATH", td_off, 1);
+        setenv("NETD_TEMP_REM_PATH", td_rem, 1);
+        setenv("NETD_WPA_CONF_PATH", wpa_p, 1);
+        setenv("NETD_AUTO_BCM2_PATH", auto_p, 1);
+        setenv("NETD_TEST_STOCK_WPA", "1", 1);
+
+        /* 无热点配置时，禁止开启 auto_bcm2 */
+        const char *req_on =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 16\r\n\r\nact=auto_bcm2_on";
+        run_http_req(req_on, strlen(req_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+        assert(!file_exists(auto_p));
+
+        /* 写入 1 个热点后开启 auto_bcm2 必须成功，并在 /api/status 暴露 auto_bcm2=1 & stock_wpa=1 */
+        FILE *wfp = fopen(wpa_p, "w");
+        assert(wfp != NULL);
+        fputs("ctrl_interface=/var/run/wpa_supplicant\nnetwork={\n  ssid=\"MyPhone\"\n  psk=\"12345678\"\n}\n", wfp);
+        fclose(wfp);
+
+        run_http_req(req_on, strlen(req_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(file_exists(auto_p));
+
+        const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"auto_bcm2\":1") != NULL);
+        assert(strstr(resp, "\"stock_wpa\":1") != NULL);
+        assert(strstr(resp, "\"temp_dev_active\":1") != NULL);
+
+        /* 关闭 auto_bcm2 必须删掉持久化标记并写 temp_off 立即恢复零干扰 */
+        const char *req_off =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 17\r\n\r\nact=auto_bcm2_off";
+        run_http_req(req_off, strlen(req_off), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(!file_exists(auto_p));
+        assert(file_exists(td_off));
+
+        unsetenv("NETD_TEMP_ON_PATH");
+        unsetenv("NETD_TEMP_OFF_PATH");
+        unsetenv("NETD_TEMP_REM_PATH");
+        unsetenv("NETD_WPA_CONF_PATH");
+        unsetenv("NETD_AUTO_BCM2_PATH");
+        unsetenv("NETD_TEST_STOCK_WPA");
+    }
+
+    /* 14) v23_gl_finish / v23_map_rgba32 白闪排查开关 + no_online_main_user 弹窗开关（status + diag 同步） */
+    {
+        char cl_dir[320], pf_dir[320], f_gl[384], f_rg[384], f_pf[384];
+        snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
+        snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
+        assert(mkdir(cl_dir, 0755) == 0);
+        snprintf(f_gl, sizeof(f_gl), "%s/v23_gl_finish", cl_dir);
+        snprintf(f_rg, sizeof(f_rg), "%s/v23_map_rgba32", cl_dir);
+        snprintf(f_pf, sizeof(f_pf), "%s/no_online_main_user", pf_dir);
+        setenv("NETD_CLUSTER_DIR", cl_dir, 1);
+        setenv("NETD_POPUP_FILTER_DIR", pf_dir, 1);
+
+        /* 默认全部关闭 */
+        const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_gl_finish\":0") != NULL);
+        assert(strstr(resp, "\"v23_map_rgba32\":0") != NULL);
+        assert(strstr(resp, "\"no_online_main_user\":0") != NULL);
+
+        /* 依次开启三个开关（pf_dir 不存在时应自动 mkdir） */
+        const char *req_gl =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=1";
+        run_http_req(req_gl, strlen(req_gl), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_gl));
+
+        const char *req_rg =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 25\r\n\r\nname=v23_map_rgba32&val=1";
+        run_http_req(req_rg, strlen(req_rg), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_rg));
+
+        const char *req_pf =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=no_online_main_user&val=1";
+        run_http_req(req_pf, strlen(req_pf), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_pf));
+
+        /* /api/status 与 /api/diag 均必须实时反映三个开关=1 */
+        run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_gl_finish\":1") != NULL);
+        assert(strstr(resp, "\"v23_map_rgba32\":1") != NULL);
+        assert(strstr(resp, "\"no_online_main_user\":1") != NULL);
+
+        const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
+
+        /* 依次关闭并核验文件删除 */
+        const char *req_gl0 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=0";
+        run_http_req(req_gl0, strlen(req_gl0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_gl));
+
+        const char *req_rg0 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 25\r\n\r\nname=v23_map_rgba32&val=0";
+        run_http_req(req_rg0, strlen(req_rg0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_rg));
+
+        const char *req_pf0 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=no_online_main_user&val=0";
+        run_http_req(req_pf0, strlen(req_pf0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_pf));
+
+        unsetenv("NETD_CLUSTER_DIR");
+        unsetenv("NETD_POPUP_FILTER_DIR");
+    }
+
+    /* 15) /api/theme/live & /api/theme/save 原子写：成功替换并清 live，上传中断保留旧 my_theme.js */
+    {
+        char eso_dir[320], bin_dir[352], apps_dir[384], cl_root[400], th_dir[416], saved_js[448], live_js[448], new_js[460];
+        snprintf(eso_dir, sizeof(eso_dir), "%s/eso", tmpdir);
+        snprintf(bin_dir, sizeof(bin_dir), "%s/bin", eso_dir);
+        snprintf(apps_dir, sizeof(apps_dir), "%s/apps", bin_dir);
+        snprintf(cl_root, sizeof(cl_root), "%s/cluster", apps_dir);
+        snprintf(th_dir, sizeof(th_dir), "%s/themes_user", cl_root);
+        snprintf(saved_js, sizeof(saved_js), "%s/my_theme.js", th_dir);
+        snprintf(live_js, sizeof(live_js), "%s/live_theme.js", tmpdir);
+        snprintf(new_js, sizeof(new_js), "%s.new", saved_js);
+        assert(mkdir(eso_dir, 0755) == 0 || errno == EEXIST);
+        assert(mkdir(bin_dir, 0755) == 0 || errno == EEXIST);
+        assert(mkdir(apps_dir, 0755) == 0 || errno == EEXIST);
+        assert(mkdir(cl_root, 0755) == 0 || errno == EEXIST);
+        setenv("NETD_THEME_LIVE_PATH", live_js, 1);
+
+        /* 先热试跑写入 live_js */
+        const char *live_body = "const THEME={name:'LIVE'};";
+        char req_live[512];
+        int n_live = snprintf(req_live, sizeof(req_live),
+            "POST /api/theme/live HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+            strlen(live_body), live_body);
+        assert(n_live > 0 && (size_t)n_live < sizeof(req_live));
+        run_http_req(req_live, (size_t)n_live, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(live_js));
+
+        /* 再固化保存到 saved_js：成功必须原子替换并清理 live_js，无残留 .new */
+        const char *save_body = "const THEME={name:'SAVED_V1'};";
+        char req_save[512];
+        int n_save = snprintf(req_save, sizeof(req_save),
+            "POST /api/theme/save HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+            strlen(save_body), save_body);
+        assert(n_save > 0 && (size_t)n_save < sizeof(req_save));
+        run_http_req(req_save, (size_t)n_save, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(file_exists(saved_js) && !file_exists(live_js) && !file_exists(new_js));
+
+        /* 模拟半截断上传（声明 Content-Length=100 但实际只发 10B）：必须返回 400 且保留原有 SAVED_V1 不被损坏 */
+        const char *req_trunc =
+            "POST /api/theme/save HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 100\r\n\r\nconst BAD=";
+        run_http_req(req_trunc, strlen(req_trunc), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL && !file_exists(new_js));
+        char check_buf[128];
+        FILE *sfp = fopen(saved_js, "rb");
+        assert(sfp != NULL);
+        size_t sn = fread(check_buf, 1, sizeof(check_buf) - 1, sfp);
+        check_buf[sn] = '\0';
+        fclose(sfp);
+        assert(strcmp(check_buf, save_body) == 0);
+
+        unsetenv("NETD_THEME_LIVE_PATH");
+    }
+
     /* Cleanup */
     char rmcmd[384];
     snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);

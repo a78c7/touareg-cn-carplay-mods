@@ -22,6 +22,10 @@
 #ifdef USE_DASH
 
 #include "v23_sandbox.h"
+#include "v23_theme_watch.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 /* ---- 动态解析补充 GLES2 & EGLImage 函数 ---- */
 typedef void  (*V23_PFN_Uniform1f)(GLint, GLfloat);
@@ -654,7 +658,7 @@ static int v23_map_setup(int w, int h) {
     g_v23_map.zc_alloc = want_zc ? 1 : 0;
     g_v23_map.is_rgb565 = use_565;
     int n_pix = g_v23_map.zc_alloc ? V23_MAP_SLOTS : 1;
-    v23_diag("v24.3.2-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
+    v23_diag("v24.3.3-test1-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
              w, h, n_pix, V23_CPU_SLOTS, want_zc, use_565);
 
     for (int i = 0; i < n_pix; i++) {
@@ -854,6 +858,39 @@ static void v23_map_shutdown(void) {
     }
 }
 
+/* Cortex-A15 读 Uncached/WC nvmap 显存时，QNX libc memcpy 易退化为标量读（~115 MB/s）；
+ * 使用 4x128-bit (64B) NEON 突发加载 + 顺序写入 cached RAM，减少 AXI 非缓存事务数并压低 map_copy_ms。 */
+static void v23_copy_uncached_to_cached(uint8_t *dst, const uint8_t *src, size_t n) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    size_t off = 0u;
+    if (n >= 64u) {
+        uintptr_t mis = ((uintptr_t)src) & 15u;
+        if (mis != 0u) {
+            size_t head = 16u - (size_t)mis;
+            if (head > n) head = n;
+            memcpy(dst, src, head);
+            off = head;
+        }
+        while (off + 64u <= n) {
+            uint8x16_t v0 = vld1q_u8(src + off);
+            uint8x16_t v1 = vld1q_u8(src + off + 16u);
+            uint8x16_t v2 = vld1q_u8(src + off + 32u);
+            uint8x16_t v3 = vld1q_u8(src + off + 48u);
+            vst1q_u8(dst + off, v0);
+            vst1q_u8(dst + off + 16u, v1);
+            vst1q_u8(dst + off + 32u, v2);
+            vst1q_u8(dst + off + 48u, v3);
+            off += 64u;
+        }
+    }
+    if (off < n) {
+        memcpy(dst + off, src + off, n - off);
+    }
+#else
+    memcpy(dst, src, n);
+#endif
+}
+
 /* 由 cb_display_picture() 在 g_v23_mode==1 时调用（仅运行在解码主线程，独占 g_dec.scr_ctx）：
  * - 非零拷贝（zc_alloc==0）：带两级防 SHM 堆积背压护栏；固定 blit 至唯一暂存槽 pix[0] 并严格校验
  *   cl_flush_blits_idle() 返回码，通过白帧护盾后把 uncached VRAM 预拷贝进 cached cpu_buf[cpu_free] 交换给 GL 线程；
@@ -907,10 +944,10 @@ static int v23_map_on_decoded_frame(int didx, const int *blit_attribs) {
 
         uint64_t tc0 = v23_now_us();
         if (st == (int)row_bytes) {
-            memcpy(dst, src, row_bytes * (size_t)g_v23_map.height);
+            v23_copy_uncached_to_cached(dst, src, row_bytes * (size_t)g_v23_map.height);
         } else {
             for (int y = 0; y < g_v23_map.height; y++) {
-                memcpy(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)st, row_bytes);
+                v23_copy_uncached_to_cached(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)st, row_bytes);
             }
         }
         float c_ms = (float)(v23_now_us() - tc0) * 0.001f;
@@ -2326,7 +2363,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
-        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.2-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
+        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.3-test1-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
         "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_roi_mode\":%s,\"map_copy_ms\":%.1f,\"map_up_ms\":%.1f,\"shm_overruns\":%u,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
@@ -2365,6 +2402,19 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 }
 
 /* ---- 读取外部皮肤文件（最大 128 KB） ---- */
+static v23_file_sig_t v23_stat_theme_sig(const char *path) {
+    v23_file_sig_t sig;
+    memset(&sig, 0, sizeof(sig));
+    struct stat st;
+    if (stat(path, &st) == 0 && st.st_size > 0) {
+        sig.exists = 1;
+        sig.mtime  = (int64_t)st.st_mtime;
+        sig.size   = (uint64_t)st.st_size;
+        sig.ino    = (uint64_t)st.st_ino;
+    }
+    return sig;
+}
+
 static char *v23_read_theme_file(const char *path, size_t *len_out) {
     if (len_out) *len_out = 0;
     struct stat st;
@@ -2908,17 +2958,27 @@ static int v23_run_gl_loop(int with_carplay_map) {
     int ready_written = 0;
     char cur_source[32] = "builtin";
     char cur_err[512] = "";
-    time_t last_live_mt = 0, last_saved_mt = 0, last_sel_mt = 0;
+    time_t last_sel_mt = 0;
     char last_sel_txt[64] = "";
-    int had_live = 0, had_saved = 0;
 
-    /* 冷启动死循环哨兵检测：若上次加载固化皮肤直接进程崩溃，本次跳过固化皮肤直接保底进默认经典版 */
-    int skip_persisted_on_boot = (access("/tmp/v23_theme_loading", F_OK) == 0);
-    if (skip_persisted_on_boot) {
-        unlink("/tmp/v23_theme_loading");
-        snprintf(cur_err, sizeof(cur_err), "检测到上次启动用户皮肤异常崩溃，已自动降级为内置默认经典版");
-        v23_set_banner(gc, cur_err, 2, 8);
-        fallback_active = 1;
+    static const char *V23_LIVE_THEME_PATH  = "/tmp/theme_live.js";
+    static const char *V23_SAVED_THEME_PATH = "/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js";
+
+    /* 冷启动死循环哨兵检测：若上次加载固化皮肤直接进程崩溃，本次跳过该旧版本固化皮肤保底进默认经典版，
+     * 并记录其文件指纹（mtime/size/ino）；运行中一旦在 8080 重新固化保存新皮肤即自动解锁热加载（#14）。 */
+    v23_theme_watch_t theme_watch;
+    {
+        int boot_sentinel = (access("/tmp/v23_theme_loading", F_OK) == 0);
+        v23_file_sig_t boot_saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
+        v23_theme_watch_init(&theme_watch, boot_sentinel, boot_saved_sig);
+        if (boot_sentinel) {
+            unlink("/tmp/v23_theme_loading");
+            snprintf(cur_err, sizeof(cur_err), "检测到上次启动用户皮肤异常崩溃，已自动降级为内置默认经典版");
+            v23_set_banner(gc, cur_err, 2, 8);
+            fallback_active = 1;
+            v23_diag("boot sentinel detected -> skipping persisted my_theme.js (exists=%d sz=%llu mt=%lld) until updated",
+                     boot_saved_sig.exists, (unsigned long long)boot_saved_sig.size, (long long)boot_saved_sig.mtime);
+        }
     }
 
     /* v23.8 帧率网格对齐：默认 30fps (33,333us)，将 V23_WIN_BUFFERS=4 的安全环深从 66.7ms 翻倍至 133.3ms，
@@ -2952,29 +3012,29 @@ static int v23_run_gl_loop(int with_carplay_map) {
         t_prev = t_now;
         uint64_t now_ms = t_now / 1000ULL;
 
-        /* 1. 每 250ms 检查内存热重载 (/tmp/theme_live.js) / 固化皮肤 / 皮肤切换索引 */
-        if (now_ms - last_hot_ms >= 250ULL) {
+        /* 1. 首帧先以内置默认经典版完成 eglSwapBuffers 并写出 cl_render_ready 向 clusterd 报平安，
+         *    随后立即（第 2 帧，last_hot_ms==0）及每 250ms 轮询加载热试跑 / 固化皮肤与皮肤切换索引（#14）。 */
+        if (ready_written && (last_hot_ms == 0 || now_ms - last_hot_ms >= 250ULL)) {
             last_hot_ms = now_ms;
-            struct stat st_live, st_saved, st_sel;
-            int has_live = (stat("/tmp/theme_live.js", &st_live) == 0 && st_live.st_size > 0);
-            int has_saved = (!skip_persisted_on_boot &&
-                             stat("/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js", &st_saved) == 0 &&
-                             st_saved.st_size > 0);
+            struct stat st_sel;
+            v23_file_sig_t live_sig  = v23_stat_theme_sig(V23_LIVE_THEME_PATH);
+            v23_file_sig_t saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
+            int cleared_boot_skip = 0;
+            v23_watch_action_t act = v23_theme_watch_poll(&theme_watch, ready_written, live_sig, saved_sig, &cleared_boot_skip);
+            if (cleared_boot_skip) {
+                v23_diag("saved my_theme.js updated after boot skip (sz=%llu mt=%lld) -> unlocked persisted load",
+                         (unsigned long long)saved_sig.size, (long long)saved_sig.mtime);
+            }
 
-            int need_reload = 0;
+            int need_reload = (act != V23_WATCH_NONE);
             const char *load_path = NULL;
             const char *load_src = "builtin";
-            if (has_live && (!had_live || st_live.st_mtime != last_live_mt)) {
-                need_reload = 1; load_path = "/tmp/theme_live.js"; load_src = "live_ram";
-                last_live_mt = st_live.st_mtime; had_live = 1;
-            } else if (!has_live && had_live) {
-                had_live = 0; need_reload = 1;
-                if (has_saved) { load_path = "/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js"; load_src = "saved_user"; last_saved_mt = st_saved.st_mtime; had_saved = 1; }
-            } else if (!has_live && has_saved && (!had_saved || st_saved.st_mtime != last_saved_mt)) {
-                need_reload = 1; load_path = "/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js"; load_src = "saved_user";
-                last_saved_mt = st_saved.st_mtime; had_saved = 1;
-            } else if (!has_live && !has_saved && had_saved) {
-                had_saved = 0; need_reload = 1;
+            if (act == V23_WATCH_LOAD_LIVE) {
+                load_path = V23_LIVE_THEME_PATH;
+                load_src = "live_ram";
+            } else if (act == V23_WATCH_LOAD_SAVED) {
+                load_path = V23_SAVED_THEME_PATH;
+                load_src = "saved_user";
             }
 
             if (need_reload) {
@@ -3094,7 +3154,10 @@ static int v23_run_gl_loop(int with_carplay_map) {
                 allow_upload = 1;
             } else if (gc->map_zero_copy) {
                 allow_upload = (swaps_since_flip >= flip_min_swaps && (t_now - last_flip_us) >= flip_min_us);
-            } else if ((t_now - last_flip_us) >= 28000ULL) {
+            } else if ((t_now - last_flip_us) >= 14000ULL) {
+                /* 3 槽 cached cpu_buf + 3 槽私有纹理池已彻底无追尾风险，且单次上传 ~3ms：
+                 * 将非零拷贝上传间隔门槛从 28ms 降至 14ms，消除 30fps VSync ±6ms 抖动引发的
+                 * 跳过上传 + 丢帧双重拍频（根治 20fps 高德流被拍成 16fps 顿挫感） */
                 if (gc->map_skip_budget > 0) {
                     gc->map_skip_budget--;
                     allow_upload = 0;
