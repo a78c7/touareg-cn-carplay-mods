@@ -23,9 +23,6 @@
 
 #include "v23_sandbox.h"
 #include "v23_theme_watch.h"
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#include <arm_neon.h>
-#endif
 
 /* ---- 动态解析补充 GLES2 & EGLImage 函数 ---- */
 typedef void  (*V23_PFN_Uniform1f)(GLint, GLfloat);
@@ -658,7 +655,7 @@ static int v23_map_setup(int w, int h) {
     g_v23_map.zc_alloc = want_zc ? 1 : 0;
     g_v23_map.is_rgb565 = use_565;
     int n_pix = g_v23_map.zc_alloc ? V23_MAP_SLOTS : 1;
-    v23_diag("v24.3.3-test1-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
+    v23_diag("v24.3.3-test2-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
              w, h, n_pix, V23_CPU_SLOTS, want_zc, use_565);
 
     for (int i = 0; i < n_pix; i++) {
@@ -858,39 +855,6 @@ static void v23_map_shutdown(void) {
     }
 }
 
-/* Cortex-A15 读 Uncached/WC nvmap 显存时，QNX libc memcpy 易退化为标量读（~115 MB/s）；
- * 使用 4x128-bit (64B) NEON 突发加载 + 顺序写入 cached RAM，减少 AXI 非缓存事务数并压低 map_copy_ms。 */
-static void v23_copy_uncached_to_cached(uint8_t *dst, const uint8_t *src, size_t n) {
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    size_t off = 0u;
-    if (n >= 64u) {
-        uintptr_t mis = ((uintptr_t)src) & 15u;
-        if (mis != 0u) {
-            size_t head = 16u - (size_t)mis;
-            if (head > n) head = n;
-            memcpy(dst, src, head);
-            off = head;
-        }
-        while (off + 64u <= n) {
-            uint8x16_t v0 = vld1q_u8(src + off);
-            uint8x16_t v1 = vld1q_u8(src + off + 16u);
-            uint8x16_t v2 = vld1q_u8(src + off + 32u);
-            uint8x16_t v3 = vld1q_u8(src + off + 48u);
-            vst1q_u8(dst + off, v0);
-            vst1q_u8(dst + off + 16u, v1);
-            vst1q_u8(dst + off + 32u, v2);
-            vst1q_u8(dst + off + 48u, v3);
-            off += 64u;
-        }
-    }
-    if (off < n) {
-        memcpy(dst + off, src + off, n - off);
-    }
-#else
-    memcpy(dst, src, n);
-#endif
-}
-
 /* 由 cb_display_picture() 在 g_v23_mode==1 时调用（仅运行在解码主线程，独占 g_dec.scr_ctx）：
  * - 非零拷贝（zc_alloc==0）：带两级防 SHM 堆积背压护栏；固定 blit 至唯一暂存槽 pix[0] 并严格校验
  *   cl_flush_blits_idle() 返回码，通过白帧护盾后把 uncached VRAM 预拷贝进 cached cpu_buf[cpu_free] 交换给 GL 线程；
@@ -944,10 +908,10 @@ static int v23_map_on_decoded_frame(int didx, const int *blit_attribs) {
 
         uint64_t tc0 = v23_now_us();
         if (st == (int)row_bytes) {
-            v23_copy_uncached_to_cached(dst, src, row_bytes * (size_t)g_v23_map.height);
+            memcpy(dst, src, row_bytes * (size_t)g_v23_map.height);
         } else {
             for (int y = 0; y < g_v23_map.height; y++) {
-                v23_copy_uncached_to_cached(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)st, row_bytes);
+                memcpy(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)st, row_bytes);
             }
         }
         float c_ms = (float)(v23_now_us() - tc0) * 0.001f;
@@ -2363,7 +2327,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
-        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.3-test1-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
+        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.3-test2-music\",\"target_fps\":%d,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
         "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_roi_mode\":%s,\"map_copy_ms\":%.1f,\"map_up_ms\":%.1f,\"shm_overruns\":%u,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
@@ -2411,6 +2375,23 @@ static v23_file_sig_t v23_stat_theme_sig(const char *path) {
         sig.mtime  = (int64_t)st.st_mtime;
         sig.size   = (uint64_t)st.st_size;
         sig.ino    = (uint64_t)st.st_ino;
+    }
+    return sig;
+}
+
+/* /tmp 位于 QNX /dev/shmem（严禁 rename），热试跑原地覆写时 st_ino 不变；
+ * 叠加读取 touareg_netd 写入的 /tmp/v23_theme_live_seq，防止 1 秒内连点同大小热试跑漏检。 */
+static v23_file_sig_t v23_stat_live_sig(const char *path) {
+    v23_file_sig_t sig = v23_stat_theme_sig(path);
+    if (sig.exists) {
+        FILE *sf = fopen("/tmp/v23_theme_live_seq", "r");
+        if (sf) {
+            unsigned long long seq = 0;
+            if (fscanf(sf, "%llu", &seq) == 1 && seq > 0ULL) {
+                sig.ino = (uint64_t)seq;
+            }
+            fclose(sf);
+        }
     }
     return sig;
 }
@@ -3017,7 +2998,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
         if (ready_written && (last_hot_ms == 0 || now_ms - last_hot_ms >= 250ULL)) {
             last_hot_ms = now_ms;
             struct stat st_sel;
-            v23_file_sig_t live_sig  = v23_stat_theme_sig(V23_LIVE_THEME_PATH);
+            v23_file_sig_t live_sig  = v23_stat_live_sig(V23_LIVE_THEME_PATH);
             v23_file_sig_t saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
             int cleared_boot_skip = 0;
             v23_watch_action_t act = v23_theme_watch_poll(&theme_watch, ready_written, live_sig, saved_sig, &cleared_boot_skip);

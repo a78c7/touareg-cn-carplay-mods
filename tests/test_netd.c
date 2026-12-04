@@ -543,9 +543,9 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_POPUP_FILTER_DIR");
     }
 
-    /* 15) /api/theme/live & /api/theme/save 原子写：成功替换并清 live，上传中断保留旧 my_theme.js */
+    /* 15) /api/theme/live 原地覆写不调 rename + 递增 seq；/api/theme/save 原子写并保留旧文件防截断 */
     {
-        char eso_dir[320], bin_dir[352], apps_dir[384], cl_root[400], th_dir[416], saved_js[448], live_js[448], new_js[460];
+        char eso_dir[320], bin_dir[352], apps_dir[384], cl_root[400], th_dir[416], saved_js[448], live_js[448], live_new[460], live_seq[460], new_js[460];
         snprintf(eso_dir, sizeof(eso_dir), "%s/eso", tmpdir);
         snprintf(bin_dir, sizeof(bin_dir), "%s/bin", eso_dir);
         snprintf(apps_dir, sizeof(apps_dir), "%s/apps", bin_dir);
@@ -553,14 +553,17 @@ static void test_http_security_and_routing(void) {
         snprintf(th_dir, sizeof(th_dir), "%s/themes_user", cl_root);
         snprintf(saved_js, sizeof(saved_js), "%s/my_theme.js", th_dir);
         snprintf(live_js, sizeof(live_js), "%s/live_theme.js", tmpdir);
+        snprintf(live_new, sizeof(live_new), "%s.new", live_js);
+        snprintf(live_seq, sizeof(live_seq), "%s/live_theme_seq", tmpdir);
         snprintf(new_js, sizeof(new_js), "%s.new", saved_js);
         assert(mkdir(eso_dir, 0755) == 0 || errno == EEXIST);
         assert(mkdir(bin_dir, 0755) == 0 || errno == EEXIST);
         assert(mkdir(apps_dir, 0755) == 0 || errno == EEXIST);
         assert(mkdir(cl_root, 0755) == 0 || errno == EEXIST);
         setenv("NETD_THEME_LIVE_PATH", live_js, 1);
+        setenv("NETD_THEME_LIVE_SEQ_PATH", live_seq, 1);
 
-        /* 先热试跑写入 live_js */
+        /* 先热试跑写入 live_js（不建 .new、不调 rename，且写入递增 seq） */
         const char *live_body = "const THEME={name:'LIVE'};";
         char req_live[512];
         int n_live = snprintf(req_live, sizeof(req_live),
@@ -569,7 +572,18 @@ static void test_http_security_and_routing(void) {
             strlen(live_body), live_body);
         assert(n_live > 0 && (size_t)n_live < sizeof(req_live));
         run_http_req(req_live, (size_t)n_live, ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(live_js));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(live_js) && !file_exists(live_new));
+        assert(file_exists(live_seq));
+        char seq1[32] = {0}, seq2[32] = {0};
+        FILE *qfp = fopen(live_seq, "r");
+        assert(qfp != NULL && fgets(seq1, sizeof(seq1), qfp) != NULL);
+        fclose(qfp);
+        run_http_req(req_live, (size_t)n_live, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(live_new));
+        qfp = fopen(live_seq, "r");
+        assert(qfp != NULL && fgets(seq2, sizeof(seq2), qfp) != NULL);
+        fclose(qfp);
+        assert(atoi(seq2) > atoi(seq1));
 
         /* 再固化保存到 saved_js：成功必须原子替换并清理 live_js，无残留 .new */
         const char *save_body = "const THEME={name:'SAVED_V1'};";
@@ -598,6 +612,32 @@ static void test_http_security_and_routing(void) {
         assert(strcmp(check_buf, save_body) == 0);
 
         unsetenv("NETD_THEME_LIVE_PATH");
+        unsetenv("NETD_THEME_LIVE_SEQ_PATH");
+    }
+
+    /* 16) /api/diag 脱敏 media_state 状态摘要：含 active/playing/source/app/title_len/cover_set/cseq/seq 且零歌名/歌手明文 */
+    {
+        char mpath[320];
+        snprintf(mpath, sizeof(mpath), "%s/media.state", tmpdir);
+        setenv("NETD_MEDIA_STATE_PATH", mpath, 1);
+
+        FILE *mfp = fopen(mpath, "wb");
+        assert(mfp != NULL);
+        fputs("active=1\nplaying=1\nsource=carplay\napp=QQ音乐\n"
+              "title=SecretSong\nartist=SecretSinger\nalbum=SecretAlbum\n"
+              "pos=12000\ndur=240000\ncover=/ramdisks/sys/si/carplay_cover_art_1.jpg\n"
+              "cseq=3\nseq=42\nEND=1\n", mfp);
+        fclose(mfp);
+
+        const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "media_state: present=1 active=1 playing=1 source=carplay app=QQ音乐 title_len=10 cover_set=1 cseq=3 seq=42") != NULL);
+        assert(strstr(resp, "SecretSong") == NULL);
+        assert(strstr(resp, "SecretSinger") == NULL);
+        assert(strstr(resp, "SecretAlbum") == NULL);
+
+        unsetenv("NETD_MEDIA_STATE_PATH");
     }
 
     /* Cleanup */

@@ -2,6 +2,8 @@ package vwcn;
 
 import de.vw.mib.asl.framework.api.dsiproxy.DSIProxy;
 import de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -25,6 +27,7 @@ public final class MediaBridge implements Runnable {
     static volatile boolean stop;
 
     private static final String STATE_PATH = "/tmp/media.state";
+    private static final String CP_ACTIVE_PATH = "/tmp/cluster_cp_active";
     private static final int CP_CLEAR_GRACE_TICKS = 15; // 15 次 1s 循环（不依赖墙上时钟，抗 GPS 校时跳变）
 
     private static final Object LOCK = new Object();
@@ -47,8 +50,12 @@ public final class MediaBridge implements Runnable {
     private static boolean firstCbLogged;
     private static String lastLoggedTrackKey = "";
     private static int trackLogCount;
+    private static int coverLogCount;
     private static boolean firstWriteLogged;
     private static boolean writeErrLogged;
+    private static String lastCpSessionSig = "";
+    private static volatile boolean cpDeviceSwitched;
+    private static volatile boolean cpReconnectPending;
 
     private static final class Slot implements InvocationHandler {
         final String tag;
@@ -225,6 +232,37 @@ public final class MediaBridge implements Runnable {
         return (v instanceof Number) ? ((Number) v).intValue() : defVal;
     }
 
+    private static String readAnyStr(Object obj, String fieldName, int maxLen) {
+        Object v = readMember(obj, fieldName);
+        return (v != null) ? cleanLine(String.valueOf(v), maxLen) : "";
+    }
+
+    /** 优先读取 clusterd 写入的 /tmp/cluster_cp_active，彻底与 gles60_mode 独立仪表占位解耦（Issue #32）；
+     *  若文件不存在（兼容旧版 clusterd），回退 Rebind.hold / Rebind.streamHold 判断。 */
+    static boolean isCarPlayStreamLive() {
+        String p = CP_ACTIVE_PATH;
+        try {
+            String ov = System.getProperty("vwcn.cp_active.path");
+            if (ov != null && ov.length() > 0) p = ov;
+        } catch (Throwable ig) {}
+        File f = new File(p);
+        if (f.exists()) {
+            FileInputStream fis = null;
+            try {
+                fis = new FileInputStream(f);
+                int b = fis.read();
+                return b == '1';
+            } catch (Throwable ig) {
+                return false;
+            } finally {
+                if (fis != null) {
+                    try { fis.close(); } catch (Throwable ig) {}
+                }
+            }
+        }
+        return (Rebind.hold != null || Rebind.streamHold != null);
+    }
+
     private static boolean canClaimSource(String tag, boolean hasContent, boolean isPlaying) {
         if (activeSource.length() == 0 || activeSource.equals(tag)) return true;
         if (isPlaying) return true;
@@ -397,12 +435,67 @@ public final class MediaBridge implements Runnable {
                     if (u.startsWith("file://")) u = u.substring(7);
                     boolean ok = (u.length() > 1 && u.charAt(0) == '/');
                     if (canClaimSource(tag, ok, false) && (ok || tag.equals(activeSource))) {
+                        String prevCover = coverPath;
                         activeSource = tag;
                         coverPath = ok ? u : "";
                         coverSeq++;
                         if (ok) active = true;
                         seq++;
                         needFlush = true;
+                        if (ok && !u.equals(prevCover) && coverLogCount < 5) {
+                            coverLogCount++;
+                            Log.log("mediabridge: cover [" + tag + "] path=" + u + " cseq=" + coverSeq);
+                        }
+                    }
+                }
+            } else if ("updateDeviceInfo".equals(method) && "carplay".equals(tag)) {
+                Object di = args[0];
+                if (valid != 1 || di == null) {
+                    if (lastCpSessionSig.length() > 0) {
+                        lastCpSessionSig = "";
+                        if ("carplay".equals(activeSource) && playing) {
+                            playing = false;
+                            seq++;
+                            needFlush = true;
+                        }
+                    }
+                } else {
+                    String sid = readAnyStr(di, "sessionID", 64);
+                    String osb = readAnyStr(di, "osBuildVersion", 48);
+                    String apv = readAnyStr(di, "airplayVersion", 48);
+                    String lang = readAnyStr(di, "deviceLanguage", 32);
+                    StringBuffer sb = new StringBuffer(128);
+                    sb.append(sid).append('|').append(osb).append('|').append(apv).append('|').append(lang);
+                    String sig = sb.toString();
+                    if (sid.length() == 0 && osb.length() == 0 && apv.length() == 0 && lang.length() == 0) {
+                        sig = cleanLine(String.valueOf(di), 96);
+                    }
+                    if (sig.length() > 0) {
+                        if (lastCpSessionSig.length() > 0 && !sig.equals(lastCpSessionSig)) {
+                            lastCpSessionSig = sig;
+                            if ("carplay".equals(activeSource)) {
+                                active = false;
+                                playing = false;
+                                appName = "";
+                                title = "";
+                                artist = "";
+                                album = "";
+                                durMs = 0L;
+                                posMs = 0L;
+                                if (coverPath.length() > 0) {
+                                    coverPath = "";
+                                    coverSeq++;
+                                }
+                                lastFlushedPos = -1L;
+                                seq++;
+                                needFlush = true;
+                            }
+                            cpDeviceSwitched = true;
+                            cpReconnectPending = true;
+                            Log.log("mediabridge: carplay device/session switched -> cleared cache & resubscribing");
+                        } else if (lastCpSessionSig.length() == 0) {
+                            lastCpSessionSig = sig;
+                        }
                     }
                 }
             }
@@ -481,17 +574,19 @@ public final class MediaBridge implements Runnable {
 
             while (!stop) {
                 long now = System.currentTimeMillis();
-                boolean cpLive = (Rebind.hold != null || Rebind.streamHold != null);
+                boolean cpLive = isCarPlayStreamLive();
                 boolean cpJustConnected = (cpLive && !prevCpLive);
                 boolean cpJustDisconnected = (!cpLive && prevCpLive);
                 prevCpLive = cpLive;
 
                 if (cpJustConnected) {
                     cpDisconnectTicks = 0;
+                    cpReconnectPending = true;
                 } else if (cpJustDisconnected) {
                     // 短断宽限 15s：无线 CarPlay 偶发 3~10s 闪断重连时先暂停走字并保留歌名/封面缓存，
                     // 防止手机端音乐 App 未重推 NowPlaying 导致仪表变「未播放音乐」；超 15s 真断开再清空。
                     cpDisconnectTicks = 1;
+                    cpReconnectPending = false;
                     pauseSource("carplay");
                     Log.log("mediabridge: carplay disconnected -> grace hold (15s)");
                 } else if (!cpLive && cpDisconnectTicks > 0) {
@@ -503,16 +598,27 @@ public final class MediaBridge implements Runnable {
                     }
                 }
 
+                if (slots[0].mediaCbCount > 0) {
+                    cpReconnectPending = false;
+                }
+
                 DSIProxy proxy = null;
                 try {
                     proxy = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
                 } catch (Throwable ig) {}
 
                 if (proxy != null) {
-                    // 以真实媒体回调 mediaCbCount 为准，避免仅收到 updateDeviceInfo 就让看门狗提前熄火
-                    boolean needMediaPull = (slots[0].mediaCbCount == 0 && !hasLiveMedia("carplay"));
+                    // 以真实媒体回调 mediaCbCount 为准，且宽限期内重连未收到新回调时不受旧缓存阻塞看门狗
+                    boolean needMediaPull = (slots[0].mediaCbCount == 0 && (!hasLiveMedia("carplay") || cpReconnectPending));
                     long wdInterval = (retryCount < 4) ? 4000L : 30000L;
-                    if (cpJustConnected) {
+                    if (cpDeviceSwitched) {
+                        cpDeviceSwitched = false;
+                        cpDisconnectTicks = 0;
+                        cpReconnectPending = true;
+                        slots[0].resubscribe(proxy, "dev-switch", false);
+                        lastSubAt = now;
+                        retryCount = 0;
+                    } else if (cpJustConnected) {
                         // CarPlay 刚连上/切入仪表（对应 30s 或重连时刻）：强制用最新服务句柄重新订阅！
                         slots[0].resubscribe(proxy, "cp-live", false);
                         lastSubAt = now;

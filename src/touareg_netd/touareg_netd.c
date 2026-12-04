@@ -61,7 +61,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.3-test1"
+#define NETD_VERSION "v24.3.3-test2"
 #endif
 
 static int g_dry_test = 0;
@@ -413,6 +413,52 @@ static const char *get_cluster_dir(void) {
 static const char *get_popup_filter_dir(void) {
     const char *p = getenv("NETD_POPUP_FILTER_DIR");
     return (p && p[0]) ? p : POPUP_FILTER_DIR;
+}
+
+static const char *get_media_state_path(void) {
+    const char *p = getenv("NETD_MEDIA_STATE_PATH");
+    return (p && p[0]) ? p : "/tmp/media.state";
+}
+
+static const char *get_theme_live_seq_path(void) {
+    const char *p = getenv("NETD_THEME_LIVE_SEQ_PATH");
+    return (p && p[0]) ? p : "/tmp/v23_theme_live_seq";
+}
+
+/* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑明文，零隐私泄露） */
+static size_t append_media_state_summary(char *dst, size_t cap) {
+    FILE *fp = fopen(get_media_state_path(), "r");
+    if (!fp) {
+        return (size_t)snprintf(dst, cap, "media_state: present=0\n");
+    }
+    int active = 0, playing = 0, title_len = 0, cover_set = 0, cseq = 0, seq = 0;
+    char source[33] = "-", app[33] = "-";
+    char line[384];
+    while (fgets(line, sizeof(line), fp)) {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = '\0';
+        if (strncmp(line, "active=", 7) == 0) active = atoi(line + 7);
+        else if (strncmp(line, "playing=", 8) == 0) playing = atoi(line + 8);
+        else if (strncmp(line, "cseq=", 5) == 0) cseq = atoi(line + 5);
+        else if (strncmp(line, "seq=", 4) == 0) seq = atoi(line + 4);
+        else if (strncmp(line, "title=", 6) == 0) title_len = (int)strlen(line + 6);
+        else if (strncmp(line, "cover=", 6) == 0) cover_set = (line[6] != '\0') ? 1 : 0;
+        else if (strncmp(line, "source=", 7) == 0 || strncmp(line, "app=", 4) == 0) {
+            const char *v = (line[0] == 's') ? (line + 7) : (line + 4);
+            char *out = (line[0] == 's') ? source : app;
+            size_t oi = 0;
+            for (size_t i = 0; v[i] && oi < 32; i++) {
+                unsigned char ch = (unsigned char)v[i];
+                if (ch >= 0x20 && ch != 0x7f) out[oi++] = (char)ch;
+            }
+            out[oi] = '\0';
+            if (oi == 0) { out[0] = '-'; out[1] = '\0'; }
+        }
+    }
+    fclose(fp);
+    return (size_t)snprintf(dst, cap,
+        "media_state: present=1 active=%d playing=%d source=%s app=%s title_len=%d cover_set=%d cseq=%d seq=%d\n",
+        active, playing, source, app, title_len, cover_set, cseq, seq);
 }
 
 static int dir_file_exists(const char *dir, const char *name) {
@@ -1251,7 +1297,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n\n",
+        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
@@ -1263,6 +1309,10 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_force_zerocopy"),
         dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
         dir_file_exists(pf_dir, "no_online_main_user"));
+    if (l + 256 < CAP) {
+        l += append_media_state_summary(buf + l, CAP - l);
+        l += (size_t)snprintf(buf + l, CAP - l, "\n");
+    }
 
     /* Include dash.conf & cl.conf (non-sensitive display config) */
     const char *cfgs[] = { DASH_CONF_PATH, CL_CONF_PATH, NULL };
@@ -1705,7 +1755,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         int is_save = (strcmp(target, "/api/theme/save") == 0);
         const char *live_env = getenv("NETD_THEME_LIVE_PATH");
         const char *live_path = (live_env && live_env[0]) ? live_env : "/tmp/theme_live.js";
-        char dst_path[384], tmp_write_path[400];
+        char dst_path[384], write_path[400];
         if (is_save) {
             const char *app_root = getenv("NETD_APP_ROOT");
             if (!app_root || !app_root[0]) app_root = "/mnt/app";
@@ -1713,20 +1763,27 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             snprintf(dir1, sizeof(dir1), "%s/eso/bin/apps/cluster", app_root);
             snprintf(dir2, sizeof(dir2), "%s/themes_user", dir1);
             snprintf(dst_path, sizeof(dst_path), "%s/my_theme.js", dir2);
+            int wn = snprintf(write_path, sizeof(write_path), "%s.new", dst_path);
+            if (wn <= 0 || (size_t)wn >= sizeof(write_path)) {
+                send_json(cfd, 500, 0, "皮肤路径过长");
+                return 0;
+            }
             mount_app_rw();
             mkdir(dir2, 0755);
         } else {
+            /* /tmp 位于 QNX /dev/shmem（严禁 rename）：内存热试跑直接原地覆写 dst_path，绝不建 .new / 调 rename() */
             snprintf(dst_path, sizeof(dst_path), "%s", live_path);
+            snprintf(write_path, sizeof(write_path), "%s", dst_path);
         }
-        int wn = snprintf(tmp_write_path, sizeof(tmp_write_path), "%s.new", dst_path);
-        if (wn <= 0 || (size_t)wn >= sizeof(tmp_write_path)) {
-            if (is_save) mount_app_ro();
-            send_json(cfd, 500, 0, "皮肤路径过长");
-            return 0;
-        }
-        int tfd = open(tmp_write_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int tfd = open(write_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (tfd < 0) {
+            int oe = errno;
             if (is_save) mount_app_ro();
+            if (!g_dry_test) {
+                fprintf(stderr, "[netd %lu] theme %s open failed: path=%s errno=%d\n",
+                        (unsigned long)time(NULL), is_save ? "save" : "live", write_path, oe);
+                fflush(stderr);
+            }
             send_json(cfd, 500, 0, "无法写入皮肤文件");
             return 0;
         }
@@ -1734,8 +1791,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         if (pre > clen) pre = clen;
         size_t written = 0;
         int io_ok = 1;
+        int io_errno = 0;
         if (pre > 0) {
-            if (write(tfd, req + hdr_len, pre) != (ssize_t)pre) io_ok = 0;
+            if (write(tfd, req + hdr_len, pre) != (ssize_t)pre) { io_ok = 0; io_errno = errno; }
             else written += pre;
         }
         struct timeval tv_th = { 10, 0 };
@@ -1745,15 +1803,36 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             size_t want = clen - written;
             if (want > sizeof(sbuf)) want = sizeof(sbuf);
             ssize_t r = recv(cfd, sbuf, want, 0);
-            if (r <= 0) { io_ok = 0; break; }
-            if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; break; }
+            if (r <= 0) { io_ok = 0; io_errno = errno; break; }
+            if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; io_errno = errno; break; }
             written += (size_t)r;
         }
         if (io_ok && written == clen && is_save) fsync(tfd);
         close(tfd);
-        int commit_ok = (io_ok && written == clen && rename(tmp_write_path, dst_path) == 0);
-        if (!commit_ok) {
-            unlink(tmp_write_path);
+        int commit_ok = 0;
+        int commit_errno = 0;
+        if (io_ok && written == clen) {
+            if (is_save) {
+                if (rename(write_path, dst_path) == 0) {
+                    commit_ok = 1;
+                } else {
+                    commit_errno = errno;
+                    unlink(write_path);
+                }
+            } else {
+                static unsigned long s_theme_live_seq = 0;
+                commit_ok = 1;
+                s_theme_live_seq++;
+                int sfd = open(get_theme_live_seq_path(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                if (sfd >= 0) {
+                    char sb[32];
+                    int sl = snprintf(sb, sizeof(sb), "%lu\n", s_theme_live_seq);
+                    if (sl > 0 && write(sfd, sb, (size_t)sl) < 0) {}
+                    close(sfd);
+                }
+            }
+        } else {
+            unlink(write_path);
         }
         if (is_save) {
             if (commit_ok) {
@@ -1763,8 +1842,19 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             mount_app_ro();
         }
         if (!io_ok || written != clen) {
+            if (!g_dry_test) {
+                fprintf(stderr, "[netd %lu] theme %s truncated: written=%lu/%lu errno=%d\n",
+                        (unsigned long)time(NULL), is_save ? "save" : "live",
+                        (unsigned long)written, (unsigned long)clen, io_errno);
+                fflush(stderr);
+            }
             send_json(cfd, 400, 0, "皮肤上传中断");
         } else if (!commit_ok) {
+            if (!g_dry_test) {
+                fprintf(stderr, "[netd %lu] theme save rename failed: %s -> %s errno=%d\n",
+                        (unsigned long)time(NULL), write_path, dst_path, commit_errno);
+                fflush(stderr);
+            }
             send_json(cfd, 500, 0, "替换皮肤文件失败");
         } else {
             send_json(cfd, 200, 1, is_save ? "已固化保存 my_theme.js 到车机，约 1 秒自动热加载"

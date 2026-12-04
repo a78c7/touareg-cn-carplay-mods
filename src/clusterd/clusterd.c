@@ -260,6 +260,20 @@ static int vision_va(const char *app, int nav, int base, int cur) {
     return w;
 }
 
+/* 供 MediaBridge 精确感知真实 CarPlay 视频流活跃状态（与 gles60_mode 独立仪表占位解耦，Issue #32）。
+ * /tmp 位于 QNX /dev/shmem，直接原地覆写，绝不调用 rename()。 */
+static void write_cp_active(int on) {
+    static int last_state = -1;
+    int val = on ? 1 : 0;
+    if (last_state == val) return;
+    int fd = open("/tmp/cluster_cp_active", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        char b[2] = { val ? '1' : '0', '\n' };
+        if (write(fd, b, 2) == 2) last_state = val;
+        close(fd);
+    }
+}
+
 static void set_child_nvwsi_env(void) {
     /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
      * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait(2000) + displaymanager 消费端 glFinish() 双向封闭同步）。
@@ -331,12 +345,13 @@ int main(int argc, char **argv) {
     char show_seq[64];
     snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v24.3.2 start", getpid());
+    logm("clusterd v24.3.3-test2 start", getpid());
     for (;;) {
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||
                          access("/tmp/cl_render_fused", F_OK) == 0);
         if (safe_mode) {
+            write_cp_active(0);
             if (!safe_logged) { logs("safe_mode / render fuse active -> yielding cluster back to stock map [33]"); safe_logged = 1; }
             if (child > 0) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
@@ -374,6 +389,7 @@ int main(int argc, char **argv) {
             active = 0;
             if (!stall_logged) { logm("shm stall timeout (s*2)", stall); stall_logged = 1; }
         }
+        write_cp_active(active ? 1 : 0);
         if (child > 0) {
             int wst = 0;
             if (waitpid(child, &wst, WNOHANG) == child) {
