@@ -113,14 +113,30 @@ public final class Dash implements Runnable {
         t.start();
     }
 
+    /** 探测无线控制台 touareg_netd 是否运行（不依赖 0700 权限的 wifi_dev 目录，支持非 root J9 进程，Issue #32）。 */
+    static boolean detectNetd() {
+        String alivePath = "/tmp/netd_alive";
+        try {
+            String ov = System.getProperty("vwcn.netd_alive.path");
+            if (ov != null && ov.length() > 0) alivePath = ov;
+        } catch (Throwable ig) {}
+        return new File(alivePath).exists()
+            || new File("/tmp/touareg_netd.log").exists()
+            || new File("/mnt/app/eso/bin/apps/wifi_dev/touareg_netd").exists();
+    }
+
     public void run() {
         try {
             Thread.sleep(8000);
             boolean hasCluster = new File("/mnt/app/eso/bin/apps/cluster/cl_render").exists();
-            boolean hasNetd = new File("/mnt/app/eso/bin/apps/wifi_dev/touareg_netd").exists();
+            boolean hasNetd = detectNetd();
             Log.log("dash: ready (cluster=" + hasCluster + " netd=" + hasNetd + ")");
             while (!stop) {
                 long nowMs = System.currentTimeMillis();
+                if (!hasNetd && detectNetd()) {
+                    hasNetd = true;
+                    Log.log("dash: netd detected late -> keeping telemetry alive");
+                }
                 boolean log = new File(LOG_ON).exists();
                 if (log != logging) {
                     logging = log;

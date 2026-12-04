@@ -471,12 +471,14 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_TEST_STOCK_WPA");
     }
 
-    /* 14) v23_gl_finish / v23_map_rgba32 白闪排查开关 + no_online_main_user 弹窗开关（status + diag 同步） */
+    /* 14) v23_always_clear / v23_fps20 新白闪排查开关 + 旧开关兼容 + no_online_main_user 弹窗开关（status + diag 同步） */
     {
-        char cl_dir[320], pf_dir[320], f_gl[384], f_rg[384], f_pf[384];
+        char cl_dir[320], pf_dir[320], f_ac[384], f_20[384], f_gl[384], f_rg[384], f_pf[384];
         snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
         snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
         assert(mkdir(cl_dir, 0755) == 0);
+        snprintf(f_ac, sizeof(f_ac), "%s/v23_always_clear", cl_dir);
+        snprintf(f_20, sizeof(f_20), "%s/v23_fps20", cl_dir);
         snprintf(f_gl, sizeof(f_gl), "%s/v23_gl_finish", cl_dir);
         snprintf(f_rg, sizeof(f_rg), "%s/v23_map_rgba32", cl_dir);
         snprintf(f_pf, sizeof(f_pf), "%s/no_online_main_user", pf_dir);
@@ -486,11 +488,25 @@ static void test_http_security_and_routing(void) {
         /* 默认全部关闭 */
         const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_always_clear\":0") != NULL);
+        assert(strstr(resp, "\"v23_fps20\":0") != NULL);
         assert(strstr(resp, "\"v23_gl_finish\":0") != NULL);
         assert(strstr(resp, "\"v23_map_rgba32\":0") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":0") != NULL);
 
-        /* 依次开启三个开关（pf_dir 不存在时应自动 mkdir） */
+        /* 依次开启新旧白闪开关与弹窗开关（pf_dir 不存在时应自动 mkdir） */
+        const char *req_ac =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=1";
+        run_http_req(req_ac, strlen(req_ac), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ac));
+
+        const char *req_20 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 20\r\n\r\nname=v23_fps20&val=1";
+        run_http_req(req_20, strlen(req_20), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_20));
+
         const char *req_gl =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=1";
@@ -509,8 +525,10 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_pf, strlen(req_pf), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_pf));
 
-        /* /api/status 与 /api/diag 均必须实时反映三个开关=1 */
+        /* /api/status 与 /api/diag 均必须实时反映全部开关=1 */
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_always_clear\":1") != NULL);
+        assert(strstr(resp, "\"v23_fps20\":1") != NULL);
         assert(strstr(resp, "\"v23_gl_finish\":1") != NULL);
         assert(strstr(resp, "\"v23_map_rgba32\":1") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":1") != NULL);
@@ -518,9 +536,21 @@ static void test_http_security_and_routing(void) {
         const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(strstr(resp, "v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
+        assert(strstr(resp, "v23_always_clear=1 v23_fps20=1 v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
 
         /* 依次关闭并核验文件删除 */
+        const char *req_ac0 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=0";
+        run_http_req(req_ac0, strlen(req_ac0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ac));
+
+        const char *req_200 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 20\r\n\r\nname=v23_fps20&val=0";
+        run_http_req(req_200, strlen(req_200), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_20));
+
         const char *req_gl0 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=0";
@@ -638,6 +668,39 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "SecretAlbum") == NULL);
 
         unsetenv("NETD_MEDIA_STATE_PATH");
+    }
+
+    /* 17) /api/action act=toggle_map 写入递增序号 + 0666 权限（防非 root J9 delete 失败死循环，Issue #32） */
+    {
+        char tpath[320], b1[64], b2[64];
+        snprintf(tpath, sizeof(tpath), "%s/vwcn_toggle", tmpdir);
+        setenv("NETD_TOGGLE_PATH", tpath, 1);
+
+        const char *req_tg =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 14\r\n\r\nact=toggle_map";
+        run_http_req(req_tg, strlen(req_tg), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(tpath));
+        FILE *tf1 = fopen(tpath, "rb");
+        assert(tf1 != NULL);
+        size_t n1 = fread(b1, 1, sizeof(b1) - 1, tf1);
+        b1[n1] = '\0';
+        fclose(tf1);
+        assert(strncmp(b1, "seq=1 ", 6) == 0);
+        struct stat st_tg;
+        assert(stat(tpath, &st_tg) == 0 && (st_tg.st_mode & 0666) == 0666);
+
+        run_http_req(req_tg, strlen(req_tg), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        FILE *tf2 = fopen(tpath, "rb");
+        assert(tf2 != NULL);
+        size_t n2 = fread(b2, 1, sizeof(b2) - 1, tf2);
+        b2[n2] = '\0';
+        fclose(tf2);
+        assert(strncmp(b2, "seq=2 ", 6) == 0);
+        assert(strcmp(b1, b2) != 0);
+
+        unsetenv("NETD_TOGGLE_PATH");
     }
 
     /* Cleanup */

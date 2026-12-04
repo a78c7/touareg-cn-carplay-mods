@@ -11,6 +11,8 @@
  * - 转向箭头与车道指引采用抗锯齿 SDF 矢量绘制，按图层合并覆盖度，无重叠接缝。
  * - 纯可移植 C，无 QNX 系统依赖，可在主机直接编译生成预览图测试。
  */
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,7 +197,10 @@ typedef struct {
 } nav_glyph_ent_t;
 
 static nav_font_slot_t g_nav_font[2];     /* 0 = CJK (ZYHei), 1 = Latin/Digit Bold (VWTextCarUI) */
-static int             g_nav_fonts_init = 0;
+static volatile int    g_nav_latin_init = 0;
+static volatile int    g_nav_cjk_state = 0; /* 0=未启动, 1=后台加载中, 2=已结束(成功或确认无字库) */
+static pthread_mutex_t g_nav_font_mx = PTHREAD_MUTEX_INITIALIZER;
+static int             g_nav_last_cjk_ready = 0;
 static nav_glyph_ent_t g_nav_gcache[NAV_GLYPH_CACHE];
 static uint32_t        g_nav_gseq = 0;
 
@@ -291,40 +296,119 @@ static int nav_load_font_file(nav_font_slot_t *slot, const char *path) {
     return 1;
 }
 
-static void nav_fonts_init_once(void) {
-    if (g_nav_fonts_init) return;
-    g_nav_fonts_init = 1;
+static const char *const g_nav_cjk_paths[] = {
+    "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/ZYHei_GB18030_c.ttf",
+    "/mnt/app/eso/hmi/lsd/Resources/skin1/Fonts/ZYHei_GB18030_c.ttf",
+    "/mnt/app/eso/hmi/lsd/Resources/skin2/Fonts/ZYHei_GB18030_c.ttf",
+    "/mnt/app/eso/hmi/lsd/Resources/skin5/Fonts/ZYHei_GB18030_c.ttf",
+    "/eso/browser/fonts/ZYHei_GB18030_c.ttf",
+    NULL
+};
+
+static void nav_lower_thread_prio(int delta) {
+    int policy = 0;
+    struct sched_param sp;
+    if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0) {
+        int pmin = sched_get_priority_min(policy);
+        if (pmin >= 0 && sp.sched_priority > pmin) {
+            int want = sp.sched_priority - delta;
+            if (want < pmin) want = pmin;
+            sp.sched_priority = want;
+            (void)pthread_setschedparam(pthread_self(), policy, &sp);
+        }
+    }
+}
+
+static inline int nav_cjk_is_ready(void) {
+    __sync_synchronize();
+    return (g_nav_cjk_state == 2 && g_nav_font[0].loaded) ? 1 : 0;
+}
+
+/* 仅同步加载体积极小的拉丁/数字字体（几十 ms 必完），绝不在首帧阻塞冷盘读取十几 MB 的 ZYHei 大字库 */
+static void nav_fonts_init_latin_once(void) {
+    if (g_nav_latin_init) return;
+    pthread_mutex_lock(&g_nav_font_mx);
+    if (!g_nav_latin_init) {
+        static const char *lat_paths[] = {
+            "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/VWTextCarUI-Bold.ttf",
+            "/mnt/app/eso/hmi/lsd/Resources/skin1/Fonts/VWTextCarUI-Bold.ttf",
+            "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/VWTextCarUI-Regular.ttf",
+            "/mnt/app/eso/hmi/lsd/Resources/skin0/Fonts/Default.ttf",
+            NULL
+        };
+        const char *env_lat = getenv("NAV_LATIN_FONT");
+        if (env_lat && nav_load_font_file(&g_nav_font[1], env_lat)) {
+            /* 使用主机测试指定的数字/英文字体 */
+        } else {
+            for (int i = 0; lat_paths[i]; i++) {
+                if (nav_load_font_file(&g_nav_font[1], lat_paths[i])) break;
+            }
+        }
+        __sync_synchronize();
+        g_nav_latin_init = 1;
+    }
+    pthread_mutex_unlock(&g_nav_font_mx);
+}
+
+static void *nav_cjk_loader_thread(void *arg) {
+    (void)arg;
+    nav_lower_thread_prio(2);
+    nav_font_slot_t tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    for (int i = 0; g_nav_cjk_paths[i]; i++) {
+        if (nav_load_font_file(&tmp, g_nav_cjk_paths[i])) break;
+    }
+    pthread_mutex_lock(&g_nav_font_mx);
+    g_nav_font[0] = tmp;
+    __sync_synchronize();
+    g_nav_cjk_state = 2;
+    pthread_mutex_unlock(&g_nav_font_mx);
+    return NULL;
+}
+
+/* 在独立低优先级后台线程异步加载 ZYHei_GB18030_c.ttf，彻底消除冷盘 7.75~12s 阻塞 cl_render_ready */
+static void nav_fonts_start_cjk_async(void) {
+    pthread_mutex_lock(&g_nav_font_mx);
+    if (g_nav_cjk_state != 0) {
+        pthread_mutex_unlock(&g_nav_font_mx);
+        return;
+    }
     const char *env_cjk = getenv("NAV_CJK_FONT");
-    const char *env_lat = getenv("NAV_LATIN_FONT");
-    static const char *cjk_paths[] = {
-        "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/ZYHei_GB18030_c.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin1/Fonts/ZYHei_GB18030_c.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin2/Fonts/ZYHei_GB18030_c.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin5/Fonts/ZYHei_GB18030_c.ttf",
-        "/eso/browser/fonts/ZYHei_GB18030_c.ttf",
-        NULL
-    };
-    static const char *lat_paths[] = {
-        "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/VWTextCarUI-Bold.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin1/Fonts/VWTextCarUI-Bold.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin3/Fonts/VWTextCarUI-Regular.ttf",
-        "/mnt/app/eso/hmi/lsd/Resources/skin0/Fonts/Default.ttf",
-        NULL
-    };
-    if (env_cjk && nav_load_font_file(&g_nav_font[0], env_cjk)) {
-        /* 使用主机测试指定的 CJK 字体 */
-    } else {
-        for (int i = 0; cjk_paths[i]; i++) {
-            if (nav_load_font_file(&g_nav_font[0], cjk_paths[i])) break;
-        }
+    if (env_cjk && env_cjk[0]) {
+        /* 主机离线单测指定字体路径时直接同步加载 */
+        (void)nav_load_font_file(&g_nav_font[0], env_cjk);
+        __sync_synchronize();
+        g_nav_cjk_state = 2;
+        pthread_mutex_unlock(&g_nav_font_mx);
+        return;
     }
-    if (env_lat && nav_load_font_file(&g_nav_font[1], env_lat)) {
-        /* 使用主机测试指定的数字/英文字体 */
-    } else {
-        for (int i = 0; lat_paths[i]; i++) {
-            if (nav_load_font_file(&g_nav_font[1], lat_paths[i])) break;
+    g_nav_cjk_state = 1;
+    pthread_mutex_unlock(&g_nav_font_mx);
+
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 256u * 1024u);
+    if (pthread_create(&th, &attr, nav_cjk_loader_thread, NULL) != 0) {
+        /* 线程创建失败时安全回退同步加载 */
+        nav_font_slot_t tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        for (int i = 0; g_nav_cjk_paths[i]; i++) {
+            if (nav_load_font_file(&tmp, g_nav_cjk_paths[i])) break;
         }
+        pthread_mutex_lock(&g_nav_font_mx);
+        g_nav_font[0] = tmp;
+        __sync_synchronize();
+        g_nav_cjk_state = 2;
+        pthread_mutex_unlock(&g_nav_font_mx);
     }
+    pthread_attr_destroy(&attr);
+}
+
+static void nav_fonts_init_once(void) {
+    nav_fonts_init_latin_once();
+    nav_fonts_start_cjk_async();
 }
 
 static uint32_t nav_utf8_next(const char **pp) {
@@ -349,13 +433,15 @@ static uint32_t nav_utf8_next(const char **pp) {
     return '?';
 }
 
-/* 选择字体槽位：ASCII/标点优先用大众原厂粗体，其余中文用 ZYHei */
+/* 选择字体槽位：ASCII/标点优先用大众原厂粗体，其余中文用 ZYHei（访问 CJK 前严格校验原子就绪态） */
 static int nav_pick_font(uint32_t cp, int prefer_latin, int *glyph_out) {
+    int cjk_ok = nav_cjk_is_ready();
     int order[2];
     if (prefer_latin || cp < 0x0250) { order[0] = 1; order[1] = 0; }
     else { order[0] = 0; order[1] = 1; }
     for (int k = 0; k < 2; k++) {
         int fi = order[k];
+        if (fi == 0 && !cjk_ok) continue;
         if (!g_nav_font[fi].loaded) continue;
         int g = stbtt_FindGlyphIndex(&g_nav_font[fi].info, (int)cp);
         if (g != 0) { *glyph_out = g; return fi; }
@@ -365,7 +451,7 @@ static int nav_pick_font(uint32_t cp, int prefer_latin, int *glyph_out) {
 }
 
 static const nav_glyph_ent_t *nav_get_glyph(uint32_t cp, int px, int bold, int prefer_latin) {
-    nav_fonts_init_once();
+    nav_fonts_init_latin_once();
     int gid = 0;
     int fi = nav_pick_font(cp, prefer_latin, &gid);
     if (fi < 0) return NULL;
@@ -499,8 +585,9 @@ static int nav_text_width(const char *s, int px, int bold, int prefer_latin) {
 }
 
 static int nav_font_ascent(int px, int prefer_latin) {
-    nav_fonts_init_once();
-    int fi = (prefer_latin && g_nav_font[1].loaded) ? 1 : (g_nav_font[0].loaded ? 0 : (g_nav_font[1].loaded ? 1 : -1));
+    nav_fonts_init_latin_once();
+    int cjk_ok = nav_cjk_is_ready();
+    int fi = (prefer_latin && g_nav_font[1].loaded) ? 1 : (cjk_ok ? 0 : (g_nav_font[1].loaded ? 1 : -1));
     if (fi < 0) return (px * 80) / 100;
     int asc = 0, desc = 0, gap = 0;
     stbtt_GetFontVMetrics(&g_nav_font[fi].info, &asc, &desc, &gap);
@@ -1729,6 +1816,15 @@ static void nav_render_setup_pin(const char *pin) {
 /* 轮询 /tmp/touareg_setup_pin 与 /tmp/cluster_cp.state；返回 1 表示显示状态或内容发生变化 */
 static int nav_poll(void) {
     g_nav_dirty = 0;
+
+    /* 后台异步中文字库就绪后强制失效已缓存的导航卡/待机卡/口令卡，下一拍自动补绘中文 */
+    int cjk_now = nav_cjk_is_ready();
+    if (cjk_now != g_nav_last_cjk_ready) {
+        g_nav_last_cjk_ready = cjk_now;
+        g_nav_raw_len = -1;
+        g_nav_idle_road[0] = '\0';
+        g_nav_setup_pin[0] = '\0';
+    }
 
     /* 优先显示首次启动自动生成的无线控制台口令（即使 nav_box=0 关闭也弹出，登录成功后自动消失） */
     char setup_pin[24];

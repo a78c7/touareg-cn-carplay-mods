@@ -1,0 +1,155 @@
+/*
+ * v23_white_streak.h — 可移植纯 C99 辅助算法：
+ *   1. 单帧纯白横条突变检测（Issue #14 B 轮 GLITCH_TRAP wrows>=1 主动护盾）；
+ *   2. 专辑封面缩放（降采样走盒式平均，低清小图放大走双线性插值，Issue #32）。
+ *
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
+ * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
+ */
+#ifndef V23_WHITE_STREAK_H
+#define V23_WHITE_STREAK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * 检测单帧突发纯白横条撕裂（输入为 QNX RGBX8888 小端 [B, G, R, X] 探针缓冲，如 160x64）。
+ * - 仅当上一已确认有效帧 prev != NULL 且 prev_nbright_pct < 85（防误杀白天整屏浅白高德地图）时启用；
+ * - 按 y += 2、x += 2 采样（160px 宽每行 80 采样点），统计 r>235 && g>235 && b>235 的纯白像素；
+ * - 若当前帧某行纯白占比 >= 75%（如 80 点中 >= 60）而上一有效帧同行 < 25%（< 20），记为异常白横条。
+ * 返回触发白横条的行数（>= 1 即触发护盾）。
+ */
+static inline int v23_detect_white_streak_row(const uint8_t *cur, const uint8_t *prev,
+                                              int w, int h, int prev_nbright_pct) {
+    if (!cur || !prev || w < 16 || h < 8) return 0;
+    if (prev_nbright_pct >= 85) return 0;
+
+    int row_samples = (w + 1) / 2;
+    int cur_thresh  = (row_samples * 3) / 4; /* >= 75% (80 -> 60) */
+    int prev_thresh = row_samples / 4;       /* <  25% (80 -> 20) */
+    int hit_rows = 0;
+
+    for (int y = 0; y < h; y += 2) {
+        int w_cur = 0, w_prev = 0;
+        const uint8_t *rc = cur  + (size_t)y * (size_t)w * 4u;
+        const uint8_t *rp = prev + (size_t)y * (size_t)w * 4u;
+        for (int x = 0; x < w; x += 2) {
+            const uint8_t *pc = rc + (size_t)x * 4u;
+            const uint8_t *pp = rp + (size_t)x * 4u;
+            if (pc[2] > 235u && pc[1] > 235u && pc[0] > 235u) w_cur++;
+            if (pp[2] > 235u && pp[1] > 235u && pp[0] > 235u) w_prev++;
+        }
+        if (w_cur >= cur_thresh && w_prev < prev_thresh) {
+            hit_rows++;
+        }
+    }
+    return hit_rows;
+}
+
+/*
+ * 专辑封面 RGBA 缩放（零额外 libm 符号依赖）：
+ * - 当 scw < dw || sch < dh（低清小图放大，如 HiCar 盒子 128x128 -> 384x384）时走双线性插值；
+ * - 否则（降采样）走区域盒式平均，抗锯齿且无混叠。
+ */
+static inline void v23_resize_rgba_box_or_bilinear(const uint8_t *src, int sw, int sh,
+                                                   int sx0, int sy0, int scw, int sch,
+                                                   uint8_t *dst, int dw, int dh) {
+    if (!src || !dst || sw <= 0 || sh <= 0 || scw <= 0 || sch <= 0 || dw <= 0 || dh <= 0) return;
+
+    if (scw < dw || sch < dh) {
+        /* 像素中心对齐的双线性插值，严格钳位在裁剪源矩形 [sx0, sx0+scw-1] x [sy0, sy0+sch-1] 内 */
+        int min_x = sx0 < 0 ? 0 : sx0;
+        int min_y = sy0 < 0 ? 0 : sy0;
+        int max_x = sx0 + scw - 1;
+        int max_y = sy0 + sch - 1;
+        if (max_x >= sw) max_x = sw - 1;
+        if (max_y >= sh) max_y = sh - 1;
+        if (max_x < min_x) max_x = min_x;
+        if (max_y < min_y) max_y = min_y;
+
+        float scale_x = (float)scw / (float)dw;
+        float scale_y = (float)sch / (float)dh;
+
+        for (int y = 0; y < dh; y++) {
+            float fy = (float)sy0 + ((float)y + 0.5f) * scale_y - 0.5f;
+            if (fy < (float)min_y) fy = (float)min_y;
+            if (fy > (float)max_y) fy = (float)max_y;
+            int y0 = (int)fy;
+            int y1 = (y0 < max_y) ? (y0 + 1) : max_y;
+            float wy = fy - (float)y0;
+            if (wy < 0.0f) wy = 0.0f;
+            if (wy > 1.0f) wy = 1.0f;
+            int iy1 = (int)(wy * 256.0f + 0.5f);
+            int iy0 = 256 - iy1;
+
+            const uint8_t *row0 = src + (size_t)y0 * (size_t)sw * 4u;
+            const uint8_t *row1 = src + (size_t)y1 * (size_t)sw * 4u;
+            uint8_t *drow = dst + (size_t)y * (size_t)dw * 4u;
+
+            for (int x = 0; x < dw; x++) {
+                float fx = (float)sx0 + ((float)x + 0.5f) * scale_x - 0.5f;
+                if (fx < (float)min_x) fx = (float)min_x;
+                if (fx > (float)max_x) fx = (float)max_x;
+                int x0 = (int)fx;
+                int x1 = (x0 < max_x) ? (x0 + 1) : max_x;
+                float wx = fx - (float)x0;
+                if (wx < 0.0f) wx = 0.0f;
+                if (wx > 1.0f) wx = 1.0f;
+                int ix1 = (int)(wx * 256.0f + 0.5f);
+                int ix0 = 256 - ix1;
+
+                const uint8_t *p00 = row0 + (size_t)x0 * 4u;
+                const uint8_t *p10 = row0 + (size_t)x1 * 4u;
+                const uint8_t *p01 = row1 + (size_t)x0 * 4u;
+                const uint8_t *p11 = row1 + (size_t)x1 * 4u;
+
+                int w00 = ix0 * iy0;
+                int w10 = ix1 * iy0;
+                int w01 = ix0 * iy1;
+                int w11 = ix1 * iy1;
+
+                uint8_t *dp = drow + (size_t)x * 4u;
+                dp[0] = (uint8_t)((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768) >> 16);
+                dp[1] = (uint8_t)((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768) >> 16);
+                dp[2] = (uint8_t)((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768) >> 16);
+                dp[3] = 255u;
+            }
+        }
+        return;
+    }
+
+    for (int y = 0; y < dh; y++) {
+        int y0 = sy0 + (y * sch) / dh;
+        int y1 = sy0 + ((y + 1) * sch) / dh;
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y1 > sh) y1 = sh;
+        for (int x = 0; x < dw; x++) {
+            int x0 = sx0 + (x * scw) / dw;
+            int x1 = sx0 + ((x + 1) * scw) / dw;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (x1 > sw) x1 = sw;
+            uint32_t r = 0, g = 0, b = 0, cnt = 0;
+            for (int yy = y0; yy < y1; yy++) {
+                const uint8_t *row = src + ((size_t)yy * (size_t)sw + (size_t)x0) * 4u;
+                for (int xx = x0; xx < x1; xx++) {
+                    r += row[0]; g += row[1]; b += row[2];
+                    row += 4;
+                    cnt++;
+                }
+            }
+            uint8_t *dp = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4u;
+            if (cnt > 0) {
+                dp[0] = (uint8_t)(r / cnt);
+                dp[1] = (uint8_t)(g / cnt);
+                dp[2] = (uint8_t)(b / cnt);
+                dp[3] = 255u;
+            } else {
+                dp[0] = dp[1] = dp[2] = 0u;
+                dp[3] = 255u;
+            }
+        }
+    }
+}
+
+#endif /* V23_WHITE_STREAK_H */

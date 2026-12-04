@@ -327,9 +327,27 @@ public final class Rebind implements Runnable {
      *  and (b) two requests in the same second (QNX mtime has 1 s resolution). clusterd now appends a
      *  ";#<counter>" group so every request is a different string; groups starting with '#' are ignored. */
     static String applied = "";
+    static String appliedToggle = "";
+
+    /** 基于递增序号的内容比对触发切换（彻底不依赖 TOGGLE_FILE.delete()，根治非 root J9 删不掉 root 文件导致无限切图死循环，Issue #32）。 */
+    static boolean pollToggleFile(File toggleFile) {
+        if (toggleFile == null || !toggleFile.exists()) return false;
+        String tq = readRaw(toggleFile);
+        if (tq.length() > 0 && !tq.equals(appliedToggle)) {
+            appliedToggle = tq;
+            requestToggle("file");
+            return true;
+        }
+        return false;
+    }
+
     public void run() {
         File f = new File("/tmp/vwcn_rebind");
         try { Thread.sleep(5000); rebindLogOnly(); } catch (Throwable t) { }
+        // 启动前若已有残留 /tmp/vwcn_toggle 则记录为初始基线，防止重启误切
+        if (TOGGLE_FILE.exists()) {
+            appliedToggle = readRaw(TOGGLE_FILE);
+        }
         long lastPoll = 0;
         long lastHold = 0;
         String failedQ = null;   // v16: a failed request is retried every 2 s and logged once (was: every 1 s, 2 lines each)
@@ -338,10 +356,7 @@ public final class Rebind implements Runnable {
             try {
                 Thread.sleep(100);
                 long now = System.currentTimeMillis();
-                if (TOGGLE_FILE.exists()) {
-                    TOGGLE_FILE.delete();
-                    requestToggle("file");
-                }
+                pollToggleFile(TOGGLE_FILE);
                 if (toggleRequested) {
                     toggleRequested = false;
                     applyToggle();

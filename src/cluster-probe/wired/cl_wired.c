@@ -20,8 +20,11 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "cl_wired_rg.h"
@@ -31,6 +34,7 @@
 #define SAFE_MODE_FILE  "/mnt/app/eso/bin/apps/cluster/safe_mode"
 #define DIO_SAFE_TMP    "/tmp/vw_dio_safe_mode"
 #define REJECT_FLAG     "/tmp/cl_wired_rejected"
+#define WIRED_SESS_PATH "/tmp/cl_wired_session"
 
 typedef struct { uint8_t *data; int count; int capacity; int grow; } nme_array_t;
 
@@ -44,6 +48,24 @@ static volatile int g_started_gen = 0;
 static volatile int g_saw_fffb = 0;
 static volatile int g_thread_running = 0;
 static pthread_mutex_t g_thr_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_wired_sess_seq = 0;
+
+/* 有线 CarPlay / 单屏 HiCar 盒子握手成功（IdentificationAccepted）时原地覆写递增会话令牌，
+ * 供 MediaBridge 立即感知单屏有线设备接入、清零 15s 宽限倒计时并刷新媒体订阅（Issue #32）。
+ * QNX /tmp 位于 /dev/shmem，原地 O_TRUNC 写入并 chmod 0666，绝不调用 rename()。 */
+static void write_wired_session_token(void) {
+    uint32_t seq = ++g_wired_sess_seq;
+    char buf[48];
+    int n = snprintf(buf, sizeof(buf), "%u %ld\n", (unsigned)seq, (long)time(NULL));
+    if (n <= 0 || n >= (int)sizeof(buf)) return;
+    int fd = open(WIRED_SESS_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        (void)write(fd, buf, (size_t)n);
+        close(fd);
+        (void)chmod(WIRED_SESS_PATH, 0666);
+    }
+    w_rg_log("wired session token written: seq=%u", (unsigned)seq);
+}
 
 static int disabled(void) {
     if (access(SAFE_MODE_FILE, F_OK) == 0 || access(DIO_SAFE_TMP, F_OK) == 0)
@@ -181,6 +203,7 @@ EXPORT int _ZN14NmeIAP2Message6DecodeEPKhi(void *self, const uint8_t *buf, int l
             w_rg_log("rx[%u] msgid=0x%04x len=%d", n, id, len);
         if (id == W_IAP2_IDENT_ACCEPTED) {
             w_rg_log("IdentificationAccepted (patched=%d)", g_patched);
+            write_wired_session_token();
             if (g_patched) { g_accept_gen++; g_saw_fffb = 0; kick_start(); }
         } else if (id == W_IAP2_IDENT_REJECTED) {
             w_rg_log_hex("IdentificationRejected", buf, (size_t)len);

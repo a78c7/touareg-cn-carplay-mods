@@ -345,7 +345,7 @@ int main(int argc, char **argv) {
     char show_seq[64];
     snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v24.3.3-test2 start", getpid());
+    logm("clusterd v24.3.3-test3 start", getpid());
     for (;;) {
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||
@@ -377,7 +377,6 @@ int main(int argc, char **argv) {
         int want_v23 = ((access("/mnt/app/eso/bin/apps/cluster/v23_mode", F_OK) == 0 ||
                          access("/tmp/v23_mode", F_OK) == 0) &&
                         access("/tmp/v23_fallback_v22", F_OK) != 0);
-        int want_gles60 = (!active && access("/mnt/app/eso/bin/apps/cluster/gles60_mode", F_OK) == 0);
         /* v21.1 fallback: cl_probe increments upper 24 bits of flags on EVERY stream-111 packet (incl. op=5 keepalive
          * and wait_idr). Only treat a live flag as a crashed dio_manager if BOTH heartbeat and total_bytes freeze for 10 s. */
         if (s) {
@@ -389,6 +388,8 @@ int main(int argc, char **argv) {
             active = 0;
             if (!stall_logged) { logm("shm stall timeout (s*2)", stall); stall_logged = 1; }
         }
+        /* 必须在 shm stall timeout 判定之后再计算 want_gles60，确保 dio_manager 崩溃停流时可立即平滑拉起 v23_idle（Issue #32） */
+        int want_gles60 = (!active && access("/mnt/app/eso/bin/apps/cluster/gles60_mode", F_OK) == 0);
         write_cp_active(active ? 1 : 0);
         if (child > 0) {
             int wst = 0;
@@ -468,7 +469,7 @@ int main(int argc, char **argv) {
                 logm("idr requested", 0);
             } else if (stage == 1) {
                 char rb[32]; int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child;
-                time_t ready_timeout = v23_child ? 15 : 8;
+                time_t ready_timeout = v23_child ? 20 : 8;
                 if (ready) {
                     if (strcmp(did, "33") != 0) rebind(show_seq);   /* show our own displayable on the cluster */
                     stage = 2; shown_t = time(NULL);
@@ -480,17 +481,17 @@ int main(int argc, char **argv) {
                     idr_retried = 1;
                     logm("v23 idr retry requested", 0);
                 } else if (time(NULL) - started >= ready_timeout) {
-                    /* 冷启动 CPU 满载时 v23（首帧 IDR + EGL + 字库 + 自定义皮肤编译）可能略超 8s，
-                     * 放宽至 15s 且允许自动重试 1 次，连续 2 次超时再触发第 2 层回退经典 v22 通道（#14）。 */
+                    /* 冷启动 CPU 满载时 v23（首帧 IDR + EGL + 皮肤）放宽至 20s 双保险且允许自动重试 1 次，
+                     * 连续 2 次超时再触发第 2 层回退经典 v22 通道（#14 / #19）。 */
                     kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
                     waitpid(child, NULL, 0);
                     if (v23_child) {
                         if (++v23_fail_cnt >= 2) {
                             int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                             if (ffd >= 0) { const char *msg = "v23 init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
-                            logs("LAYER-2 FUSE: v23 window ready timeout (15s x2) -> auto fallback to v22.1 classic renderer");
+                            logs("LAYER-2 FUSE: v23 window ready timeout (20s x2) -> auto fallback to v22.1 classic renderer");
                         } else {
-                            logs("v23 window ready timeout (15s, 1/2), retrying once before v22 fallback");
+                            logs("v23 window ready timeout (20s, 1/2), retrying once before v22 fallback");
                         }
                     } else {
                         logm("renderer window not ready after 8 s, restarting", child);
@@ -562,7 +563,7 @@ int main(int argc, char **argv) {
                     stage = 2; shown_t = time(NULL);
                     if (v23_child) v23_fail_cnt = 0;
                     logm("gles60 window ready", child);
-                } else if (time(NULL) - started >= (time_t)(v23_child ? 15 : 8)) {
+                } else if (time(NULL) - started >= (time_t)(v23_child ? 20 : 8)) {
                     kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                     waitpid(child, NULL, 0); child = 0; gles_child = 0; v23_child = 0;
                 }

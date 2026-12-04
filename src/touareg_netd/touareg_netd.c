@@ -61,7 +61,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.3-test2"
+#define NETD_VERSION "v24.3.3-test3"
 #endif
 
 static int g_dry_test = 0;
@@ -423,6 +423,11 @@ static const char *get_media_state_path(void) {
 static const char *get_theme_live_seq_path(void) {
     const char *p = getenv("NETD_THEME_LIVE_SEQ_PATH");
     return (p && p[0]) ? p : "/tmp/v23_theme_live_seq";
+}
+
+static const char *get_toggle_path(void) {
+    const char *p = getenv("NETD_TOGGLE_PATH");
+    return (p && p[0]) ? p : "/tmp/vwcn_toggle";
 }
 
 /* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑明文，零隐私泄露） */
@@ -1297,7 +1302,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
+        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_always_clear=%d v23_fps20=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
@@ -1307,6 +1312,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "zoom_flip"), dir_file_exists(cl_dir, "switch_off"),
         dir_file_exists(cl_dir, "siri_short"), dir_file_exists(cl_dir, "gles60_mode"),
         dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_force_zerocopy"),
+        dir_file_exists(cl_dir, "v23_always_clear"), dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
         dir_file_exists(pf_dir, "no_online_main_user"));
     if (l + 256 < CAP) {
@@ -1427,7 +1433,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_always_clear\":%d,\"v23_fps20\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
@@ -1454,6 +1460,8 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "gles60_mode"),
         dir_file_exists(cl_dir, "v23_mode"),
         dir_file_exists(cl_dir, "v23_force_zerocopy"),
+        dir_file_exists(cl_dir, "v23_always_clear"),
+        dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "v23_gl_finish"),
         dir_file_exists(cl_dir, "v23_map_rgba32"),
         dir_file_exists(pf_dir, "no_online_main_user"),
@@ -1923,7 +1931,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             form_get(body, "name", name, sizeof(name));
             form_get(body, "val", val, sizeof(val));
             int is_popup = (strcmp(name, "no_online_main_user") == 0);
-            int is_flash_ab = (strcmp(name, "v23_gl_finish") == 0 ||
+            int is_flash_ab = (strcmp(name, "v23_always_clear") == 0 ||
+                               strcmp(name, "v23_fps20") == 0 ||
+                               strcmp(name, "v23_gl_finish") == 0 ||
                                strcmp(name, "v23_map_rgba32") == 0);
             if (!is_popup && !is_flash_ab &&
                 strcmp(name, "disable") != 0 && strcmp(name, "ka_off") != 0 &&
@@ -2009,12 +2019,21 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             return 0;
         } else if (strcmp(target, "/api/action") == 0) {
             static unsigned int s_temp_dev_seq = 0;
+            static unsigned int s_toggle_map_seq = 0;
             char act[32];
             form_get(body, "act", act, sizeof(act));
             if (strcmp(act, "toggle_map") == 0) {
-                if (!g_dry_test) {
-                    int tf = open("/tmp/vwcn_toggle", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                    if (tf >= 0) close(tf);
+                if (!g_dry_test || getenv("NETD_TOGGLE_PATH") != NULL) {
+                    const char *tp = get_toggle_path();
+                    s_toggle_map_seq++;
+                    char tbuf[48];
+                    int tl = snprintf(tbuf, sizeof(tbuf), "seq=%u ts=%ld\n", s_toggle_map_seq, (long)time(NULL));
+                    int tf = open(tp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                    if (tf >= 0) {
+                        if (tl > 0 && write(tf, tbuf, (size_t)tl) < 0) {}
+                        close(tf);
+                        (void)chmod(tp, 0666);
+                    }
                 }
                 send_json(cfd, 200, 1, "已触发仪表地图切换（CarPlay ↔ 原车）");
             } else if (strcmp(act, "temp_dev_on") == 0) {
@@ -3405,6 +3424,11 @@ static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, time_t 
     slots[pick].iface_tag = iface_tag;
 }
 
+static const char *get_netd_alive_path(void) {
+    const char *p = getenv("NETD_ALIVE_PATH");
+    return (p && p[0]) ? p : "/tmp/netd_alive";
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_sig);
@@ -3419,6 +3443,19 @@ int main(void) {
 
     nlog("touareg_netd " NETD_VERSION " started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
          g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
+
+    /* 写入 0644 存活哨兵，供非 root J9 Dash.java 探测（不放宽 wifi_dev 0700 密钥目录权限，Issue #32） */
+    {
+        const char *ap = get_netd_alive_path();
+        char pbuf[24];
+        int pl = snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
+        int afd = open(ap, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (afd >= 0) {
+            if (pl > 0 && write(afd, pbuf, (size_t)pl) < 0) {}
+            close(afd);
+            (void)chmod(ap, 0644);
+        }
+    }
 
     int pin_init_rc = ensure_web_pin_boot();
     if (pin_init_rc == 1) {
@@ -3577,6 +3614,7 @@ int main(void) {
     if (http0_fd >= 0) close(http0_fd);
     if (http2_fd >= 0) close(http2_fd);
     if (mdns_fd >= 0) close(mdns_fd);
+    unlink(get_netd_alive_path());
     return 0;
 }
 #endif /* TOUAREG_NETD_NO_MAIN */

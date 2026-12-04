@@ -20,6 +20,7 @@
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
 #include "v23_theme_watch.h"
+#include "v23_white_streak.h"
 
 /* ---------------- 1. 真实 SHM V2 协议、实时背压与 ABI 兼容回归 ---------------- */
 
@@ -469,12 +470,93 @@ static void test_v23_theme_watch_boot_and_unlock(void) {
     printf("  [PASS] v23_theme_watch boot ordering & skip_persisted_on_boot unlock (Issue #14)\n");
 }
 
+/* ---------------- 5. 单帧纯白横条护盾、低清封面双线性放大与 clusterd 顺序自检 ---------------- */
+
+static void test_white_streak_bilinear_and_clusterd_order(void) {
+    const int W = 160, H = 64;
+    uint8_t *prev = (uint8_t *)calloc((size_t)W * (size_t)H, 4u);
+    uint8_t *cur  = (uint8_t *)calloc((size_t)W * (size_t)H, 4u);
+    assert(prev && cur);
+
+    /* 1) 正常深色/中性地图底图（B=80, G=90, R=100） */
+    for (int i = 0; i < W * H; i++) {
+        prev[i * 4 + 0] = 80; prev[i * 4 + 1] = 90; prev[i * 4 + 2] = 100; prev[i * 4 + 3] = 255;
+        cur[i * 4 + 0]  = 80; cur[i * 4 + 1]  = 90; cur[i * 4 + 2]  = 100; cur[i * 4 + 3]  = 255;
+    }
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 10) == 0);
+
+    /* 2) 突发单行纯白横带（y=20 整行 250,250,250）-> 必须触发拦截 */
+    for (int x = 0; x < W; x++) {
+        uint8_t *p = cur + ((size_t)20 * (size_t)W + (size_t)x) * 4u;
+        p[0] = 250; p[1] = 250; p[2] = 250; p[3] = 255;
+    }
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 15) == 1);
+
+    /* 3) 白天整屏浅白高德地图（prev_nbright_pct >= 85）-> 绝不误杀 */
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 88) == 0);
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 95) == 0);
+
+    free(prev);
+    free(cur);
+
+    /* 4) 低清封面 64x64 渐变图双线性放大到 384x384：零越界、平滑过渡、Alpha=255 */
+    const int SW = 64, SH = 64, DW = 384, DH = 384;
+    uint8_t *src = (uint8_t *)malloc((size_t)SW * (size_t)SH * 4u);
+    uint8_t *dst = (uint8_t *)calloc((size_t)DW * (size_t)DH, 4u);
+    assert(src && dst);
+    for (int y = 0; y < SH; y++) {
+        for (int x = 0; x < SW; x++) {
+            uint8_t *p = src + ((size_t)y * (size_t)SW + (size_t)x) * 4u;
+            p[0] = (uint8_t)(x * 4);
+            p[1] = (uint8_t)(y * 4);
+            p[2] = (uint8_t)((x + y) * 2);
+            p[3] = 255;
+        }
+    }
+    v23_resize_rgba_box_or_bilinear(src, SW, SH, 0, 0, SW, SH, dst, DW, DH);
+    int max_step = 0;
+    for (int y = 0; y < DH; y++) {
+        for (int x = 0; x < DW; x++) {
+            const uint8_t *p = dst + ((size_t)y * (size_t)DW + (size_t)x) * 4u;
+            assert(p[3] == 255);
+            if (x > 0) {
+                int diff = abs((int)p[0] - (int)p[-4]);
+                if (diff > max_step) max_step = diff;
+            }
+        }
+    }
+    /* 双线性放大相邻像素 R 梯度应非常平滑（<= 2），若退化为最近邻则会跳 4 */
+    assert(max_step <= 2);
+    free(src);
+    free(dst);
+
+    /* 5) 核验 clusterd.c 中 want_gles60 严格位于 shm stall timeout (active = 0) 之后（Issue #32） */
+    FILE *cf = fopen("src/clusterd/clusterd.c", "rb");
+    assert(cf != NULL);
+    fseek(cf, 0, SEEK_END);
+    long csz = ftell(cf);
+    assert(csz > 0 && csz < 256 * 1024);
+    fseek(cf, 0, SEEK_SET);
+    char *ct = (char *)malloc((size_t)csz + 1u);
+    assert(ct != NULL);
+    assert(fread(ct, 1, (size_t)csz, cf) == (size_t)csz);
+    ct[csz] = '\0';
+    fclose(cf);
+    const char *p_stall = strstr(ct, "if (active && stall >= 20)");
+    const char *p_gles  = strstr(ct, "int want_gles60 = (!active");
+    assert(p_stall != NULL && p_gles != NULL && p_gles > p_stall);
+    free(ct);
+
+    printf("  [PASS] white_streak shield, bilinear cover upscale & clusterd stall->gles60 order\n");
+}
+
 int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
     test_cl_probe_production_nal_and_aead();
     test_v23_state_machines();
     test_v23_theme_watch_boot_and_unlock();
+    test_white_streak_bilinear_and_clusterd_order();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

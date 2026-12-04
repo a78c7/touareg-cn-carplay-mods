@@ -44,6 +44,7 @@ typedef struct {
     int      last_px;
     int      last_bold;
     int      last_maxw;
+    int      last_cjk_ready;
     int      draw_w;
     int      draw_h;
     int      valid;
@@ -246,40 +247,11 @@ static void v23_media_destroy(v23_media_ctx_t *mc) {
     mc->inited = 0;
 }
 
-/* 区域盒式降采样（RGBA -> RGBA），抗锯齿且无浮点额外库符号依赖 */
+/* 区域盒式降采样 / 低清封面双线性放大（RGBA -> RGBA，抗锯齿且零额外数学库符号依赖，Issue #32） */
 static void v23_media_box_resize(const uint8_t *src, int sw, int sh,
                                  int sx0, int sy0, int scw, int sch,
                                  uint8_t *dst, int dw, int dh) {
-    for (int y = 0; y < dh; y++) {
-        int y0 = sy0 + (y * sch) / dh;
-        int y1 = sy0 + ((y + 1) * sch) / dh;
-        if (y1 <= y0) y1 = y0 + 1;
-        if (y1 > sh) y1 = sh;
-        for (int x = 0; x < dw; x++) {
-            int x0 = sx0 + (x * scw) / dw;
-            int x1 = sx0 + ((x + 1) * scw) / dw;
-            if (x1 <= x0) x1 = x0 + 1;
-            if (x1 > sw) x1 = sw;
-            uint32_t r = 0, g = 0, b = 0, cnt = 0;
-            for (int yy = y0; yy < y1; yy++) {
-                const uint8_t *row = src + ((size_t)yy * (size_t)sw + (size_t)x0) * 4u;
-                for (int xx = x0; xx < x1; xx++) {
-                    r += row[0]; g += row[1]; b += row[2];
-                    row += 4;
-                    cnt++;
-                }
-            }
-            uint8_t *dp = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4u;
-            if (cnt > 0) {
-                dp[0] = (uint8_t)(r / cnt);
-                dp[1] = (uint8_t)(g / cnt);
-                dp[2] = (uint8_t)(b / cnt);
-                dp[3] = 255;
-            } else {
-                dp[0] = dp[1] = dp[2] = 0; dp[3] = 255;
-            }
-        }
-    }
+    v23_resize_rgba_box_or_bilinear(src, sw, sh, sx0, sy0, scw, sch, dst, dw, dh);
 }
 
 /* 3 遍可分离水平+垂直盒式模糊（等价于大半径高斯模糊，零色带） */
@@ -420,6 +392,7 @@ static int v23_media_decode_cover_cpu(const char *path, off_t expected_sz, uint8
 
 static void *v23_media_worker_entry(void *arg) {
     v23_media_ctx_t *mc = (v23_media_ctx_t *)arg;
+    nav_lower_thread_prio(2);
     sigset_t sm;
     sigemptyset(&sm);
     sigaddset(&sm, SIGUSR1);
@@ -684,15 +657,17 @@ static void v23_media_raster_slot(v23_mtext_slot_t *ts, const char *str, int req
     if (req_px > 64) req_px = 64;
     if (max_w < 80 || max_w > V23_MTEX_W - 16) max_w = V23_MTEX_W - 16;
 
+    int cjk_ready = nav_cjk_is_ready();
     if (ts->valid &&
         ts->last_px == req_px &&
         ts->last_bold == bold &&
         ts->last_maxw == max_w &&
+        ts->last_cjk_ready == cjk_ready &&
         strcmp(ts->last_str, str) == 0) {
         return;
     }
 
-    nav_fonts_init_once();
+    nav_fonts_init_latin_once();
 
     /* 计算字符序列并支持自动微缩字号 + 超长优雅省略号截断 */
     uint32_t cps[128];
@@ -796,6 +771,7 @@ static void v23_media_raster_slot(v23_mtext_slot_t *ts, const char *str, int req
     ts->last_px = req_px;
     ts->last_bold = bold;
     ts->last_maxw = max_w;
+    ts->last_cjk_ready = cjk_ready;
     ts->draw_w = tex_w;
     ts->draw_h = tex_h;
     ts->valid = 1;
