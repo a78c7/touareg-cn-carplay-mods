@@ -474,6 +474,15 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
               <p class="hint" style="margin-top:6px">与左侧信息框等宽对称，导航时自动显示转向大箭头、路名、剩余路程/时间与预计到达。</p>
             </div>
 
+            <div class="subcard">
+              <h3>方向盘右侧 OK 键手势</h3>
+              <select id="okmode" style="width:100%">
+                <option value="smart">默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）</option>
+                <option value="focus">专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）</option>
+              </select>
+              <p class="hint" style="margin-top:6px">已内置于仪表地图模块（无需另装独立模块）；未装自定义皮肤或跑经典通道时，默认模式自动 0 延迟双击 OK 切原车地图。</p>
+            </div>
+
             <div class="subcard" style="border-color:var(--acc-bd);background:#fbfdff">
               <h3>
                 <span>✨ 自定义仪表皮肤引擎（可选 · U 盘直写）</span>
@@ -485,7 +494,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
               </label>
               <p class="hint" id="v23status" style="margin-bottom:10px"></p>
               <div class="row" style="gap:7px">
-                <a class="btn acc" href="/v23-preview.html" target="_blank" rel="noopener">🏎️ 打开 1:1 浏览器试驾模拟器</a>
+                <a class="btn acc" href="/v23-preview.html" target="_blank" rel="noopener">🏎️ 打开浏览器皮肤预览沙盒</a>
                 <a class="btn" href="/my_theme.js" download="my_theme.js">📄 下载皮肤模板 my_theme.js</a>
                 <button class="btn" type="button" id="v23pick">📂 导入 my_theme.js</button>
                 <input type="file" id="v23file" accept=".js,.txt" style="display:none">
@@ -497,7 +506,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                   • <b>第 1 层（防坏皮肤）</b>：语法错/死循环 → 当帧 0 黑屏自动退回内置经典皮肤；<br>
                   • <b>第 2 层（防渲染异常）</b>：引擎异常 → 守护进程自动秒切回稳态经典通道；<br>
                   • <b>第 3 层（防极端崩溃）</b>：连续崩溃 3 次 → 自动熔断回大众原车地图；<br>
-                  • <b>方向盘切皮肤</b>：默认双击右侧 <code>OK</code> 键切皮肤；同时装「OK 双击切原车地图」时改为三连击 <code>OK</code> 切皮肤。
+                  • <b>方向盘 OK 键手势</b>：默认智能切换（有皮肤双击 <code>OK</code> 切皮肤、三击切原车；无皮肤 0 延迟双击切原车）；选「专注切皮肤模式」则 0 延迟双击切皮肤并禁用 OK 切原车。
                 </div>
               </details>
             </div>
@@ -652,7 +661,7 @@ const $ = id => document.getElementById(id);
 let S = null, sel = {}, dash = null, notes = {}, side = 'l', activeTab = 'feats';
 let simNight = false, simNav = true, simAcc = false;
 let v23Cfg = {enabled: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
-const CORE_IDS = ['fullscreen','carplay','hud','cluster','mapswitch','wifi'];
+const CORE_IDS = ['fullscreen','carplay','hud','cluster','wifi'];
 const curItems = () => side === 'l' ? dash.items : dash.r_items;
 const setCurItems = v => { if (side === 'l') dash.items = v; else dash.r_items = v; };
 const NAMES = {install:'安装', uninstall:'卸载', skip:'不处理'};
@@ -730,28 +739,16 @@ function setFeat(id, v){
     sel.hud = 'install';
     notes.hud = ['info', '「语音键短按唤 Siri」需要它配合监听按键，已自动设为「安装」。'];
     showModal('已自动开启前置模块', '「语音键短按直接唤 Siri」需要「导航上 HUD」模块监听方向盘按键事件，已自动为您同步设为「安装」。');
-  } else if (id === 'mapswitch' && v === 'install') {
-    const need = [];
-    if (sel.hud !== 'install') { sel.hud = 'install'; notes.hud = ['info', '「OK 双击切地图」依赖此项，已自动设为安装。']; need.push('导航上 HUD'); }
-    if (sel.cluster !== 'install') { sel.cluster = 'install'; notes.cluster = ['info', '「OK 双击切地图」依赖此项，已自动设为安装。']; need.push('仪表地图 + 大字运动信息框'); }
-    if (need.length) showModal('已自动开启前置模块', '「方向盘 OK 双击切原车地图」需要「' + need.join('」与「') + '」配合，已自动为您一并设为「安装」。');
   } else if (id === 'hud' && v === 'uninstall') {
     const sub = [];
     if (sel.cluster !== 'uninstall') { sel.cluster = 'uninstall'; notes.cluster = ['info', '随 HUD 同步卸载。']; sub.push('仪表地图'); }
-    if (sel.mapswitch !== 'uninstall') { sel.mapswitch = 'uninstall'; notes.mapswitch = ['info', '随 HUD 同步卸载。']; sub.push('OK 双击切地图'); }
     if (sel.siri !== 'uninstall') { sel.siri = 'uninstall'; notes.siri = ['info', '随 HUD 同步卸载。']; sub.push('语音键短按唤 Siri'); }
     if (sub.length) showModal('已同步设为卸载', '卸载「导航上 HUD」时，依赖它的「' + sub.join('」、「') + '」已自动同步设为「卸载」。');
-  } else if (id === 'cluster' && v === 'uninstall') {
-    if (sel.mapswitch !== 'uninstall') { sel.mapswitch = 'uninstall'; notes.mapswitch = ['info', '随仪表地图同步卸载。']; showModal('已同步设为卸载', '卸载「仪表地图」时，依赖它的「方向盘 OK 双击切地图」已同步设为「卸载」。'); }
   } else if (id === 'hud' && v === 'skip') {
     const sub = [];
     if (sel.cluster === 'install') { sel.cluster = 'skip'; notes.cluster = ['info', '依赖 HUD，已改回不处理。']; sub.push('仪表地图'); }
-    if (sel.mapswitch === 'install') { sel.mapswitch = 'skip'; notes.mapswitch = ['info', '依赖 HUD，已改回不处理。']; sub.push('OK 双击切地图'); }
     if (sel.siri === 'install') { sel.siri = 'skip'; notes.siri = ['info', '依赖 HUD，已改回不处理。']; sub.push('语音键短按唤 Siri'); }
     if (sub.length) showModal('已同步取消关联模块', '已将「导航上 HUD」设为不处理，依赖它的「' + sub.join('」、「') + '」已同步恢复为「不处理」。');
-  } else if (id === 'cluster' && v === 'skip' && sel.mapswitch === 'install') {
-    sel.mapswitch = 'skip'; notes.mapswitch = ['info', '依赖仪表地图，已改回不处理。'];
-    showModal('已同步取消关联模块', '已将「仪表地图」设为不处理，依赖它的「OK 双击切地图」已恢复为「不处理」。');
   }
   renderAll();
 }
@@ -763,7 +760,7 @@ function applyFeatPreset(kind){
     ['fullscreen','carplay','hud','cluster'].forEach(id => { if (S.states[id] !== 'missing') sel[id] = 'install'; });
   }
   if (kind === 'full') {
-    if (S.states.mapswitch !== 'missing') sel.mapswitch = 'install';
+    if (S.states.wifi !== 'missing') sel.wifi = 'install';
   }
   renderAll();
 }
@@ -885,8 +882,8 @@ function renderCockpitMeta(){
   addB('carplay', '无线 CarPlay');
   addB('hud', '风挡 HUD');
   addB('cluster', '仪表地图');
-  addB('mapswitch', 'OK 切地图');
   addB('wifi', '8080 控制台');
+  if (clusterOn) b.push(`<span class="fbadge on">${dash.ok_switch === false ? 'OK: 专注切皮肤' : 'OK: 智能切换'}</span>`);
   if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ 全屏 CarLife</span>');
   if (clusterOn && v23Cfg.enabled) b.push(`<span class="fbadge on">✨ 皮肤引擎${v23Cfg.themeName ? ' · ' + esc(v23Cfg.themeName) : ''}</span>`);
   $('featBadges').innerHTML = b.join('');
@@ -933,6 +930,7 @@ function renderDash(){
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
+  $('okmode').value = dash.ok_switch === false ? 'focus' : 'smart';
   $('carup').value = dash.car_up; $('carupv').textContent = dash.car_up;
   $('accup').value = dash.acc_up; $('accupv').textContent = dash.acc_up;
   $('amapturn').value = String(dash.amap_turn == null ? 3 : dash.amap_turn);
@@ -969,9 +967,10 @@ function renderWifi(){
 function renderSummary(){
   const by = {install: [], uninstall: [], skip: []};
   S.features.forEach(f => by[sel[f.id]].push(f.name));
+  const hasActive = by.install.length > 0 || by.uninstall.length > 0;
   const parts = [];
-  if (!by.install.length && !by.uninstall.length) {
-    parts.push(`<span style="color:var(--warn)"><b>当前未选择任何安装/卸载项</b>（可在 ① 选装功能 点一键预设或逐项勾选）</span>`);
+  if (!hasActive) {
+    parts.push(`<span style="color:var(--bad)"><b>请至少勾选 1 项要安装或卸载的功能</b>（可在 ① 选装功能点一键预设或逐项勾选）</span>`);
   } else {
     if (by.install.length) parts.push(`安装 <b>${by.install.length} 项</b>（${esc(by.install.slice(0, 4).join('、'))}${by.install.length > 4 ? ' 等' : ''}）`);
     if (by.uninstall.length) parts.push(`<span style="color:var(--bad)">卸载 <b>${by.uninstall.length} 项</b></span>`);
@@ -980,7 +979,7 @@ function renderSummary(){
     const lOk = !dash.show || dash.items.length > 0;
     const rOk = !dash.r_show || dash.r_items.length > 0;
     if (!lOk || !rOk) parts.push(`<span style="color:var(--bad)"><b>请为已开启的边框至少选 1 个指标</b></span>`);
-    else parts.push(`左框 ${dash.show ? dash.items.length + ' 项' : '关'} · 皮肤引擎${v23Cfg.enabled ? '开' : '关'}`);
+    else parts.push(`左框 ${dash.show ? dash.items.length + ' 项' : '关'} · OK 键${dash.ok_switch === false ? '专注切皮肤' : '智能切换'} · 皮肤引擎${v23Cfg.enabled ? '开' : '关'}`);
   }
   const werr = wifiInvalidMsg();
   if (sel.wifi === 'install') {
@@ -991,7 +990,7 @@ function renderSummary(){
     }
   }
   $('summary').innerHTML = parts.join(' &nbsp;|&nbsp; ');
-  $('save').disabled = !!(S.errors && S.errors.length) || !!werr || (sel.cluster === 'install' && ((dash.show && !dash.items.length) || (dash.r_show && !dash.r_items.length)));
+  $('save').disabled = !hasActive || !!(S.errors && S.errors.length) || !!werr || (sel.cluster === 'install' && ((dash.show && !dash.items.length) || (dash.r_show && !dash.r_items.length)));
 }
 
 function renderUsb(){
@@ -1084,6 +1083,10 @@ $('navmode').addEventListener('change', e => {
   else if (v.startsWith('right')) dash.nav_side = 'right';
   renderDash(); renderSummary();
 });
+$('okmode').addEventListener('change', e => {
+  dash.ok_switch = e.target.value !== 'focus';
+  renderCockpitMeta(); renderSummary();
+});
 $('carup').addEventListener('input', e => { dash.car_up = +e.target.value; $('carupv').textContent = dash.car_up; applyCockpitMapTheme(); });
 $('accup').addEventListener('input', e => { dash.acc_up = +e.target.value; $('accupv').textContent = dash.acc_up; applyCockpitMapTheme(); });
 $('amapturn').addEventListener('change', e => { dash.amap_turn = +e.target.value; });
@@ -1131,11 +1134,15 @@ $('order').addEventListener('dragover', e => { const li = e.target.closest('li[d
 $('order').addEventListener('drop', e => { const li = e.target.closest('li[data-ix]'); if (!li || dragIx < 0) return; e.preventDefault(); const to = +li.dataset.ix; const L = curItems(); const [m] = L.splice(dragIx, 1); L.splice(to, 0, m); dragIx = -1; renderDash(); renderSummary(); });
 
 $('save').addEventListener('click', async () => {
+  if (!S.features.some(f => sel[f.id] === 'install' || sel[f.id] === 'uninstall')) {
+    showModal('请至少选择 1 项功能', '请至少勾选 1 项要安装或卸载的功能，再保存到 U 盘。');
+    return;
+  }
   const btn = $('save'); btn.disabled = true; btn.textContent = '正在保存…';
   try {
     const r = await api('/api/apply', {
       features: sel,
-      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: dash.x, y: dash.y, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: dash.amap_turn, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: sel.mapswitch === 'install'},
+      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: dash.x, y: dash.y, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: dash.amap_turn, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false},
       v23: {enabled: !!v23Cfg.enabled, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });
@@ -1199,11 +1206,9 @@ document.addEventListener('click', async e => {
   }
   $('ver').textContent = S.version;
   S.features.forEach(f => { const s = S.states[f.id]; sel[f.id] = s === 'missing' ? 'skip' : (s === 'mixed' ? 'install' : s); });
-  if (sel.mapswitch === 'install') { sel.cluster = 'install'; sel.hud = 'install'; }
   if (sel.cluster === 'install' && sel.hud !== 'install') sel.hud = 'install';
   if (sel.siri === 'install' && sel.hud !== 'install') sel.hud = 'install';
-  if (sel.hud === 'uninstall') { sel.cluster = 'uninstall'; sel.mapswitch = 'uninstall'; sel.siri = 'uninstall'; }
-  if (sel.cluster === 'uninstall') { sel.mapswitch = 'uninstall'; }
+  if (sel.hud === 'uninstall') { sel.cluster = 'uninstall'; sel.siri = 'uninstall'; }
   dash = JSON.parse(JSON.stringify(S.dash));
   if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
   if (S.wifi) {

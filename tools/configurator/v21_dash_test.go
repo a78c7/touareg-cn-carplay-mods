@@ -19,7 +19,6 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		"未选模块/VW_HUD_1_RouteGuidance",
 		"未选模块/VW_HUD_2_ClusterNav",
 		"未选模块/VW_HUD_3_CarPlayCluster/Update",
-		"未选模块/VW_HUD_4_OkMapSwitch/Update",
 		"未选模块/VW_HUD_5_SiriShortPress/Update",
 		"未选模块/VW_Wireless5GHzFix",
 		"未选模块/VW_NoBtAuthPopup/Update",
@@ -33,22 +32,22 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 
 	p := pkg{Root: tmp}
 
-	// 验证前置依赖校验：单独装 mapswitch / siri 而未勾 hud 应被后端拒绝
+	// 验证前置依赖校验：单独装 cluster / siri 而未勾 hud 应被后端拒绝
 	badReq := applyReq{
 		Features: map[string]string{
 			"fullscreen": "skip", "carplay": "skip", "aa": "skip", "carlife": "skip",
-			"hud": "skip", "cluster": "skip", "mapswitch": "install", "siri": "skip",
+			"hud": "skip", "cluster": "install", "siri": "skip",
 			"wifi5gfix": "skip", "nobtauth": "skip", "nosimpopup": "skip", "wifi": "skip",
 		},
 		Dash: defaultDash(),
 	}
 	if _, _, err := p.apply(badReq); err == nil {
-		t.Fatalf("expected dependency validation error when mapswitch=install without hud+cluster")
+		t.Fatalf("expected dependency validation error when cluster=install without hud")
 	}
 	badSiri := badReq
 	badSiri.Features = map[string]string{
 		"fullscreen": "skip", "carplay": "skip", "aa": "skip", "carlife": "skip",
-		"hud": "skip", "cluster": "skip", "mapswitch": "skip", "siri": "install",
+		"hud": "skip", "cluster": "skip", "siri": "install",
 		"wifi5gfix": "skip", "nobtauth": "skip", "nosimpopup": "skip", "wifi": "skip",
 	}
 	if _, _, err := p.apply(badSiri); err == nil {
@@ -63,7 +62,6 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			"carlife":    "skip",
 			"hud":        "install",
 			"cluster":    "install",
-			"mapswitch":  "install",
 			"siri":       "install",
 			"wifi5gfix":  "skip",
 			"nobtauth":   "skip",
@@ -89,17 +87,19 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			NavBox:   2,
 			NavSide:  "right",
 			NavTz:    8,
+			OkSwitch: true,
 		},
 	}
 
 	if _, _, err := p.apply(req); err != nil {
 		t.Fatalf("apply v21 dash failed: %v", err)
 	}
-	if !isDir(filepath.Join(tmp, "Mods", "VW_HUD_4_OkMapSwitch")) {
-		t.Fatalf("expected VW_HUD_4_OkMapSwitch in Mods/ when mapswitch=install")
-	}
 	if !isDir(filepath.Join(tmp, "Mods", "VW_HUD_5_SiriShortPress")) {
 		t.Fatalf("expected VW_HUD_5_SiriShortPress in Mods/ when siri=install")
+	}
+	clUpd := filepath.Join(tmp, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
+	if isFile(filepath.Join(clUpd, "switch_off")) || !isFile(filepath.Join(clUpd, "switch_on")) {
+		t.Fatalf("expected switch_off absent and switch_on present for smart OK mode")
 	}
 
 	got, found := p.readDash()
@@ -107,7 +107,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		t.Fatalf("expected dash.conf to be found")
 	}
 	if !got.Bars || !got.Smooth || !got.OkSwitch || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
-		t.Fatalf("unexpected v23.5 dash fields: %+v", got)
+		t.Fatalf("unexpected dash fields: %+v", got)
 	}
 	if strings.Join(got.Items, ",") != "realspeed,rpm,yaw,cabin,cond" {
 		t.Fatalf("unexpected left items: %v", got.Items)
@@ -116,19 +116,31 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected right items: %v", got.RItems)
 	}
 
-	// 关闭运动条、平滑动画并卸载 mapswitch
-	req.Features["mapswitch"] = "uninstall"
+	// 关闭运动条、平滑动画并切换 OK 键为「专注切皮肤模式」（写入 switch_off、删 switch_on）
+	req.Dash.OkSwitch = false
 	req.Dash.Bars = false
 	req.Dash.Smooth = false
 	if _, _, err := p.apply(req); err != nil {
 		t.Fatalf("re-apply failed: %v", err)
 	}
-	if !isFile(filepath.Join(tmp, "Mods", "VW_HUD_4_OkMapSwitch", "uninstall.txt")) {
-		t.Fatalf("expected uninstall.txt in Mods/VW_HUD_4_OkMapSwitch")
+	if !isFile(filepath.Join(clUpd, "switch_off")) || isFile(filepath.Join(clUpd, "switch_on")) {
+		t.Fatalf("expected switch_off present and switch_on absent for focus-theme OK mode")
 	}
 	got2, _ := p.readDash()
 	if got2.Bars || got2.Smooth || got2.OkSwitch {
 		t.Fatalf("expected Bars=false Smooth=false OkSwitch=false, got %+v", got2)
+	}
+
+	// 再次切回「默认智能切换」（清理 switch_off、写回 switch_on）
+	req.Dash.OkSwitch = true
+	if _, _, err := p.apply(req); err != nil {
+		t.Fatalf("re-apply smart ok mode failed: %v", err)
+	}
+	if isFile(filepath.Join(clUpd, "switch_off")) || !isFile(filepath.Join(clUpd, "switch_on")) {
+		t.Fatalf("expected switch_off removed and switch_on written when restoring smart OK mode")
+	}
+	if got3, _ := p.readDash(); !got3.OkSwitch {
+		t.Fatalf("expected OkSwitch=true after restoring smart mode, got %+v", got3)
 	}
 
 	// Switch to record mode and verify AI guide contains 34 real sensor columns
@@ -156,8 +168,11 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	if len(st.Errors) > 0 {
 		t.Fatalf("unexpected USB package errors: %v", st.Errors)
 	}
-	if len(features) != 12 {
-		t.Fatalf("expected 12 streamlined features, got %d", len(features))
+	if len(features) != 11 {
+		t.Fatalf("expected 11 streamlined features (VW_HUD_4_OkMapSwitch retired), got %d", len(features))
+	}
+	if isDir(filepath.Join(realUSB, parkDir, "VW_HUD_4_OkMapSwitch")) || isDir(filepath.Join(realUSB, "Mods", "VW_HUD_4_OkMapSwitch")) {
+		t.Fatalf("retired VW_HUD_4_OkMapSwitch directory must not exist in USB/")
 	}
 	for _, f := range features {
 		if st.States[f.ID] != "skip" {
@@ -173,8 +188,8 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 			}
 		}
 	}
-	if st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
-		t.Fatalf("expected OkSwitch=false, Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
+	if !st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
+		t.Fatalf("expected OkSwitch=true (smart switch default), Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)

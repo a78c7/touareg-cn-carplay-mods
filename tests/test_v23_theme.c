@@ -6,7 +6,7 @@
  *   2. Built-in V23_DEFAULT_CLASSIC_JS (CarPlay live + idle mode)
  *   3. Multi-skin THEMES[] single-file parsing & switching + 72KB payload + 140KB oversize reject
  *   4. Cold-start NaN/-999 sanitization + bus.ready.* flags (.toFixed() never throws)
- *   5. 6 safety fuses: syntax error, ReferenceError, 35ms infinite loop kill,
+ *   5. 6 safety fuses: syntax error, ReferenceError, 80ms infinite loop kill,
  *      4MB memory bomb OOM kill, 256KB stack overflow kill, blocked eval()/Function()
  *   6. Same-frame zero-black-screen fallback recovery
  *   7. CarPlay RGBX luminance auto day/night hysteresis
@@ -23,6 +23,7 @@ typedef struct {
     int clear_n, map_n, shader_n, rect_n, circle_n, line_n, poly_n, arc_n;
     int ticks_n, needle_n, seg_n, bi_n, range_n, text_n, dash_n, nav_n, arrow_n;
     int cover_blur_n, cover_n, media_text_n;
+    int dash_left_n, dash_right_n, nav_left_n, nav_right_n;
     float last_r, last_g, last_b, last_a;
     char last_text[128];
     char last_arrow[32];
@@ -42,8 +43,18 @@ static void m_seg(void *u, float x, float y, float w, float h, float f, const v2
 static void m_bi(void *u, float x, float y, float w, float h, float f, const v23_bibar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->bi_n++; }
 static void m_rng(void *u, float x, float y, float w, float h, float f, const v23_rangebar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->range_n++; }
 static void m_text(void *u, const char *s, float x, float y, const v23_text_opts_t *o) { (void)x;(void)y;(void)o; mock_rec_t *m = (mock_rec_t *)u; m->text_n++; snprintf(m->last_text, sizeof(m->last_text), "%s", s); }
-static void m_dash(void *u, float x, float y, float w, int side) { (void)x;(void)y;(void)w;(void)side; ((mock_rec_t *)u)->dash_n++; }
-static void m_nav(void *u, float x, float y, float w, float h, int a) { (void)x;(void)y;(void)w;(void)h;(void)a; ((mock_rec_t *)u)->nav_n++; }
+static void m_dash(void *u, float x, float y, float w, int side) {
+    (void)x; (void)y; (void)w;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->dash_n++;
+    if (side == 0) m->dash_left_n++; else m->dash_right_n++;
+}
+static void m_nav(void *u, float x, float y, float w, float h, int a) {
+    (void)y; (void)w; (void)h; (void)a;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->nav_n++;
+    if (x < 500.0f) m->nav_left_n++; else m->nav_right_n++;
+}
 static void m_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgba_t c) { (void)x;(void)y;(void)sz;(void)c; mock_rec_t *m = (mock_rec_t *)u; m->arrow_n++; snprintf(m->last_arrow, sizeof(m->last_arrow), "%s", tp ? tp : ""); }
 static void m_cover_blur(void *u, const v23_cover_blur_opts_t *o) { (void)o; ((mock_rec_t *)u)->cover_blur_n++; }
 static void m_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)o; ((mock_rec_t *)u)->cover_n++; }
@@ -156,7 +167,7 @@ int main(void) {
         v23_sandbox_destroy(&sb);
     }
 
-    /* 3. Built-in default classic (CarPlay live + idle) */
+    /* 3. Built-in default classic (CarPlay live + idle + left nav anti-ghosting + nav_box==2 standby) */
     {
         mock_rec_t rec; memset(&rec, 0, sizeof(rec));
         v23_draw_ops_t ops = make_ops(&rec);
@@ -165,10 +176,77 @@ int main(void) {
         v23_bus_t b_live = make_bus(1, 0);
         v23_bus_t b_idle = make_bus(0, 0);
         if (v23_sandbox_load_code(&sb, "default_classic.js", V23_DEFAULT_CLASSIC_JS, strlen(V23_DEFAULT_CLASSIC_JS)) != 0 ||
+            strcmp(sb.metas[0].name, "内置默认经典版") != 0 ||
             v23_sandbox_render_frame(&sb, &b_live, NULL, NULL) != 0 ||
             v23_sandbox_render_frame(&sb, &b_idle, NULL, NULL) != 0 ||
-            rec.map_n != 1 || rec.arc_n != 2 || rec.dash_n != 2 || rec.nav_n != 2) {
-            fprintf(stderr, "FAIL default_classic check: %s\n", sb.last_err);
+            rec.map_n != 1 || rec.arc_n != 2 || rec.dash_n != 2 || rec.nav_n != 2 ||
+            rec.dash_left_n != 2 || rec.dash_right_n != 0 || rec.nav_left_n != 0 || rec.nav_right_n != 2) {
+            fprintf(stderr, "FAIL default_classic check: name=%s err=%s\n", sb.metas[0].name, sb.last_err);
+            fails++;
+        }
+
+        /* 3b. 左导航卡互斥防重影：nav_box=1 + nav_live=1 + nav_side='left' 时左栏只画导航卡、绝不叠画左框，右栏正常画右框 */
+        memset(&rec, 0, sizeof(rec));
+        v23_bus_t b_left_nav = make_bus(1, 0);
+        b_left_nav.conf_show = 1; b_left_nav.conf_r_show = 1;
+        b_left_nav.conf_nav_box = 1; b_left_nav.nav_live = 1;
+        snprintf(b_left_nav.conf_nav_side, sizeof(b_left_nav.conf_nav_side), "left");
+        if (v23_sandbox_render_frame(&sb, &b_left_nav, NULL, NULL) != 0 ||
+            rec.nav_left_n != 1 || rec.nav_right_n != 0 ||
+            rec.dash_left_n != 0 || rec.dash_right_n != 1) {
+            fprintf(stderr, "FAIL default_classic left nav anti-ghosting: navL=%d navR=%d dashL=%d dashR=%d\n",
+                    rec.nav_left_n, rec.nav_right_n, rec.dash_left_n, rec.dash_right_n);
+            fails++;
+        }
+
+        /* 3c. nav_box==2 常驻待机卡（右侧）：未导航 (nav_live=0) 仍画右导航待机卡且不叠画右框 */
+        memset(&rec, 0, sizeof(rec));
+        v23_bus_t b_standby_r = make_bus(1, 0);
+        b_standby_r.conf_show = 1; b_standby_r.conf_r_show = 1;
+        b_standby_r.conf_nav_box = 2; b_standby_r.nav_live = 0;
+        snprintf(b_standby_r.conf_nav_side, sizeof(b_standby_r.conf_nav_side), "right");
+        if (v23_sandbox_render_frame(&sb, &b_standby_r, NULL, NULL) != 0 ||
+            rec.nav_left_n != 0 || rec.nav_right_n != 1 ||
+            rec.dash_left_n != 1 || rec.dash_right_n != 0) {
+            fprintf(stderr, "FAIL default_classic nav_box==2 right standby: navL=%d navR=%d dashL=%d dashR=%d\n",
+                    rec.nav_left_n, rec.nav_right_n, rec.dash_left_n, rec.dash_right_n);
+            fails++;
+        }
+
+        /* 3d. nav_box==2 常驻待机卡（左侧）：未导航 (nav_live=0) 画左导航待机卡且不叠画左框，右栏画右框 */
+        memset(&rec, 0, sizeof(rec));
+        v23_bus_t b_standby_l = make_bus(1, 0);
+        b_standby_l.conf_show = 1; b_standby_l.conf_r_show = 1;
+        b_standby_l.conf_nav_box = 2; b_standby_l.nav_live = 0;
+        snprintf(b_standby_l.conf_nav_side, sizeof(b_standby_l.conf_nav_side), "left");
+        if (v23_sandbox_render_frame(&sb, &b_standby_l, NULL, NULL) != 0 ||
+            rec.nav_left_n != 1 || rec.nav_right_n != 0 ||
+            rec.dash_left_n != 0 || rec.dash_right_n != 1) {
+            fprintf(stderr, "FAIL default_classic nav_box==2 left standby: navL=%d navR=%d dashL=%d dashR=%d\n",
+                    rec.nav_left_n, rec.nav_right_n, rec.dash_left_n, rec.dash_right_n);
+            fails++;
+        }
+
+        /* 3e. nav_box==1 未导航 (nav_live=0) 与 nav_box==0 导航中：均不画导航卡，双侧按 show/r_show 正常画框 */
+        memset(&rec, 0, sizeof(rec));
+        v23_bus_t b_nonav = make_bus(1, 0);
+        b_nonav.conf_show = 1; b_nonav.conf_r_show = 1;
+        b_nonav.conf_nav_box = 1; b_nonav.nav_live = 0;
+        snprintf(b_nonav.conf_nav_side, sizeof(b_nonav.conf_nav_side), "left");
+        if (v23_sandbox_render_frame(&sb, &b_nonav, NULL, NULL) != 0 ||
+            rec.nav_n != 0 || rec.dash_left_n != 1 || rec.dash_right_n != 1) {
+            fprintf(stderr, "FAIL default_classic nav_box==1 idle: nav=%d dashL=%d dashR=%d\n",
+                    rec.nav_n, rec.dash_left_n, rec.dash_right_n);
+            fails++;
+        }
+        memset(&rec, 0, sizeof(rec));
+        v23_bus_t b_navoff = make_bus(1, 0);
+        b_navoff.conf_show = 1; b_navoff.conf_r_show = 1;
+        b_navoff.conf_nav_box = 0; b_navoff.nav_live = 1;
+        if (v23_sandbox_render_frame(&sb, &b_navoff, NULL, NULL) != 0 ||
+            rec.nav_n != 0 || rec.dash_left_n != 1 || rec.dash_right_n != 1) {
+            fprintf(stderr, "FAIL default_classic nav_box==0 off: nav=%d dashL=%d dashR=%d\n",
+                    rec.nav_n, rec.dash_left_n, rec.dash_right_n);
             fails++;
         }
         v23_sandbox_destroy(&sb);
@@ -233,10 +311,24 @@ int main(void) {
         v23_sandbox_destroy(&sb);
     }
 
-    /* 6. 6 Safety fuses */
+    /* 6. 7 Safety fuses (incl. >80ms timeout message check) */
     fails += assert_fault("syntax", "const THEME={}; function render(){ const a = ((1+; }", 1);
     fails += assert_fault("ref_err", "const THEME={}; function render(){ return nope.x; }", 0);
-    fails += assert_fault("loop_35ms", "const THEME={}; function render(){ while(true){} }", 0);
+    {
+        mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+        v23_draw_ops_t ops = make_ops(&rec);
+        v23_sandbox_t sb;
+        v23_sandbox_init(&sb, &ops);
+        const char *loop_js = "const THEME={}; function render(){ while(true){} }";
+        v23_bus_t bus = make_bus(1, 0);
+        if (v23_sandbox_load_code(&sb, "loop.js", loop_js, strlen(loop_js)) != 0 ||
+            v23_sandbox_render_frame(&sb, &bus, NULL, NULL) == 0 ||
+            strstr(sb.last_err, ">80ms") == NULL || strstr(sb.last_err, "35ms") != NULL) {
+            fprintf(stderr, "FAIL loop_80ms fuse message: got '%s'\n", sb.last_err);
+            fails++;
+        }
+        v23_sandbox_destroy(&sb);
+    }
     fails += assert_fault("oom_4mb", "const THEME={}; function render(){ var a=[]; while(true) a.push('X'.repeat(8192)); }", 0);
     fails += assert_fault("stack_256k", "const THEME={}; function f(n){return f(n+1)+1;} function render(){f(0);}", 0);
     fails += assert_fault("no_eval", "const THEME={}; function render(){ eval('1+1'); }", 0);

@@ -11,7 +11,7 @@
 Single-USB, no-disassembly, no-firmware-upgrade toolkit unlocking wireless & full-screen CarPlay, full-screen Baidu CarLife enhancement, Windshield HUD navigation, Digital Cockpit map & live driving telemetry, plus phone-based wireless setup and updates.
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3.2</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3.3</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#4-step-usb-installation">4-Step Install</a> ·
   <a href="#compatibility">Compatibility</a> ·
@@ -46,7 +46,7 @@ Single-USB, no-disassembly, no-firmware-upgrade toolkit unlocking wireless & ful
 https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 
 <div align="center">
-  <sub><i>In-car demo video (click for audio; bilingual CN/EN subtitles; opening clip shows a 60 fps custom cluster theme).</i></sub>
+  <sub><i>In-car demo video (click for audio; bilingual CN/EN subtitles; opening clip shows a custom cluster theme).</i></sub>
 </div>
 
 <br>
@@ -85,10 +85,9 @@ No command line required — double-click the offline configurator on your USB d
 | | **Android Auto** | Unlocks factory-inactive Android Auto (CN 2019–2023 pre-facelift ships without factory Android Auto) | MH2p Generic |
 | | **Full-Screen Baidu CarLife** | Native 1:1 15" full-screen (`1664×736@20fps`), crash shield for modern CarLife+, blocks cluster activation popup, optional Bluetooth audio focus lock; pairs with Navigation to HUD for Windshield HUD turn arrows with 1s auto-clear on unplug; 100% independent from CarPlay (off by default; wired USB only — stock wireless CarLife is a stub; single-stream protocol, no 2nd-screen cluster map) | CN Touareg `P*` |
 | **HUD & Cluster** | **Navigation to HUD** | Projects Apple Maps, AMap, or Baidu turn arrows, distance, street names, and lanes onto the Windshield HUD (requires factory HUD; works wired & wireless) | CN Touareg `P*` |
-| | **Cluster Map + Driving Telemetry** | Displays live CarPlay map in the 12" Digital Cockpit (auto-centers AMap, supports steering-wheel zoom) with symmetrical 51-channel driving gauges (ambient accent color & dead-zero auto-fallback), navigation card, and 60 fps custom themes | CN Touareg `P*` |
-| | **Steering-Wheel `OK` Map Switch** | Double-tap right `OK` (`480 ms` window) on the map screen to toggle CarPlay/stock map; triple-tap `OK` cycles custom themes when both are active (without this module, double-tap `OK` switches themes directly) | CN Touareg `P*` |
+| | **Cluster Map + Driving Telemetry** | Displays live CarPlay map in the 12" Digital Cockpit (auto-centers AMap, supports steering-wheel zoom) with symmetrical 51-channel driving gauges (ambient accent color & dead-zero auto-fallback), navigation card, custom themes & music cover art (locked 30 fps zero-flicker in-car), and built-in two-state steering-wheel `OK` shortcut | CN Touareg `P*` |
 | | **Voice Button Short-Press Siri (Experimental)** | Short-press the steering-wheel voice button to invoke Siri during CarPlay (factory long-press unchanged; on some firmwares short-press may also trigger factory voice control) | CN Touareg `P*` |
-| **Wireless & Setup** | **Mobile Wireless Console** | **CarPlay zero-interference direct access**: open `http://10.174.189.1:8080` over Wireless CarPlay to edit gauges, switch themes, install signed offline OTA, and export diagnostics (no hotspot needed; optional 30-min on-demand Hotspot/SSH) | MH2p Generic |
+| **Wireless & Setup** | **Mobile Wireless Console** | **CarPlay zero-interference direct access**: open `http://10.174.189.1:8080` over Wireless CarPlay to edit gauges, switch themes, install signed offline OTA, and export diagnostics (no hotspot needed for Wireless CarPlay; wired CarPlay / CarLife or SSH can connect via optional on-demand 30-min Hotspot/SSH) | MH2p Generic |
 | **Fixes & Noise** | **P2878 5 GHz Wireless Region Fix** | Only needed if upgrading legacy firmware (e.g. `P9832`) to `P2878` broke wireless CarPlay while wired still works | CN Touareg `P*` |
 | | **Suppress Bluetooth "Enter Username" Popup** | Blocks the recurring Bluetooth login prompt without affecting calls, audio, or CarPlay | VW MH2p |
 | | **Suppress "SIM for Data Only" Popup** | Blocks the recurring SIM data-only prompt during CarPlay without affecting mobile data or SOS | VW MH2p |
@@ -98,9 +97,9 @@ No command line required — double-click the offline configurator on your USB d
 
 | Owner Profile | Recommended Selection | Notes |
 | :--- | :--- | :--- |
-| **Most Touareg owners** | Click the one-click preset **Driving Essentials** (Full-Screen + Wireless CarPlay + HUD + Cluster Map + `OK` Map Switch); add Short-Press Siri if desired | Balanced navigation with instant fallback to stock map |
+| **Most Touareg owners** | Click the one-click preset **Driving Essentials** (Full-Screen + Wireless CarPlay + HUD + Cluster Map + **`8080` Zero-Interference Wireless Console**, with built-in smart `OK` key switching); add Short-Press Siri if desired | Set a 6–16 char PIN and save with zero hotspot needed; edit gauges, switch themes, and flash signed OTA from your phone |
 | **Android owners (wired Baidu CarLife)** | Enable **Full-Screen Baidu CarLife** (off by default); also enable **Navigation to HUD** for windshield turn arrows | 100% independent from CarPlay; wired USB only, single-stream protocol (no 2nd-screen cluster map) |
-| **Phone setup + cable-free updates** | Add **Mobile Wireless Console** (leave SSH unchecked for daily use) | Adjust gauges, switch themes, and install signed updates from your phone browser |
+| **Custom module pick + phone setup** | Enable **Mobile Wireless Console** (already included in **Driving Essentials**; leave SSH unchecked for daily use) | Direct `http://10.174.189.1:8080` over Wireless CarPlay; wired / CarLife users can optionally prefill a hotspot |
 | **Annoying popups** | Enable **Suppress Bluetooth "Enter Username"** or **Suppress "SIM for Data Only"** as needed | Independent toggles, zero conflict |
 | **Upgraded to P2878 and lost wireless** | Enable **P2878 5 GHz Wireless Region Fix** | Not needed on factory `P2878` units where wireless CarPlay already works after activation |
 
@@ -138,7 +137,7 @@ No command line required — double-click the offline configurator on your USB d
    ├── Data/                          ← Must sit directly at USB root
    ├── Meta/                          ← Must sit directly at USB root
    ├── Mods/                          ← Empty by default; populated by the configurator
-   ├── 未选模块/                       ← Holds all 13 module folders (HUD = VW_HUD_1 + VW_HUD_2)
+   ├── 未选模块/                       ← Holds all 12 module folders (HUD = VW_HUD_1 + VW_HUD_2)
    └── 改装设置（Windows）.exe / （Mac）.command
    ```
 3. **Run the Configurator & Save (Required)**: Launch **`改装设置（Windows）.exe`** or **`改装设置（Mac）.command`** from the USB root (flashing without running it installs nothing):
@@ -148,7 +147,7 @@ No command line required — double-click the offline configurator on your USB d
 
 > [!NOTE]
 > - **Unsigned Binary Warning**: The desktop configurator has no commercial signing certificate (Windows: *More info → Run anyway*; macOS: *System Settings → Privacy & Security → Open Anyway*). Built by GitHub Actions from [`tools/configurator`](tools/configurator) with `SHA256SUMS.txt`; binds only to `127.0.0.1` and never connects to the internet.
-> - **Upgrading from `v22.01` or Earlier**: Flash `v22.1` / `v24.0` **once via USB** (preserves existing `cl.conf` and `web.pin`; if `web.pin` was never set, a 6-digit PIN displays on the cluster on first boot and clears after first login); wireless OTA resumes afterward.
+> - **Upgrading from `v22.01` or Earlier**: Flash `v24.3.3` **once via USB** (preserves existing `cl.conf` and `web.pin`; if `web.pin` was never set, a 6-digit PIN displays on the cluster on first boot and clears after first login); wireless OTA resumes afterward.
 > - **Black Borders After First Flash**: Tap *Forget This Car* in iPhone Bluetooth/CarPlay settings and reconnect once.
 
 ---
@@ -158,14 +157,14 @@ No command line required — double-click the offline configurator on your USB d
 
 ### Daily Controls
 - **Cluster & HUD**: Use the right steering-wheel **left/right page buttons** to switch to the Navigation menu, and short-press **`VIEW`** (or use infotainment *Vehicle Settings → Digital Cockpit*) to hide the side dials; CarPlay projects automatically, syncs with night mode, and shifts up when ACC is active.
-- **Steering-Wheel Shortcuts**: With `v23` themes enabled and without the map-switch module, **double-tap `OK`** switches themes directly; with `VW_HUD_4_OkMapSwitch` also installed, **double-tap `OK` (`480 ms` window)** toggles CarPlay/stock map and **triple-tap `OK`** cycles themes; short-press voice invokes Siri when enabled (same functions on 2019–2020 physical and 2021–2023 capacitive steering wheels).
-- **1:1 Browser Simulator & Drive Logs**: Open [`tools/preview/index.html`](tools/preview/index.html) locally to test layouts, `v23` themes, or replay 10 Hz CSV logs (optional drive-log USB mode can be toggled in the configurator using a reliable brand-name drive in a front data USB port).
+- **Steering-Wheel Shortcuts (Two-State `OK` Key)**: No standalone map-switch module is needed. By default (**Smart mode**): with custom themes installed, **double-tap `OK` (`480 ms` window)** switches themes and **triple-tap `OK`** toggles CarPlay/stock map; without custom themes, **double-tap `OK` (0-delay)** toggles CarPlay/stock map immediately. Enable **Focus Theme mode (`switch_off`)** in the configurator or `8080` console to disable stock-map toggling and switch themes on **0-delay double-tap `OK`**. Short-press voice invokes Siri when enabled (same functions on 2019–2020 physical and 2021–2023 capacitive steering wheels).
+- **Browser Theme Reference Sandbox & Drive Logs**: Open [`tools/preview/index.html`](tools/preview/index.html) locally to check `1920×639` safe zones, verify `v23` theme data structures, or replay 10 Hz CSV logs (Canvas2D differs physically from Tegra K1 GLES2 — verify final visuals in-car; optional drive-log USB mode can be toggled in the configurator using a reliable brand-name drive in a front data USB port).
 
 ### Known AMap Quirks & Troubleshooting
 - **AMap icon centering & zoom**: AMap offsets its car icon toward the destination (~3 cm); vision-based centering restores it below the clock within ~3s. AMap resets zoom level automatically on speed/junctions, and does not send CarPlay lane guidance (use Baidu Maps if lane arrows are needed).
 - **Center Screen Works, But No Cluster Map (2nd Screen)**: (1) If Apple Maps projects to the cluster while AMap does not, verify **iPhone 12+ & iOS 17.4+** (AMap requirement); (2) if using an aftermarket wireless CarPlay dongle, unplug it and use factory Wireless CarPlay or wired USB (most dongles drop `altScreen`).
-- **One-Click Uninstall**: Set unwanted modules to **Uninstall** in the configurator, save, and flash once (uninstalling HUD must also uninstall Cluster Map, `OK` Map Switch, and Short-Press Siri).
-- **Diagnostics for Issues**: Export a sanitized diagnostic bundle from `http://touareg.local:8080` (passwords/PINs/VINs/phones auto-redacted), or create a `cluster_logs` folder on a USB drive for 2 minutes; **never share your vehicle `backup` folder**.
+- **One-Click Uninstall**: Set unwanted modules to **Uninstall** in the configurator, save, and flash once (uninstalling HUD must also uninstall Cluster Map and Short-Press Siri; Full-Screen CarPlay uninstall now reverts in-place without disturbing coexisting Full-Screen CarLife).
+- **Diagnostics for Issues**: Export a sanitized diagnostic bundle from `http://10.174.189.1:8080` over Wireless CarPlay (wired CarPlay / CarLife users can connect via optional phone hotspot; passwords/PINs/VINs/phones auto-redacted), or create a `cluster_logs` folder on a USB drive for 2 minutes; **never share your vehicle `backup` folder**.
 - **Previously Shop-Modified Car (No Errors, But No Cluster Map / Battery Drain)**: Check `Logs/` on the USB drive after flashing — `WARN: suspected shop` indicates a leftover shop auto-restore script blocking startup. Cleanest fix is an official dealership stock firmware reflash; never use untrusted online firmware packs (technical details & targeted cleanup in [`docs/07` Sec. 12](docs/07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥)).
 
 </details>
@@ -203,7 +202,7 @@ No command line required — double-click the offline configurator on your USB d
 Enable key-only SSH (`:2012`) in the configurator (per-car Ed25519 key saved to Desktop `途锐无线SSH密钥/touareg_ed25519`, never stored on the USB drive). When debugging is needed, tap **Enable Temporary Hotspot / SSH (30 min)** in `http://10.174.189.1:8080` → **网络** (Hotspot / SSH) and connect via `root@touareg.local:2012` (auto-cleans after 30 min or reboot). Respect these QNX 6.6 / Tegra K1 hardware guardrails:
 - **RAM (~2 GB) & `/tmp` (tmpfs)**: Never store large files or unbounded logs in `/tmp`; keep resident helper processes lean.
 - **eMMC flash wear**: Keep `/mnt/app` read-only normally; never write high-frequency telemetry to `/mnt/app` or `/mnt/ota` (use `/tmp/dash.state` & `/tmp/cluster_cp.state`); write atomically via `.new` + `sync && mount -ur /mnt/app`. Never alter `/ifs`, `/mnt/system`, or CAN sleep power management.
-- **Zero-flicker GLES2 rendering**: For custom cluster themes with live CarPlay map & music metadata, use `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + dual private texture ping-pong `RGB565`/ROI zero-flicker engine) or standalone `src/cl_render/gles60.c` (`capture=gles60`, dynamic `eglGetProcAddress`, never link `-lGLESv2`). Never run full-screen CPU loops in `dash.c`.
+- **Zero-flicker GLES2 rendering**: For custom cluster themes with live CarPlay map & music metadata, use `src/cl_render/v23_gles.c` (`v23_mode`, frozen QuickJS API + GLES2 + 3-slot cached copy & 3-slot private texture pool, locked 30 fps zero-flicker engine) or standalone `src/cl_render/gles60.c` (`capture=gles60`, dynamic `eglGetProcAddress`, never link `-lGLESv2`). Never run full-screen CPU loops in `dash.c`.
 
 ### Engineering Docs & Source Index
 

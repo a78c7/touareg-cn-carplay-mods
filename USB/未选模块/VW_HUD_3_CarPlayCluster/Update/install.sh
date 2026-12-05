@@ -53,8 +53,7 @@ done
 cp -v $MOD_PATH/cl.conf $D/cl.conf.default && chmod 644 $D/cl.conf.default
 [[ ! -f $D/cl.conf ]] && cp -v $MOD_PATH/cl.conf $D/cl.conf && chmod 644 $D/cl.conf
 [[ -f $MOD_PATH/cl.sh ]] && cp -v $MOD_PATH/cl.sh $D/cl.sh && chmod 755 $D/cl.sh
-# info box items/order/position (v17+): if upgrading an existing install while VW_HUD_4_OkMapSwitch is "skip",
-# preserve existing trip_base and existing switch_off; if VW_HUD_4_OkMapSwitch is also in Mods/, it runs right after step 3.
+# info box items/order/position (v17+): preserve existing trip_base on upgrades unless explicitly changed
 if [[ -f $MOD_PATH/dash.conf ]]; then
     cp -v $MOD_PATH/dash.conf $D/dash.conf.new
     if [ "$HAD_CLUSTER" = "1" ] && [[ -f $D/dash.conf ]]; then
@@ -67,13 +66,17 @@ if [[ -f $MOD_PATH/dash.conf ]]; then
     fi
     chmod 644 $D/dash.conf.new && mv -f $D/dash.conf.new $D/dash.conf
 fi
-# Clean first-time install: OK double-tap map switch defaults to OFF unless VW_HUD_4_OkMapSwitch is installed
-if [ "$HAD_CLUSTER" = "0" ]; then
-    if [[ -f $MOD_PATH/switch_off ]]; then
-        : > $D/switch_off && chmod 644 $D/switch_off
-    else
-        rm -f $D/switch_off
-    fi
+# OK key two-state gesture (v24.3.3):
+# - switch_off absent: smart switch (default; custom theme: double=theme / triple=map; no theme: 0-delay double=map)
+# - switch_off present: focus-theme mode (0-delay double=theme, OK map switch disabled)
+if [[ -f $MOD_PATH/switch_off ]]; then
+    : > $D/switch_off && chmod 644 $D/switch_off
+    echo "ok_gesture: focus-theme mode (switch_off)"
+elif [ "$HAD_CLUSTER" = "0" ] || [[ -f $MOD_PATH/switch_on ]]; then
+    rm -f $D/switch_off
+    echo "ok_gesture: smart switch (default)"
+else
+    echo "ok_gesture: preserving existing head-unit setting"
 fi
 # v23.0 60fps AI custom theme engine (opt-in via configurator; absent -> stay on battle-tested v22.1 path)
 # Auto-enables v23_mode if a non-empty themes_user/my_theme.js is deployed without an explicit v23_off marker.
@@ -90,7 +93,7 @@ elif [[ -s $MOD_PATH/themes_user/my_theme.js && ! -f $MOD_PATH/v23_off ]]; then
 else
     rm -f $D/v23_mode
 fi
-rm -f $D/disable $D/safe_mode $D/triple_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading
+rm -f $D/disable $D/safe_mode $D/triple_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading $D/v23_gl_finish $D/v23_no_gl_finish $D/v23_map_rgba32 $D/v23_force_zerocopy $D/v23_no_zerocopy $D/v23_map_roi $D/v23_nvwsi_fifo $D/v23_no_nvwsi_fifo $D/v23_no_fifo $D/v23_force_vis0 $D/v23_keep_vis1
 # v22.0: record zero-wear crash baselines for 3-crash safe-mode fuse
 ls /mnt/crashlogs/core/dio_manager*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/dio_base_cores
 ls /mnt/crashlogs/core/cl_render*.core.gz /mnt/crashlogs/core/clusterd*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/render_base_cores

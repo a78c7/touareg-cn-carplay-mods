@@ -9,18 +9,25 @@
  *   3. v23 3 槽 cpu_buf 多线程真实无竞争置换压力测试 + 3 槽 map_tex_fb 轮转 + skip_swap 强清 + WHITE_SHIELD + Atlas 水位。
  */
 #include <assert.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "cluster_h264_shm.h"
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
 #include "v23_theme_watch.h"
 #include "v23_white_streak.h"
+#define V23_MEDIA_RETRY_ONLY
+#include "v23_media.h"
 
 /* ---------------- 1. 真实 SHM V2 协议、实时背压与 ABI 兼容回归 ---------------- */
 
@@ -530,7 +537,7 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     free(src);
     free(dst);
 
-    /* 5) 核验 clusterd.c 中 want_gles60 严格位于 shm stall timeout (active = 0) 之后（Issue #32） */
+    /* 5) 核验 clusterd.c 单调时钟、fstat 防 SIGBUS、v23_idle 超时熔断与 want_gles60 顺序 */
     FILE *cf = fopen("src/clusterd/clusterd.c", "rb");
     assert(cf != NULL);
     fseek(cf, 0, SEEK_END);
@@ -545,9 +552,157 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     const char *p_stall = strstr(ct, "if (active && stall >= 20)");
     const char *p_gles  = strstr(ct, "int want_gles60 = (!active");
     assert(p_stall != NULL && p_gles != NULL && p_gles > p_stall);
+
+    /* 5a. mono_sec 使用 CLOCK_MONOTONIC 且全文件禁止在计时/超时差值中使用 time(NULL) */
+    const char *p_mono = strstr(ct, "static time_t mono_sec(void)");
+    const char *p_clk  = strstr(ct, "clock_gettime(CLOCK_MONOTONIC");
+    assert(p_mono != NULL && p_clk != NULL && p_clk > p_mono);
+    for (const char *cur_p = ct; (cur_p = strstr(cur_p, "time(NULL)")) != NULL; cur_p += 10) {
+        const char *ls = cur_p;
+        while (ls > ct && ls[-1] != '\n') ls--;
+        const char *le = cur_p;
+        while (*le && *le != '\n') le++;
+        size_t llen = (size_t)(le - ls);
+        char line[512];
+        if (llen >= sizeof(line)) llen = sizeof(line) - 1u;
+        memcpy(line, ls, llen);
+        line[llen] = '\0';
+        /* 允许的唯一场景：mono_sec 兜底返回、日志 fprintf/snprintf 格式化 */
+        int allowed = (strstr(line, "fprintf(") != NULL) ||
+                      (strstr(line, "snprintf(") != NULL) ||
+                      (strstr(line, "return time(NULL);") != NULL);
+        if (!allowed) {
+            fprintf(stderr, "FAIL clusterd.c wall-clock time(NULL) in timing logic: %s\n", line);
+            assert(allowed);
+        }
+    }
+
+    /* 5b. shm_open 挂载 /cluster_h264_shm 必须在 mmap 之前执行 fstat 尺寸校验（防冷启动 SIGBUS） */
+    const char *p_shm  = strstr(ct, "shm_open(\"/cluster_h264_shm\"");
+    const char *p_fst  = p_shm ? strstr(p_shm, "fstat(fd, &st) == 0") : NULL;
+    const char *p_szck = p_fst ? strstr(p_fst, "(size_t)st.st_size >= sizeof(shm_head_t)") : NULL;
+    const char *p_mmap = p_shm ? strstr(p_shm, "mmap(NULL, sizeof(shm_head_t)") : NULL;
+    assert(p_shm != NULL && p_fst != NULL && p_szck != NULL && p_mmap != NULL);
+    assert(p_fst < p_mmap && p_szck < p_mmap);
+
+    /* 5c. v23_idle 20s 超时分支必须计入 v23_fail_cnt 并落盘 /tmp/v23_fallback_v22 */
+    const char *p_idle_branch = strstr(ct, "} else if (want_gles60)");
+    const char *p_idle_to     = p_idle_branch ? strstr(p_idle_branch, "mono_sec() - started >= (time_t)(v23_child ? 20 : 8)") : NULL;
+    const char *p_idle_fail   = p_idle_to ? strstr(p_idle_to, "++v23_fail_cnt >= 2") : NULL;
+    const char *p_idle_fb     = p_idle_fail ? strstr(p_idle_fail, "/tmp/v23_fallback_v22") : NULL;
+    assert(p_idle_branch != NULL && p_idle_to != NULL && p_idle_fail != NULL && p_idle_fb != NULL);
     free(ct);
 
-    printf("  [PASS] white_streak shield, bilinear cover upscale & clusterd stall->gles60 order\n");
+    /* 5d. 真实文件描述符验证 fstat 尺寸门禁：0B / 8B 拒映射，16B (shm_head_t) 安全 mmap 并可读 */
+    {
+        typedef struct { volatile uint32_t magic, write_pos, total_bytes, flags; } test_shm_head_t;
+        char tmpl[] = "/tmp/touareg_shm_fstat_XXXXXX";
+        int fd = mkstemp(tmpl);
+        assert(fd >= 0);
+        unlink(tmpl);
+        struct stat st;
+        /* 0 字节文件（模拟 shm_open 刚 O_CREAT 尚未 ftruncate 的冷启动窗口）必须拦截 */
+        memset(&st, 0, sizeof(st));
+        assert(fstat(fd, &st) == 0 && !(st.st_size >= 0 && (size_t)st.st_size >= sizeof(test_shm_head_t)));
+        /* 8 字节半截文件也必须拦截 */
+        assert(ftruncate(fd, 8) == 0);
+        memset(&st, 0, sizeof(st));
+        assert(fstat(fd, &st) == 0 && !(st.st_size >= 0 && (size_t)st.st_size >= sizeof(test_shm_head_t)));
+        /* 16 字节完整头结构放行并安全 mmap 访问 */
+        test_shm_head_t init_h = { CLUSTER_SHM_MAGIC, 0u, 1234u, 1u };
+        assert(pwrite(fd, &init_h, sizeof(init_h), 0) == (ssize_t)sizeof(init_h));
+        memset(&st, 0, sizeof(st));
+        assert(fstat(fd, &st) == 0 && st.st_size >= 0 && (size_t)st.st_size >= sizeof(test_shm_head_t));
+        void *p = mmap(NULL, sizeof(test_shm_head_t), PROT_READ, MAP_SHARED, fd, 0);
+        assert(p != MAP_FAILED);
+        const test_shm_head_t *mh = (const test_shm_head_t *)p;
+        assert(mh->magic == CLUSTER_SHM_MAGIC && mh->total_bytes == 1234u);
+        munmap(p, sizeof(test_shm_head_t));
+        close(fd);
+
+        struct timespec ts1, ts2;
+        assert(clock_gettime(CLOCK_MONOTONIC, &ts1) == 0);
+        assert(clock_gettime(CLOCK_MONOTONIC, &ts2) == 0);
+        assert(ts2.tv_sec > ts1.tv_sec || (ts2.tv_sec == ts1.tv_sec && ts2.tv_nsec >= ts1.tv_nsec));
+    }
+
+    printf("  [PASS] white_streak shield, bilinear cover upscale & clusterd mono_sec/fstat/v23_idle fuse\n");
+}
+
+/* ---------------- 6. 真实 v23_media.h 封面解码失败延迟重试状态机回归（Issue #32） ---------------- */
+
+static void test_v23_media_cover_retry_fsm(void) {
+    v23_cover_retry_t r;
+    v23_cover_retry_reset(&r);
+    uint32_t retry_no = 99u;
+
+    /* 6a. 首次半写封面失败 -> 延迟 300ms 放行第 1 次重试并成功，成功后永久锁死不再重复解码 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1000ULL, &retry_no) == 1);
+    assert(retry_no == 0u && r.inflight == 1);
+    /* 解码进行中（inflight=1）绝不重复派发 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1500ULL, &retry_no) == 0);
+    /* 第 1 次尝试失败（半写图） */
+    v23_cover_retry_finish(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 0, 1020ULL);
+    assert(r.inflight == 0 && r.succeeded == 0 && r.retry_fail_cnt == 1u && r.retry_after_ms == 1320ULL);
+    /* 300ms 冷却期内 10Hz 轮询全部拦截 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1100ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1220ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1319ULL, &retry_no) == 0);
+    /* 满 300ms 放行重试 #1 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1320ULL, &retry_no) == 1);
+    assert(retry_no == 1u && r.inflight == 1);
+    /* 重试 #1 成功 -> 锁死当前指纹 */
+    v23_cover_retry_finish(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 1, 1340ULL);
+    assert(r.inflight == 0 && r.succeeded == 1 && r.retry_fail_cnt == 0u);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 2000ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/c1.jpg", 1, 1000, 4096, 9000ULL, &retry_no) == 0);
+
+    /* 6b. 持续损坏文件：首次 + 最多 2 次重试（合计 3 次）后彻底锁死，杜绝 10Hz 死循环 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 2000ULL, &retry_no) == 1);
+    assert(retry_no == 0u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 0, 2010ULL);
+    assert(r.retry_fail_cnt == 1u && r.retry_after_ms == 2310ULL);
+
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 2309ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 2310ULL, &retry_no) == 1);
+    assert(retry_no == 1u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 0, 2320ULL);
+    assert(r.retry_fail_cnt == 2u && r.retry_after_ms == 2620ULL);
+
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 2619ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 2620ULL, &retry_no) == 1);
+    assert(retry_no == 2u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 0, 2630ULL);
+    assert(r.retry_fail_cnt == 3u && r.retry_after_ms == 0ULL);
+
+    /* 第 3 次失败后永久锁死（无论等多久都返回 0） */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 3000ULL, &retry_no) == 0);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 8192, 60000ULL, &retry_no) == 0);
+
+    /* 6c. 路径 / seq / mtime / size 任一变化均立即解锁重新从 retry=0 开始 */
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2000, 9000, 3000ULL, &retry_no) == 1); /* size 变 */
+    assert(retry_no == 0u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 2, 2000, 9000, 1, 3010ULL);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 2, 2001, 9000, 3010ULL, &retry_no) == 1); /* mtime 变 */
+    assert(retry_no == 0u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 2, 2001, 9000, 1, 3020ULL);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/bad.jpg", 3, 2001, 9000, 3020ULL, &retry_no) == 1); /* seq 变 */
+    assert(retry_no == 0u);
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 3, 2001, 9000, 1, 3030ULL);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/new.jpg", 3, 2001, 9000, 3030ULL, &retry_no) == 1); /* path 变 */
+    assert(retry_no == 0u);
+
+    /* 6d. 切歌竞态隔离：旧封面迟到的失败回报绝不污染新封面的 inflight/retry 状态 */
+    v23_cover_retry_finish(&r, "/ramdisks/bad.jpg", 3, 2001, 9000, 0, 3040ULL);
+    assert(r.inflight == 1 && r.retry_fail_cnt == 0u && strcmp(r.tried_cover_path, "/ramdisks/new.jpg") == 0);
+
+    /* 6e. 清空重置后同指纹可重新触发 */
+    v23_cover_retry_finish(&r, "/ramdisks/new.jpg", 3, 2001, 9000, 1, 3050ULL);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/new.jpg", 3, 2001, 9000, 3100ULL, &retry_no) == 0);
+    v23_cover_retry_reset(&r);
+    assert(v23_cover_retry_begin(&r, "/ramdisks/new.jpg", 3, 2001, 9000, 3100ULL, &retry_no) == 1 && retry_no == 0u);
+
+    printf("  [PASS] v23_media.h cover decode delayed-retry FSM (300ms x2, lock after 3 fails, stale-result guard)\n");
 }
 
 int main(void) {
@@ -557,6 +712,7 @@ int main(void) {
     test_v23_state_machines();
     test_v23_theme_watch_boot_and_unlock();
     test_white_streak_bilinear_and_clusterd_order();
+    test_v23_media_cover_retry_fsm();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

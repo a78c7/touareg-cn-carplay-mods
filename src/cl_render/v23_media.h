@@ -16,6 +16,88 @@
 #ifndef V23_MEDIA_H
 #define V23_MEDIA_H
 
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/types.h>
+#include <time.h>
+
+/* 封面单次解码失败延迟重试状态机（纯可移植 C，宿主机单测可定义 V23_MEDIA_RETRY_ONLY 直测）：
+ * 首次失败后延迟 300ms 允许重试最多 2 次（合计最多 3 次尝试），超过后锁死当前指纹直到 path/seq/mtime/size 任一变化。 */
+#define V23_COVER_MAX_RETRIES    2u
+#define V23_COVER_RETRY_DELAY_MS 300ULL
+
+typedef struct {
+    char     tried_cover_path[256];
+    int      tried_cover_seq;
+    time_t   tried_cover_mt;
+    off_t    tried_cover_sz;
+    int      inflight;
+    int      succeeded;
+    uint32_t retry_fail_cnt;
+    uint64_t retry_after_ms;
+} v23_cover_retry_t;
+
+static inline void v23_cover_retry_reset(v23_cover_retry_t *r) {
+    if (!r) return;
+    memset(r, 0, sizeof(*r));
+}
+
+static inline int v23_cover_retry_same_fp(const v23_cover_retry_t *r,
+                                          const char *path, int seq, time_t mt, off_t sz) {
+    if (!r || !path || !path[0] || !r->tried_cover_path[0]) return 0;
+    return (r->tried_cover_seq == seq &&
+            r->tried_cover_mt == mt &&
+            r->tried_cover_sz == sz &&
+            strcmp(r->tried_cover_path, path) == 0) ? 1 : 0;
+}
+
+static inline int v23_cover_retry_begin(v23_cover_retry_t *r,
+                                        const char *path, int seq, time_t mt, off_t sz,
+                                        uint64_t now_ms, uint32_t *out_retry_no) {
+    if (!r || !path || !path[0]) return 0;
+    if (v23_cover_retry_same_fp(r, path, seq, mt, sz)) {
+        if (r->inflight || r->succeeded) return 0;
+        if (r->retry_fail_cnt == 0u || r->retry_fail_cnt > V23_COVER_MAX_RETRIES) return 0;
+        if (now_ms < r->retry_after_ms) return 0;
+        r->inflight = 1;
+        if (out_retry_no) *out_retry_no = r->retry_fail_cnt;
+        return 1;
+    }
+    snprintf(r->tried_cover_path, sizeof(r->tried_cover_path), "%s", path);
+    r->tried_cover_seq = seq;
+    r->tried_cover_mt  = mt;
+    r->tried_cover_sz  = sz;
+    r->inflight        = 1;
+    r->succeeded       = 0;
+    r->retry_fail_cnt  = 0u;
+    r->retry_after_ms  = 0ULL;
+    if (out_retry_no) *out_retry_no = 0u;
+    return 1;
+}
+
+static inline void v23_cover_retry_finish(v23_cover_retry_t *r,
+                                          const char *path, int seq, time_t mt, off_t sz,
+                                          int ok, uint64_t now_ms) {
+    if (!r || !v23_cover_retry_same_fp(r, path, seq, mt, sz)) return;
+    r->inflight = 0;
+    if (ok) {
+        r->succeeded      = 1;
+        r->retry_fail_cnt = 0u;
+        r->retry_after_ms = 0ULL;
+    } else {
+        r->retry_fail_cnt++;
+        if (r->retry_fail_cnt <= V23_COVER_MAX_RETRIES) {
+            r->retry_after_ms = now_ms + V23_COVER_RETRY_DELAY_MS;
+        } else {
+            r->retry_after_ms = 0ULL;
+        }
+    }
+}
+
+#ifndef V23_MEDIA_RETRY_ONLY
+
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
 #define STBI_NO_HDR
@@ -63,16 +145,15 @@ typedef struct {
     int      blur_has_prev;
     float    blur_fade;
 
-    /* 封面脏检查与失败防重试指纹（成功或失败均记录，杜绝坏图 10Hz 死循环重试） */
-    char     loaded_cover_path[256];
-    int      loaded_cover_seq;
-    time_t   loaded_cover_mt;
-    off_t    loaded_cover_sz;
-    char     tried_cover_path[256];
-    int      tried_cover_seq;
-    time_t   tried_cover_mt;
-    off_t    tried_cover_sz;
-    int      allow_cover_decode; /* 仅在用户皮肤激活或调用封面原语时启用异步解码，默认经典皮肤 0 开销 */
+    /* 封面脏检查与失败延迟重试状态（同指纹首次失败后延迟 300ms 最多重试 2 次，超过锁死防 10Hz 死循环） */
+    char              loaded_cover_path[256];
+    int               loaded_cover_seq;
+    time_t            loaded_cover_mt;
+    off_t             loaded_cover_sz;
+    v23_cover_retry_t retry;
+    int               last_cover_sw;
+    int               last_cover_sh;
+    int               allow_cover_decode; /* 仅在用户皮肤激活或调用封面原语时启用异步解码，默认经典皮肤 0 开销 */
 
     /* 异步封面解码与毛玻璃工作线程（彻底移出 GL 渲染主线程，杜绝切歌 80~300ms 冻结） */
     pthread_t       worker_tid;
@@ -85,12 +166,16 @@ typedef struct {
     int             req_seq;
     time_t          req_mt;
     off_t           req_sz;
+    uint32_t        req_retry;
     int             res_ready;
     int             res_ok;
     char            res_path[256];
     int             res_seq;
     time_t          res_mt;
     off_t           res_sz;
+    int             res_sw;
+    int             res_sh;
+    uint64_t        res_done_ms;
     uint8_t        *stage_cov;
     uint8_t        *stage_blur;
     uint64_t        last_decode_us;
@@ -307,7 +392,12 @@ static inline float v23_fclamp(float v, float lo, float hi) {
 }
 
 /* 纯 CPU 侧封面解码 + 384x384 裁方 + 128x64 3 遍毛玻璃计算（运行在后台工作线程，零 GL 调用，零主线程阻塞） */
-static int v23_media_decode_cover_cpu(const char *path, off_t expected_sz, uint8_t *cov_out, uint8_t *blur_out) {
+static int v23_media_decode_cover_cpu(const char *path, off_t expected_sz,
+                                      uint8_t *cov_out, uint8_t *blur_out,
+                                      int *out_sw, int *out_sh, size_t *out_nr) {
+    if (out_sw) *out_sw = 0;
+    if (out_sh) *out_sh = 0;
+    if (out_nr) *out_nr = 0;
     if (!path || !path[0] || !cov_out || !blur_out || expected_sz < 64 || expected_sz > 2 * 1024 * 1024) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -315,11 +405,14 @@ static int v23_media_decode_cover_cpu(const char *path, off_t expected_sz, uint8
     if (!fbuf) { fclose(f); return 0; }
     size_t nr = fread(fbuf, 1, (size_t)expected_sz, f);
     fclose(f);
+    if (out_nr) *out_nr = nr;
     if (nr < 64) { free(fbuf); return 0; }
 
     int sw = 0, sh = 0, comp = 0;
     unsigned char *pix = stbi_load_from_memory(fbuf, (int)nr, &sw, &sh, &comp, 4);
     free(fbuf);
+    if (out_sw) *out_sw = sw;
+    if (out_sh) *out_sh = sh;
     if (!pix || sw < 16 || sh < 16 || sw > 4096 || sh > 4096) {
         if (pix) stbi_image_free(pix);
         return 0;
@@ -414,6 +507,7 @@ static void *v23_media_worker_entry(void *arg) {
         int seq = 0;
         time_t mt = 0;
         off_t sz = 0;
+        uint32_t retry_no = 0u;
 
         pthread_mutex_lock(&mc->wmx);
         while (!mc->req_pending && !mc->worker_stop) {
@@ -424,33 +518,48 @@ static void *v23_media_worker_entry(void *arg) {
             break;
         }
         snprintf(path, sizeof(path), "%s", mc->req_path);
-        seq = mc->req_seq;
-        mt  = mc->req_mt;
-        sz  = mc->req_sz;
+        seq      = mc->req_seq;
+        mt       = mc->req_mt;
+        sz       = mc->req_sz;
+        retry_no = mc->req_retry;
         mc->req_pending = 0;
         pthread_mutex_unlock(&mc->wmx);
 
+        int sw = 0, sh = 0;
+        size_t nr = 0u;
         uint64_t t0 = v23_now_us();
-        int ok = v23_media_decode_cover_cpu(path, sz, local_cov, local_blur);
-        uint64_t dt_us = v23_now_us() - t0;
+        int ok = v23_media_decode_cover_cpu(path, sz, local_cov, local_blur, &sw, &sh, &nr);
+        uint64_t t1 = v23_now_us();
+        uint64_t dt_us = t1 - t0;
+        uint64_t done_ms = t1 / 1000ULL;
 
         pthread_mutex_lock(&mc->wmx);
         mc->last_decode_us = dt_us;
+        mc->last_cover_sw  = sw;
+        mc->last_cover_sh  = sh;
+        snprintf(mc->res_path, sizeof(mc->res_path), "%s", path);
+        mc->res_seq     = seq;
+        mc->res_mt      = mt;
+        mc->res_sz      = sz;
+        mc->res_sw      = sw;
+        mc->res_sh      = sh;
+        mc->res_done_ms = done_ms;
         if (ok) {
             memcpy(mc->stage_cov,  local_cov,  (size_t)V23_COVER_SZ * (size_t)V23_COVER_SZ * 4u);
             memcpy(mc->stage_blur, local_blur, (size_t)V23_BLUR_W * (size_t)V23_BLUR_H * 4u);
-            snprintf(mc->res_path, sizeof(mc->res_path), "%s", path);
-            mc->res_seq = seq;
-            mc->res_mt  = mt;
-            mc->res_sz  = sz;
-            mc->res_ok  = 1;
-            mc->res_ready = 1;
+            mc->res_ok = 1;
             mc->decode_cnt++;
         } else {
             mc->res_ok = 0;
             mc->decode_fail_cnt++;
         }
+        mc->res_ready = 1;
         pthread_mutex_unlock(&mc->wmx);
+
+        fprintf(stderr,
+                "v23_media: cover %s %dx%d size=%lld read=%lu dt=%.1fms seq=%d retry=%u path=%s\n",
+                ok ? "ok" : "fail", sw, sh, (long long)sz, (unsigned long)nr,
+                (double)dt_us / 1000.0, seq, retry_no, path);
     }
 
     free(local_cov);
@@ -467,6 +576,14 @@ static void v23_media_consume_async_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_
         return;
     }
     int ok = mc->res_ok;
+    char rpath[256];
+    snprintf(rpath, sizeof(rpath), "%s", mc->res_path);
+    int rseq = mc->res_seq;
+    time_t rmt = mc->res_mt;
+    off_t rsz = mc->res_sz;
+    uint64_t done_ms = mc->res_done_ms;
+    mc->last_cover_sw = mc->res_sw;
+    mc->last_cover_sh = mc->res_sh;
     if (ok && mc->cover_tex && mc->blur_tex && mc->blur_prev_tex && mc->stage_cov && mc->stage_blur) {
         gl_ActiveTexture(GL_TEXTURE0);
         gl_BindTexture(GL_TEXTURE_2D, mc->cover_tex);
@@ -497,6 +614,9 @@ static void v23_media_consume_async_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_
     }
     mc->res_ready = 0;
     pthread_mutex_unlock(&mc->wmx);
+
+    v23_cover_retry_finish(&mc->retry, rpath, rseq, rmt, rsz, ok,
+                           done_ms ? done_ms : (v23_now_us() / 1000ULL));
 }
 
 static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
@@ -508,31 +628,25 @@ static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
         mc->blur_has_prev = 0;
         mc->blur_fade = 1.0f;
         mc->loaded_cover_path[0] = '\0';
-        mc->tried_cover_path[0] = '\0';
+        v23_cover_retry_reset(&mc->retry);
         return;
     }
     if (!mc->allow_cover_decode || !mc->worker_started) return;
 
     struct stat st;
     if (stat(mc->raw_cover, &st) != 0 || st.st_size < 64 || st.st_size > 2 * 1024 * 1024) return;
-    /* 比对 tried_cover_*（含上次失败指纹），彻底消除坏图/半写图 10Hz 死循环重试 */
-    if (mc->tried_cover_seq == mc->raw_cseq &&
-        strcmp(mc->tried_cover_path, mc->raw_cover) == 0 &&
-        mc->tried_cover_mt == st.st_mtime &&
-        mc->tried_cover_sz == st.st_size) {
+    uint32_t retry_no = 0u;
+    if (!v23_cover_retry_begin(&mc->retry, mc->raw_cover, mc->raw_cseq, st.st_mtime, st.st_size,
+                               v23_now_us() / 1000ULL, &retry_no)) {
         return;
     }
 
-    snprintf(mc->tried_cover_path, sizeof(mc->tried_cover_path), "%s", mc->raw_cover);
-    mc->tried_cover_seq = mc->raw_cseq;
-    mc->tried_cover_mt  = st.st_mtime;
-    mc->tried_cover_sz  = st.st_size;
-
     pthread_mutex_lock(&mc->wmx);
     snprintf(mc->req_path, sizeof(mc->req_path), "%s", mc->raw_cover);
-    mc->req_seq = mc->raw_cseq;
-    mc->req_mt  = st.st_mtime;
-    mc->req_sz  = st.st_size;
+    mc->req_seq     = mc->raw_cseq;
+    mc->req_mt      = st.st_mtime;
+    mc->req_sz      = st.st_size;
+    mc->req_retry   = retry_no;
     mc->req_pending = 1;
     pthread_cond_signal(&mc->wcv);
     pthread_mutex_unlock(&mc->wmx);
@@ -623,10 +737,9 @@ static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float
                 snprintf(mc->raw_artist, sizeof(mc->raw_artist), "%s", artist);
                 snprintf(mc->raw_album, sizeof(mc->raw_album), "%s", album);
                 snprintf(mc->raw_cover, sizeof(mc->raw_cover), "%s", cover);
-
-                v23_media_reload_cover(mc, cur_tex0_ptr);
             }
         }
+        v23_media_reload_cover(mc, cur_tex0_ptr);
     }
 
     double interp_pos = mc->raw_pos_ms;
@@ -776,5 +889,7 @@ static void v23_media_raster_slot(v23_mtext_slot_t *ts, const char *str, int req
     ts->draw_h = tex_h;
     ts->valid = 1;
 }
+
+#endif /* !V23_MEDIA_RETRY_ONLY */
 
 #endif /* V23_MEDIA_H */

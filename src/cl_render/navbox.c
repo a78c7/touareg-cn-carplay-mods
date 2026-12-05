@@ -1799,8 +1799,12 @@ static void nav_render_setup_pin(const char *pin) {
     nav_draw_text_clip(pin, pin_x, pin_base, inner_w, pin_px, 1, 1, 255, 255, 255, 255);
 
     int h1_px = 24;
-    const char *addr = "touareg.local:8080";
+    const char *addr = "10.174.189.1:8080";
     int a_w = nav_text_width(addr, h1_px, 1, 1);
+    while (h1_px > 18 && a_w > inner_w) {
+        h1_px -= 2;
+        a_w = nav_text_width(addr, h1_px, 1, 1);
+    }
     int a_x = (W - a_w) / 2;
     if (a_x < pad_x) a_x = pad_x;
     nav_draw_text_clip(addr, a_x, 202 + nav_font_ascent(h1_px, 1), inner_w, h1_px, 1, 1, 168, 214, 255, 245);

@@ -122,7 +122,7 @@ body.live-fs main{max-width:1200px;padding:10px}
 <div class="foss-bar"><b>免费开源项目 · 严禁倒卖</b>｜官方源码 github.com/a78c7/touareg-cn-carplay-mods｜如花钱购买本程序或改装包请立即退款</div>
 <header>
   <h1>
-    <span class="hdr-l">MH2p 无线控制台 <span id="verTxt" class="sub-tag">v24.3</span></span>
+    <span class="hdr-l">MH2p 无线控制台 <span id="verTxt" class="sub-tag">v24.3.3</span></span>
     <span class="hdr-r">
       <button type="button" class="theme-btn" id="btnTheme" title="切换日间/夜间界面">🌙 夜间</button>
       <span id="spdBadge" class="badge">连接中...</span>
@@ -337,9 +337,9 @@ body.live-fs main{max-width:1200px;padding:10px}
       <div class="row"><label>停用仪表地图 (disable)<span class="sub">勾上后下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" onchange="doToggle('disable',this.checked)"></div>
       <div class="row"><label>关闭切原车界面保活 (ka_off)<span class="sub">建议保持关闭，防止切收音机 30 秒断联</span></label><input type="checkbox" id="tg_ka_off" onchange="doToggle('ka_off',this.checked)"></div>
       <div class="row"><label>方向盘缩放键反向 (zoom_flip)<span class="sub">仪表 CarPlay 地图上下键缩放方向反转（苹果/高德/百度均生效）</span></label><input type="checkbox" id="tg_zoom_flip" onchange="doToggle('zoom_flip',this.checked)"></div>
-      <div class="row"><label>关闭 OK 双击切地图 (switch_off)<span class="sub">v21 默认由 VW_HUD_4 模块开启；取消勾选即允许连按 2 下 OK 键切换地图</span></label><input type="checkbox" id="tg_switch_off" onchange="doToggle('switch_off',this.checked)"></div>
+      <div class="row"><label>专注切皮肤模式 (switch_off)<span class="sub">默认关闭（智能切换）：有自定义皮肤时双击 OK 切皮肤、三击切原车，无皮肤时 0 延迟双击切原车；开启后禁用 OK 切原车，双击 OK 0 延迟切皮肤</span></label><input type="checkbox" id="tg_switch_off" onchange="doToggle('switch_off',this.checked)"></div>
       <div class="row"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" onchange="doToggle('siri_short',this.checked)"></div>
-      <div class="row"><label>v23 AI 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑 v22.1 经典通道）；开启后支持 CarPlay 地图与自定义皮肤同屏（v24.1 默认双纹理零闪屏渲染），方向盘默认双击 OK 盲切风格（同时开启切原车地图时为双击切图、三连击切皮肤），异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" onchange="doToggle('v23_mode',this.checked)"></div>
+      <div class="row"><label>v23 AI 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑 v22.1 经典通道）；开启后支持 CarPlay 地图与自定义皮肤同屏（v24.1 默认双纹理零闪屏渲染），方向盘默认双击 OK 盲切皮肤、三击切原车（开启「专注切皮肤模式」后 0 延迟双击切皮肤），异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row"><label>独立 60fps GLES2 动画仪表（试验，gles60_mode）<span class="sub">无 CarPlay 地图流时启用独立 OpenGL ES 2.0 60fps 仪表；有 CarPlay 地图流时自动切回地图模式</span></label><input type="checkbox" id="tg_gles60_mode" onchange="doToggle('gles60_mode',this.checked)"></div>
       <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" onchange="doToggle('no_online_main_user',this.checked)"></div>
       <div class="row"><label>白闪 A/B 排查：每帧强制清屏 (v23_always_clear)<span class="sub">关闭延迟跳清屏优化，恢复每帧显式 glClear；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_always_clear" onchange="doToggle('v23_always_clear',this.checked)"></div>
@@ -348,7 +348,7 @@ body.live-fs main{max-width:1200px;padding:10px}
     </div>
     <div class="card">
       <h2>进阶（可选）：v23 60fps AI 皮肤热调试与切换</h2>
-      <div id="v23NetStatus" class="sub" style="margin-bottom:8px">普通车主推荐直接在电脑「改装设置」导入 my_theme.js 随 U 盘一次写入；这里供手机现场停车热调试与一键切换多套皮肤（最大 128 KB；行车中方向盘默认双击 OK 盲切皮肤，若同时启用切原车地图则为三连击 OK）。</div>
+      <div id="v23NetStatus" class="sub" style="margin-bottom:8px">普通车主推荐直接在电脑「改装设置」导入 my_theme.js 随 U 盘一次写入；这里供手机现场停车热调试与一键切换多套皮肤（最大 128 KB；行车中方向盘默认双击 OK 盲切皮肤、三击切原车，开启「专注切皮肤模式」后 0 延迟双击切皮肤）。</div>
       <div id="v23ThemeBar" class="actions" style="margin:0 0 10px;display:none"></div>
       <input type="file" id="v23ThemeFile" accept=".js,.txt">
       <div class="actions">
@@ -359,8 +359,8 @@ body.live-fs main{max-width:1200px;padding:10px}
       <div id="v23ThemeMsg" class="sub" style="margin-top:8px"></div>
     </div>
     <div class="card">
-      <h2>离线无线升级 (OTA) &amp; 一键回滚<span id="otaVerBadge" class="sub-tag">v24.3</span></h2>
-      <div class="sub" style="margin-bottom:8px">上传从官方 GitHub Release 下载的 <code>touareg-ota-*.tar</code>（最大 6 MB）。流式直写 eMMC 暂存区，强制校验官方 Ed25519 数字签名与逐文件 SHA-256 并按严格白名单落盘，写入前自动备份当前版本；升级后点下方「软重启车机」生效。</div>
+      <h2>离线无线升级 (OTA) &amp; 一键回滚<span id="otaVerBadge" class="sub-tag">v24.3.3</span></h2>
+      <div class="sub" style="margin-bottom:8px">上传从官方 GitHub Release 下载的 <code>touareg-ota-*.tar</code>（最大 6 MB）。先在内存盘强制校验官方 Ed25519 数字签名与逐文件 SHA-256（未通过验签 0 字节写入闪存），验签通过后再按严格白名单落盘并自动备份本批组件；升级后点下方「软重启车机」生效。</div>
       <input type="file" id="otaFile" accept=".tar">
       <div class="actions">
         <button class="btn pri write-act" type="button" id="btnOtaUpload">验签并安装离线升级包</button>
@@ -734,8 +734,8 @@ function updateHeaderStatus(j){
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
   const rb=document.getElementById('btnOtaRollback');
   if(rb)rb.disabled=driving||busy||!j.has_ota_backup;
-  document.getElementById('verTxt').textContent=j.ota_ver||j.version||'v23.5';
-  document.getElementById('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'v23.5');
+  document.getElementById('verTxt').textContent=j.ota_ver||j.version||'v24.3.3';
+  document.getElementById('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'v24.3.3');
   const b0=j.bcm0_ip||'10.174.189.1';
   const b2=(j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0')?(' · 热点: '+j.bcm2_ip):'';
   document.getElementById('ipTxt').textContent='CarPlay直连: '+b0+':8080'+b2;

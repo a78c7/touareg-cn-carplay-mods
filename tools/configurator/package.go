@@ -29,8 +29,7 @@ var features = []feature{
 	{"aa", "Android Auto", "解锁原车隐藏的安卓投屏，适合海外版或安卓机用户（LawPaul 模块）", []string{"AndroidAuto"}},
 	{"carlife", "全屏百度 CarLife 增强", "有线 CarLife 15 寸满屏（1664×736@20fps）+ 防崩护盾 + 挡风 HUD 联动，与 CarPlay 独立共存", []string{"VW_FullScreenCarLife"}},
 	{"hud", "导航上 HUD", "把苹果/高德/百度地图的转向箭头、距离、路名和车道投射到前风挡抬头显示", []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav"}},
-	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 51 项真车数据、导航卡与自定义皮肤", []string{"VW_HUD_3_CarPlayCluster"}},
-	{"mapswitch", "方向盘 OK 双击切原车地图", "地图页双击方向盘右侧 OK 键在 CarPlay 与原车地图间秒切（装皮肤时三连击 OK 切皮肤）", []string{"VW_HUD_4_OkMapSwitch"}},
+	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 51 项真车数据、导航卡与自定义皮肤（内置方向盘 OK 键智能切换）", []string{"VW_HUD_3_CarPlayCluster"}},
 	{"siri", "语音键短按直接唤 Siri（试验）", "连 CarPlay 时短按方向盘语音键直接唤 Siri（试验项，个别固件可能同时触发原车语音）", []string{"VW_HUD_5_SiriShortPress"}},
 	{"wifi5gfix", "老固件升 P2878 无线 5GHz 修复", "仅老版本（如 P9832）升 P2878 后出现“有线正常、无线连不上”时勾选", []string{"VW_Wireless5GHzFix"}},
 	{"nobtauth", "去除蓝牙「输入用户名」弹窗", "屏蔽蓝牙连接时反复弹出的认证输入框，不影响通话、听歌与 CarPlay", []string{"VW_NoBtAuthPopup"}},
@@ -165,7 +164,7 @@ func defaultDash() dashConf {
 		NavBox:   1,
 		NavSide:  "right",
 		NavTz:    8,
-		OkSwitch: false,
+		OkSwitch: true,
 	}
 }
 
@@ -271,6 +270,10 @@ func (p pkg) dashPath() string {
 
 func (p pkg) switchOffPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "switch_off")
+}
+
+func (p pkg) switchOnPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "switch_on")
 }
 
 func confKV(line string) (string, string, bool) {
@@ -399,11 +402,7 @@ func (p pkg) readDash() (dashConf, bool) {
 			}
 		}
 	}
-	if loc, _ := p.location("VW_HUD_4_OkMapSwitch"); loc != "" {
-		d.OkSwitch = loc == "mods" && !isFile(p.path("Mods", "VW_HUD_4_OkMapSwitch", "uninstall.txt"))
-	} else {
-		d.OkSwitch = !isFile(p.switchOffPath())
-	}
+	d.OkSwitch = !isFile(p.switchOffPath())
 	return d, true
 }
 
@@ -498,13 +497,22 @@ func (p pkg) writeDash(d dashConf) error {
 	if err := writeFileSync(path, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	swPath := p.switchOffPath()
+	swOffPath := p.switchOffPath()
+	swOnPath := p.switchOnPath()
 	if d.OkSwitch {
-		if err := os.Remove(swPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// 默认智能切换：清理 switch_off 并写入 switch_on，使升级老车机也能切回默认态
+		if err := os.Remove(swOffPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(swOnPath, []byte("1\n"), 0o644); err != nil {
 			return err
 		}
 	} else {
-		if err := writeFileSync(swPath, []byte{}, 0o644); err != nil {
+		// 专注切皮肤模式：写入 switch_off 并清理 switch_on
+		if err := os.Remove(swOnPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(swOffPath, []byte{}, 0o644); err != nil {
 			return err
 		}
 	}
@@ -575,14 +583,8 @@ func validate(r applyReq) error {
 	if r.Features["siri"] == "install" && r.Features["hud"] != "install" {
 		return errors.New("装「方向盘语音键短按直接唤 Siri」时「导航上 HUD」也要选安装")
 	}
-	if r.Features["mapswitch"] == "install" && (r.Features["cluster"] != "install" || r.Features["hud"] != "install") {
-		return errors.New("装「方向盘 OK 双击切换地图」时，「导航上 HUD」与「仪表地图 + 大字运动信息框」也要选安装")
-	}
-	if r.Features["hud"] == "uninstall" && (r.Features["cluster"] != "uninstall" || r.Features["mapswitch"] != "uninstall" || r.Features["siri"] != "uninstall") {
-		return errors.New("卸载「导航上 HUD」时，「仪表地图 + 大字运动信息框」、「方向盘 OK 双击切换地图」与「语音键短按唤 Siri」也要一起卸载")
-	}
-	if r.Features["cluster"] == "uninstall" && r.Features["mapswitch"] != "uninstall" {
-		return errors.New("卸载「仪表地图 + 大字运动信息框」时，「方向盘 OK 双击切换地图」也要一起卸载")
+	if r.Features["hud"] == "uninstall" && (r.Features["cluster"] != "uninstall" || r.Features["siri"] != "uninstall") {
+		return errors.New("卸载「导航上 HUD」时，「仪表地图 + 大字运动信息框」与「语音键短按唤 Siri」也要一起卸载")
 	}
 	if len(r.Dash.Items) > maxRows {
 		return fmt.Errorf("信息框最多 %d 项", maxRows)
@@ -689,9 +691,7 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 	}
 	if r.Features["cluster"] == "install" {
 		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc != "" {
-			baseDash := r.Dash
-			baseDash.OkSwitch = r.Features["mapswitch"] == "install"
-			if err := p.writeDash(baseDash); err != nil {
+			if err := p.writeDash(r.Dash); err != nil {
 				return log, wout, fmt.Errorf("写 dash.conf 失败：%v", err)
 			}
 			names := func(keys []string) string {
@@ -730,6 +730,11 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 				log = append(log, fmt.Sprintf("大字导航信息卡：放%s · %s（UTC%+d）", sideTxt, modeTxt, clamp(r.Dash.NavTz, -12, 14)))
 			} else {
 				log = append(log, "大字导航信息卡：关闭")
+			}
+			if r.Dash.OkSwitch {
+				log = append(log, "方向盘 OK 键：默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）")
+			} else {
+				log = append(log, "方向盘 OK 键：专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）")
 			}
 			v23Logs, err := p.writeV23(r.V23)
 			if err != nil {

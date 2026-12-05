@@ -11,7 +11,7 @@
 Ein-USB-Stick-Paket ohne Demontage und ohne System-Upgrade für Wireless- & Vollbild-CarPlay, Vollbild-Baidu-CarLife-Erweiterung, HUD-Navigation, digitale Kombiinstrument-Karte, Echtzeit-Fahrdaten sowie drahtlose Einrichtung und Updates per Smartphone.
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3.2</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download v24.3.3</b></a> ·
   <a href="#funktionen">Funktionen</a> ·
   <a href="#4-schritte-installation">4-Schritte-Installation</a> ·
   <a href="#kompatibilität">Kompatibilität</a> ·
@@ -46,7 +46,7 @@ Ein-USB-Stick-Paket ohne Demontage und ohne System-Upgrade für Wireless- & Voll
 https://github.com/user-attachments/assets/618e8fe2-e579-4aed-b9de-ab50b8576374
 
 <div align="center">
-  <sub><i>Live-Demo im Fahrzeug (Klick für Ton, chinesisch/englische Untertitel; der Anfang zeigt ein 60-fps-Custom-Design).</i></sub>
+  <sub><i>Live-Demo im Fahrzeug (Klick für Ton, chinesisch/englische Untertitel; der Anfang zeigt ein Custom-Design).</i></sub>
 </div>
 
 <br>
@@ -85,10 +85,9 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 | | **Android Auto** | Aktiviert werksseitig inaktives Android Auto (CN-Vorfacelift 2019–2023 ab Werk ohne Android Auto) | MH2p allgemein |
 | | **Vollbild-Baidu-CarLife** | Punktscharfes 15"-Vollbild (`1664×736@20fps`), Absturzschutz für modernes CarLife+, blendet Kombi-Aktivierungspopup aus, optionaler Bluetooth-Audio-Fokusschutz; schaltet zusammen mit „Navigation im HUD“ HUD-Abbiegepfeile inkl. 1-s-Auto-Clear beim Abziehen frei; 100 % unabhängig von CarPlay (standardmäßig aus; nur per USB-Kabel — Werks-Wireless-CarLife ist ein Leerplatzhalter; Einzelstream-Protokoll ohne 2.-Bildschirm-Cockpit-Karte) | CN Touareg `P*` |
 | **HUD & Kombiinstrument** | **Navigation im HUD** | Projiziert Abbiegepfeile, Distanz, Straßennamen & Spurhinweise (Apple/AMap/Baidu) ins Windschutzscheiben-HUD (erfordert Werks-HUD; Kabel & Wireless) | CN Touareg `P*` |
-| | **Kombiinstrument-Karte + Fahrdaten** | Zeigt die CarPlay-Karte direkt im 12"-Digital Cockpit (AMap-Zentrierung, Lenkrad-Zoom) mit symmetrischen 51-Kanal-Fahrdaten (Ambientelicht-Akzentfarbe & automatischer Ersatz fehlender Leistungs-/Drehmomentwerte), Navigationskarte & 60-fps-Custom-Designs | CN Touareg `P*` |
-| | **Lenkrad-`OK` Kartenwechsel** | Doppelklick auf rechte `OK`-Taste (`480-ms`-Fenster) schaltet zwischen CarPlay- und Werkskarte um; bei aktivem `v23`-Design wechselt Dreifachklick das Design (ohne dieses Modul wechselt Doppelklick direkt das Design) | CN Touareg `P*` |
+| | **Kombiinstrument-Karte + Fahrdaten** | Zeigt die CarPlay-Karte direkt im 12"-Digital Cockpit (AMap-Zentrierung, Lenkrad-Zoom) mit symmetrischen 51-Kanal-Fahrdaten (Ambientelicht-Akzentfarbe & automatischer Ersatz fehlender Leistungs-/Drehmomentwerte), Navigationskarte, Custom-Designs & Musik-Cover (im Fahrzeug flackerfrei bei 30 fps) sowie integrierter Lenkrad-`OK`-Zweizustandslogik | CN Touareg `P*` |
 | | **Sprachtaste Kurzdruck für Siri (Experimentell)** | Kurzdruck auf die Lenkrad-Sprachtaste startet Siri bei aktivem CarPlay (Werks-Langdruck unverändert; je nach Firmwarestand kann zusätzlich die Werkssprachbedienung auslösen) | CN Touareg `P*` |
-| **WLAN & Verwaltung** | **Mobile WLAN-Konsole** | **Direktzugang ohne CarPlay-Störung**: über Wireless CarPlay direkt `http://10.174.189.1:8080` öffnen (Infoboxen, Designs, signiertes Offline-OTA, Diagnose; kein Hotspot nötig; 30-Min-Hotspot/SSH bei Bedarf) | MH2p allgemein |
+| **WLAN & Verwaltung** | **Mobile WLAN-Konsole** | **Direktzugang ohne CarPlay-Störung**: über Wireless CarPlay direkt `http://10.174.189.1:8080` öffnen (Infoboxen, Designs, signiertes Offline-OTA, Diagnose; kein Hotspot für Wireless CarPlay nötig; für Kabel-CarPlay / CarLife oder SSH optionaler 30-Min-Hotspot/SSH bei Bedarf) | MH2p allgemein |
 | **Fixes & Filter** | **P2878 5-GHz-WLAN-Region-Fix** | Nur nötig, falls nach Update von älterer Firmware (z. B. `P9832`) auf `P2878` Kabel-CarPlay läuft, Wireless aber nicht verbindet | CN Touareg `P*` |
 | | **Bluetooth-Popup „Benutzername eingeben“ ausblenden** | Unterdrückt das wiederkehrende Bluetooth-Anmeldefenster ohne Einfluss auf Telefonie, Musik oder CarPlay | VW MH2p |
 | | **Popup „SIM nur für Daten“ ausblenden** | Unterdrückt den SIM-Datenhinweis bei CarPlay ohne Einfluss auf mobile Daten oder SOS | VW MH2p |
@@ -98,9 +97,9 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 
 | Profil | Empfohlene Auswahl | Hinweis |
 | :--- | :--- | :--- |
-| **Die meisten Touareg-Fahrer** | Ein-Klick-Preset **Empfohlenes Fahrpaket** (Vollbild + Wireless CarPlay + HUD + Cockpit-Karte + `OK`-Kartenwechsel); bei Bedarf Kurzdruck-Siri ergänzen | Beste Navigation inkl. sofortigem Wechsel zur Werkskarte |
+| **Die meisten Touareg-Fahrer** | Ein-Klick-Preset **Empfohlenes Fahrpaket** (Vollbild + Wireless CarPlay + HUD + Cockpit-Karte + **`8080`-WLAN-Konsole ohne CarPlay-Störung**, inkl. integrierter `OK`-Tasten-Steuerung); bei Bedarf Kurzdruck-Siri ergänzen | 6–16-stellige PIN setzen und ohne Hotspot speichern — Infoboxen, Designs & signiertes OTA bequem per Handy |
 | **Android-Nutzer (Kabel-Baidu-CarLife)** | **Vollbild-Baidu-CarLife** aktivieren (standardmäßig aus); für Windschutzscheiben-Pfeile zusätzlich **Navigation im HUD** anhaken | 100 % unabhängig von CarPlay; nur per Kabel, Einzelstream ohne 2.-Bildschirm-Cockpit-Karte |
-| **Anpassung & Updates per Handy** | Zusätzlich **Mobile WLAN-Konsole** aktivieren (SSH im Alltag deaktiviert lassen) | Infoboxen, Designs und signierte Updates direkt im Handy-Browser |
+| **Einzelauswahl + Handy-Verwaltung** | Zusätzlich **Mobile WLAN-Konsole** aktivieren (im **Empfohlenen Fahrpaket** bereits enthalten; SSH im Alltag deaktiviert lassen) | Direktzugang `http://10.174.189.1:8080` über Wireless CarPlay; für Kabel / CarLife optional Hotspot eintragen |
 | **Störende Popups** | Je nach Meldung „Benutzername eingeben“ oder „SIM nur für Daten“ anhaken | Unabhängig voneinander nutzbar |
 | **Kein Wireless nach P2878-Update** | **P2878 5-GHz-WLAN-Region-Fix** aktivieren | Bei ab Werk mit `P2878` ausgelieferten Fahrzeugen mit funktionierendem Wireless CarPlay nicht erforderlich |
 
@@ -138,7 +137,7 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
    ├── Data/                          ← Muss direkt im Hauptverzeichnis liegen
    ├── Meta/                          ← Muss direkt im Hauptverzeichnis liegen
    ├── Mods/                          ← Standardmäßig leer; wird vom Konfigurator befüllt
-   ├── 未选模块/                       ← Enthält alle 13 Modulordner (HUD = VW_HUD_1 + VW_HUD_2)
+   ├── 未选模块/                       ← Enthält alle 12 Modulordner (HUD = VW_HUD_1 + VW_HUD_2)
    └── 改装设置（Windows）.exe / （Mac）.command
    ```
 3. **Konfigurator ausführen & speichern (Pflicht)**: **`改装设置（Windows）.exe`** oder **`改装设置（Mac）.command`** direkt vom USB-Stick starten (ohne diesen Schritt wird nichts installiert):
@@ -148,7 +147,7 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 
 > [!NOTE]
 > - **Unsignierte Binärdatei**: Der Desktop-Konfigurator besitzt kein kommerzielles Zertifikat (Windows: *Weitere Informationen → Trotzdem ausführen*; macOS: *Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen*). Per GitHub Actions aus [`tools/configurator`](tools/configurator) mit `SHA256SUMS.txt` gebaut; lauscht nur auf `127.0.0.1`, völlig offline.
-> - **Upgrade von `v22.01` oder älter**: Einmaliges USB-Upgrade auf `v22.1` / `v24.0` erforderlich (bestehende `cl.conf` und `web.pin` bleiben erhalten; ist keine PIN gesetzt, zeigt das Cockpit beim ersten Start eine 6-stellige Einmal-PIN an). Danach funktioniert drahtloses OTA weiter.
+> - **Upgrade von `v22.01` oder älter**: Einmaliges USB-Upgrade auf `v24.3.3` erforderlich (bestehende `cl.conf` und `web.pin` bleiben erhalten; ist keine PIN gesetzt, zeigt das Cockpit beim ersten Start eine 6-stellige Einmal-PIN an). Danach funktioniert drahtloses OTA weiter.
 > - **Schwarze Ränder nach dem ersten Flash**: In den iPhone Bluetooth-/CarPlay-Einstellungen *Dieses Fahrzeug ignorieren* wählen und neu verbinden.
 
 ---
@@ -158,14 +157,14 @@ Ganz ohne Kommandozeile — einfach den Offline-Konfigurator auf dem USB-Stick d
 
 ### Bedienung im Alltag
 - **Kombiinstrument & HUD**: Mit den rechten Lenkrad-**Blättertasten (links/rechts)** das Navigationsmenü im Digital Cockpit wählen und per Taste **`VIEW`** (oder in den Infotainment-Fahrzeugeinstellungen → *Digital Cockpit*) die Rundinstrumente ausblenden; CarPlay erscheint automatisch und passt sich Nachtmodus sowie ACC-Versatz an.
-- **Lenkrad-Kurzbefehle**: Bei aktiviertem `v23`-Design ohne Kartenwechsel-Modul wechselt **Doppelklick `OK`** direkt das Design; mit `VW_HUD_4_OkMapSwitch` schaltet **Doppelklick `OK` (`480-ms`-Fenster)** zwischen CarPlay- und Werkskarte um und **Dreifachklick `OK`** wechselt das Design; Kurzdruck-Sprachtaste startet Siri bei aktivem Modul (identisch bei physischen 2019–2020 und kapazitiven 2021–2023 Lenkrädern).
-- **Lokaler 1:1-Simulator & Fahrdaten-Log**: [`tools/preview/index.html`](tools/preview/index.html) lokal im Browser öffnen, um Layouts, `v23`-Designs oder 10-Hz-CSV-Fahrdaten zu testen (optionaler Log-USB-Modus im Konfigurator aktivierbar; Marken-USB-Stick am vorderen Daten-Port empfohlen).
+- **Lenkrad-Kurzbefehle (Zweizustands-`OK`-Taste)**: Ein separates Kartenwechsel-Modul entfällt. Im Standardmodus (**Smart**) gilt: mit Custom-Design wechselt **Doppelklick `OK` (`480-ms`-Fenster)** das Design und **Dreifachklick `OK`** schaltet zwischen CarPlay- und Werkskarte um; ohne Custom-Design schaltet **Doppelklick `OK` (ohne Verzögerung)** direkt zur Werkskarte. Im **Design-Fokusmodus (`switch_off`)** (im Konfigurator oder über `8080` aktivierbar) ist der Kartenwechsel deaktiviert und **Doppelklick `OK`** wechselt verzögerungsfrei das Design. Kurzdruck-Sprachtaste startet Siri bei aktivem Modul (identisch bei physischen 2019–2020 und kapazitiven 2021–2023 Lenkrädern).
+- **Lokale Browser-Design-Sandbox & Fahrdaten-Log**: [`tools/preview/index.html`](tools/preview/index.html) lokal im Browser öffnen, um `1920×639`-Schutzzonen, `v23`-Datenstrukturen oder 10-Hz-CSV-Fahrdaten zu prüfen (Canvas2D unterscheidet sich physisch von Tegra-K1-GLES2 — finales Bild im Fahrzeug prüfen; optionaler Log-USB-Modus im Konfigurator aktivierbar; Marken-USB-Stick am vorderen Daten-Port empfohlen).
 
 ### Bekannte AMap-Eigenheiten & Deinstallation
 - **AMap-Zentrierung & Zoom**: Die automatische Bilderkennung zentriert den versetzten AMap-Positionspfeil innerhalb von ca. 3 s; Zoomstufen setzt AMap geschwindigkeitsabhängig selbst zurück und übermittelt keine Spurdaten über CarPlay (Baidu Maps unterstützt Spurpfeile).
 - **Hauptdisplay läuft, aber keine Cockpit-Karte (2. Bildschirm)**: (1) Geht Apple Karten im Cockpit, AMap aber nicht → **iPhone 12+ & iOS 17.4+** prüfen (AMap-Vorgabe); (2) externen Wireless-CarPlay-Adapter abziehen und Werks-Wireless-CarPlay oder USB-Kabel nutzen (die meisten Adapter übertragen kein `altScreen`).
-- **Deinstallation**: Gewünschte Module im Konfigurator auf **Deinstallieren** setzen, speichern und einmal im Fahrzeug flashen (beim Entfernen von HUD müssen Cockpit-Karte, `OK`-Kartenwechsel und Kurzdruck-Siri mit deinstalliert werden).
-- **Diagnose für Issues**: Anonymisiertes Diagnosepaket über `http://touareg.local:8080` exportieren (Passwörter/PINs/FIN/Telefonnummern automatisch entfernt) oder Ordner `cluster_logs` auf einem USB-Stick anlegen; **niemals den eigenen `backup`-Ordner veröffentlichen**.
+- **Deinstallation**: Gewünschte Module im Konfigurator auf **Deinstallieren** setzen, speichern und einmal im Fahrzeug flashen (beim Entfernen von HUD müssen Cockpit-Karte und Kurzdruck-Siri mit deinstalliert werden; die Deinstallation von Vollbild-CarPlay erfolgt nun verlustfrei vor Ort ohne Beeinträchtigung von Vollbild-CarLife).
+- **Diagnose für Issues**: Anonymisiertes Diagnosepaket über `http://10.174.189.1:8080` per Wireless CarPlay exportieren (bei Kabel-CarPlay / CarLife optional per Smartphone-Hotspot erreichbar; Passwörter/PINs/FIN/Telefonnummern automatisch entfernt) oder Ordner `cluster_logs` auf einem USB-Stick anlegen; **niemals den eigenen `backup`-Ordner veröffentlichen**.
 - **Vorher gewerblich geflashtes Fahrzeug (keine Fehlermeldung, aber keine Cockpit-Karte / Batterieentladung)**: `Logs/` auf dem USB-Stick prüfen — `WARN: suspected shop` weist auf ein altes Händler-Wiederherstellungsskript hin. Sicherste Lösung ist ein offizielles Werks-Update beim VW-Partner; keine inoffiziellen Firmware-Pakete aus dem Netz nutzen (Details & gezielte Bereinigung in [`docs/07` Abschn. 12](docs/07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥)).
 
 </details>
@@ -203,7 +202,7 @@ Ab `VW_WiFi_Dev v24.2+` bleiben `bcm2`-Hotspot-Scan, `pf`-Firewall-Eingriffe und
 Optionales Key-only-SSH (`:2012`) im Konfigurator aktivieren (fahrzeugspezifischer Ed25519-Schlüssel unter Desktop `途锐无线SSH密钥/touareg_ed25519`, nicht auf dem Stick). Bei Bedarf unter `http://10.174.189.1:8080` → **网络** (Hotspot / SSH) auf **Temporären Hotspot / SSH (30 Min.)** tippen und per `root@touareg.local:2012` verbinden (schaltet sich nach 30 Min. oder Neustart selbst ab). QNX 6.6 / Tegra-K1-Grenzen beachten:
 - **RAM (~2 GB) & `/tmp` (tmpfs)**: Keine großen Dateien oder unbegrenzten Logs in `/tmp`; Hintergrunddienste schlank halten.
 - **eMMC-Schutz**: `/mnt/app` regulär read-only belassen; keine hochfrequenten Telemetrie-Schreibvorgänge auf `/mnt/app` oder `/mnt/ota` (`/tmp/dash.state` & `/tmp/cluster_cp.state` nutzen); atomar über `.new` + `sync && mount -ur /mnt/app` schreiben. `/ifs`, `/mnt/system` und CAN-Ruhestrom-Management unangetastet lassen.
-- **Flackerfreies GLES2-Rendering**: Für Custom-Designs mit Live-CarPlay-Karte und Musik-Metadaten `src/cl_render/v23_gles.c` (`v23_mode`, QuickJS + GLES2 + Dual-Private-Texture `RGB565`/ROI) oder `src/cl_render/gles60.c` (`capture=gles60`, dynamisches `eglGetProcAddress`, niemals direkt gegen `-lGLESv2` linken) verwenden; keine Vollbild-CPU-Schleifen in `dash.c`.
+- **Flackerfreies GLES2-Rendering**: Für Custom-Designs mit Live-CarPlay-Karte und Musik-Metadaten `src/cl_render/v23_gles.c` (`v23_mode`, eingefrorene QuickJS-API + GLES2 + 3-Slot-Cached-Copy & 3-Slot-Private-Texture-Pool, flackerfrei bei 30 fps) oder `src/cl_render/gles60.c` (`capture=gles60`, dynamisches `eglGetProcAddress`, niemals direkt gegen `-lGLESv2` linken) verwenden; keine Vollbild-CPU-Schleifen in `dash.c`.
 
 ### Entwicklungsdoku & Quellcode-Index
 

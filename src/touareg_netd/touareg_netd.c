@@ -61,19 +61,12 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.3-test3"
+#define NETD_VERSION "v24.3.3"
 #endif
 
 static int g_dry_test = 0;
 static int g_conn_keepalive = 0;
 static uint32_t g_bcm0_ip = 0;
-
-#ifndef TOUAREG_NETD_NO_MAIN
-static volatile sig_atomic_t g_stop = 0;
-static const char *g_iface = IFACE_PRIMARY;
-static int g_http_port = HTTP_PORT_DEFAULT;
-
-static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
 static void nlog(const char *fmt, ...) {
     va_list ap;
@@ -84,6 +77,13 @@ static void nlog(const char *fmt, ...) {
     fputc('\n', stderr);
     fflush(stderr);
 }
+
+#ifndef TOUAREG_NETD_NO_MAIN
+static volatile sig_atomic_t g_stop = 0;
+static const char *g_iface = IFACE_PRIMARY;
+static int g_http_port = HTTP_PORT_DEFAULT;
+
+static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
 static uint32_t get_iface_ipv4(const char *ifname) {
     const char *override = getenv("NETD_BIND_ADDR");
@@ -380,6 +380,21 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
     *out_dio = g_ps_dio;
 }
 
+static const char *get_app_root(void) {
+    const char *p = getenv("NETD_APP_ROOT");
+    return (p && p[0]) ? p : "/mnt/app";
+}
+
+static const char *get_ota_tmp_tar_path(void) {
+    const char *p = getenv("NETD_OTA_TMP_PATH");
+    return (p && p[0]) ? p : "/tmp/touareg_ota_pkg.tar";
+}
+
+static const char *get_netd_alive_path(void) {
+    const char *p = getenv("NETD_ALIVE_PATH");
+    return (p && p[0]) ? p : "/tmp/netd_alive";
+}
+
 static const char *get_temp_dev_on_path(void) {
     const char *p = getenv("NETD_TEMP_ON_PATH");
     return (p && p[0]) ? p : TEMP_DEV_ON_PATH;
@@ -572,6 +587,62 @@ static int atomic_write_file(const char *path, const char *data, size_t len, mod
         return -1;
     }
     return 0;
+}
+
+/* /tmp 位于 QNX /dev/shmem（严禁在 /tmp 建 .new 或调用 rename()，否则必败 ENOSYS/EXDEV）：
+ * 直接 O_WRONLY | O_CREAT | O_TRUNC 原地覆写 + 单次完整 write() + close() + chmod()。 */
+static int write_tmp_file_inplace(const char *path, const void *data, size_t len, mode_t mode) {
+    if (!path || !path[0] || (len > 0 && !data)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) return -1;
+    int ok = 1;
+    int saved_errno = 0;
+    if (len > 0) {
+        const unsigned char *p = (const unsigned char *)data;
+        size_t off = 0;
+        while (off < len) {
+            ssize_t w = write(fd, p + off, len - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                saved_errno = errno;
+                ok = 0;
+                break;
+            }
+            if (w == 0) {
+                saved_errno = EIO;
+                ok = 0;
+                break;
+            }
+            off += (size_t)w;
+        }
+    }
+    if (close(fd) != 0 && ok) {
+        saved_errno = errno;
+        ok = 0;
+    }
+    if (!ok) {
+        errno = saved_errno;
+        return -1;
+    }
+    if (chmod(path, mode) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+/* 写入 0644 存活哨兵 /tmp/netd_alive，供非 root J9 Dash.java 探测（不放宽 wifi_dev 0700 权限，Issue #32） */
+static int write_netd_alive_sentinel(void) {
+    const char *ap = get_netd_alive_path();
+    char pbuf[24];
+    int pl = snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
+    if (pl <= 0 || (size_t)pl >= sizeof(pbuf)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return write_tmp_file_inplace(ap, pbuf, (size_t)pl, 0644);
 }
 
 static int hex_val(char c) {
@@ -784,7 +855,11 @@ static int ensure_web_pin_boot(void) {
         if (file_exists(unconf_path)) {
             char line[80];
             int n = snprintf(line, sizeof(line), "%s\n", existing);
-            if (n > 0) (void)atomic_write_file(sp, line, (size_t)n, 0600);
+            if (n > 0 && (size_t)n < sizeof(line)) {
+                if (write_tmp_file_inplace(sp, line, (size_t)n, 0600) != 0) {
+                    nlog("WARNING: failed to restore setup PIN to %s (errno=%d)", sp, errno);
+                }
+            }
             return 1;
         }
         return 0;
@@ -793,15 +868,19 @@ static int ensure_web_pin_boot(void) {
     char pin[7], line[16];
     gen_random_pin6(pin);
     int n = snprintf(line, sizeof(line), "%s\n", pin);
-    if (n <= 0) return -1;
+    if (n <= 0 || (size_t)n >= sizeof(line)) return -1;
 
     mount_app_rw();
     int rc = atomic_write_file(pin_path, line, (size_t)n, 0600);
-    if (rc == 0) (void)atomic_write_file(unconf_path, "1\n", 2, 0600);
+    if (rc == 0 && atomic_write_file(unconf_path, "1\n", 2, 0600) != 0) {
+        nlog("WARNING: failed to write unconfirmed marker %s (errno=%d)", unconf_path, errno);
+    }
     mount_app_ro();
     if (rc != 0) return -1;
 
-    (void)atomic_write_file(sp, line, (size_t)n, 0600);
+    if (write_tmp_file_inplace(sp, line, (size_t)n, 0600) != 0) {
+        nlog("WARNING: failed to write setup PIN to %s (errno=%d)", sp, errno);
+    }
     return 1;
 }
 
@@ -1263,10 +1342,11 @@ static const char *SYS_LOG_ALLOW[] = {
 #define THEME_MAX_BYTES (128u * 1024u)
 
 static int has_ota_backup_files(void) {
+    const char *app_root = get_app_root();
     for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-        char bak[320];
-        snprintf(bak, sizeof(bak), "/mnt/app/eso/bin/apps/.ota_backup/%s", OTA_ALLOWLIST[i].name);
-        if (file_exists(bak)) return 1;
+        char bak[384];
+        int n = snprintf(bak, sizeof(bak), "%s/eso/bin/apps/.ota_backup/%s", app_root, OTA_ALLOWLIST[i].name);
+        if (n > 0 && (size_t)n < sizeof(bak) && file_exists(bak)) return 1;
     }
     return 0;
 }
@@ -1697,7 +1777,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         return g_conn_keepalive;
     }
 
-    /* Streaming offline OTA upload (POST /api/ota/upload): closes after transfer */
+    /* Streaming offline OTA upload (POST /api/ota/upload):
+     *   1) 先写入内存盘 /tmp（绝不提前 mount_app_rw() 碰 eMMC）；
+     *   2) 内存中完成 tar 结构、双槽 Ed25519 验签、manifest 与逐文件 SHA-256 校验；
+     *   3) 仅验签通过后才挂载 /mnt/app rw 执行安装并立即切回 ro，最后务必清理内存临时包。 */
     if (strcmp(method, "POST") == 0 && strcmp(target, "/api/ota/upload") == 0) {
         g_conn_keepalive = 0;
         char xrw[64];
@@ -1705,22 +1788,26 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
         if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return 0; }
         if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return 0; }
-        const char *app_root = getenv("NETD_APP_ROOT");
-        if (!app_root || !app_root[0]) app_root = "/mnt/app";
-        char stage_dir[320], tar_path[384];
-        snprintf(stage_dir, sizeof(stage_dir), "%s/eso/bin/apps/.ota_stage", app_root);
-        snprintf(tar_path, sizeof(tar_path), "%s/pkg.tar", stage_dir);
-        mount_app_rw();
-        mkdir(stage_dir, 0755);
-        int tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (tfd < 0) { mount_app_ro(); send_json(cfd, 500, 0, "无法创建车机暂存文件"); return 0; }
+        const char *app_root = get_app_root();
+        const char *tmp_tar = get_ota_tmp_tar_path();
+        int tfd = open(tmp_tar, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (tfd < 0) { send_json(cfd, 500, 0, "无法创建内存暂存文件"); return 0; }
         size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
         if (pre > clen) pre = clen;
         size_t written = 0;
         int io_ok = 1;
         if (pre > 0) {
-            if (write(tfd, req + hdr_len, pre) != (ssize_t)pre) io_ok = 0;
-            else written += pre;
+            size_t off = 0;
+            while (off < pre) {
+                ssize_t w = write(tfd, req + hdr_len + off, pre - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    io_ok = 0; break;
+                }
+                if (w == 0) { io_ok = 0; break; }
+                off += (size_t)w;
+            }
+            if (io_ok) written += pre;
         }
         struct timeval tv_up = { 20, 0 };
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv_up, sizeof(tv_up));
@@ -1730,20 +1817,35 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             if (want > sizeof(sbuf)) want = sizeof(sbuf);
             ssize_t r = recv(cfd, sbuf, want, 0);
             if (r <= 0) { io_ok = 0; break; }
-            if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; break; }
+            size_t off = 0;
+            while (off < (size_t)r) {
+                ssize_t w = write(tfd, sbuf + off, (size_t)r - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    io_ok = 0; break;
+                }
+                if (w == 0) { io_ok = 0; break; }
+                off += (size_t)w;
+            }
+            if (!io_ok) break;
             written += (size_t)r;
         }
-        fsync(tfd);
-        close(tfd);
+        if (close(tfd) != 0) io_ok = 0;
         char msg[256];
         int rc = -1;
         if (!io_ok || written != clen) {
-            unlink(tar_path);
             snprintf(msg, sizeof(msg), "接收升级包中断（%lu/%lu B）", (unsigned long)written, (unsigned long)clen);
         } else {
-            rc = ota_apply_tar(app_root, tar_path, msg, sizeof(msg));
+            rc = ota_verify_tar_with_keys(app_root, tmp_tar,
+                                          OTA_TRUSTED_PUBKEYS, OTA_PUBKEY_SLOT_COUNT,
+                                          msg, sizeof(msg));
+            if (rc == 0) {
+                mount_app_rw();
+                rc = ota_apply_tar(app_root, tmp_tar, msg, sizeof(msg));
+                mount_app_ro();
+            }
         }
-        mount_app_ro();
+        unlink(tmp_tar);
         send_json(cfd, rc == 0 ? 200 : 400, rc == 0, msg);
         return 0;
     }
@@ -1765,8 +1867,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         const char *live_path = (live_env && live_env[0]) ? live_env : "/tmp/theme_live.js";
         char dst_path[384], write_path[400];
         if (is_save) {
-            const char *app_root = getenv("NETD_APP_ROOT");
-            if (!app_root || !app_root[0]) app_root = "/mnt/app";
+            const char *app_root = get_app_root();
             char dir1[320], dir2[352];
             snprintf(dir1, sizeof(dir1), "%s/eso/bin/apps/cluster", app_root);
             snprintf(dir2, sizeof(dir2), "%s/themes_user", dir1);
@@ -2009,8 +2110,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
         } else if (strcmp(target, "/api/ota/rollback") == 0) {
             g_conn_keepalive = 0;
-            const char *app_root = getenv("NETD_APP_ROOT");
-            if (!app_root || !app_root[0]) app_root = "/mnt/app";
+            const char *app_root = get_app_root();
             char msg[256];
             mount_app_rw();
             int rc = ota_rollback_backup(app_root, msg, sizeof(msg));
@@ -2493,12 +2593,7 @@ static void wpa_analyze_scan_results(const char *raw, const int *our_ids,
 
 static void write_tmp_text_inplace(const char *path, const char *txt) {
     if (!path || !txt) return;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) {
-        size_t n = strlen(txt);
-        if (n > 0 && write(fd, txt, n) < 0) {}
-        close(fd);
-    }
+    (void)write_tmp_file_inplace(path, txt, strlen(txt), 0644);
 }
 
 /* 从原厂 wpa_supplicant 命令行提取 -c<path> 或 -c <path> 配置文件路径 */
@@ -3424,11 +3519,6 @@ static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, time_t 
     slots[pick].iface_tag = iface_tag;
 }
 
-static const char *get_netd_alive_path(void) {
-    const char *p = getenv("NETD_ALIVE_PATH");
-    return (p && p[0]) ? p : "/tmp/netd_alive";
-}
-
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     signal(SIGTERM, on_sig);
@@ -3444,17 +3534,8 @@ int main(void) {
     nlog("touareg_netd " NETD_VERSION " started (primary=%s hotspot=%s port=%d keep-alive=on) — FREE & OPEN SOURCE: github.com/a78c7/touareg-cn-carplay-mods",
          g_iface, watch_hotspot ? IFACE_HOTSPOT : "none", g_http_port);
 
-    /* 写入 0644 存活哨兵，供非 root J9 Dash.java 探测（不放宽 wifi_dev 0700 密钥目录权限，Issue #32） */
-    {
-        const char *ap = get_netd_alive_path();
-        char pbuf[24];
-        int pl = snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
-        int afd = open(ap, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (afd >= 0) {
-            if (pl > 0 && write(afd, pbuf, (size_t)pl) < 0) {}
-            close(afd);
-            (void)chmod(ap, 0644);
-        }
+    if (write_netd_alive_sentinel() != 0) {
+        nlog("WARNING: failed to write netd alive sentinel %s (errno=%d)", get_netd_alive_path(), errno);
     }
 
     int pin_init_rc = ensure_web_pin_boot();

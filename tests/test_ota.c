@@ -308,11 +308,451 @@ static void test_ota_signature_and_security(void) {
     if (system(cmd) != 0) {}
 }
 
+static void test_ota_dual_pubkey_and_zero_write(void) {
+    /* Verify production dual-slot key table invariants */
+    assert(OTA_PUBKEY_SLOT_COUNT == 2);
+    assert(OTA_TRUSTED_PUBKEYS[0].key_id == 1u && OTA_TRUSTED_PUBKEYS[0].active == 1);
+    assert(memcmp(OTA_TRUSTED_PUBKEYS[0].pubkey, OTA_OFFICIAL_PUBKEY, 32) == 0);
+    assert(OTA_TRUSTED_PUBKEYS[1].key_id == 2u && OTA_TRUSTED_PUBKEYS[1].active == 0);
+
+    /* Throwaway test-only Ed25519 keypairs for dual-slot rotation tests */
+    uint8_t pk0[32], pk1[32];
+    unhex("d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737", pk0, 32);
+    unhex("a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0", pk1, 32);
+
+    const char *payload_netd = "NETD_DUAL_V2433";
+    const char *payload_ver  = "v24.3.3-dual\n";
+    const char *man_dual =
+        "48da29e78c235484f99cfd6fe26be24550dc9a9e04ac7c79b2bb36a8983d1345  touareg_netd\n"
+        "9d0cf25c31d5dfc26f25b0273e13a4bf62f74e249da58688c8c76a1d9eb98b89  version.txt\n";
+    const char *sig_slot0 =
+        "05ea8fd81093e88f3242ae8682fca9f267aee72a124bdf94d07ed392a37a0ce1"
+        "133c430a957933793865c1695b169c4b8f00cb5ed7651843a10d24a3caad3407\n";
+    const char *sig_slot1 =
+        "0da1cc6aeca4f1ed908cf4065f9cc98ce0b890d76d9756eff63d8714ff318542"
+        "4411e9eafccf8f574610d26b515c587a0a7b292250974f8f47e2eb6c5e72d007\n";
+
+    char root[] = "/tmp/touareg_ota_dual_XXXXXX";
+    assert(mkdtemp(root) != NULL);
+    char ramdir[] = "/tmp/touareg_ota_ram_XXXXXX";
+    assert(mkdtemp(ramdir) != NULL);
+
+    char wifi_dir[384], live_netd[448], tar_path[448], stage_dir[448], bak_dir[448], msg[256], buf[128];
+    snprintf(wifi_dir, sizeof(wifi_dir), "%s/eso/bin/apps/wifi_dev", root);
+    mkdir_p(wifi_dir);
+    snprintf(live_netd, sizeof(live_netd), "%s/touareg_netd", wifi_dir);
+    snprintf(tar_path, sizeof(tar_path), "%s/ram_pkg.tar", ramdir);
+    snprintf(stage_dir, sizeof(stage_dir), "%s/eso/bin/apps/.ota_stage", root);
+    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", root);
+    write_file_str(live_netd, "OLD_NETD_ORIG", strlen("OLD_NETD_ORIG"));
+
+    ota_pubkey_slot_t slots[2];
+    slots[0].key_id = 1u; slots[0].active = 1; memcpy(slots[0].pubkey, pk0, 32);
+    slots[1].key_id = 2u; slots[1].active = 0; memcpy(slots[1].pubkey, pk1, 32);
+
+    /* 1) Slot 0 (primary active=1) passes in-memory verification with ZERO eMMC writes */
+    int tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', payload_netd, strlen(payload_netd));
+    tar_append_entry(tfd, "version.txt", '0', payload_ver, strlen(payload_ver));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_dual, strlen(man_dual));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_slot0, strlen(sig_slot0));
+    tar_finish(tfd);
+    close(tfd);
+
+    struct stat st_chk;
+    assert(ota_verify_tar_with_keys(root, tar_path, slots, 2, msg, sizeof(msg)) == 0);
+    assert(stat(stage_dir, &st_chk) != 0);
+    assert(stat(bak_dir, &st_chk) != 0);
+    assert(stat(tar_path, &st_chk) == 0); /* verify-only must NOT unlink tar_path */
+
+    /* 2) Package signed by Slot 1 MUST be rejected while Slot 1 active==0 (zero eMMC writes) */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', payload_netd, strlen(payload_netd));
+    tar_append_entry(tfd, "version.txt", '0', payload_ver, strlen(payload_ver));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_dual, strlen(man_dual));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_slot1, strlen(sig_slot1));
+    tar_finish(tfd);
+    close(tfd);
+
+    assert(ota_verify_tar_with_keys(root, tar_path, slots, 2, msg, sizeof(msg)) == -23);
+    assert(stat(stage_dir, &st_chk) != 0);
+    assert(stat(bak_dir, &st_chk) != 0);
+
+    /* 3) Valid signature but tampered binary -> in-memory verify rejects (-18) with ZERO eMMC writes */
+    char bad_tar[448];
+    snprintf(bad_tar, sizeof(bad_tar), "%s/tampered.tar", ramdir);
+    tfd = open(bad_tar, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', "TAMPERED_BINARY", 15);
+    tar_append_entry(tfd, "version.txt", '0', payload_ver, strlen(payload_ver));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_dual, strlen(man_dual));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_slot0, strlen(sig_slot0));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_verify_tar_with_keys(root, bad_tar, slots, 2, msg, sizeof(msg)) == -18);
+    assert(stat(stage_dir, &st_chk) != 0);
+    unlink(bad_tar);
+
+    /* 4) Enable Slot 1 (active=1): Slot 1 signed package verifies AND installs cleanly */
+    slots[1].active = 1;
+    assert(ota_verify_tar_with_keys(root, tar_path, slots, 2, msg, sizeof(msg)) == 0);
+    assert(ota_apply_tar_with_keys(root, tar_path, slots, 2, msg, sizeof(msg)) == 0);
+    read_file_str(live_netd, buf, sizeof(buf));
+    assert(strcmp(buf, payload_netd) == 0);
+
+    /* 5) Disable Slot 0 (active=0) during key rotation: Slot 0 pkg rejected (-23) */
+    slots[0].active = 0;
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', payload_netd, strlen(payload_netd));
+    tar_append_entry(tfd, "version.txt", '0', payload_ver, strlen(payload_ver));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_dual, strlen(man_dual));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_slot0, strlen(sig_slot0));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_verify_tar_with_keys(root, tar_path, slots, 2, msg, sizeof(msg)) == -23);
+    unlink(tar_path);
+
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s %s", root, ramdir);
+    if (system(cmd) != 0) {}
+}
+
+static void test_ota_batch_rollback_and_tx_safety(void) {
+    uint8_t pk0[32];
+    unhex("d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737", pk0, 32);
+
+    const char *man_full_v2 =
+        "494f0f8eb33fc7ac4e33a321d99a9313d682cdfaab266c0b8a70a29b0b573570  cl_render\n"
+        "8f20d05a57ecd94e5b7988cc3d6f21493d6a0b8ac3b510bbcd8ee4a28cbdd611  touareg_netd\n"
+        "a232c9c06948c5449c29acac1d8c050dc24a73e399488d707f46b87abdf03e25  version.txt\n";
+    const char *sig_full_v2 =
+        "bf36a5860eb4e7d344594dd454355f94c048922396605299ce4bb10954c24dab"
+        "c8f56c45283dc9e11b5f4b8625ae617821745699a572bb4ae1bc8b93c5061f01\n";
+
+    const char *man_targeted_v3 =
+        "8dd72f2189af740d8ab8c00cd61e63ae8fb4da1969fb8cb927949523911f9b9c  touareg_netd\n"
+        "d4fe6641bbc7fa1abe0cc2e78e161c1b81786949ea35927326b564004a691b75  version.txt\n";
+    const char *sig_targeted_v3 =
+        "9f2af7ba61cc74d99f83a6dcbdf48d1f9f476feb4af8d0a2deff4050da052272"
+        "9485e8fb47d556fde5dd9fd4769da679028c7f3d1986d29e124987b2eaabf00e\n";
+
+    const char *man_midfail =
+        "d8abca7bc72b1fa3d18bae5c22310408e3dbe853150c802c647ec542c922c721  cl_render\n"
+        "c90a12f0f8fcde455745bb64a8a7e11319f6a9a710ce6ee3f67b7ab1c3712a1b  touareg_netd\n"
+        "5f1e4ec510090441a2808f9fe8ae39243920be1e99d058d1b48083f2a2227397  version.txt\n";
+    const char *sig_midfail =
+        "ad3d811d191fd6f4509e9e6f3b6363ab0696beab319f35f024bd424b08f83ef1"
+        "88beb3757ef2e8fd5b60ac5af2b46247b0a745838173a674636e8f3b54d53a07\n";
+
+    const char *man_unmatched =
+        "98434cfb274523a5c4cdac77d217b840b9e35d4112385e69d414a227e3916cc6  VWPopupFilter.jar\n"
+        "6633bd807a3215ac467b02d4c96b673a0d67749c36d2f9d0d398a113976ad441  version.txt\n";
+    const char *sig_unmatched =
+        "9a2704625022c89af3bac42fc630d79f38a8decff4a391b7c0e1bdf40cd8481c"
+        "a1feeb769790a7069b8c2c34a4451c5352dfcd81b936fb1541384b4cd6fe5108\n";
+
+    char root[] = "/tmp/touareg_ota_tx_XXXXXX";
+    assert(mkdtemp(root) != NULL);
+
+    char cl_dir[384], wifi_dir[384], live_cl[448], live_netd[448], ver_path[448];
+    char bak_dir[384], bak_cl[448], bak_netd[448], bak_man[448], tar_path[448];
+    char msg[256], buf[256];
+    snprintf(cl_dir, sizeof(cl_dir), "%s/eso/bin/apps/cluster", root);
+    snprintf(wifi_dir, sizeof(wifi_dir), "%s/eso/bin/apps/wifi_dev", root);
+    mkdir_p(cl_dir);
+    mkdir_p(wifi_dir);
+    snprintf(live_cl, sizeof(live_cl), "%s/cl_render", cl_dir);
+    snprintf(live_netd, sizeof(live_netd), "%s/touareg_netd", wifi_dir);
+    snprintf(ver_path, sizeof(ver_path), "%s/ota_version", wifi_dir);
+    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", root);
+    snprintf(bak_cl, sizeof(bak_cl), "%s/cl_render", bak_dir);
+    snprintf(bak_netd, sizeof(bak_netd), "%s/touareg_netd", bak_dir);
+    snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_dir);
+    snprintf(tar_path, sizeof(tar_path), "%s/pkg.tar", root);
+
+    write_file_str(live_cl, "CL_RENDER_V1", strlen("CL_RENDER_V1"));
+    write_file_str(live_netd, "NETD_V1", strlen("NETD_V1"));
+    write_file_str(ver_path, "v24.3.1", strlen("v24.3.1"));
+
+    /* 1) Full OTA (v24.3.1 -> v24.3.2): updates both cl_render & touareg_netd */
+    int tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "cl_render", '0', "CL_RENDER_V2", strlen("CL_RENDER_V2"));
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_V2", strlen("NETD_V2"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.2\n", strlen("v24.3.2\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_full_v2, strlen(man_full_v2));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_full_v2, strlen(sig_full_v2));
+    tar_finish(tfd);
+    close(tfd);
+
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
+    read_file_str(live_cl, buf, sizeof(buf)); assert(strcmp(buf, "CL_RENDER_V2") == 0);
+    read_file_str(live_netd, buf, sizeof(buf)); assert(strcmp(buf, "NETD_V2") == 0);
+    read_file_str(ver_path, buf, sizeof(buf)); assert(strcmp(buf, "v24.3.2") == 0);
+    read_file_str(bak_man, buf, sizeof(buf));
+    assert(strstr(buf, "prev_version=v24.3.1\n") != NULL);
+    assert(strstr(buf, "cl_render\n") != NULL);
+    assert(strstr(buf, "touareg_netd\n") != NULL);
+
+    /* 2) Targeted OTA (v24.3.2 -> v24.3.3, touareg_netd ONLY):
+     *    MUST wipe stale cl_render backup, write batch-only backup.manifest, and rollback MUST NOT
+     *    downgrade cl_render back to V1 (no cross-generation Frankenstein mix). */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_V3", strlen("NETD_V3"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3\n", strlen("v24.3.3\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_targeted_v3, strlen(man_targeted_v3));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_targeted_v3, strlen(sig_targeted_v3));
+    tar_finish(tfd);
+    close(tfd);
+
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
+    read_file_str(live_cl, buf, sizeof(buf)); assert(strcmp(buf, "CL_RENDER_V2") == 0);
+    read_file_str(live_netd, buf, sizeof(buf)); assert(strcmp(buf, "NETD_V3") == 0);
+    read_file_str(ver_path, buf, sizeof(buf)); assert(strcmp(buf, "v24.3.3") == 0);
+    struct stat st_bak;
+    assert(stat(bak_cl, &st_bak) != 0); /* Old cl_render backup MUST be purged */
+    assert(stat(bak_netd, &st_bak) == 0);
+    read_file_str(bak_man, buf, sizeof(buf));
+    assert(strstr(buf, "prev_version=v24.3.2\n") != NULL);
+    assert(strstr(buf, "touareg_netd\n") != NULL);
+    assert(strstr(buf, "cl_render") == NULL);
+
+    /* Rollback restores ONLY touareg_netd to V2 and ota_version to v24.3.2; cl_render stays V2 */
+    assert(ota_rollback_backup(root, msg, sizeof(msg)) == 0);
+    read_file_str(live_netd, buf, sizeof(buf)); assert(strcmp(buf, "NETD_V2") == 0);
+    read_file_str(live_cl, buf, sizeof(buf)); assert(strcmp(buf, "CL_RENDER_V2") == 0);
+    read_file_str(ver_path, buf, sizeof(buf)); assert(strcmp(buf, "v24.3.2") == 0);
+
+    /* 3) Unmatched package (installed==0): MUST fail (-24), MUST NOT update ota_version or wipe backup */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "VWPopupFilter.jar", '0', "POPUP_JAR_NEW", strlen("POPUP_JAR_NEW"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.9-unmatched\n", strlen("v24.3.9-unmatched\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_unmatched, strlen(man_unmatched));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_unmatched, strlen(sig_unmatched));
+    tar_finish(tfd);
+    close(tfd);
+
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == -24);
+    read_file_str(ver_path, buf, sizeof(buf)); assert(strcmp(buf, "v24.3.2") == 0);
+    assert(stat(bak_man, &st_bak) == 0);
+    char pf_jar[448];
+    snprintf(pf_jar, sizeof(pf_jar), "%s/eso/hmi/lsd/jars/VWPopupFilter.jar", root);
+    assert(stat(pf_jar, &st_bak) != 0);
+
+    /* 4) Mid-install replacement failure -> transactional auto-rollback of already-replaced cl_render */
+    char blocker[460];
+    snprintf(blocker, sizeof(blocker), "%s.new", live_netd);
+    assert(mkdir(blocker, 0755) == 0); /* Forces EISDIR on touareg_netd replacement after cl_render succeeds */
+
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "cl_render", '0', "CL_RENDER_NEW", strlen("CL_RENDER_NEW"));
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_NEW", strlen("NETD_NEW"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3-fail\n", strlen("v24.3.3-fail\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_midfail, strlen(man_midfail));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_midfail, strlen(sig_midfail));
+    tar_finish(tfd);
+    close(tfd);
+
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == -20);
+    assert(strstr(msg, "自动回滚") != NULL);
+    assert(rmdir(blocker) == 0);
+    /* Both targets and ota_version MUST remain intact at V2 */
+    read_file_str(live_cl, buf, sizeof(buf)); assert(strcmp(buf, "CL_RENDER_V2") == 0);
+    read_file_str(live_netd, buf, sizeof(buf)); assert(strcmp(buf, "NETD_V2") == 0);
+    read_file_str(ver_path, buf, sizeof(buf)); assert(strcmp(buf, "v24.3.2") == 0);
+
+    /* 5) Legacy rollback fallback when backup.manifest is absent */
+    unlink(bak_man);
+    unlink(bak_netd);
+    write_file_str(bak_cl, "CL_RENDER_LEGACY", strlen("CL_RENDER_LEGACY"));
+    assert(ota_rollback_backup(root, msg, sizeof(msg)) == 0);
+    read_file_str(live_cl, buf, sizeof(buf)); assert(strcmp(buf, "CL_RENDER_LEGACY") == 0);
+
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+    if (system(cmd) != 0) {}
+}
+
+static void test_ota_cleanup_retired_flags(void) {
+    /* 核验退役白名单精确为 11 项，不包含任何现役或用户开关 */
+    static const char *const retired_flags[] = {
+        "v23_gl_finish", "v23_no_gl_finish", "v23_map_rgba32",
+        "v23_force_zerocopy", "v23_no_zerocopy", "v23_map_roi",
+        "v23_nvwsi_fifo", "v23_no_nvwsi_fifo", "v23_no_fifo",
+        "v23_force_vis0", "v23_keep_vis1"
+    };
+    static const char *const preserved_flags[] = {
+        "v23_always_clear", "v23_fps20", "v23_mode", "gles60_mode",
+        "v23_rate10", "v23_rate60", "v23_no_white_shield",
+        "switch_off", "siri_short", "zoom_flip", "ka_off", "disable", "safe_mode"
+    };
+    const size_t n_retired = sizeof(retired_flags) / sizeof(retired_flags[0]);
+    const size_t n_preserved = sizeof(preserved_flags) / sizeof(preserved_flags[0]);
+    assert(sizeof(OTA_RETIRED_CLUSTER_FLAGS) / sizeof(OTA_RETIRED_CLUSTER_FLAGS[0]) - 1 == n_retired);
+
+    uint8_t pk0[32];
+    unhex("d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737", pk0, 32);
+
+    const char *man_targeted_v3 =
+        "8dd72f2189af740d8ab8c00cd61e63ae8fb4da1969fb8cb927949523911f9b9c  touareg_netd\n"
+        "d4fe6641bbc7fa1abe0cc2e78e161c1b81786949ea35927326b564004a691b75  version.txt\n";
+    const char *sig_targeted_v3 =
+        "9f2af7ba61cc74d99f83a6dcbdf48d1f9f476feb4af8d0a2deff4050da052272"
+        "9485e8fb47d556fde5dd9fd4769da679028c7f3d1986d29e124987b2eaabf00e\n";
+
+    const char *man_unmatched =
+        "98434cfb274523a5c4cdac77d217b840b9e35d4112385e69d414a227e3916cc6  VWPopupFilter.jar\n"
+        "6633bd807a3215ac467b02d4c96b673a0d67749c36d2f9d0d398a113976ad441  version.txt\n";
+    const char *sig_unmatched =
+        "9a2704625022c89af3bac42fc630d79f38a8decff4a391b7c0e1bdf40cd8481c"
+        "a1feeb769790a7069b8c2c34a4451c5352dfcd81b936fb1541384b4cd6fe5108\n";
+
+    const char *man_midfail =
+        "d8abca7bc72b1fa3d18bae5c22310408e3dbe853150c802c647ec542c922c721  cl_render\n"
+        "c90a12f0f8fcde455745bb64a8a7e11319f6a9a710ce6ee3f67b7ab1c3712a1b  touareg_netd\n"
+        "5f1e4ec510090441a2808f9fe8ae39243920be1e99d058d1b48083f2a2227397  version.txt\n";
+    const char *sig_midfail =
+        "ad3d811d191fd6f4509e9e6f3b6363ab0696beab319f35f024bd424b08f83ef1"
+        "88beb3757ef2e8fd5b60ac5af2b46247b0a745838173a674636e8f3b54d53a07\n";
+
+    char root[] = "/tmp/touareg_ota_clean_XXXXXX";
+    assert(mkdtemp(root) != NULL);
+
+    char cl_dir[384], wifi_dir[384], live_cl[448], live_netd[448], tar_path[448];
+    char fpath[448], msg[256], buf[64];
+    struct stat st;
+    snprintf(cl_dir, sizeof(cl_dir), "%s/eso/bin/apps/cluster", root);
+    snprintf(wifi_dir, sizeof(wifi_dir), "%s/eso/bin/apps/wifi_dev", root);
+    mkdir_p(cl_dir);
+    mkdir_p(wifi_dir);
+    snprintf(live_cl, sizeof(live_cl), "%s/cl_render", cl_dir);
+    snprintf(live_netd, sizeof(live_netd), "%s/touareg_netd", wifi_dir);
+    snprintf(tar_path, sizeof(tar_path), "%s/pkg.tar", root);
+
+    write_file_str(live_cl, "CL_RENDER_OLD", strlen("CL_RENDER_OLD"));
+    write_file_str(live_netd, "NETD_OLD", strlen("NETD_OLD"));
+
+    for (size_t i = 0; i < n_retired; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
+        write_file_str(fpath, "RETIRED", 7);
+    }
+    for (size_t i = 0; i < n_preserved; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, preserved_flags[i]);
+        write_file_str(fpath, "KEEP", 4);
+    }
+
+    /* 1) 验签失败（-23）：所有退役开关与保留开关均绝不能被误删 */
+    char bad_sig[140];
+    snprintf(bad_sig, sizeof(bad_sig), "%s", sig_targeted_v3);
+    bad_sig[0] = (bad_sig[0] == '9') ? '8' : '9';
+    int tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_V3", strlen("NETD_V3"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3\n", strlen("v24.3.3\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_targeted_v3, strlen(man_targeted_v3));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', bad_sig, strlen(bad_sig));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == -23);
+    for (size_t i = 0; i < n_retired; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
+        assert(stat(fpath, &st) == 0);
+    }
+    for (size_t i = 0; i < n_preserved; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, preserved_flags[i]);
+        assert(stat(fpath, &st) == 0);
+    }
+
+    /* 2) installed == 0 未匹配已装组件（-24）：退役开关绝不能被误删 */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "VWPopupFilter.jar", '0', "POPUP_JAR_NEW", strlen("POPUP_JAR_NEW"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.9-unmatched\n", strlen("v24.3.9-unmatched\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_unmatched, strlen(man_unmatched));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_unmatched, strlen(sig_unmatched));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == -24);
+    for (size_t i = 0; i < n_retired; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
+        assert(stat(fpath, &st) == 0);
+    }
+
+    /* 3) 替换中途失败并自动回滚（-20）：退役开关绝不能被误删 */
+    char blocker[460];
+    snprintf(blocker, sizeof(blocker), "%s.new", live_netd);
+    assert(mkdir(blocker, 0755) == 0);
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "cl_render", '0', "CL_RENDER_NEW", strlen("CL_RENDER_NEW"));
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_NEW", strlen("NETD_NEW"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3-fail\n", strlen("v24.3.3-fail\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_midfail, strlen(man_midfail));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_midfail, strlen(sig_midfail));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == -20);
+    assert(rmdir(blocker) == 0);
+    for (size_t i = 0; i < n_retired; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
+        assert(stat(fpath, &st) == 0);
+    }
+
+    /* 4) 真实 OTA 升级成功落盘（0）：11 个退役开关全部自动删除，现役与用户开关 100% 完好保留 */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_V3", strlen("NETD_V3"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3\n", strlen("v24.3.3\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_targeted_v3, strlen(man_targeted_v3));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_targeted_v3, strlen(sig_targeted_v3));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
+    assert(strstr(msg, "升级成功") != NULL);
+    assert(strstr(msg, "已清理 11 项旧排查开关") != NULL);
+    for (size_t i = 0; i < n_retired; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
+        assert(stat(fpath, &st) != 0);
+    }
+    for (size_t i = 0; i < n_preserved; i++) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, preserved_flags[i]);
+        assert(stat(fpath, &st) == 0);
+        read_file_str(fpath, buf, sizeof(buf));
+        assert(strcmp(buf, "KEEP") == 0);
+    }
+
+    /* 5) 无旧排查开关残留时再次升级：成功提示保持清爽，不附多余清理文案 */
+    tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(tfd >= 0);
+    tar_append_entry(tfd, "touareg_netd", '0', "NETD_V3", strlen("NETD_V3"));
+    tar_append_entry(tfd, "version.txt", '0', "v24.3.3\n", strlen("v24.3.3\n"));
+    tar_append_entry(tfd, "manifest.sha256", '0', man_targeted_v3, strlen(man_targeted_v3));
+    tar_append_entry(tfd, "manifest.sha256.sig", '0', sig_targeted_v3, strlen(sig_targeted_v3));
+    tar_finish(tfd);
+    close(tfd);
+    assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
+    assert(strstr(msg, "升级成功") != NULL);
+    assert(strstr(msg, "已清理") == NULL);
+
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+    if (system(cmd) != 0) {}
+}
+
 int main(void) {
     test_sha256_and_ed25519_vectors();
     test_diag_sanitize();
     test_ota_octal_overflow();
     test_ota_signature_and_security();
+    test_ota_dual_pubkey_and_zero_write();
+    test_ota_batch_rollback_and_tx_safety();
+    test_ota_cleanup_retired_flags();
     puts("test_ota: ALL PASSED");
     return 0;
 }

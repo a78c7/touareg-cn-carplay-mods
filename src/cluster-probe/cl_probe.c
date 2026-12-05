@@ -192,7 +192,7 @@ static void init_once(void) {
     p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
     p_cc_decrypt_all = (fn_cc_decrypt_all_64x64_t)dlsym(RTLD_DEFAULT, "chacha20_poly1305_decrypt_all_64x64");
     if (g_alt) shm_init_early = 1;
-    plog("cl_alt v24.3.2 loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
+    plog("cl_alt v24.3.3 loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
          getpid(), getuid(), g_log, g_alt, g_safe_mode, p_cc_decrypt_all != NULL);
 }
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;

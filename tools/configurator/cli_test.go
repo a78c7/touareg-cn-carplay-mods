@@ -123,3 +123,86 @@ func TestCLIVerifyCatchesMissingDepAndRecordMode(t *testing.T) {
 		t.Fatalf("expected verify failure in record mode")
 	}
 }
+
+func TestCLIPresetDriverIncludesWifiZeroInterferenceVerify(t *testing.T) {
+	root := makeFakeUSB(t)
+	p := pkg{Root: root}
+
+	// 1. --preset driver 应纳入 wifi（8080 零干扰无线控制台）且不依赖 mapswitch，自动生成 web.pin 且不写 wpa.conf，--verify 100% 通过
+	if code := runCLI([]string{"--root", root, "--preset", "driver", "--verify", "--json"}); code != 0 {
+		t.Fatalf("expected --preset driver --verify to succeed, got %d", code)
+	}
+	for _, d := range []string{
+		"VW_FullScreenCarPlay", "AppleCarPlay",
+		"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav", "VW_HUD_3_CarPlayCluster",
+		"VW_WiFi_Dev",
+	} {
+		if loc, _ := p.location(d); loc != "mods" {
+			t.Fatalf("expected %s in Mods/ after --preset driver, got %q", d, loc)
+		}
+	}
+	wdir := p.wifiUpdateDir()
+	if !isFile(filepath.Join(wdir, "web.pin")) {
+		t.Fatalf("expected web.pin created by --preset driver")
+	}
+	if isFile(filepath.Join(wdir, "wpa.conf")) {
+		t.Fatalf("expected no wpa.conf in zero-interference CarPlay direct mode")
+	}
+	if rep := p.verify(); !rep.OK {
+		t.Fatalf("expected verify OK without wpa.conf in zero-interference mode, got errors=%v", rep.Errors)
+	}
+
+	// 2. 开启 auto_bcm2 却缺 wpa.conf 时 verify 应拦截；移除 auto_bcm2 后再次通过
+	if err := os.WriteFile(filepath.Join(wdir, "auto_bcm2"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rep := p.verify(); rep.OK {
+		t.Fatalf("expected verify failure when auto_bcm2 is enabled without wpa.conf")
+	}
+	_ = os.Remove(filepath.Join(wdir, "auto_bcm2"))
+	if rep := p.verify(); !rep.OK {
+		t.Fatalf("expected verify OK after removing auto_bcm2, got errors=%v", rep.Errors)
+	}
+
+	// 3. 缺 web.pin 时 verify 必须报错
+	if err := os.Remove(filepath.Join(wdir, "web.pin")); err != nil {
+		t.Fatal(err)
+	}
+	if rep := p.verify(); rep.OK {
+		t.Fatalf("expected verify failure when web.pin is missing")
+	}
+}
+
+func TestCLILegacyMapswitchIgnoredAndOkModeTwoState(t *testing.T) {
+	root := makeFakeUSB(t)
+	p := pkg{Root: root}
+
+	// 1. 外部旧脚本传 --install fullscreen,cluster,mapswitch 时应平滑忽略 mapswitch 不崩溃，且自动补齐 hud
+	if code := runCLI([]string{"--root", root, "--install", "fullscreen,cluster,mapswitch", "--verify"}); code != 0 {
+		t.Fatalf("expected legacy mapswitch ID to be gracefully ignored, got exit %d", code)
+	}
+	if loc, _ := p.location("VW_HUD_1_RouteGuidance"); loc != "mods" {
+		t.Fatalf("expected hud dependency auto-installed, got %q", loc)
+	}
+
+	// 2. --ok-mode focus 写入 switch_off 并删 switch_on；--ok-mode smart 清理 switch_off 并写 switch_on
+	if code := runCLI([]string{"--root", root, "--ok-mode", "focus", "--verify"}); code != 0 {
+		t.Fatalf("expected --ok-mode focus to succeed, got %d", code)
+	}
+	if !isFile(p.switchOffPath()) || isFile(p.switchOnPath()) {
+		t.Fatalf("expected switch_off present and switch_on absent after --ok-mode focus")
+	}
+	if d, _ := p.readDash(); d.OkSwitch {
+		t.Fatalf("expected readDash().OkSwitch=false in focus mode")
+	}
+
+	if code := runCLI([]string{"--root", root, "--ok-mode", "smart", "--verify"}); code != 0 {
+		t.Fatalf("expected --ok-mode smart to succeed, got %d", code)
+	}
+	if isFile(p.switchOffPath()) || !isFile(p.switchOnPath()) {
+		t.Fatalf("expected switch_off absent and switch_on present after --ok-mode smart")
+	}
+	if d, _ := p.readDash(); !d.OkSwitch {
+		t.Fatalf("expected readDash().OkSwitch=true in smart mode")
+	}
+}

@@ -11,7 +11,7 @@
  *   - 所有 GLES2 / EGLImage 函数一律动态解析，绝不直链 libGLESv2 桩符号；
  *   - 绝不调用 glTexImage2D(NULL)（Tegra K1 驱动会崩溃），一律传入零填充 CPU 缓冲；
  *   - /tmp 下绝不调用 rename()（MH2p QNX RAMFS 不支持），一律原地覆写；
- *   - 自定义 JS 与 GLSL 均受独立保险丝保护：JS 异常/连续超 35ms/爆 4MB 当帧无缝切回内置 default_classic
+ *   - 自定义 JS 与 GLSL 均受独立保险丝保护：JS 异常/超 80ms/爆 4MB 当帧无缝切回内置 default_classic
  *     并弹出顶部红条提示，坏 Shader 仅关光效层，绝不黑屏。
  *
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
@@ -670,7 +670,7 @@ static int v23_map_setup(int w, int h) {
     g_v23_map.zc_alloc = want_zc ? 1 : 0;
     g_v23_map.is_rgb565 = use_565;
     int n_pix = g_v23_map.zc_alloc ? V23_MAP_SLOTS : 1;
-    v23_diag("v24.3.3-test3-music map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
+    v23_diag("v24.3.3 map_setup start %dx%d n_pix=%d cpu_slots=%d want_zc=%d try_rgb565=%d",
              w, h, n_pix, V23_CPU_SLOTS, want_zc, use_565);
 
     for (int i = 0; i < n_pix; i++) {
@@ -2354,7 +2354,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
     char id_e[128], name_e[192], err_e[512], sh_e[384], src_e[64];
     int idx = fallback ? -1 : ((cur_sb && cur_sb->entry_count > 0) ? cur_sb->active_idx : 0);
     const char *tid = (!fallback && cur_sb && cur_sb->entry_count > 0) ? cur_sb->metas[idx].id : "default_classic";
-    const char *tnm = (!fallback && cur_sb && cur_sb->entry_count > 0) ? cur_sb->metas[idx].name : "内置默认 60fps 经典版";
+    const char *tnm = (!fallback && cur_sb && cur_sb->entry_count > 0) ? cur_sb->metas[idx].name : "内置默认经典版";
     v23_json_escape(tid, id_e, sizeof(id_e));
     v23_json_escape(tnm, name_e, sizeof(name_e));
     v23_json_escape(err_msg ? err_msg : "", err_e, sizeof(err_e));
@@ -2374,7 +2374,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
-        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.3-test3-music\",\"target_fps\":%d,\"always_clear\":%s,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
+        "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"v24.3.3\",\"target_fps\":%d,\"always_clear\":%s,\"nvwsi_fifo\":%s,\"gl_finish\":%s,\"gl_finish_ms\":%.2f,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
         "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_roi_mode\":%s,\"map_copy_ms\":%.1f,\"map_up_ms\":%.1f,\"shm_overruns\":%u,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
@@ -3157,7 +3157,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
                             fallback_active = 1;
                             if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                             v23_compile_user_shader(gc, NULL);
-                            v23_set_banner(gc, "已切回内置默认 60fps 经典版", 0, 3);
+                            v23_set_banner(gc, "已切回内置默认经典版", 0, 3);
                         } else if (want < user_sb->entry_count) {
                             fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
                             user_sb->active_idx = want;

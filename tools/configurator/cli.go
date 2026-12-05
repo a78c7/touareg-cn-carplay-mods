@@ -179,14 +179,8 @@ func (p pkg) verify() verifyReport {
 	if rep.States["siri"] == "install" && rep.States["hud"] != "install" {
 		rep.Errors = append(rep.Errors, "依赖缺失：安装「语音键短按唤 Siri」时，「导航上 HUD」也必须在 Mods/ 中")
 	}
-	if rep.States["mapswitch"] == "install" && (rep.States["cluster"] != "install" || rep.States["hud"] != "install") {
-		rep.Errors = append(rep.Errors, "依赖缺失：安装「OK 双击切地图」时，「导航上 HUD」与「仪表地图」也必须在 Mods/ 中")
-	}
-	if rep.States["hud"] == "uninstall" && (rep.States["cluster"] == "install" || rep.States["mapswitch"] == "install" || rep.States["siri"] == "install") {
+	if rep.States["hud"] == "uninstall" && (rep.States["cluster"] == "install" || rep.States["siri"] == "install") {
 		rep.Errors = append(rep.Errors, "卸载冲突：卸载「导航上 HUD」时，依赖它的模块不能同时为安装状态")
-	}
-	if rep.States["cluster"] == "uninstall" && rep.States["mapswitch"] == "install" {
-		rep.Errors = append(rep.Errors, "卸载冲突：卸载「仪表地图」时，「OK 双击切地图」不能同时为安装状态")
 	}
 
 	// v23 皮肤完整性检查
@@ -210,11 +204,14 @@ func (p pkg) verify() verifyReport {
 		}
 	}
 
-	// Wi-Fi 模块完整性检查
+	// Wi-Fi 模块完整性检查（v24.2+ 零干扰无线控制台默认不写 wpa.conf，仅强制校验 web.pin；仅当启用 auto_bcm2 时才需 wpa.conf）
 	if rep.States["wifi"] == "install" {
 		wdir := p.wifiUpdateDir()
-		if !isFile(filepath.Join(wdir, "wpa.conf")) || !isFile(filepath.Join(wdir, "web.pin")) {
-			rep.Errors = append(rep.Errors, "已选装「手机无线控制台（VW_WiFi_Dev）」，但缺少 wpa.conf 或 web.pin，请双击「改装设置」填写热点和口令")
+		if !isFile(filepath.Join(wdir, "web.pin")) {
+			rep.Errors = append(rep.Errors, "已选装「手机无线控制台（VW_WiFi_Dev）」，但缺少 web.pin 网页管理口令，请运行「改装设置」保存口令")
+		}
+		if isFile(filepath.Join(wdir, "auto_bcm2")) && !isFile(filepath.Join(wdir, "wpa.conf")) {
+			rep.Errors = append(rep.Errors, "已开启「开机自动连手机热点（auto_bcm2）」，但缺少 wpa.conf 热点配置，请至少填写 1 个手机热点或关闭 auto_bcm2")
 		}
 	}
 
@@ -240,20 +237,21 @@ func printCLIUsage(w io.Writer) {
      --deploy-theme <my_theme.js 路径> --verify --eject
 
   2) 按预设或指定模块选装并自检：
-     --preset full --verify --eject
-     --install fullscreen,carplay,hud,cluster,mapswitch --verify
+     --preset driver --verify --eject
+     --install fullscreen,carplay,hud,cluster,wifi --verify
 
   3) 仅自检 U 盘（含清理 Mac 隐藏文件）：
      --clean --verify
 
 全部参数：
   --root <目录>          指定改装包 / U 盘根目录（默认使用程序所在目录）
-  --preset <值>          快捷选装预设：base（基础四件套）| full（驾驶推荐全套）| none（全部不处理）
+  --preset <值>          快捷选装预设：base（基础四件套）| driver / full（驾驶推荐全套，含 8080 零干扰控制台）| none（全部不处理）
   --install <ID列表>     逗号分隔功能 ID 设为安装并自动补齐前置依赖
   --uninstall <ID列表>   逗号分隔功能 ID 设为卸载
   --skip <ID列表>        逗号分隔功能 ID 设为不处理
+  --ok-mode <smart|focus> 方向盘 OK 键二态：smart（默认智能切换）| focus（专注切皮肤，禁用 OK 切原车）
   --deploy-theme <路径>  校验并写入 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
-  --v23 <on|off>         显式开启或关闭 v23 60fps 皮肤引擎
+  --v23 <on|off>         显式开启或关闭 v23 自定义皮肤引擎
   --clear-theme          清除 U 盘自定义皮肤 themes_user/my_theme.js
   --clean                清理 Mac 隐藏文件（._* / .DS_Store）并强制刷盘
   --verify / --status    自检 U 盘目录、模块依赖、v23 皮肤合法性与垃圾文件（异常返回退出码 1）
@@ -261,7 +259,7 @@ func printCLIUsage(w io.Writer) {
   --json                 以 JSON 格式输出结果
 
 可用功能 ID：
-  fullscreen, carplay, aa, carlife, hud, cluster, mapswitch, siri, wifi5gfix, nobtauth, nosimpopup, wifi
+  fullscreen, carplay, aa, carlife, hud, cluster, siri, wifi5gfix, nobtauth, nosimpopup, wifi
 `, version)
 }
 
@@ -274,6 +272,7 @@ func runCLI(args []string) int {
 		installFlag   string
 		uninstallFlag string
 		skipFlag      string
+		okModeFlag    string
 		deployTheme   string
 		v23Flag       string
 		clearTheme    bool
@@ -285,10 +284,11 @@ func runCLI(args []string) int {
 		helpFlag      bool
 	)
 	fs.StringVar(&rootFlag, "root", "", "改装包 / U 盘根目录")
-	fs.StringVar(&presetFlag, "preset", "", "快捷预设：base | full | none")
+	fs.StringVar(&presetFlag, "preset", "", "快捷预设：base | driver | full | none")
 	fs.StringVar(&installFlag, "install", "", "要安装的功能 ID（逗号分隔）")
 	fs.StringVar(&uninstallFlag, "uninstall", "", "要卸载的功能 ID（逗号分隔）")
 	fs.StringVar(&skipFlag, "skip", "", "设为不处理的功能 ID（逗号分隔）")
+	fs.StringVar(&okModeFlag, "ok-mode", "", "方向盘 OK 键手势模式：smart | focus")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
 	fs.StringVar(&v23Flag, "v23", "", "开启或关闭 v23：on | off")
 	fs.BoolVar(&clearTheme, "clear-theme", false, "清除 U 盘自定义皮肤")
@@ -355,11 +355,11 @@ func runCLI(args []string) int {
 			for _, id := range []string{"fullscreen", "carplay", "hud", "cluster"} {
 				want[id] = "install"
 			}
-		case "full":
+		case "full", "driver":
 			for _, f := range features {
 				want[f.ID] = "skip"
 			}
-			for _, id := range []string{"fullscreen", "carplay", "hud", "cluster", "mapswitch"} {
+			for _, id := range []string{"fullscreen", "carplay", "hud", "cluster", "wifi"} {
 				want[id] = "install"
 			}
 		case "none":
@@ -367,13 +367,17 @@ func runCLI(args []string) int {
 				want[f.ID] = "skip"
 			}
 		default:
-			emitCLIError(jsonFlag, "无效的 --preset 值（仅支持 base / full / none）："+presetFlag)
+			emitCLIError(jsonFlag, "无效的 --preset 值（仅支持 base / driver / full / none）："+presetFlag)
 			return 1
 		}
 	}
 
 	applyIDs := func(raw, state string) error {
 		for _, id := range splitIDs(raw) {
+			if id == "mapswitch" {
+				logs = append(logs, "提示：mapswitch（VW_HUD_4_OkMapSwitch）已于 v24.3.3 合并进仪表内置方向盘 OK 键智能切换，已自动忽略（如需禁用 OK 切原车请用 --ok-mode focus）")
+				continue
+			}
 			if _, ok := featureByID(id); !ok {
 				return fmt.Errorf("未知功能 ID：%s", id)
 			}
@@ -401,16 +405,6 @@ func runCLI(args []string) int {
 	}
 
 	// 自动补齐前置依赖（避免 AI 漏选依赖）
-	if want["mapswitch"] == "install" {
-		if want["cluster"] != "install" {
-			want["cluster"] = "install"
-			logs = append(logs, "自动补齐前置依赖：cluster（仪表地图）")
-		}
-		if want["hud"] != "install" {
-			want["hud"] = "install"
-			logs = append(logs, "自动补齐前置依赖：hud（导航上 HUD）")
-		}
-	}
 	if (want["cluster"] == "install" || want["siri"] == "install") && want["hud"] != "install" {
 		want["hud"] = "install"
 		logs = append(logs, "自动补齐前置依赖：hud（导航上 HUD）")
@@ -428,14 +422,49 @@ func runCLI(args []string) int {
 			return 1
 		}
 		logs = append(logs, mlogs...)
-		// 同步 switch_off（仅当明确调整了 mapswitch 时）
-		if mw, ok := want["mapswitch"]; ok {
-			swPath := p.switchOffPath()
-			if mw == "install" {
-				_ = os.Remove(swPath)
-			} else if mw == "uninstall" {
-				_ = writeFileSync(swPath, []byte{}, 0o644)
+		// 若选装了 wifi（含 --preset driver / full）但 U 盘尚无 web.pin，自动初始化零干扰 CarPlay 直连配置（免填热点）
+		if want["wifi"] == "install" {
+			if loc, _ := p.location("VW_WiFi_Dev"); loc != "" {
+				wdir := p.wifiUpdateDir()
+				if !isFile(filepath.Join(wdir, "web.pin")) {
+					wlogs, _, werr := p.writeWifi(wifiReq{Pin: randomPin6()})
+					if werr != nil {
+						emitCLIError(jsonFlag, "初始化无线控制台默认口令失败："+werr.Error())
+						return 1
+					}
+					logs = append(logs, wlogs...)
+				}
 			}
+		}
+		mutated = true
+	}
+
+	// 2.5. 方向盘 OK 键二态（smart / focus）
+	if okModeFlag != "" {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --ok-mode")
+			return 1
+		}
+		swOff := p.switchOffPath()
+		swOn := p.switchOnPath()
+		switch strings.ToLower(strings.TrimSpace(okModeFlag)) {
+		case "smart", "default", "on":
+			_ = os.Remove(swOff)
+			if err := writeFileSync(swOn, []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 switch_on 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "方向盘 OK 键：默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）")
+		case "focus", "theme", "off":
+			_ = os.Remove(swOn)
+			if err := writeFileSync(swOff, []byte{}, 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 switch_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "方向盘 OK 键：专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）")
+		default:
+			emitCLIError(jsonFlag, "无效的 --ok-mode 值（仅支持 smart / focus）："+okModeFlag)
+			return 1
 		}
 		mutated = true
 	}
@@ -562,12 +591,12 @@ func printVerifyText(rep verifyReport) {
 	}
 	if rep.V23.Enabled {
 		if rep.V23.HasTheme {
-			fmt.Printf("  v23 60fps 皮肤引擎：已启用 · 自定义皮肤「%s」（%.1f KB）\n", rep.V23.ThemeName, float64(rep.V23.ThemeSize)/1024.0)
+			fmt.Printf("  v23 自定义皮肤引擎：已启用 · 自定义皮肤「%s」（%.1f KB）\n", rep.V23.ThemeName, float64(rep.V23.ThemeSize)/1024.0)
 		} else {
-			fmt.Println("  v23.0 60fps 皮肤引擎：已启用 · 内置默认 60fps 经典版")
+			fmt.Println("  v23 自定义皮肤引擎：已启用 · 内置默认经典版")
 		}
 	} else {
-		fmt.Println("  v23.0 60fps 皮肤引擎：未启用（稳跑 v22.1 经典通道）")
+		fmt.Println("  v23 自定义皮肤引擎：未启用（稳跑 v22.1 经典通道）")
 	}
 	if len(rep.Warnings) > 0 {
 		fmt.Println("【提示】")

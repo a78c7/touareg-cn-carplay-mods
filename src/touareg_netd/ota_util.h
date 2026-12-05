@@ -143,11 +143,48 @@ static const ota_slot_t OTA_ALLOWLIST[] = {
     { NULL, NULL, 0 }
 };
 
+#define OTA_MAX_SLOTS (sizeof(OTA_ALLOWLIST) / sizeof(OTA_ALLOWLIST[0]))
+
+/* 已退役的历史 A/B 排查标志文件白名单（无 8080 UI 入口，仅在 OTA 落盘成功后自动清理防残留污染；
+ * 绝不纳入仍在 8080 UI 使用或用户自主配置的现役开关，如 v23_always_clear / v23_fps20 /
+ * v23_mode / gles60_mode / v23_rate10 / v23_rate60 / v23_no_white_shield / switch_off /
+ * siri_short / zoom_flip / ka_off / disable / safe_mode） */
+static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
+    "v23_gl_finish",
+    "v23_no_gl_finish",
+    "v23_map_rgba32",
+    "v23_force_zerocopy",
+    "v23_no_zerocopy",
+    "v23_map_roi",
+    "v23_nvwsi_fifo",
+    "v23_no_nvwsi_fifo",
+    "v23_no_fifo",
+    "v23_force_vis0",
+    "v23_keep_vis1",
+    NULL
+};
+
+/* 清理 cluster/ 目录下已退役的历史排查开关，返回实际删除的文件数 */
+static int ota_cleanup_retired_flags(const char *app_root) {
+    if (!app_root || !app_root[0]) return 0;
+    int removed = 0;
+    for (int i = 0; OTA_RETIRED_CLUSTER_FLAGS[i]; i++) {
+        char path[512];
+        int n = snprintf(path, sizeof(path), "%s/eso/bin/apps/cluster/%s",
+                         app_root, OTA_RETIRED_CLUSTER_FLAGS[i]);
+        if (n > 0 && (size_t)n < sizeof(path) && unlink(path) == 0) {
+            removed++;
+        }
+    }
+    return removed;
+}
+
 static int ota_copy_atomic(const char *src, const char *dst, mode_t mode) {
     int sfd = open(src, O_RDONLY);
     if (sfd < 0) return -1;
     char tmp[512];
-    snprintf(tmp, sizeof(tmp), "%s.new", dst);
+    int tn = snprintf(tmp, sizeof(tmp), "%s.new", dst);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp)) { close(sfd); return -1; }
     int dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
     if (dfd < 0) { close(sfd); return -1; }
     uint8_t buf[8192];
@@ -157,7 +194,11 @@ static int ota_copy_atomic(const char *src, const char *dst, mode_t mode) {
         size_t off = 0;
         while (off < (size_t)r) {
             ssize_t w = write(dfd, buf + off, (size_t)r - off);
-            if (w <= 0) { ok = 0; break; }
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = 0; break;
+            }
+            if (w == 0) { ok = 0; break; }
             off += (size_t)w;
         }
         if (!ok) break;
@@ -168,7 +209,35 @@ static int ota_copy_atomic(const char *src, const char *dst, mode_t mode) {
         fsync(dfd);
     }
     close(sfd);
-    close(dfd);
+    if (close(dfd) != 0) ok = 0;
+    if (!ok) { unlink(tmp); return -1; }
+    if (rename(tmp, dst) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+static int ota_write_atomic(const char *dst, const void *data, size_t len, mode_t mode) {
+    char tmp[512];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.new", dst);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp)) return -1;
+    int dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (dfd < 0) return -1;
+    const uint8_t *p = (const uint8_t *)data;
+    size_t off = 0;
+    int ok = 1;
+    while (off < len) {
+        ssize_t w = write(dfd, p + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            ok = 0; break;
+        }
+        if (w == 0) { ok = 0; break; }
+        off += (size_t)w;
+    }
+    if (ok) {
+        fchmod(dfd, mode);
+        fsync(dfd);
+    }
+    if (close(dfd) != 0) ok = 0;
     if (!ok) { unlink(tmp); return -1; }
     if (rename(tmp, dst) != 0) { unlink(tmp); return -1; }
     return 0;
@@ -249,21 +318,47 @@ static int ota_parse_sig_hex(const char *txt, size_t len, uint8_t sig[64]) {
     return 0;
 }
 
-/* Verify and atomically install an allowlisted, Ed25519-signed OTA .tar package staged at tar_path.
- * Two-pass design:
- *   Pass 1 reads ONLY tar headers + metadata (manifest.sha256, manifest.sha256.sig, version.txt)
- *          and verifies the Ed25519 signature BEFORE writing any extracted component bytes to eMMC.
- *   Pass 2 extracts allowlisted components into .ota_stage and verifies every file's SHA-256.
- *   Pass 3 backs up live files and atomically replaces them (.new -> fsync -> rename).
- * app_root is "/mnt/app" on the head unit (or a temp dir in host unit tests).
- * pubkey is 32-byte Ed25519 public key (defaults to OTA_OFFICIAL_PUBKEY via ota_apply_tar).
- * Caller is responsible for mounting app_root rw before and ro after.
- * Returns 0 on success (writes summary to msg), non-zero on failure without modifying targets. */
-static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
-                                  const uint8_t pubkey[32], char *msg, size_t msz) {
-    char stage_dir[320], bak_dir[320];
-    snprintf(stage_dir, sizeof(stage_dir), "%s/eso/bin/apps/.ota_stage", app_root);
-    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", app_root);
+typedef struct {
+    char   manifest[8192];
+    size_t manifest_len;
+    char   ver_txt[64];
+    size_t ver_len;
+    int    has_ver;
+    int    present[OTA_MAX_SLOTS];
+    int    count_files;
+} ota_verified_meta_t;
+
+static int ota_pubkey_is_nonzero(const uint8_t pk[32]) {
+    uint8_t acc = 0;
+    for (int i = 0; i < 32; i++) acc |= pk[i];
+    return acc != 0;
+}
+
+static int ota_verify_sig_with_keys(const uint8_t sig_raw[64],
+                                    const uint8_t *manifest, size_t manifest_len,
+                                    const ota_pubkey_slot_t *keys, size_t nkeys) {
+    if (!keys || nkeys == 0) return -1;
+    for (size_t i = 0; i < nkeys; i++) {
+        if (!keys[i].active) continue;
+        if (!ota_pubkey_is_nonzero(keys[i].pubkey)) continue;
+        if (t_ed25519_verify(sig_raw, manifest, manifest_len, keys[i].pubkey) == 0) {
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* 阶段 1（纯内存零写 eMMC 验签与完整性校验）：
+ *   - Pass 1：校验 tar 头校验和、禁止目录/符号链接/路径穿越/白名单外/重复项，读取元数据到内存；
+ *   - Pass 1.5：校验多槽 Ed25519 签名（或本机 allow_unsigned_ota 调试标记）、manifest 非空无 NUL、
+ *               version.txt SHA-256 及各白名单组件哈希存在性；
+ *   - Pass 1.6：在内存中流式校验每个待装组件的 SHA-256（全程 0 字节写入 eMMC，且不删除 tar_path）。
+ * 返回 0 表示通过（若 out_meta 非 NULL 则回填解析出的元数据）；失败返回负错误码。 */
+static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
+                                   const ota_pubkey_slot_t *keys, size_t nkeys,
+                                   ota_verified_meta_t *meta, char *msg, size_t msz) {
+    if (!app_root || !tar_path || !meta || !msg || msz == 0) return -1;
+    memset(meta, 0, sizeof(*meta));
 
     int fd = open(tar_path, O_RDONLY);
     if (fd < 0) { snprintf(msg, msz, "无法打开升级包"); return -1; }
@@ -275,28 +370,18 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
     }
     size_t tar_size = (size_t)tar_st.st_size;
 
-    char manifest[8192];
-    size_t manifest_len = 0;
     int has_manifest = 0;
     char sig_txt[256];
     size_t sig_len = 0;
     int has_sig = 0;
-    char ver_txt[64];
-    size_t ver_len = 0;
-    int has_ver = 0;
-    int present[16];
-    memset(present, 0, sizeof(present));
-    manifest[0] = '\0';
     sig_txt[0] = '\0';
-    ver_txt[0] = '\0';
-    int count_files = 0;
 
     uint8_t hdr[512];
     uint8_t io_buf[8192];
     int err = 0;
     size_t pos = 0;
 
-    /* Pass 1: header validation + metadata read ONLY (zero eMMC writes to .ota_stage) */
+    /* Pass 1: tar 结构校验 + 读取元数据到内存（0 字节写盘） */
     for (;;) {
         ssize_t r = read(fd, hdr, 512);
         if (r == 0) break;
@@ -341,21 +426,21 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
             if (slot_idx < 0) {
                 snprintf(msg, msz, "升级包包含未授权白名单外文件：%s", name); err = -8; break;
             }
-            if (present[slot_idx]) {
+            if (meta->present[slot_idx]) {
                 snprintf(msg, msz, "升级包包含重复组件：%s", name); err = -8; break;
             }
-        } else if ((is_manifest && has_manifest) || (is_sig && has_sig) || (is_ver && has_ver)) {
+        } else if ((is_manifest && has_manifest) || (is_sig && has_sig) || (is_ver && meta->has_ver)) {
             snprintf(msg, msz, "升级包包含重复元数据：%s", name); err = -8; break;
         }
 
         size_t pad = (512 - (fsz & 511u)) & 511u;
-        if (fsz + pad > tar_size - pos) {
+        if (pos > tar_size || fsz + pad > tar_size - pos) {
             snprintf(msg, msz, "升级包截断"); err = -14; break;
         }
 
         if (is_manifest || is_sig || is_ver) {
-            char *dstb = is_manifest ? manifest : (is_sig ? sig_txt : ver_txt);
-            size_t cap = is_manifest ? sizeof(manifest) : (is_sig ? sizeof(sig_txt) : sizeof(ver_txt));
+            char *dstb = is_manifest ? meta->manifest : (is_sig ? sig_txt : meta->ver_txt);
+            size_t cap = is_manifest ? sizeof(meta->manifest) : (is_sig ? sizeof(sig_txt) : sizeof(meta->ver_txt));
             if (fsz >= cap) { snprintf(msg, msz, "清单或签名文件过大"); err = -9; break; }
             size_t got = 0;
             while (got < fsz) {
@@ -369,23 +454,23 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
                 uint8_t skip[512];
                 if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
             }
-            if (is_manifest) { manifest_len = got; has_manifest = 1; }
+            if (is_manifest) { meta->manifest_len = got; has_manifest = 1; }
             else if (is_sig) { sig_len = got; has_sig = 1; }
-            else { ver_len = got; has_ver = 1; }
+            else { meta->ver_len = got; meta->has_ver = 1; }
         } else {
             if (lseek(fd, (off_t)(fsz + pad), SEEK_CUR) == (off_t)-1) {
                 snprintf(msg, msz, "升级包定位失败"); err = -14; break;
             }
-            present[slot_idx] = 1;
-            count_files++;
+            meta->present[slot_idx] = 1;
+            meta->count_files++;
         }
         pos += fsz + pad;
     }
 
-    if (!err && count_files == 0) { snprintf(msg, msz, "升级包中无任何可更新组件"); err = -15; }
-    if (!err && (!has_manifest || manifest_len == 0)) { snprintf(msg, msz, "升级包缺少 manifest.sha256 校验清单"); err = -16; }
+    if (!err && meta->count_files == 0) { snprintf(msg, msz, "升级包中无任何可更新组件"); err = -15; }
+    if (!err && (!has_manifest || meta->manifest_len == 0)) { snprintf(msg, msz, "升级包缺少 manifest.sha256 校验清单"); err = -16; }
 
-    /* Pass 1.5: strict Ed25519 signature & manifest pre-checks BEFORE extracting anything to eMMC */
+    /* Pass 1.5: 多槽 Ed25519 验签 + manifest / version.txt 完整性校验（0 字节写 eMMC） */
     if (!err) {
         char dev_flag[384];
         snprintf(dev_flag, sizeof(dev_flag), "%s/eso/bin/apps/wifi_dev/allow_unsigned_ota", app_root);
@@ -399,25 +484,26 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
             } else if (ota_parse_sig_hex(sig_txt, sig_len, sig_raw) != 0) {
                 snprintf(msg, msz, "升级包签名格式非法");
                 err = -22;
-            } else if (!pubkey || t_ed25519_verify(sig_raw, (const uint8_t *)manifest, manifest_len, pubkey) != 0) {
+            } else if (ota_verify_sig_with_keys(sig_raw, (const uint8_t *)meta->manifest,
+                                                meta->manifest_len, keys, nkeys) != 0) {
                 snprintf(msg, msz, "升级包 Ed25519 签名校验失败（非官方包或已被篡改）");
                 err = -23;
             }
         }
     }
-    if (!err && memchr(manifest, '\0', manifest_len) != NULL) {
+    if (!err && memchr(meta->manifest, '\0', meta->manifest_len) != NULL) {
         snprintf(msg, msz, "manifest.sha256 包含非法空字节");
         err = -16;
     }
-    if (!err && has_ver) {
+    if (!err && meta->has_ver) {
         char want_vhex[65], got_vhex[65];
-        if (!ota_manifest_lookup(manifest, "version.txt", want_vhex)) {
+        if (!ota_manifest_lookup(meta->manifest, "version.txt", want_vhex)) {
             snprintf(msg, msz, "manifest.sha256 缺少 version.txt 哈希");
             err = -17;
         } else {
             t_sha256_t vst;
             t_sha256_init(&vst);
-            t_sha256_update(&vst, ver_txt, ver_len);
+            t_sha256_update(&vst, meta->ver_txt, meta->ver_len);
             t_sha256_final_hex(&vst, got_vhex);
             if (strcmp(want_vhex, got_vhex) != 0) {
                 snprintf(msg, msz, "version.txt SHA-256 校验不匹配");
@@ -427,23 +513,157 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
     }
     if (!err) {
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!present[i]) continue;
+            if (!meta->present[i]) continue;
             char want_hex[65];
-            if (!ota_manifest_lookup(manifest, OTA_ALLOWLIST[i].name, want_hex)) {
+            if (!ota_manifest_lookup(meta->manifest, OTA_ALLOWLIST[i].name, want_hex)) {
                 snprintf(msg, msz, "manifest.sha256 缺少 %s 哈希", OTA_ALLOWLIST[i].name);
                 err = -17; break;
             }
         }
     }
 
-    /* Pass 2: signature verified -> now extract allowlisted components to .ota_stage & check SHA-256 */
+    /* Pass 1.6: 内存中流式核对全部白名单组件 SHA-256，确保损坏/被篡改的二进制绝不触发 mount rw / 写 eMMC */
     if (!err) {
-        mkdir(stage_dir, 0755);
         if (lseek(fd, 0, SEEK_SET) == (off_t)-1) {
             snprintf(msg, msz, "无法重读升级包"); err = -12;
         }
     }
     if (!err) {
+        for (;;) {
+            ssize_t r = read(fd, hdr, 512);
+            if (r == 0) break;
+            if (r != 512) { snprintf(msg, msz, "升级包格式损坏（头截断）"); err = -2; break; }
+            int all_zero = 1;
+            for (int i = 0; i < 512; i++) if (hdr[i] != 0) { all_zero = 0; break; }
+            if (all_zero) break;
+
+            char raw_name[101];
+            memcpy(raw_name, hdr, 100);
+            raw_name[100] = '\0';
+            const char *name = raw_name;
+            if (strncmp(name, "./", 2) == 0) name += 2;
+            uint8_t tf = hdr[156];
+            size_t fsz = 0;
+            if (ota_tar_octal(hdr + 124, 12, &fsz) != 0 || fsz > OTA_MAX_BYTES) {
+                snprintf(msg, msz, "升级包文件大小非法"); err = -4; break;
+            }
+            if (tf == '5') continue;
+            size_t pad = (512 - (fsz & 511u)) & 511u;
+
+            int slot_idx = -1;
+            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+                if (strcmp(OTA_ALLOWLIST[i].name, name) == 0) { slot_idx = i; break; }
+            }
+            if (slot_idx < 0) {
+                if (lseek(fd, (off_t)(fsz + pad), SEEK_CUR) == (off_t)-1) {
+                    snprintf(msg, msz, "升级包定位失败"); err = -14; break;
+                }
+                continue;
+            }
+
+            t_sha256_t cst;
+            t_sha256_init(&cst);
+            size_t rem = fsz;
+            while (rem > 0) {
+                size_t want = rem < sizeof(io_buf) ? rem : sizeof(io_buf);
+                ssize_t k = read(fd, io_buf, want);
+                if (k <= 0) { err = -12; break; }
+                t_sha256_update(&cst, io_buf, (size_t)k);
+                rem -= (size_t)k;
+            }
+            if (err) { snprintf(msg, msz, "校验升级包内容失败"); break; }
+            if (pad > 0) {
+                uint8_t skip[512];
+                if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
+            }
+
+            char want_hex[65], got_hex[65];
+            t_sha256_final_hex(&cst, got_hex);
+            if (!ota_manifest_lookup(meta->manifest, OTA_ALLOWLIST[slot_idx].name, want_hex)) {
+                snprintf(msg, msz, "manifest.sha256 缺少 %s 哈希", OTA_ALLOWLIST[slot_idx].name);
+                err = -17; break;
+            }
+            if (strcmp(want_hex, got_hex) != 0) {
+                snprintf(msg, msz, "%s SHA-256 校验不匹配（包可能损坏或被篡改）", OTA_ALLOWLIST[slot_idx].name);
+                err = -18; break;
+            }
+        }
+    }
+
+    close(fd);
+    return err;
+}
+
+/* 独立公开接口：在内存盘完成 tar 结构、双槽 Ed25519 签名、manifest 与逐文件 SHA-256 校验，
+ * 全程 0 字节写入 eMMC 且不删除 tar_path，供 touareg_netd 在 mount_app_rw() 前先验签。 */
+OTA_MAYBE_UNUSED static int ota_verify_tar_with_keys(const char *app_root, const char *tar_path,
+                                                     const ota_pubkey_slot_t *keys, size_t nkeys,
+                                                     char *msg, size_t msz) {
+    ota_verified_meta_t *meta = (ota_verified_meta_t *)calloc(1, sizeof(*meta));
+    if (!meta) {
+        if (msg && msz > 0) snprintf(msg, msz, "内存不足");
+        return -1;
+    }
+    int rc = ota_verify_tar_internal(app_root, tar_path, keys, nkeys, meta, msg, msz);
+    free(meta);
+    if (rc == 0 && msg && msz > 0) snprintf(msg, msz, "升级包验签通过");
+    return rc;
+}
+
+/* 验签并原子安装多槽公钥签名保护的离线 OTA .tar 升级包：
+ *   Pass 1/1.5/1.6：纯内存验签与逐文件 SHA-256 校验（失败 0 字节写 eMMC）；
+ *   目标预检：至少匹配 1 个车机已安装组件，否则拒绝返回 -24（绝不清空旧备份或误写 ota_version）；
+ *   Pass 2：解包至 .ota_stage 并复核落盘 SHA-256；
+ *   Phase 3：清空旧 .ota_backup/ -> 仅备份本批目标 -> 原子写 backup.manifest -> 逐个原子替换，
+ *            若任一组件替换失败立即同事务自动回滚已替换组件，并原子落盘 ota_version。
+ * Caller is responsible for mounting app_root rw before and ro after. */
+static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
+                                   const ota_pubkey_slot_t *keys, size_t nkeys,
+                                   char *msg, size_t msz) {
+    ota_verified_meta_t *meta = (ota_verified_meta_t *)calloc(1, sizeof(*meta));
+    if (!meta) {
+        if (msg && msz > 0) snprintf(msg, msz, "内存不足");
+        unlink(tar_path);
+        return -1;
+    }
+
+    int err = ota_verify_tar_internal(app_root, tar_path, keys, nkeys, meta, msg, msz);
+    if (err != 0) {
+        free(meta);
+        unlink(tar_path);
+        return err;
+    }
+
+    /* 目标存在性预检：若包内全部组件在车机均未安装，立即拒绝返回 -24，保护既有备份与 ota_version */
+    int match_count = 0;
+    for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+        if (!meta->present[i]) continue;
+        char dst[512];
+        snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
+        struct stat dst_st;
+        if (stat(dst, &dst_st) == 0 && S_ISREG(dst_st.st_mode)) match_count++;
+    }
+    if (match_count == 0) {
+        snprintf(msg, msz, "升级包未匹配到车机已安装组件，未执行更新");
+        free(meta);
+        unlink(tar_path);
+        return -24;
+    }
+
+    char stage_dir[320], bak_dir[320];
+    snprintf(stage_dir, sizeof(stage_dir), "%s/eso/bin/apps/.ota_stage", app_root);
+    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", app_root);
+
+    /* Pass 2: 验签通过后解包到 .ota_stage 并复核落盘 SHA-256 */
+    mkdir(stage_dir, 0755);
+    int fd = open(tar_path, O_RDONLY);
+    if (fd < 0) {
+        snprintf(msg, msz, "无法重读升级包");
+        err = -12;
+    }
+    if (!err) {
+        uint8_t hdr[512];
+        uint8_t io_buf[8192];
         for (;;) {
             ssize_t r = read(fd, hdr, 512);
             if (r == 0) break;
@@ -485,24 +705,34 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
                 size_t want = rem < sizeof(io_buf) ? rem : sizeof(io_buf);
                 ssize_t k = read(fd, io_buf, want);
                 if (k <= 0) { err = -12; break; }
-                if (write(ofd, io_buf, (size_t)k) != k) { err = -13; break; }
+                size_t woff = 0;
+                while (woff < (size_t)k) {
+                    ssize_t w = write(ofd, io_buf + woff, (size_t)k - woff);
+                    if (w < 0) {
+                        if (errno == EINTR) continue;
+                        err = -13; break;
+                    }
+                    if (w == 0) { err = -13; break; }
+                    woff += (size_t)w;
+                }
+                if (err) break;
                 rem -= (size_t)k;
             }
-            close(ofd);
+            if (close(ofd) != 0 && !err) err = -13;
             if (err) { unlink(outp); snprintf(msg, msz, "解包暂存失败"); break; }
             if (pad > 0) {
                 uint8_t skip[512];
                 if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
             }
         }
+        close(fd);
     }
-    close(fd);
 
     if (!err) {
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!present[i]) continue;
+            if (!meta->present[i]) continue;
             char want_hex[65], got_hex[65], sp[512];
-            if (!ota_manifest_lookup(manifest, OTA_ALLOWLIST[i].name, want_hex)) {
+            if (!ota_manifest_lookup(meta->manifest, OTA_ALLOWLIST[i].name, want_hex)) {
                 snprintf(msg, msz, "manifest.sha256 缺少 %s 哈希", OTA_ALLOWLIST[i].name);
                 err = -17; break;
             }
@@ -514,14 +744,43 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
         }
     }
 
-    /* Phase 3: backup existing targets & atomically install */
+    /* Phase 3: 清空旧 .ota_backup/ -> 仅备份本批目标 + 原子写 backup.manifest -> 事务化原子替换 */
+    char ver_path[512];
+    snprintf(ver_path, sizeof(ver_path), "%s/eso/bin/apps/wifi_dev/ota_version", app_root);
+    char prev_ver[64];
+    prev_ver[0] = '\0';
+    if (!err) {
+        FILE *vfp = fopen(ver_path, "r");
+        if (vfp) {
+            if (fgets(prev_ver, sizeof(prev_ver), vfp)) {
+                char *nl = strpbrk(prev_ver, "\r\n");
+                if (nl) *nl = '\0';
+            }
+            fclose(vfp);
+        }
+    }
+
+    int backed_up[OTA_MAX_SLOTS];
+    memset(backed_up, 0, sizeof(backed_up));
     int installed = 0;
     if (!err) {
         mkdir(bak_dir, 0755);
+        char bak_man[512], bak_man_new[520];
+        snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_dir);
+        snprintf(bak_man_new, sizeof(bak_man_new), "%s/backup.manifest.new", bak_dir);
+        unlink(bak_man);
+        unlink(bak_man_new);
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!present[i]) continue;
-            char src[512], dst[512], bak[512];
-            snprintf(src, sizeof(src), "%s/%s", stage_dir, OTA_ALLOWLIST[i].name);
+            char old_bak[512], old_new[520];
+            snprintf(old_bak, sizeof(old_bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+            snprintf(old_new, sizeof(old_new), "%s/%s.new", bak_dir, OTA_ALLOWLIST[i].name);
+            unlink(old_bak);
+            unlink(old_new);
+        }
+
+        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+            if (!meta->present[i]) continue;
+            char dst[512], bak[512];
             snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
             snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
             struct stat st;
@@ -530,34 +789,90 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
                     snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件", OTA_ALLOWLIST[i].name);
                     err = -19; break;
                 }
+                backed_up[i] = 1;
+            }
+        }
+
+        if (!err) {
+            char man_buf[1024];
+            size_t ml = 0;
+            int wn = snprintf(man_buf, sizeof(man_buf), "prev_version=%s\n", prev_ver);
+            if (wn > 0 && (size_t)wn < sizeof(man_buf)) ml = (size_t)wn;
+            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+                if (!backed_up[i]) continue;
+                int an = snprintf(man_buf + ml, sizeof(man_buf) - ml, "%s\n", OTA_ALLOWLIST[i].name);
+                if (an > 0 && ml + (size_t)an < sizeof(man_buf)) ml += (size_t)an;
+            }
+            if (ota_write_atomic(bak_man, man_buf, ml, 0644) != 0) {
+                snprintf(msg, msz, "写入备份清单 backup.manifest 失败，未改动任何文件");
+                err = -19;
+            }
+        }
+
+        if (err == -19) {
+            /* 备份阶段中途失败：清理本次半成品备份文件，未触碰任何生产目标 */
+            unlink(bak_man);
+            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+                if (!backed_up[i]) continue;
+                char bak[512];
+                snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+                unlink(bak);
             }
         }
     }
+
     if (!err) {
+        int replaced[OTA_MAX_SLOTS];
+        memset(replaced, 0, sizeof(replaced));
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!present[i]) continue;
+            if (!meta->present[i] || !backed_up[i]) continue;
             char src[512], dst[512];
             snprintf(src, sizeof(src), "%s/%s", stage_dir, OTA_ALLOWLIST[i].name);
             snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
             struct stat dst_st;
             if (stat(dst, &dst_st) != 0 || !S_ISREG(dst_st.st_mode)) continue;
             if (ota_copy_atomic(src, dst, OTA_ALLOWLIST[i].mode) != 0) {
-                snprintf(msg, msz, "替换 %s 失败（可用一键回滚还原）", OTA_ALLOWLIST[i].name);
+                int rb_ok = 1;
+                for (int j = 0; j < i; j++) {
+                    if (!replaced[j]) continue;
+                    char rbak[512], rdst[512];
+                    snprintf(rbak, sizeof(rbak), "%s/%s", bak_dir, OTA_ALLOWLIST[j].name);
+                    snprintf(rdst, sizeof(rdst), "%s/%s", app_root, OTA_ALLOWLIST[j].rel_dst);
+                    if (ota_copy_atomic(rbak, rdst, OTA_ALLOWLIST[j].mode) != 0) {
+                        rb_ok = 0;
+                    }
+                }
+                if (rb_ok) {
+                    snprintf(msg, msz, "替换 %s 失败，已自动回滚本次已替换组件", OTA_ALLOWLIST[i].name);
+                } else {
+                    snprintf(msg, msz, "替换 %s 失败且部分自动回滚异常（请立即点一键回滚）", OTA_ALLOWLIST[i].name);
+                }
                 err = -20; break;
             }
+            replaced[i] = 1;
             installed++;
         }
     }
-    if (!err && ver_txt[0]) {
-        char *nl = strpbrk(ver_txt, "\r\n");
-        if (nl) *nl = '\0';
-        char vp[512];
-        snprintf(vp, sizeof(vp), "%s/eso/bin/apps/wifi_dev/ota_version", app_root);
-        int vfd = open(vp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (vfd >= 0) { if (write(vfd, ver_txt, strlen(ver_txt)) < 0) {} fsync(vfd); close(vfd); }
+
+    if (!err && installed == 0) {
+        snprintf(msg, msz, "升级包未匹配到车机已安装组件，未执行更新");
+        err = -24;
     }
 
-    /* Cleanup staged files (Pass 1 rejection writes none; Pass 2 files are removed here) */
+    if (!err && meta->ver_txt[0]) {
+        char *nl = strpbrk(meta->ver_txt, "\r\n");
+        if (nl) *nl = '\0';
+        if (meta->ver_txt[0]) {
+            (void)ota_write_atomic(ver_path, meta->ver_txt, strlen(meta->ver_txt), 0644);
+        }
+    }
+
+    int cleaned_flags = 0;
+    if (!err && installed > 0) {
+        cleaned_flags = ota_cleanup_retired_flags(app_root);
+    }
+
+    /* 清理 .ota_stage 暂存文件与升级包 */
     for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
         char sp[512];
         snprintf(sp, sizeof(sp), "%s/%s", stage_dir, OTA_ALLOWLIST[i].name);
@@ -566,38 +881,134 @@ static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
     unlink(tar_path);
 
     if (!err) {
-        snprintf(msg, msz, "升级成功（更新 %d 项%s%s），原版已自动备份，请点「软重启车机」生效",
-                 installed, ver_txt[0] ? " · 版本 " : "", ver_txt);
+        if (cleaned_flags > 0) {
+            snprintf(msg, msz, "升级成功（更新 %d 项%s%s，已清理 %d 项旧排查开关），原版已自动备份，请点「软重启车机」生效",
+                     installed, meta->ver_txt[0] ? " · 版本 " : "", meta->ver_txt, cleaned_flags);
+        } else {
+            snprintf(msg, msz, "升级成功（更新 %d 项%s%s），原版已自动备份，请点「软重启车机」生效",
+                     installed, meta->ver_txt[0] ? " · 版本 " : "", meta->ver_txt);
+        }
     }
+    free(meta);
     return err;
 }
 
-static int ota_apply_tar(const char *app_root, const char *tar_path, char *msg, size_t msz) {
-    return ota_apply_tar_with_key(app_root, tar_path, OTA_OFFICIAL_PUBKEY, msg, msz);
+OTA_MAYBE_UNUSED static int ota_apply_tar_with_key(const char *app_root, const char *tar_path,
+                                                   const uint8_t pubkey[32], char *msg, size_t msz) {
+    if (!pubkey) {
+        return ota_apply_tar_with_keys(app_root, tar_path, NULL, 0, msg, msz);
+    }
+    ota_pubkey_slot_t single;
+    single.key_id = 1u;
+    single.active = 1;
+    memcpy(single.pubkey, pubkey, 32);
+    return ota_apply_tar_with_keys(app_root, tar_path, &single, 1, msg, msz);
+}
+
+OTA_MAYBE_UNUSED static int ota_apply_tar(const char *app_root, const char *tar_path, char *msg, size_t msz) {
+    return ota_apply_tar_with_keys(app_root, tar_path,
+                                   OTA_TRUSTED_PUBKEYS, OTA_PUBKEY_SLOT_COUNT, msg, msz);
 }
 
 static int ota_rollback_backup(const char *app_root, char *msg, size_t msz) {
-    char bak_dir[320];
+    char bak_dir[320], man_path[384];
     snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", app_root);
+    snprintf(man_path, sizeof(man_path), "%s/backup.manifest", bak_dir);
+
+    int want_restore[OTA_MAX_SLOTS];
+    memset(want_restore, 0, sizeof(want_restore));
+    int use_manifest = 0;
+    int has_prev_ver = 0;
+    char prev_ver[64];
+    prev_ver[0] = '\0';
+
+    FILE *mfp = fopen(man_path, "r");
+    if (mfp) {
+        use_manifest = 1;
+        char line[128];
+        while (fgets(line, sizeof(line), mfp)) {
+            size_t ll = strlen(line);
+            while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == '\n' ||
+                              line[ll - 1] == ' ' || line[ll - 1] == '\t')) {
+                line[--ll] = '\0';
+            }
+            if (ll == 0) continue;
+            if (strncmp(line, "prev_version=", 13) == 0) {
+                snprintf(prev_ver, sizeof(prev_ver), "%s", line + 13);
+                has_prev_ver = 1;
+                continue;
+            }
+            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+                if (strcmp(OTA_ALLOWLIST[i].name, line) == 0) {
+                    want_restore[i] = 1;
+                    break;
+                }
+            }
+        }
+        fclose(mfp);
+    }
+
     int restored = 0;
-    for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-        char bak[512], dst[512];
-        snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-        snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-        struct stat st;
-        if (stat(bak, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (use_manifest) {
+        int listed = 0;
+        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+            if (!want_restore[i]) continue;
+            listed++;
+            char bak[512];
+            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+            struct stat st;
+            if (stat(bak, &st) != 0 || !S_ISREG(st.st_mode)) {
+                snprintf(msg, msz, "备份文件缺失（%s），无法安全回滚", OTA_ALLOWLIST[i].name);
+                return -3;
+            }
+        }
+        if (listed == 0) {
+            snprintf(msg, msz, "未找到可回滚的 OTA 备份");
+            return -2;
+        }
+        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+            if (!want_restore[i]) continue;
+            char bak[512], dst[512];
+            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
             if (ota_copy_atomic(bak, dst, OTA_ALLOWLIST[i].mode) != 0) {
                 snprintf(msg, msz, "回滚 %s 失败", OTA_ALLOWLIST[i].name);
                 return -1;
             }
             restored++;
         }
+        if (has_prev_ver) {
+            char vp[512];
+            snprintf(vp, sizeof(vp), "%s/eso/bin/apps/wifi_dev/ota_version", app_root);
+            if (prev_ver[0]) {
+                (void)ota_write_atomic(vp, prev_ver, strlen(prev_ver), 0644);
+            } else {
+                unlink(vp);
+            }
+        }
+    } else {
+        /* 兼容旧版车机（无 backup.manifest）：回退扫描全部白名单备份文件 */
+        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+            char bak[512], dst[512];
+            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
+            struct stat st;
+            if (stat(bak, &st) == 0 && S_ISREG(st.st_mode)) {
+                if (ota_copy_atomic(bak, dst, OTA_ALLOWLIST[i].mode) != 0) {
+                    snprintf(msg, msz, "回滚 %s 失败", OTA_ALLOWLIST[i].name);
+                    return -1;
+                }
+                restored++;
+            }
+        }
     }
+
     if (restored == 0) {
         snprintf(msg, msz, "未找到可回滚的 OTA 备份");
         return -2;
     }
-    snprintf(msg, msz, "已回滚 %d 个核心组件，请点「软重启车机」生效", restored);
+    snprintf(msg, msz, "已回滚 %d 个核心组件%s%s，请点「软重启车机」生效",
+             restored, prev_ver[0] ? " · 恢复版本 " : "", prev_ver);
     return 0;
 }
 

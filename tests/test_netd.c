@@ -112,12 +112,14 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     char resp[131072];
 
-    /* 1) Landing page "/" does not require PIN and serves refreshed v23.5 UI without "官方默认经典" */
+    /* 1) Landing page "/" does not require PIN and serves v24.3.3 UI with Discussion #19 OK-key copy */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v23.5") != NULL);
+    assert(strstr(resp, "v24.3.3") != NULL);
+    assert(strstr(resp, "专注切皮肤模式") != NULL);
+    assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);
     assert(strstr(resp, "官方默认经典") == NULL);
 
@@ -144,13 +146,18 @@ static void test_http_security_and_routing(void) {
     assert(strstr(resp, "HTTP/1.1 503") != NULL);
 
     /* 3.5) Boot auto-generation: generates random 6-digit PIN + 0600 setup_pin + .unconfirmed,
+     *      writes setup_pin IN-PLACE (no .new, no rename() for QNX /dev/shmem safety),
      *      survives reboot before first login (re-populates setup_pin), then clears both after
      *      first successful login so subsequent boots stay silent with zero flash writes */
     unlink(pin_path);
     unlink(setup_pin_path);
-    char unconf_path[384];
+    char unconf_path[384], setup_pin_new[384];
     get_pin_unconfirmed_path(pin_path, unconf_path, sizeof(unconf_path));
+    snprintf(setup_pin_new, sizeof(setup_pin_new), "%s.new", setup_pin_path);
     unlink(unconf_path);
+    /* Pre-create <setup_pin>.new as a directory: if ensure_web_pin_boot() ever used
+     * atomic_write_file() (.new + rename), open(O_WRONLY) would fail with EISDIR! */
+    assert(mkdir(setup_pin_new, 0755) == 0);
 
     assert(ensure_web_pin_boot() == 1);
     char gen_pin[64], screen_pin[64];
@@ -161,12 +168,18 @@ static void test_http_security_and_routing(void) {
     struct stat sp_st;
     assert(stat(setup_pin_path, &sp_st) == 0 && (sp_st.st_mode & 0777) == 0600);
 
-    /* Simulate reboot before first login (/tmp cleared): setup_pin must be restored with same PIN */
+    /* Simulate reboot before first login (/tmp cleared): setup_pin must be restored IN-PLACE with same PIN */
     unlink(setup_pin_path);
     assert(!file_exists(setup_pin_path));
     assert(ensure_web_pin_boot() == 1);
     assert(read_valid_pin_file(setup_pin_path, screen_pin, sizeof(screen_pin)));
     assert(strcmp(gen_pin, screen_pin) == 0);
+    assert(stat(setup_pin_path, &sp_st) == 0 && (sp_st.st_mode & 0777) == 0600);
+    assert(rmdir(setup_pin_new) == 0);
+    assert(!file_exists(setup_pin_new));
+
+    /* Verify write_tmp_file_inplace error path returns -1 without crashing */
+    assert(write_tmp_file_inplace("/nonexistent_touareg_dir_xyz/pin", "123456\n", 7, 0600) == -1);
 
     /* First valid login clears both setup_pin and .unconfirmed permanently */
     char req_boot_pin[256];
@@ -281,17 +294,74 @@ static void test_http_security_and_routing(void) {
     run_http_req(req_dl_bad, strlen(req_dl_bad), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 404") != NULL);
 
-    /* 9) OTA upload with forged/garbage payload rejected cleanly */
-    char apps_dir[320];
-    snprintf(apps_dir, sizeof(apps_dir), "%s/eso/bin/apps", tmpdir);
-    char mkcmd[384];
-    snprintf(mkcmd, sizeof(mkcmd), "mkdir -p %s", apps_dir);
-    assert(system(mkcmd) == 0);
-    const char *req_ota_bad =
-        "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
-        "X-Requested-With: touareg-webui\r\nContent-Length: 16\r\n\r\nNOT_A_VALID_TAR!";
-    run_http_req(req_ota_bad, strlen(req_ota_bad), ip_owner, resp, sizeof(resp));
-    assert(strstr(resp, "HTTP/1.1 400") != NULL);
+    /* 9) OTA upload verifies in RAM (/tmp) BEFORE touching eMMC:
+     *    forged/garbage/unsigned packages MUST NOT create app_root/eso/bin/apps/.ota_stage
+     *    and MUST clean up NETD_OTA_TMP_PATH; also verify has_ota_backup_files() honors get_app_root() */
+    {
+        char apps_dir[320], stage_dir[384], ota_tmp[384], bak_dir[384], bak_file[448];
+        snprintf(apps_dir, sizeof(apps_dir), "%s/eso/bin/apps", tmpdir);
+        snprintf(stage_dir, sizeof(stage_dir), "%s/.ota_stage", apps_dir);
+        snprintf(ota_tmp, sizeof(ota_tmp), "%s/ota_ram_pkg.tar", tmpdir);
+        snprintf(bak_dir, sizeof(bak_dir), "%s/.ota_backup", apps_dir);
+        snprintf(bak_file, sizeof(bak_file), "%s/touareg_netd", bak_dir);
+        char mkcmd[384];
+        snprintf(mkcmd, sizeof(mkcmd), "mkdir -p %s", apps_dir);
+        assert(system(mkcmd) == 0);
+        setenv("NETD_OTA_TMP_PATH", ota_tmp, 1);
+
+        assert(!file_exists(stage_dir));
+        const char *req_ota_bad =
+            "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 16\r\n\r\nNOT_A_VALID_TAR!";
+        run_http_req(req_ota_bad, strlen(req_ota_bad), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+        assert(!file_exists(stage_dir));
+        assert(!file_exists(ota_tmp));
+
+        /* Structurally valid unsigned tar (2048 B: touareg_netd + EOF zero blocks) -> rejected before eMMC */
+        unsigned char raw_tar[2048];
+        memset(raw_tar, 0, sizeof(raw_tar));
+        snprintf((char *)raw_tar, 100, "touareg_netd");
+        snprintf((char *)raw_tar + 100, 8, "%07o", 0755);
+        snprintf((char *)raw_tar + 108, 8, "%07o", 0);
+        snprintf((char *)raw_tar + 116, 8, "%07o", 0);
+        snprintf((char *)raw_tar + 124, 12, "%011lo", 4UL);
+        snprintf((char *)raw_tar + 136, 12, "%011lo", 1700000000UL);
+        memset(raw_tar + 148, ' ', 8);
+        raw_tar[156] = '0';
+        memcpy(raw_tar + 257, "ustar", 6);
+        memcpy(raw_tar + 263, "00", 2);
+        size_t csum = 0;
+        for (int ci = 0; ci < 512; ci++) csum += raw_tar[ci];
+        snprintf((char *)raw_tar + 148, 8, "%06lo", (unsigned long)csum);
+        raw_tar[155] = ' ';
+        memcpy(raw_tar + 512, "FAKE", 4);
+
+        char ota_req[2560];
+        int oh = snprintf(ota_req, sizeof(ota_req),
+            "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n",
+            sizeof(raw_tar));
+        assert(oh > 0 && (size_t)oh + sizeof(raw_tar) <= sizeof(ota_req));
+        memcpy(ota_req + oh, raw_tar, sizeof(raw_tar));
+        run_http_req(ota_req, (size_t)oh + sizeof(raw_tar), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+        assert(!file_exists(stage_dir));
+        assert(!file_exists(ota_tmp));
+
+        /* Verify has_ota_backup_files() honors get_app_root() instead of hardcoded /mnt/app */
+        assert(has_ota_backup_files() == 0);
+        assert(mkdir(bak_dir, 0755) == 0);
+        write_pin_file(bak_file, "OLD_BAK");
+        assert(has_ota_backup_files() == 1);
+        const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"version\":\"v24.3.3\"") != NULL);
+        assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
+        unlink(bak_file);
+        rmdir(bak_dir);
+        unsetenv("NETD_OTA_TMP_PATH");
+    }
 
     /* 10) v23 streaming theme upload (32 KB > old 4 KB limit) + 140 KB oversize 413 reject + status */
     {
@@ -701,6 +771,32 @@ static void test_http_security_and_routing(void) {
         assert(strcmp(b1, b2) != 0);
 
         unsetenv("NETD_TOGGLE_PATH");
+    }
+
+    /* 18) /tmp/netd_alive 0644 存活哨兵（原地写不建 .new / 不调 rename，且显式 chmod 0644 抵抗严格 umask） */
+    {
+        char alive_p[320], alive_new[336], abuf[64], exp_pid[32];
+        snprintf(alive_p, sizeof(alive_p), "%s/netd_alive", tmpdir);
+        snprintf(alive_new, sizeof(alive_new), "%s.new", alive_p);
+        setenv("NETD_ALIVE_PATH", alive_p, 1);
+        assert(mkdir(alive_new, 0755) == 0); /* 阻塞 .new 证明绝不依赖 rename() */
+
+        mode_t prev_um = umask(0077);
+        int arc = write_netd_alive_sentinel();
+        umask(prev_um);
+        assert(arc == 0);
+        struct stat st_al;
+        assert(stat(alive_p, &st_al) == 0 && (st_al.st_mode & 0777) == 0644);
+        FILE *afp = fopen(alive_p, "rb");
+        assert(afp != NULL);
+        size_t an = fread(abuf, 1, sizeof(abuf) - 1, afp);
+        abuf[an] = '\0';
+        fclose(afp);
+        snprintf(exp_pid, sizeof(exp_pid), "%ld\n", (long)getpid());
+        assert(strcmp(abuf, exp_pid) == 0);
+        assert(rmdir(alive_new) == 0);
+        unlink(alive_p);
+        unsetenv("NETD_ALIVE_PATH");
     }
 
     /* Cleanup */

@@ -16,6 +16,12 @@
 
 typedef struct { volatile uint32_t magic, write_pos, total_bytes, flags; } shm_head_t;
 
+static time_t mono_sec(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return ts.tv_sec;
+    return time(NULL);
+}
+
 static void logm(const char *m, int v) {
     FILE *f = fopen("/tmp/clusterd.log", "a");
     if (f) { fprintf(f, "[%ld] %s %d\n", (long)time(NULL), m, v); fclose(f); }
@@ -91,7 +97,7 @@ static int pick_va(char *app, int appcap, int *nav) {
     if (!*nav) {
         if (g_fresh != -1) logs("guidance ended");
         g_fresh = -1; g_last_road[0] = 0;
-    } else if (g_fresh != 1 && (app[0] || (g_fresh == -1 && !g_prev_nav && time(NULL) - g_sess_t > 10))) {
+    } else if (g_fresh != 1 && (app[0] || (g_fresh == -1 && !g_prev_nav && mono_sec() - g_sess_t > 10))) {
         g_fresh = 1; logs(app[0] ? "guidance started in this session (app name received): turn compensation allowed" : "guidance started in this session: turn compensation allowed");
     } else if (g_fresh == -1) {
         g_fresh = 0; logs("guidance was already running when CarPlay connected: no turn compensation until a new guidance starts");
@@ -206,22 +212,23 @@ static int vision_va(const char *app, int nav, int base, int cur) {
     static time_t sw_t[6], last_sw, gone_t, last_diag, det_hold_until;
     int on = g_mode == 3 && nav && app[0] && strstr(app, "高德");
     if (!on) {
-        time_t now0 = time(NULL);
+        time_t now0 = mono_sec();
         if (!nav) { want = -1; cnt = 0; frozen = 0; nsw = 0; }
         if (chosen >= 0) { kept = chosen; gone_t = now0; det_hold_until = now0 + 10; }
         write_det_state(now0 < det_hold_until ? '0' : 0);
         chosen = -1;
         return base;
     }
-    det_hold_until = time(NULL) + 10;
+    det_hold_until = mono_sec() + 10;
     write_det_state('1');
     /* start from the normal area of this app; a picture result moves it to a turn= area. The area actually
      * applied (cur) is what the icon position is measured against. v19.4: AMap ends and restarts the guidance
      * when it re-routes (seen 3 times within 20 s); a guidance that comes back within 30 s keeps the last area
      * instead of starting from the normal one again (the car jumped off-centre for a few seconds each time). */
     if (chosen < 0 || base != last_base) {
-        int resume = chosen < 0 && kept >= 0 && base == last_base && time(NULL) - gone_t <= 30;
-        chosen = resume ? kept : base; last_base = base; want = -1; cnt = 0; last_sw = time(NULL);
+        time_t now_r = mono_sec();
+        int resume = chosen < 0 && kept >= 0 && base == last_base && now_r - gone_t <= 30;
+        chosen = resume ? kept : base; last_base = base; want = -1; cnt = 0; last_sw = now_r;
         if (resume) { char m[96]; snprintf(m, sizeof m, "car icon: guidance back within 30 s, keeping area %d", chosen); logs(m); }
     }
     if (frozen) return base;
@@ -231,7 +238,7 @@ static int vision_va(const char *app, int nav, int base, int cur) {
     char b[96]; unsigned seq; int x, y, sc, crop;
     if (read_file("/tmp/cl_car", b, sizeof b) <= 0 || sscanf(b, "%u %d %d %d %d", &seq, &x, &y, &sc, &crop) != 5 || seq == last_seq) return chosen;
     last_seq = seq;
-    time_t now = time(NULL);
+    time_t now = mono_sec();
     if (now - last_sw < 4) return chosen;
     int L, R, c = area_centre(cur);
     if (c < 0 || !turn_areas(app, &L, &R)) return chosen;
@@ -345,7 +352,7 @@ int main(int argc, char **argv) {
     char show_seq[64];
     snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v24.3.3-test3 start", getpid());
+    logm("clusterd v24.3.3 start", getpid());
     for (;;) {
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||
@@ -366,9 +373,13 @@ int main(int argc, char **argv) {
         if (!s) {
             int fd = shm_open("/cluster_h264_shm", O_RDONLY, 0);
             if (fd >= 0) {
-                void *p = mmap(NULL, sizeof(shm_head_t), PROT_READ, MAP_SHARED, fd, 0);
+                struct stat st;
+                memset(&st, 0, sizeof(st));
+                if (fstat(fd, &st) == 0 && st.st_size >= 0 && (size_t)st.st_size >= sizeof(shm_head_t)) {
+                    void *p = mmap(NULL, sizeof(shm_head_t), PROT_READ, MAP_SHARED, fd, 0);
+                    if (p != MAP_FAILED) { s = (shm_head_t *)p; logm("shm attached", 0); }
+                }
                 close(fd);
-                if (p != MAP_FAILED) { s = (shm_head_t *)p; logm("shm attached", 0); }
             }
         }
         uint32_t flags = s ? s->flags : 0u;
@@ -394,7 +405,7 @@ int main(int argc, char **argv) {
         if (child > 0) {
             int wst = 0;
             if (waitpid(child, &wst, WNOHANG) == child) {
-                time_t alive = time(NULL) - started;
+                time_t alive = mono_sec() - started;
                 logm("renderer exited", child);
                 child = 0;
                 int was_gles = gles_child;
@@ -429,7 +440,7 @@ int main(int argc, char **argv) {
                     v23_fail_cnt = 0;
                 }
                 (void)was_gles;
-            } else if (time(NULL) - started >= 60 && (fast_crash_cnt > 0 || v23_fail_cnt > 0)) {
+            } else if (mono_sec() - started >= 60 && (fast_crash_cnt > 0 || v23_fail_cnt > 0)) {
                 fast_crash_cnt = 0;
                 v23_fail_cnt = 0;
             }
@@ -458,10 +469,10 @@ int main(int argc, char **argv) {
                     }
                     _exit(127);
                 }
-                started = time(NULL); stage = 0; idr_retried = 0; gles_child = 0; v23_child = want_v23;
+                started = mono_sec(); stage = 0; idr_retried = 0; gles_child = 0; v23_child = want_v23;
                 if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; wd_init = 0; wd_frozen = 0; g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; }
                 logm(want_v23 ? "v23 60fps renderer started" : "renderer started", child);
-            } else if (stage == 0 && time(NULL) - started >= 2) {
+            } else if (stage == 0 && mono_sec() - started >= 2) {
                 /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
                  * once its decoder listens (a cold start took 2.4 s to get there, so this 2 s request was missed) */
                 send_cmd("idr");
@@ -472,15 +483,15 @@ int main(int argc, char **argv) {
                 time_t ready_timeout = v23_child ? 20 : 8;
                 if (ready) {
                     if (strcmp(did, "33") != 0) rebind(show_seq);   /* show our own displayable on the cluster */
-                    stage = 2; shown_t = time(NULL);
+                    stage = 2; shown_t = mono_sec();
                     if (v23_child) v23_fail_cnt = 0;
                     logm("renderer window ready, cluster list set (s after start)", (int)(shown_t - started));
-                } else if (v23_child && !idr_retried && time(NULL) - started >= 6) {
+                } else if (v23_child && !idr_retried && mono_sec() - started >= 6) {
                     /* 冷启动 CPU 100% 时第 2 秒的首次 idr 可能早于解码器就绪，第 6 秒补发一次催帧 */
                     send_cmd("idr");
                     idr_retried = 1;
                     logm("v23 idr retry requested", 0);
-                } else if (time(NULL) - started >= ready_timeout) {
+                } else if (mono_sec() - started >= ready_timeout) {
                     /* 冷启动 CPU 满载时 v23（首帧 IDR + EGL + 皮肤）放宽至 20s 双保险且允许自动重试 1 次，
                      * 连续 2 次超时再触发第 2 层回退经典 v22 通道（#14 / #19）。 */
                     kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
@@ -498,23 +509,23 @@ int main(int argc, char **argv) {
                     }
                     child = 0; v23_child = 0;
                 }
-            } else if (stage == 2 && time(NULL) - shown_t >= 2) {
+            } else if (stage == 2 && mono_sec() - shown_t >= 2) {
                 /* the phone keeps its zoom for the whole connection: zoom in once per connection, not per renderer */
                 if (zoom_n > 0 && !zoomed) { char b[32]; snprintf(b, sizeof b, "zoomin %d", zoom_n); send_cmd(b); }
                 /* set the list once more now that frames are being posted (cheap; the same list, no blink) */
                 if (strcmp(did, "33") != 0) rebind(show_seq);
                 logm(zoomed ? "zoom kept (same connection)" : "zoom requested", zoom_n);
                 zoomed = 1; stage = 3;
-                auto_va = -1; last_auto = time(NULL);
-            } else if (stage == 3 && time(NULL) - last_auto >= 1) {
+                auto_va = -1; last_auto = mono_sec();
+            } else if (stage == 3 && mono_sec() - last_auto >= 1) {
                 int nav, v = pick_va(app, sizeof app, &nav);
                 v = vision_va(app, nav, v, auto_va);
-                time_t now_t = time(NULL);
+                time_t now_t = mono_sec();
                 last_auto = now_t;
                 if (v >= 0 && v != auto_va) {
                     char b[32]; snprintf(b, sizeof b, "va %d", v); send_cmd(b);
                     FILE *f = fopen("/tmp/clusterd.log", "a");
-                    if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)now_t, v, app, nav); fclose(f); }
+                    if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)time(NULL), v, app, nav); fclose(f); }
                     auto_va = v;
                     if (s) { wd_init = 1; wd_bytes = s->total_bytes; wd_frozen = 0; }
                 } else if (s) {
@@ -526,7 +537,7 @@ int main(int argc, char **argv) {
                         wd_bytes = cur_b;
                         float spd = nav ? read_speed_kmh() : -1.0f;
                         if (nav && spd >= 18.0f && db < 75000u) {
-                            if (++wd_frozen >= 6 && now_t - wd_last_wake >= 25) {
+                            if (++wd_frozen >= 6 && (wd_last_wake == 0 || now_t - wd_last_wake >= 25)) {
                                 char cmd[48];
                                 snprintf(cmd, sizeof cmd, "wake 2 #w%u\n", ++wd_seq);
                                 send_cmd(cmd);
@@ -554,18 +565,30 @@ int main(int argc, char **argv) {
                     execv(argv[1], gargv);
                     _exit(127);
                 }
-                started = time(NULL); stage = 0; gles_child = 1; v23_child = want_v23;
+                started = mono_sec(); stage = 0; gles_child = 1; v23_child = want_v23;
                 logm(want_v23 ? "v23 idle 60fps renderer started" : "gles60 standalone renderer started", child);
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
                     if (strcmp(did, "33") != 0) rebind(show_seq);
-                    stage = 2; shown_t = time(NULL);
+                    stage = 2; shown_t = mono_sec();
                     if (v23_child) v23_fail_cnt = 0;
                     logm("gles60 window ready", child);
-                } else if (time(NULL) - started >= (time_t)(v23_child ? 20 : 8)) {
+                } else if (mono_sec() - started >= (time_t)(v23_child ? 20 : 8)) {
                     kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                    waitpid(child, NULL, 0); child = 0; gles_child = 0; v23_child = 0;
+                    waitpid(child, NULL, 0);
+                    if (v23_child) {
+                        if (++v23_fail_cnt >= 2) {
+                            int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                            if (ffd >= 0) { const char *msg = "v23_idle init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                            logs("LAYER-2 FUSE: v23_idle window ready timeout (20s x2) -> auto fallback to gles60 classic renderer");
+                        } else {
+                            logs("v23_idle window ready timeout (20s, 1/2), retrying once before gles60 fallback");
+                        }
+                    } else {
+                        logm("gles60 window not ready after 8 s, restarting", child);
+                    }
+                    child = 0; gles_child = 0; v23_child = 0;
                 }
             }
         } else if (child > 0 && ++inactive >= 6) {   /* ~3 s without stream: release window 33 */

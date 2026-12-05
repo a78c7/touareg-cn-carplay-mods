@@ -229,9 +229,9 @@ typedef struct {
 static const char V23_DEFAULT_CLASSIC_JS[] =
     "const THEME = {\n"
     "  id: 'default_classic',\n"
-    "  name: '内置默认 60fps 经典版',\n"
+    "  name: '内置默认经典版',\n"
     "  author: 'touareg-cn-carplay-mods',\n"
-    "  version: '23.5',\n"
+    "  version: '24.3.3',\n"
     "  shader: ''\n"
     "};\n"
     "function render(ctx, bus) {\n"
@@ -248,9 +248,15 @@ static const char V23_DEFAULT_CLASSIC_JS[] =
     "    ctx.text(String(Math.round(bus.speed)), cx, cy + 16, { size: 96, bold: true, color: '#ffffff', align: 'center' });\n"
     "    ctx.text('km/h  ·  ' + bus.gear, cx, cy + 62, { size: 24, bold: true, color: acc, align: 'center' });\n"
     "  }\n"
-    "  if (bus.conf.show) ctx.drawDashBox(5, 200, 295, 'left');\n"
-    "  if (bus.nav.live && bus.conf.nav_box > 0) {\n"
-    "    ctx.drawNavCard(bus.conf.nav_side === 'left' ? 5 : 1620, 200, 295, 308, { alpha: bus.conf.alpha });\n"
+    "  var navActive = (bus.conf.nav_box === 2) || (bus.conf.nav_box === 1 && bus.nav.live);\n"
+    "  var navLeft = (bus.conf.nav_side === 'left');\n"
+    "  if (navActive && navLeft) {\n"
+    "    ctx.drawNavCard(5, 200, 295, 308, { alpha: bus.conf.alpha });\n"
+    "  } else if (bus.conf.show) {\n"
+    "    ctx.drawDashBox(5, 200, 295, 'left');\n"
+    "  }\n"
+    "  if (navActive && !navLeft) {\n"
+    "    ctx.drawNavCard(1620, 200, 295, 308, { alpha: bus.conf.alpha });\n"
     "  } else if (bus.conf.r_show) {\n"
     "    ctx.drawDashBox(1620, 200, 295, 'right');\n"
     "  }\n"
@@ -1273,7 +1279,7 @@ static JSValue v23_marshal_bus(JSContext *ctx, const v23_bus_t *in) {
 
 static void v23_extract_js_error(JSContext *ctx, v23_guard_t *g, char *out, size_t cap) {
     if (g && g->timed_out) {
-        snprintf(out, cap, "单帧执行超时 (>35ms / 死循环)，已被 QuickJS 安全中断");
+        snprintf(out, cap, "单帧执行超时 (>80ms / 死循环)，已被 QuickJS 安全中断");
         JSValue exc = JS_GetException(ctx);
         JS_FreeValue(ctx, exc);
         return;

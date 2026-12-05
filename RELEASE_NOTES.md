@@ -1,5 +1,30 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.3.3-rc1
+> **本版为 `v24.3.3` 公测候选版（Pre-release），已装车友后续可直接通过 8080 无线 OTA 无缝升级至 `v24.3.3` 正式版。**  
+> **Discussion #19 与 Issue #32 社区尾项全面收口 + 全链路 6 项 P0 底层安全与稳定性加固 + `v23` 皮肤 API 冻结与浏览器参考沙盒反向删齐止血**：本版本集中兑现社区实测反馈并根除第一性原理审计锁定的 6 项高危暗雷——裁撤多余的 `VW_HUD_4_OkMapSwitch` 假模块并将方向盘 `OK` 键重构为极简二态、「驾驶推荐全套」默认纳入 `8080` 零干扰无线控制台并修复 `--verify` 误要求 `wpa.conf` 与空选保存陷阱；全面加固 `clusterd` 单调时钟、`touareg_netd` 首次口令原地落盘、先内存验签后碰 eMMC 且自动清理退役排查开关的原子回滚 OTA 引擎、不误毁 CarLife 的无损 CarPlay 卸载，以及 `MediaBridge` 零 `clearNotification` 温和刷新与专辑封面失败延迟重试；同步冻结 `v23` 皮肤脚本 API 并反向删净 14 处幽灵字段/无效参数。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.3-rc1.tar`** 并点「软重启车机」即可无缝更新全部核心组件；如需同步获取新版桌面「改装设置」、无损 CarPlay 卸载脚本与新版 `VW_WiFi_Dev` / `VW_HUD_3` 安装脚本，请下载本版 `zip` 包解压至 U 盘使用。
+
+- **Discussion #19 社区体验全面收口（`src/hud-java/vwcn/NavZoom.java` + `tools/configurator/` + `USB/`）**：
+  - **裁撤独立 `VW_HUD_4_OkMapSwitch` 模块，方向盘 `OK` 键升级极简二态**：自动探测车机是否装有自定义皮肤，底层沿用 `switch_off` 100% 兼容老车机：
+    - **默认智能切换**（未启 `switch_off`）：装有自定义皮肤时 **双击 `OK`（480 ms 判窗）切下一套皮肤、三击 `OK` 切原车地图**（高频切皮肤前置为双击）；未装自定义皮肤或经典通道下 **0 延迟双击 `OK` 秒切原车地图**；
+    - **专注切皮肤模式**（配置器或 `8080` 控制台开启 `switch_off`）：禁用 `OK` 切原车，**0 延迟双击 `OK` 切下一套皮肤**。
+  - **「驾驶推荐全套」默认包含 `8080` 零干扰无线控制台 + 修复 `--verify` 误报 `wpa.conf` + 禁止空选保存**：桌面 GUI 与 CLI `--preset driver` / `full` 自动包含 `wifi`（免填热点即可保存）；CLI `--verify` 仅强制检查 `web.pin` 不再误要求 `wpa.conf`；GUI 全部模块为「不处理」且无有效写入时禁用「保存到 U 盘」按钮，根治空刷弹绿框陷阱。
+- **核心守护、OTA 与安装链路 P0 全面加固（`src/clusterd/` + `src/touareg_netd/` + `USB/未选模块/VW_FullScreenCarPlay/` + `VW_HUD_3_CarPlayCluster/`）**：
+  - **`clusterd` 全量切单调时钟 + SHM `fstat` 尺寸校验 + `v23_idle` 熔断闭环（`src/clusterd/clusterd.c`）**：全文件所有超时、冷却、存活与静止流看门狗计时全部切换为 `CLOCK_MONOTONIC`（彻底根治 GPS/NTP 授时跳变触发误杀黑屏）；`shm_open` 挂载前先做 `fstat` 尺寸校验消除冷启动 `SIGBUS`；`v23_idle` 20 秒启动超时强杀同步计入 `v23_fail_cnt` 熔断回退，防止无限重启死循环；
+  - **修复 `/tmp/touareg_setup_pin` 在 QNX `/dev/shmem` `rename()` 必败反锁车主（`src/touareg_netd/touareg_netd.c`）**：改用专用 `write_tmp_file_inplace()` 原地写入初始口令文件并记录失败告警；
+  - **离线 OTA 引擎全链路 P0 加固与旧排查开关自动清理（`src/touareg_netd/ota_pubkey.h` + `ota_util.h` + `touareg_netd.c` + `VW_HUD_3` `install.sh`）**：上传包改为先落内存 `/tmp` 并完成 Ed25519 多槽公钥验签（新增 2 槽公钥轮换表 `OTA_TRUSTED_PUBKEYS`）与 SHA-256 校验，**全部通过后再挂载 `/mnt/app` 写 eMMC**；每次备份前清空旧 `.ota_backup/` 并原子写入 `backup.manifest`，回滚严格按单批次还原杜绝跨代缝合；任一组件替换失败同事务自动回滚；禁止包内无匹配组件时 `installed == 0` 伪成功及误改 `ota_version`；`ota_version` 改原子写且 `has_ota_backup_files()` 适配 `get_app_root()`；OTA 落盘成功与 `VW_HUD_3` U 盘升级同步自动清理 11 项已退役历史排查开关（`v23_gl_finish`、`v23_map_rgba32`、`v23_force_zerocopy`、`v23_map_roi` 等）防止残留污染，同时完整保留当前 `v23_always_clear`/`v23_fps20` 等现役与用户开关；
+  - **修复全屏 CarPlay 卸载误毁并存 CarLife（`USB/未选模块/VW_FullScreenCarPlay/Update/uninstall.sh`）**：取消整文件覆盖原厂 `viewhandler.zip` / `info.txt`，改为调用 `vhpatch revert` 原地无损撤销 CarPlay 补丁并原子清理 `info.txt` 对应键，完整保留同机 `VW_FullScreenCarLife`。
+- **Issue #32 专辑封面收口、`MediaBridge` 温和刷新与 `navbox.c` / `default_classic` 精修（`src/cl_render/v23_media.h` + `src/hud-java/vwcn/MediaBridge.java` + `navbox.c` + `v23_sandbox.h`）**：
+  - **修复 `MediaBridge` 句柄未复用与重连 3 连发（`MediaBridge.java`）**：复用缓存服务句柄实现真正零 `clearNotification` 的 4-attr 温和刷新（仅异常时才全量重建）；改用单调 tick 计数与 4 秒防抖合并重连刷新；区分 `DeviceInfo` 字段迟到首次补齐与真实换机，防止误清已收到的媒体与封面缓存，并输出脱敏字段变动摘要；
+  - **专辑封面源图尺寸诊断与失败延迟重试**：解码日志补充输出源图真实宽高 `sw×sh`、文件字节数、耗时与重试次数；首次解码失败后按单调时钟延迟 `300 ms` 自动重试最多 2 次（共 3 次），彻底解决 iPhone 半写封面瞬间误判成白框占位且绝不死循环；
+  - **修复内置默认经典皮肤左导航卡叠画重影 + 支持 `nav_box=2` 常驻待机卡**：`V23_DEFAULT_CLASSIC_JS` 改为左右栏严格互斥绘制导航卡与信息框，并对齐超时报错文案 `>80ms`；`navbox.c` 初始口令弹窗地址同步由过时 `touareg.local:8080` 更新为 **`10.174.189.1:8080`**。
+- **`v23` 皮肤 API 冻结、浏览器参考沙盒反向删齐止血与文档/仓库瘦身（`tools/preview/` + `USB/AGENTS.md` + `README*.md` + `tools/test-packs/`）**：
+  - **冻结皮肤脚本 API 并反向删净 14 处幽灵字段/无效参数**：明确浏览器预览器为**布局与数据结构参考沙盒**（停止虚假 1:1 像素等价与 60fps 宣传，实话实说写明**车机实车默认稳锁 30fps** 且 `ctx.poly` 填充仅支持凸多边形）；彻底删除文档与沙盒中真机不存在的 `bus.conf.items/r_items/smooth` 及 14 个非列表 `*Raw`（仅保留 `rpmRaw`/`speedRaw`/`realSpeedRaw`），标明 `bus.nav.lanes` 固定返回 `[]`，删净 `ctx.drawShader({alpha})` / `ctx.text({italic, glow, glowColor})` / `ctx.needle({glow})` / `ctx.drawNavCard({alpha})` / `ctx.arc({segments, gapDeg})` / `ctx.segBar({warnSegs, dynamicHeat})` / `ctx.line({cap})` 等静默丢弃参数；
+  - **补齐媒体接口与对齐真机细节**：`my_theme.js` 补全全部 `bus.media.*` 与 `ctx.drawCoverBlur`/`drawCover`/`drawMediaText` 说明；修复 `apple_music_demo.js` 封面顶边安全区（`y=176 → y=200`）；对齐模拟器 Shader Uniform 归一化分母（`rpm/7000`, `speed/240`, `power/265`）、`80ms` 硬中断、`y=200` 报错横幅、`uturn` 掉头箭头与三方逐字节同步；
+  - **斩断 AI 协作文档漂移与仓库瘦身**：更新 `USB/AGENTS.md` 与中/英/德三语 `README`（修复英/德文档遗留 `touareg.local:8080`、移除 `VW_HUD_4_OkMapSwitch`、对齐 OK 键二态与零干扰推荐全套）；清空主干 `tools/test-packs/` 滞留的 10 个测试 `.zip`（后续测试包统一走 GitHub Pre-release）。
+- **发布产物与二进制校验和**：
+  - 本版全部发布压缩包（`touareg-cn-carplay-mods-v24.3.3-rc1.zip`、`touareg-ota-v24.3.3-rc1.tar`）的精确 SHA-256 请以 GitHub Release 附带的 **`SHA256SUMS.txt`** 为准；车机端各 QNX ARMv7 二进制与 Java 1.4 (`48.0`) 组件校验和以离线 OTA 包内 Ed25519 官方签名清单 **`manifest.sha256`** 为准（全部通过 ABI、主机 ASan+UBSan、Go `-race` 与 `cppcheck` 全量门禁）。
+
 ## v24.3.2
 > **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速（3 槽缓存内存预拷贝 + 3 槽私有纹理池）+ SHM V2 防覆盖/防假死全链路加固 + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，彻底消除临时热点闪断 CarPlay，Discussion #19）+ 老用户覆盖升级复用既有主机密钥修复（Issue #21）**：本版一次性合并 5 个车机核心组件的底层提速、抗白闪与网络稳定性大升级。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.2.tar`** 并点「软重启车机」即可无缝更新全部 5 个核心组件；如需同步生效零杀进程 `bcm2` 开机守护脚本与升级旧密钥复用修复，建议顺手下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
 

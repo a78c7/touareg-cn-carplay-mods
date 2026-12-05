@@ -105,6 +105,23 @@ func TestValidateWifiPinPolicy(t *testing.T) {
 	if st := p.readWifi(); st.AutoBcm2 {
 		t.Fatalf("expected readWifi AutoBcm2=false, got true")
 	}
+	// v24.3.3 零干扰保存（清空热点 -> 删除 wpa.conf，仅保留 web.pin）后 verify 必须 100% 通过
+	fakeRoot := makeFakeUSB(t)
+	fp := pkg{Root: fakeRoot}
+	req := applyReq{Features: allSkipFeatures(), Dash: defaultDash(), Wifi: wifiReq{Networks: nil, Pin: "886622"}}
+	req.Features["wifi"] = "install"
+	if _, _, err := fp.apply(req); err != nil {
+		t.Fatalf("apply zero-interference wifi failed: %v", err)
+	}
+	if isFile(filepath.Join(fp.wifiUpdateDir(), "wpa.conf")) {
+		t.Fatalf("expected wpa.conf absent in zero-interference mode")
+	}
+	if !isFile(filepath.Join(fp.wifiUpdateDir(), "web.pin")) {
+		t.Fatalf("expected web.pin present in zero-interference mode")
+	}
+	if rep := fp.verify(); !rep.OK {
+		t.Fatalf("expected verify OK without wpa.conf, got errors=%v", rep.Errors)
+	}
 	// 若用户填了热点名称但漏填有效密码，仍必须拦截
 	if err := validateWifi(wifiReq{Networks: []wifiNet{{SSID: "MyHotspot", PSK: "123"}}, Pin: "886622"}); err == nil {
 		t.Fatalf("expected short PSK to be rejected")

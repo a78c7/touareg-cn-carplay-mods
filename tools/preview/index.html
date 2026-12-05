@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>途锐 12" 仪表皮肤 1:1 模拟器</title>
+<title>途锐 12" 仪表皮肤参考沙盒</title>
 <style>
 :root{
   --bg:#f4f7fb; --card:#ffffff; --subtle:#f8fafc; --bd:#e2e8f0; --bd2:#cbd5e1;
@@ -219,12 +219,12 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
   <div class="topbar-in">
     <div class="brand">
       <div class="logo">CR7</div>
-      <h1>途锐 12" 仪表皮肤 1:1 模拟器</h1>
-      <span class="ver-pill">v24.3</span>
+      <h1>途锐 12" 仪表皮肤参考沙盒</h1>
+      <span class="ver-pill">v24.3.3</span>
     </div>
     <div class="hdr-right">
       <span class="pill ok" id="healthPill">运行正常</span>
-      <span class="pill" id="fpsBadge">60 fps</span>
+      <span class="pill" id="fpsBadge">实车默认 30 fps</span>
       <span class="pill" id="liveTele">38 km/h · D3</span>
       <button class="btn sm" id="btnSnap" type="button">
         <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -239,8 +239,8 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
   <div class="stage-card pinned" id="stageCard">
     <div class="stage-hd">
       <div class="stage-title">
-        <b>途锐 12" 全液晶仪表实时试驾</b>
-        <span class="sub">W/S 油门刹车 · A/D 转向 · 空格 弹射 · 双击 O 切皮肤 · 拖入 <code>.js</code> 文件即刻预览</span>
+        <b>途锐 12" 全液晶仪表布局与数据参考沙盒</b>
+        <span class="sub">W/S 油门刹车 · A/D 转向 · 空格 弹射 · O 键模拟方向盘 OK · 拖入 <code>.js</code> 文件即刻预览（车机实车默认稳锁 30fps）</span>
       </div>
       <div class="mode-pills">
         <!-- 隐藏原 Checkbox 保持全部 JS 事件 100% 兼容，前台呈现与改装设置同款的清透药丸按钮 -->
@@ -290,11 +290,11 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
       <div class="adv-sec">
         <span class="adv-lbl">环境模拟</span>
         <label class="cb"><input type="checkbox" id="cbCarplay" checked> CarPlay 已连接（地图底图）</label>
-        <label class="cb"><input type="checkbox" id="cbIdleFull" checked> 断 CarPlay 自动进全屏仪表</label>
-        <label class="cb"><input type="checkbox" id="cbMapSwitch"> 模拟已装切原车地图（双击切图 / 三连击切皮肤）</label>
+        <label class="cb"><input type="checkbox" id="cbIdleFull" checked> 断 CarPlay 自动进全屏自绘仪表</label>
+        <label class="cb"><input type="checkbox" id="cbFocusTheme"> 专注切皮肤模式（switch_off：禁用 OK 切原车，0 延迟双击切皮肤）</label>
         <label class="cb"><input type="checkbox" id="cbColdStart"> 冷车刚通电（部分传感器未就绪）</label>
         <label class="cb"><input type="checkbox" id="cbOem"> 显示原车安全区标尺辅助线</label>
-        <label class="cb"><input type="checkbox" id="cbSmooth" checked> 60fps 阻尼平滑</label>
+        <label class="cb"><input type="checkbox" id="cbSmooth" checked> 平滑阻尼插值</label>
         <label class="cb"><input type="checkbox" id="cbLock20" checked> 底图真实锁 20fps</label>
         <label class="cb"><input type="checkbox" id="cbLegacy"> 强制退回 v22.1 经典通道</label>
         <label class="cb"><input type="checkbox" id="cbBypass"> 调试免停车锁（行驶中可改代码）</label>
@@ -304,7 +304,7 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="adv-lbl">保险丝破坏测试</span>
           <button class="btn sm danger" id="btnFaultSyntax" type="button">注入语法错误</button>
-          <button class="btn sm danger" id="btnFaultLoop" type="button">注入死循环（10ms 强杀）</button>
+          <button class="btn sm danger" id="btnFaultLoop" type="button">注入死循环（80ms 硬中断）</button>
           <button class="btn sm warn" id="btnFaultShader" type="button">注入坏光效 Shader</button>
         </div>
         <span class="hint">实时状态镜像（模拟 <code>/tmp/theme_status.json</code>）</span>
@@ -355,7 +355,7 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
 
       <div class="safety-note">
         <div class="safety-box">
-          <b>三层自动保险丝保障：</b>皮肤报错或超时当帧自动回退默认经典版，绝不黑屏；渲染进程异常秒切稳定通道；连续崩溃 3 次自动退回原车地图。把 AI 写好的 <code>my_theme.js</code> 拖进页面即可验证。
+          <b>参考沙盒定位与三层自动保险丝：</b>本页用于校验 <code>1920×639</code> 安全区、<code>bus</code> 数据结构与安全红线；车机实车默认稳锁 <b>30fps</b>（匹配 Tegra WFD 节拍），Canvas2D 与 Tegra K1 GLES2 存在物理差异（如 <code>ctx.poly</code> 填充仅支持凸多边形），最终观感以上车实测为准。皮肤报错或超 80ms 硬中断当帧回退内置默认经典版，绝不黑屏。
         </div>
       </div>
     </div>
@@ -425,21 +425,21 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
 })();
 </script>
 <script>
-// 自动生成：发布包仅内置 1 套内置默认 60fps 经典皮肤 + 给 AI 用的空白模板 my_theme.js
+// 自动生成：发布包仅内置 1 套内置默认经典皮肤 + 给 AI 用的空白模板 my_theme.js
 window.BUILTIN_THEMES = {
-  default_classic: "// ① 内置默认 60fps 经典版 — 100% 忠实原版视觉，完全沿用 dash.conf 51 项勾选与氛围灯主题色\nconst THEME = {\n  id: \"default_classic\",\n  name: \"① 内置默认 60fps 经典版\",\n  author: \"a78c7\",\n  version: \"23.5\",\n  desc: \"最原始经典外观：满屏 CarPlay 地图 + 左右 295px 60fps 丝滑信息框/自动导航卡，完全沿用 dash.conf\",\n  shader: \"\"\n};\n\nfunction render(ctx, bus, state) {\n  var mapOn = bus.sys.mapLive;\n  var acc = (bus.conf && bus.conf.accent) ? bus.conf.accent : \"#22d3ee\";\n  ctx.clear(8, 13, 22, 1);\n\n  if (mapOn) {\n    // 满屏 CarPlay 实时地图（20fps 底图），左右信息框/导航卡 60fps 丝滑叠加\n    ctx.drawMap(0, 0, 1920, 639, { alpha: 1.0 });\n  } else {\n    // 断开 CarPlay 且开启「断流进全屏 60fps 仪表」时的纯净中置车速/转速表\n    ctx.rect(0, 0, 1920, 639, { fill: \"#070c15\", fill2: \"#0d1829\", gradDir: \"v\" });\n    var cx = 960, cy = 355, R = 182;\n    var rpmFrac = Math.min(1, Math.max(0, bus.rpm / 6500));\n    var rpmCol = rpmFrac > 0.85 ? \"#ff3b4e\" : (rpmFrac > 0.65 ? \"#f59e0b\" : acc);\n\n    ctx.arc(cx, cy, R, 135, 405, { color: \"rgba(255,255,255,0.09)\", lineWidth: 20, cap: \"round\" });\n    ctx.ticks(cx, cy, R - 22, R - 8, 135, 405, 35, {\n      color: \"rgba(180,205,230,0.35)\", majorEvery: 5, majorLen: 10,\n      lineWidth: 2, majorWidth: 3, redFromFrac: 0.84, redColor: \"#ef4444\"\n    });\n    ctx.arc(cx, cy, R, 135, 135 + 270 * rpmFrac, {\n      color: rpmCol, lineWidth: 20, cap: \"round\", glow: 16, glowColor: rpmCol\n    });\n    ctx.needle(cx, cy, R - 22, 20, 135 + 270 * rpmFrac, {\n      color: \"#ffffff\", tipColor: rpmCol, width: 5, glow: 12\n    });\n    ctx.circle(cx, cy, 86, { fill: \"rgba(9,14,24,0.94)\", stroke: \"rgba(255,255,255,0.12)\", lineWidth: 1.5 });\n    ctx.text(String(Math.round(bus.speed)), cx, cy + 20, {\n      size: 82, bold: true, color: \"#ffffff\", align: \"center\", glow: 12, glowColor: \"rgba(56,189,248,0.35)\"\n    });\n    ctx.text(\"km/h  ·  \" + Math.round(bus.rpmRaw) + \" rpm  ·  \" + bus.gear, cx, cy + 56, {\n      size: 20, bold: true, color: acc, align: \"center\"\n    });\n  }\n\n  // 左右两侧 100% 沿用用户 dash.conf 勾选，导航激活时自动接管指定侧\n  var navOn = bus.nav.live && bus.conf.nav_box > 0;\n  var navLeft = navOn && bus.conf.nav_side === \"left\";\n  var navRight = navOn && bus.conf.nav_side !== \"left\";\n\n  if (navLeft) {\n    ctx.drawNavCard(5, 200, 295, 308, { alpha: bus.conf.alpha });\n  } else if (bus.conf.show) {\n    ctx.drawDashBox(5, 200, 295, \"left\");\n  }\n\n  if (navRight) {\n    ctx.drawNavCard(1620, 200, 295, 308, { alpha: bus.conf.alpha });\n  } else if (bus.conf.r_show) {\n    ctx.drawDashBox(1620, 200, 295, \"right\");\n  }\n}\n"
+  default_classic: "// ① 内置默认经典版 — 完全沿用 dash.conf 51 项勾选与氛围灯主题色（与车机 V23_DEFAULT_CLASSIC_JS 互斥防重影逻辑一致）\nconst THEME = {\n  id: \"default_classic\",\n  name: \"① 内置默认经典版\",\n  author: \"touareg-cn-carplay-mods\",\n  version: \"24.3.3\",\n  desc: \"最原始经典外观：满屏 CarPlay 地图 + 左右 295px 信息框/自动导航卡，完全沿用 dash.conf\",\n  shader: \"\"\n};\n\nfunction render(ctx, bus, state) {\n  var mapOn = bus.sys.mapLive;\n  var acc = (bus.conf && bus.conf.accent) ? bus.conf.accent : \"#22d3ee\";\n  ctx.clear(6, 10, 16, 1);\n\n  if (mapOn) {\n    // 满屏 CarPlay 实时地图，左右信息框/导航卡叠加\n    ctx.drawMap(0, 0, 1920, 639, { alpha: 1.0 });\n  } else {\n    // 断开 CarPlay 且开启「断流进全屏自绘仪表」时的纯净中置车速/转速表\n    ctx.rect(0, 0, 1920, 639, { fill: \"#070c16\", fill2: \"#101b2e\", gradDir: \"v\" });\n    var cx = 960, cy = 345, R = 160;\n    var rpmFrac = Math.min(1, Math.max(0, bus.rpm / 6800));\n    var rpmCol = rpmFrac > 0.82 ? \"#ef4444\" : acc;\n\n    ctx.arc(cx, cy, R, 135, 405, { color: \"rgba(148,163,184,0.18)\", lineWidth: 16, cap: \"round\" });\n    ctx.arc(cx, cy, R, 135, 135 + 270 * rpmFrac, {\n      color: rpmCol, lineWidth: 16, cap: \"round\", glow: 14, glowColor: rpmCol\n    });\n    ctx.text(String(Math.round(bus.speed)), cx, cy + 16, {\n      size: 96, bold: true, color: \"#ffffff\", align: \"center\"\n    });\n    ctx.text(\"km/h  ·  \" + bus.gear, cx, cy + 62, {\n      size: 24, bold: true, color: acc, align: \"center\"\n    });\n  }\n\n  // 左右两侧严格沿用真机互斥防重影规则（支持 nav_box=1 导航激活 / nav_box=2 常驻待机卡）\n  var navActive = (bus.conf.nav_box === 2) || (bus.conf.nav_box === 1 && bus.nav.live);\n  var navLeft = (bus.conf.nav_side === \"left\");\n\n  if (navActive && navLeft) {\n    ctx.drawNavCard(5, 200, 295, 308);\n  } else if (bus.conf.show) {\n    ctx.drawDashBox(5, 200, 295, \"left\");\n  }\n\n  if (navActive && !navLeft) {\n    ctx.drawNavCard(1620, 200, 295, 308);\n  } else if (bus.conf.r_show) {\n    ctx.drawDashBox(1620, 200, 295, \"right\");\n  }\n}\n"
 };
-window.MY_THEME_TEMPLATE = "/*\n * ============================================================================\n * 途锐 MH2p v23.0 · 60fps 仪表自定义皮肤模板（给 AI 直接编写用）\n * ============================================================================\n *\n * 【车主怎么用（3 步零编程）】\n *   1. 直接把这个 my_theme.js 文件发给任意 AI（DeepSeek / ChatGPT / Claude / 手机 DSH Go），\n *      用大白话告诉它你想要什么风格（例如：“帮我在这个文件里写 2 套皮肤：一套红黑运动双表盘中间嵌高德地图，\n *      一套越野姿态+四轮胎压风格”）。\n *   2. AI 改好保存后，双击打开同目录的单文件 preview.html（或 index.html），把本文件直接拖进网页里 1:1 试驾预览\n *      （键盘 W 油门 / S 刹车 / A D 转向 / 空格弹射 / 双击 O 键切风格；模拟已装切原车地图模块时双击 O 切地图、三连击 O 切风格）。\n *   3. 浏览器里试驾顺滑且右上角绿灯「运行正常」后：\n *      - 【推荐，无需连 8080】运行 U 盘根目录的「改装设置」程序导入本 my_theme.js 并点击「保存到 U 盘」后安全弹出，上车插 U 盘一次写入即生效；\n *      - 【进阶】如车机已装「手机无线控制台」，也可直接连 http://touareg.local:8080 热上传生效。\n *\n * ----------------------------------------------------------------------------\n * 【给 AI 的编写规范（必须严格遵守）】\n * 1. 本文件支持写「1 套或多套皮肤」：直接往下面的 THEMES 数组里追加对象即可（建议 1~5 套，最多 8 套）。\n *    每套皮肤包含：{ id, name, author, desc, shader(可选), render(ctx, bus, state) }。\n *    （也兼容单皮肤写法：顶层 const THEME = {...}; function render(ctx, bus, state) {...}）\n *\n * 2. 途锐实车画布分辨率固定为 1920 × 639（官方物理屏 12 英寸 1920×720，车机 Display 4 逻辑上报 1920×722），必须避开实车正面标定的原车遮挡区：\n *    - 顶部全黑原车状态栏：y = 0 .. 82（时钟中心 x = 965），画在此处完全不可见\n *    - 顶部半透明原车导航栏 + 车道指引扩展带：常态 y = 82 .. 154，百度/苹果下发车道指引时整条顶栏与白线会撑高至 y = 190（190..200 为 10px 呼吸缝），所有卡片/组件顶边请统一对齐 y >= 200\n *    - 左下原车挡位斜梯形：(0,518) → (314,518) → (468,639) → (0,639)\n *    - 右下原车车速斜梯形：(1612,518) → (1920,518) → (1920,639) → (1458,639)\n *    - 【重要】底部正中原车小路图标（即使挂 P 挡 / ACC 关闭也常驻！）：\n *      (890,580) → (1035,580) → (1130,639) → (795,639)，y = 580..639 居中区全天候禁放文字或进度条！\n *    - 【重要】底部正中 ACC 扩展遮挡区：当 bus.sys.acc === true 时向上扩大至 x = 760..1160, y = 495..639\n *      （实车按 dash.conf 的 car_up=35 + acc_up=55 = 90px 上限，开 ACC 时相对常态再上移 55px），底部居中文字/数字/进度条请在 bus.sys.acc 为 true 时自动上移/拆分避让！\n *    - 【切勿截断地图底图】上述 y = 495..639 / 580..639 仅限制文字、数字和进度条；CarPlay 实时地图底图 ctx.drawMap(...) 完全可以直接往下铺到 y = 575 甚至满铺到 639（底部正中被原车小车叠压边角不影响看路，切勿把地图在 y = 495 截断留出大片黑底空挡）！\n *    - 黄金标准对齐框（与原车边框严丝合缝且永久避开车道顶栏，强烈推荐）：\n *      * 左翼黄金栏：x = 5 .. 300（宽 295px），y = 200 .. 508（高 308px，上下均留 10px 呼吸缝）\n *      * 右翼黄金栏：x = 1620 .. 1915（宽 295px），y = 200 .. 508（高 308px，严格镜像）\n *      * 加宽侧翼/圆盘建议宽 <= 340px 且底边停在 y <= 508\n *      * 中央全天候无遮挡主舞台：x = 312 .. 1608, y = 200 .. 512（宽 1296px）\n *      * 底部斜边夹缝安全槽：x = 476 .. 1448, y = 518 .. 576（ACC 开时避开 x = 760..1160）\n *\n * 3. 可用的 60fps 显卡高速画笔 ctx（车机 OpenGL ES 2.0 与浏览器 1:1 同源）：\n *    - ctx.clear(r, g, b, a)\n *    - ctx.drawMap(x, y, w, h, { radius, alpha, vignette, shape:\"rect\"|\"circle\", borderColor, borderWidth })\n *      * 提示：用 bus.sys.mapLive 判断当前是否连着 CarPlay 地图；断开时请自行绘制全屏自绘仪表内容。\n *    - ctx.drawShader({ alpha, blend:\"normal\"|\"add\" })\n *      * 若皮肤填写了 shader（标准 GLSL ES 1.00 片段着色器，<= 8KB），调用此函数叠画显卡光效；\n *      * 统一 uniforms: u_res(vec2), u_time(float), u_rpm(0..1), u_speed(0..1), u_power(0..1),\n *        u_pedal(0..1), u_brake(0..1), u_g(vec2), u_map_live(0/1), u_night(0/1)\n *    - ctx.rect(x, y, w, h, { fill, fill2, gradDir:\"v\"|\"h\", stroke, lineWidth, radius, glow, glowColor })\n *    - ctx.circle(cx, cy, r, { fill, stroke, lineWidth, glow, glowColor })\n *    - ctx.line(x1, y1, x2, y2, { color, lineWidth, cap, glow, glowColor })\n *    - ctx.poly([[x,y], ...], { fill, stroke, lineWidth, glow, glowColor })   // 可矢量绘制车标/姿态剪影\n *    - ctx.arc(cx, cy, r, startDeg, endDeg, { color, lineWidth, cap:\"round\"|\"butt\", glow, glowColor })\n *    - ctx.ticks(cx, cy, rIn, rOut, startDeg, endDeg, count, { color, majorEvery, majorLen, lineWidth, majorWidth, redFromFrac, redColor })\n *    - ctx.needle(cx, cy, len, tail, angleDeg, { color, tipColor, width, glow, hubRadius, hubColor })\n *    - ctx.segBar(x, y, w, h, frac, { segs, redSegs, color, warnColor, redColor, pulse })\n *    - ctx.biBar(x, y, w, h, signedFrac, { posColor, negColor })\n *    - ctx.rangeBar(x, y, w, h, frac, { color, tickLo, tickHi })\n *    - ctx.text(str, x, y, { size, bold, italic, color, align:\"left\"|\"center\"|\"right\", glow, glowColor, maxWidth })\n *    - ctx.drawDashBox(x, y, w, \"left\"|\"right\")        // 复用用户 8080 勾选的 dash.conf 信息框\n *    - ctx.drawNavCard(x, y, w, h, { alpha })          // 复用大字高德/百度/苹果导航卡\n *    - ctx.drawTurnArrow(x, y, size, bus.nav.turnType, { color })\n *\n * 4. 可用的 60fps 车辆与导航数据总线 bus（连续量已平滑，加 Raw 后缀可取原始值，如 bus.rpmRaw）：\n *    - 动力速度：rpm, rpmRaw, rpmPeak, speed(表显), realSpeed(真实无虚高车速), power(kW), torque(Nm), pedal(%), brake(bar), gear(\"D4\"/\"S1\"), steer(°), yaw(横摆角速度°/s)\n *    - 车身动态：g(合G), glong(纵G), glat(横G), pitch(俯仰°), roll(侧倾°), alt(海拔m), wfl/wfr/wrl/wrr(四轮独立轮速 km/h)\n *    - 温度油量：oil(机油°C), gearbox(波箱°C), coolant(水温°C), cabin(车内空调温度°C), outside(车外°C), cons(L/100km), fuel(L), range(km)\n *    - 胎压极值：tpfl, tpfr, tprl, tprr(bar), tires, t100(0-100秒), t100Running, pmax, tqmax, gmax\n *    - 底盘工况：cond.{ kickdown, coasting, braking, esp, eds, hdc, brakeHot, coolantWarn, gearboxWarn }\n *    - 导航状态：nav.{ live, distM, remDistKm, remMin, eta, road, nextRoad, action, turnType, lanes }\n *    - 系统配置：sys.{ mapLive, night, acc, time, dt, fps, mapFps, width, height }, conf(dash.conf 配置，含 conf.accent 氛围灯主色)\n *    - 传感器就绪标志：ready.{ power, torque, oil, gearbox, tires, t100, alt, cabin, wheels }（车机保证所有数值字段永远为有限数字、不会是 null/NaN，\n *      因此可直接安全调用 .toFixed()；部分车型出厂不上报功率/扭矩时 ready.power/torque 为 false，皮肤可自动隐藏或替补显示）\n *\n * 5. 安全红线（车机端强制校验，违者自动熔断回退内置默认皮肤并报错行号）：\n *    - 禁止使用 window / document / fetch / XMLHttpRequest / WebSocket / localStorage / sessionStorage / eval / Function / importScripts / setTimeout / setInterval\n *    - 禁止死循环或超大数组分配（建议单帧脚本预算 <= 10ms，正常渲染建议 <= 8ms；车机单帧硬中断 35ms×3 帧、JS 内存上限 4MB）\n *    - 禁止引用任何外部图片 URL，车标与图形全部用矢量 ctx 函数绘制\n *\n * 6. 【给 AI 的必执行收尾提示】\n *    写完或修改完本 my_theme.js 后，请务必明确提示用户：\n *    「皮肤已写入 my_theme.js！请直接双击打开 preview.html（单文件断网即用，或 index.html），\n *    把本 my_theme.js 拖进浏览器页面（或点击“导入本地 .js 皮肤”加载本文件），即可按键盘 W/S 踩油门刹车、\n *    勾选 ACC 巡航/冷车测试、双击 O 键切换风格（实车默认双击方向盘 OK，装切原车地图模块时三连击 OK），\n *    在浏览器中 1:1 实时验证 60fps 效果与安全体检！验证通过后用 U 盘「改装设置」导入保存并安全弹出即可上车刷入。」\n * ============================================================================\n */\n\nconst THEMES = [\n  // ======================== 皮肤 1（请让 AI 直接修改或替换为你的设计） ========================\n  {\n    id: \"my_custom_1\",\n    name: \"我的自定义皮肤 1（空白模板）\",\n    author: \"车主 / AI\",\n    version: \"1.0\",\n    desc: \"请把本文件交给 AI，告诉它你想要的仪表风格；也可在 THEMES 数组里一次写多套皮肤\",\n    shader: \"\",\n    render: function (ctx, bus, state) {\n      ctx.clear(8, 12, 20, 1);\n\n      // 连着 CarPlay 时满屏显示实时地图，断开时铺深色座舱底板\n      if (bus.sys.mapLive) {\n        ctx.drawMap(0, 0, 1920, 639, { alpha: 1.0 });\n      } else {\n        ctx.rect(0, 0, 1920, 639, { fill: \"#070c16\", fill2: \"#101b2e\", gradDir: \"v\" });\n      }\n\n      // 模板占位提示卡（AI 修改时请删除这里，换成你的正式表盘/动效；支持读取 bus.conf.accent 匹配氛围灯主色）\n      var acc = (bus.conf && bus.conf.accent) ? bus.conf.accent : \"#22d3ee\";\n      ctx.rect(580, 210, 760, 200, {\n        fill: \"rgba(10,16,28,0.82)\", stroke: acc, lineWidth: 2, radius: 18\n      });\n      ctx.text(\"空白自定义模板已加载 (my_theme.js)\", 960, 272, {\n        size: 30, bold: true, color: acc, align: \"center\"\n      });\n      ctx.text(\"当前车速 \" + Math.round(bus.speed) + \" km/h · \" + Math.round(bus.rpmRaw) + \" rpm · \" + bus.gear, 960, 326, {\n        size: 24, bold: true, color: \"#ffffff\", align: \"center\"\n      });\n      ctx.text(\"把 my_theme.js 发给 AI 写皮肤，写完拖回本网页即可 60fps 试驾验证\", 960, 374, {\n        size: 19, color: \"#94a3b8\", align: \"center\"\n      });\n    }\n  }\n\n  // AI 如需一次生成第 2 套、第 3 套皮肤，直接在上方大括号后加逗号并继续添加同结构对象即可：\n  // , { id: \"my_custom_2\", name: \"我的自定义皮肤 2\", ..., render: function(ctx, bus, state) { ... } }\n];\n";
+window.MY_THEME_TEMPLATE = "/*\n * ============================================================================\n * 途锐 MH2p v23 仪表自定义皮肤模板（API 冻结版 · 给 AI 直接编写用）\n * ============================================================================\n *\n * 【车主怎么用（3 步零编程）】\n *   1. 直接把这个 my_theme.js 文件发给任意 AI（DeepSeek / ChatGPT / Claude / 手机 DSH Go），\n *      用大白话告诉它你想要什么风格（例如：“帮我在这个文件里写 2 套皮肤：一套运动双表盘中间嵌高德地图，\n *      一套苹果毛玻璃音乐封面+实时歌词风格”）。\n *   2. AI 改好保存后，双击打开浏览器参考沙盒（发布包内为 v23皮肤模板/preview.html，仓库源码为\n *      tools/preview/index.html），把本文件直接拖进网页里预览布局与数据结构（键盘 W 油门 / S 刹车 /\n *      A D 转向 / 空格弹射 / O 键模拟方向盘 OK）。\n *      * 说明：浏览器参考沙盒用于快速校验安全区、数据结构与安全红线；车机实车默认稳锁 30fps（匹配\n *        Tegra WFD 节拍），且 Canvas2D 与车机 GLES2 存在物理渲染差异，最终观感请以上车实测为准。\n *   3. 浏览器里试驾顺滑且右上角绿灯「运行正常」后：\n *      - 【推荐，无需连 8080】运行 U 盘根目录的「改装设置」程序导入本 my_theme.js 并点击「保存到 U 盘」\n *        后安全弹出，上车插 U 盘一次写入即生效；\n *      - 【进阶】如车机已装「手机无线控制台」，连无线 CarPlay 后可直接打开 http://10.174.189.1:8080 热上传生效。\n *\n * ----------------------------------------------------------------------------\n * 【给 AI 的编写规范（API 已冻结，必须严格遵守，严禁使用本文档未列出的字段或参数！）】\n * 1. 本文件支持写「1 套或多套皮肤」：直接往下面的 THEMES 数组里追加对象即可（建议 1~5 套，最多 8 套）。\n *    每套皮肤包含：{ id, name, author, desc, shader(可选), render(ctx, bus, state) }。\n *    （也兼容单皮肤写法：顶层 const THEME = {...}; function render(ctx, bus, state) {...}）\n *    * 车机实车默认稳锁 30fps（非 60fps），请使用 bus.sys.dt / bus.sys.time 做与帧率无关的动画。\n *\n * 2. 途锐实车画布分辨率固定为 1920 × 639（官方物理屏 12 英寸 1920×720，车机 Display 4 逻辑上报 1920×722），\n *    必须避开实车正面标定的原车遮挡区：\n *    - 顶部全黑原车状态栏：y = 0 .. 82（时钟中心 x = 965），画在此处完全不可见\n *    - 顶部半透明原车导航栏 + 车道指引扩展带：常态 y = 82 .. 154，百度/苹果下发车道指引时撑高至 y = 190\n *      （190..200 为 10px 呼吸缝），所有卡片/封面/文字/组件顶边请统一对齐 y >= 200\n *    - 左下原车挡位斜梯形：(0,518) → (314,518) → (468,639) → (0,639)\n *    - 右下原车车速斜梯形：(1612,518) → (1920,518) → (1920,639) → (1458,639)\n *    - 【重要】底部正中原车小路图标（即使挂 P 挡 / ACC 关闭也常驻！）：\n *      (890,580) → (1035,580) → (1130,639) → (795,639)，y = 580..639 居中区全天候禁放文字或进度条！\n *    - 【重要】底部正中 ACC 扩展遮挡区：当 bus.sys.acc === true 时向上扩大至 x = 760..1160, y = 495..639\n *      （实车按 dash.conf 的 car_up=35 + acc_up=55 = 90px 上限，开 ACC 时相对常态再上移 55px），\n *      底部居中文字/数字/进度条请在 bus.sys.acc 为 true 时自动上移/拆分避让！\n *    - 【切勿截断地图底图】上述 y = 495..639 / 580..639 仅限制文字、数字和进度条；CarPlay 实时地图底图\n *      ctx.drawMap(...) 完全可以直接往下铺到 y = 575 甚至满铺到 639（切勿在 y = 495 截断留出大片黑底空挡）！\n *    - 黄金标准对齐框（与原车边框严丝合缝且永久避开车道顶栏，强烈推荐）：\n *      * 左翼黄金栏：x = 5 .. 300（宽 295px），y = 200 .. 508（高 308px，上下均留 10px 呼吸缝）\n *      * 右翼黄金栏：x = 1620 .. 1915（宽 295px），y = 200 .. 508（高 308px，严格镜像）\n *      * 加宽侧翼/圆盘建议宽 <= 340px 且底边停在 y <= 508\n *      * 中央全天候无遮挡主舞台：x = 312 .. 1608, y = 200 .. 512（宽 1296px）\n *      * 底部斜边夹缝安全槽：x = 476 .. 1448, y = 518 .. 576（ACC 开时避开 x = 760..1160）\n *\n * 3. 可用的显卡高速画笔 ctx（共 20 个接口，仅列真机 GLES2 实际生效的参数）：\n *    - ctx.clear(r, g, b, a)\n *    - ctx.drawMap(x, y, w, h, { radius, alpha, vignette, shape:\"rect\"|\"circle\", borderColor, borderWidth })\n *      * 提示：用 bus.sys.mapLive 判断当前是否连着 CarPlay 地图；断开时请自行绘制全屏自绘仪表内容。\n *    - ctx.drawShader({ blend:\"normal\"|\"add\" })\n *      * 若皮肤填写了 shader（标准 GLSL ES 1.00 片段着色器，<= 8KB），调用此函数叠画显卡光效（不支持外部 alpha，\n *        透明度请在 gl_FragColor.a 中控制）；\n *      * 统一 uniforms（分母与真机一致）: u_res(vec2), u_time(float), u_rpm(rpm/7000), u_speed(speed/240),\n *        u_power(power/265), u_pedal(pedal/100), u_brake(brake/80), u_g(vec2: glat,glong), u_map_live(0/1), u_night(0/1)\n *    - ctx.rect(x, y, w, h, { fill, fill2, gradDir:\"v\"|\"h\", stroke, lineWidth, radius, glow, glowColor })\n *    - ctx.circle(cx, cy, r, { fill, stroke, lineWidth, glow, glowColor })\n *    - ctx.line(x1, y1, x2, y2, { color, lineWidth, glow, glowColor })      // 平头线段，无 cap 参数\n *    - ctx.poly([[x,y], ...], { fill, stroke, lineWidth, glow, glowColor }) // 最多 64 顶点；fill 仅支持凸多边形！\n *      * 注意：车机端 poly 填充采用三角扇，凹多边形会渲染错乱，请拆分为多个凸多边形或仅用 stroke 绘制；glow 仅作用于 stroke。\n *    - ctx.arc(cx, cy, r, startDeg, endDeg, { color, lineWidth, cap:\"round\"|\"butt\", glow, glowColor })\n *    - ctx.ticks(cx, cy, rIn, rOut, startDeg, endDeg, count, { color, majorEvery, majorLen, lineWidth, majorWidth, redFromFrac, redColor })\n *    - ctx.needle(cx, cy, len, tail, angleDeg, { color, tipColor, width, hubRadius, hubColor })\n *    - ctx.segBar(x, y, w, h, frac, { segs, redSegs, color, warnColor, redColor, pulse })\n *    - ctx.biBar(x, y, w, h, signedFrac, { posColor, negColor })\n *    - ctx.rangeBar(x, y, w, h, frac, { color, tickLo, tickHi })\n *    - ctx.text(str, x, y, { size, bold, color, align:\"left\"|\"center\"|\"right\", baseline:\"alphabetic\"|\"middle\"|\"top\", maxWidth })\n *    - ctx.drawDashBox(x, y, w, \"left\"|\"right\")        // 复用用户 dash.conf 信息框（无第 5 参数 opts）\n *    - ctx.drawNavCard(x, y, w, h)                     // 复用大字导航卡（无 alpha 覆盖参数，透明度由 dash.conf 控制）\n *    - ctx.drawTurnArrow(x, y, size, bus.nav.turnType, { color }) // 支持 straight/left/right/slight_left/slight_right/uturn/roundabout\n *    - ctx.drawCoverBlur({ alpha, darken, vignette })  // 全屏专辑封面毛玻璃模糊底（自带切歌 0.65s 叠化与护目暗幕）\n *    - ctx.drawCover(x, y, w, h, { radius, alpha, borderWidth, borderColor }) // 高清圆角专辑封面（需先判 bus.media.hasCover）\n *    - ctx.drawMediaText(slot, str, x, y, { size, bold, color, align, baseline, maxWidth, shadow })\n *      * 音乐歌词/歌名专用独立 2 槽纹理（slot: 0 主行 / 1 副行），高频刷新歌词不挤占主表盘 512 槽字形图集，内置自动缩字与省略号截断。\n *\n * 4. 可用的车辆、导航与媒体数据总线 bus（与车机真机逐字段严格对齐）：\n *    - 【重要】全总线仅有 3 个 *Raw 字段：rpmRaw、speedRaw、realSpeedRaw；其余字段一律无 *Raw 后缀，严禁编造！\n *    - 动力速度：rpm, rpmRaw, rpmPeak, speed(表显), speedRaw, realSpeed(真实无虚高车速), realSpeedRaw,\n *      power(kW), torque(Nm), pedal(%), brake(bar), gear(\"D4\"/\"S1\"/\"E4\"/\"P\"), gearNum, steer(°), yaw(°/s)\n *    - 车身动态：g(合G), glong(纵G), glat(横G), pitch(俯仰°), roll(侧倾°), alt(海拔m), wfl, wfr, wrl, wrr(四轮轮速 km/h)\n *    - 温度油量：oil(机油°C), gearbox(波箱°C), coolant(水温°C), cabin(车内温度°C), outside(车外°C), cons(L/100km), fuel(L或%), range(km)\n *    - 胎压极值：tpfl, tpfr, tprl, tprr(bar), tires, t100(0-100秒), t100Running, pmax, tqmax, gmax\n *    - 行车电脑：trip, tripdist, tripspeed, triptime, refuel, refueldist, refuelspeed, refueltime, total, totaldist, totalspeed, totaltime, tripkm\n *    - 底盘工况：cond.{ flags, kickdown, coasting, braking, esp, eds, hdc, brakeHot, coolantWarn, gearboxWarn }\n *    - 导航状态：nav.{ live, distM, remDistKm, remMin, eta, road, nextRoad, action, turnType, lanes }\n *      * 注意：bus.nav.lanes 当前版本车机固定返回空数组 []，请勿依赖它绘制车道。\n *    - 实时媒体与歌词：media.{ active, playing, hasCover, coverSeq, posMs, durMs, source(\"carplay\"|\"carlife\"|\"\"),\n *      app, title(歌名或实时歌词), artist(歌手或\"歌名 · 歌手\"), album }（完整范例见同目录 apple_music_demo.js）\n *    - 系统状态：sys.{ mapLive, night, acc, time, dt, fps, mapFps, width, height }\n *    - 用户配置：conf.{ show, r_show, bars, alpha, nav_box, tank_l, nav_side, accent }\n *      * 严禁访问不存在的 conf.items / conf.r_items / conf.smooth！\n *    - 传感器就绪标志：ready.{ power, torque, oil, gearbox, tires, alt, t100, cabin, wheels }（车机保证所有数值字段永远为有限数字、\n *      不会是 null/NaN，可直接安全调用 .toFixed()；部分车型不上报功率/扭矩时 ready.power/torque 为 false，皮肤可自动隐藏或替补显示）\n *\n * 5. 安全红线（车机端强制校验，违者自动熔断回退内置默认皮肤并在 y = 200 弹报错横幅）：\n *    - 禁止使用 window / document / fetch / XMLHttpRequest / WebSocket / localStorage / sessionStorage / eval / Function / importScripts / setTimeout / setInterval\n *    - 禁止死循环或超大数组分配（建议单帧脚本耗时 < 10 ms 以保证流畅；车机单帧硬中断上限 80 ms，连续 3 帧超 80 ms 或连续 60 帧 > 32 ms 熔断；JS 内存上限 4 MB）\n *    - 禁止引用任何外部图片 URL，车标与图形全部用矢量 ctx 函数绘制（专辑封面用 ctx.drawCover / ctx.drawCoverBlur）\n *\n * 6. 【给 AI 的必执行收尾提示】\n *    写完或修改完本 my_theme.js 后，请务必明确提示用户：\n *    「皮肤已写入 my_theme.js！请双击打开浏览器参考沙盒（发布包内为 v23皮肤模板/preview.html，仓库内为\n *    tools/preview/index.html），把本 my_theme.js 拖进页面（或点击“导入 .js”）即可按键盘 W/S 踩油门刹车、\n *    切换 ACC 巡航/冷车测试、按 O 键模拟方向盘 OK 切换风格（实车默认装有自定义皮肤时双击 OK 切皮肤、三击 OK 切原车地图；\n *    开启专注切皮肤模式后 0 延迟双击 OK 切皮肤），检验安全区布局、数据结构与安全体检（注：车机实车默认稳锁 30fps，\n *    最终视觉效果以上车实测为准）！验证通过后用 U 盘「改装设置」导入保存并安全弹出，或连无线 CarPlay 打开\n *    http://10.174.189.1:8080 热上传即可上车生效。」\n * ============================================================================\n */\n\nconst THEMES = [\n  // ======================== 皮肤 1（请让 AI 直接修改或替换为你的设计） ========================\n  {\n    id: \"my_custom_1\",\n    name: \"我的自定义皮肤 1（空白模板）\",\n    author: \"车主 / AI\",\n    version: \"1.0\",\n    desc: \"请把本文件交给 AI，告诉它你想要的仪表或音乐封面风格；也可在 THEMES 数组里一次写多套皮肤\",\n    shader: \"\",\n    render: function (ctx, bus, state) {\n      ctx.clear(8, 12, 20, 1);\n\n      // 连着 CarPlay 时满屏显示实时地图，断开时铺深色座舱底板\n      if (bus.sys.mapLive) {\n        ctx.drawMap(0, 0, 1920, 639, { alpha: 1.0 });\n      } else {\n        ctx.rect(0, 0, 1920, 639, { fill: \"#070c16\", fill2: \"#101b2e\", gradDir: \"v\" });\n      }\n\n      // 模板占位提示卡（AI 修改时请删除这里，换成你的正式表盘/动效；支持读取 bus.conf.accent 匹配氛围灯主色）\n      var acc = (bus.conf && bus.conf.accent) ? bus.conf.accent : \"#22d3ee\";\n      ctx.rect(580, 210, 760, 200, {\n        fill: \"rgba(10,16,28,0.82)\", stroke: acc, lineWidth: 2, radius: 18\n      });\n      ctx.text(\"空白自定义模板已加载 (my_theme.js)\", 960, 272, {\n        size: 30, bold: true, color: acc, align: \"center\"\n      });\n      ctx.text(\"当前车速 \" + Math.round(bus.speed) + \" km/h · \" + Math.round(bus.rpmRaw) + \" rpm · \" + bus.gear, 960, 326, {\n        size: 24, bold: true, color: \"#ffffff\", align: \"center\"\n      });\n      ctx.text(\"把 my_theme.js 发给 AI 写皮肤，写完拖回参考沙盒即可试驾验证\", 960, 374, {\n        size: 19, color: \"#94a3b8\", align: \"center\"\n      });\n    }\n  }\n\n  // AI 如需一次生成第 2 套、第 3 套皮肤，直接在上方大括号后加逗号并继续添加同结构对象即可：\n  // , { id: \"my_custom_2\", name: \"我的自定义皮肤 2\", ..., render: function(ctx, bus, state) { ... } }\n];\n";
 
 </script>
 <script>
-// 途锐 MH2p v23 浏览器 1:1 真 .js 皮肤模拟器核心引擎
-// 100% 模拟：10Hz CAN 采样 -> 60fps 阻尼总线 | 20fps CarPlay 地图底图 | WebGL 1.0 真 GLSL 光效 | JS 安全沙盒+三层保险丝 | 途锐 3.0T ZF 8AT 物理试驾
+// 途锐 MH2p v23 浏览器布局与数据结构参考沙盒核心引擎
+// 数据结构与真机 v23_sandbox.h / v23_gles.c 严格对齐；车机实车默认稳锁 30fps（匹配 Tegra WFD 节拍），Canvas2D 与 GLES2 存在物理渲染差异
 
 (function () {
   "use strict";
 
-  // ==================== 1. 51 项遥测目录（与 src/cl_render/dash.c 1:1 对齐） ====================
+  // ==================== 1. 51 项遥测目录（与 src/cl_render/dash.c 对齐） ====================
   const ITEMS = {
     power: ["功率", "kW", "seg", 250], torque: ["扭矩", "Nm", "seg", 450], rpm: ["转速", "rpm", "seg", 6500],
     pedal: ["油门", "%", "seg", 100], brake: ["制动压力", "bar", "seg", 60],
@@ -477,7 +477,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   stockCanvas.width = W; stockCanvas.height = H;
   const stockCtx = stockCanvas.getContext("2d");
 
-  // 真 WebGL 1.0 离屏着色器渲染器（GLSL ES 1.00，与车机 GLES2 1:1 同源）
+  // 真 WebGL 1.0 离屏着色器渲染器（GLSL ES 1.00，与车机 GLES2 同源）
   const glCanvas = document.createElement("canvas");
   glCanvas.width = 960; glCanvas.height = 320; // 半分辨率高帧率光效，省电且流畅
   const gl = glCanvas.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: false });
@@ -501,26 +501,29 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   let bannerMsg = null; // { text, level: 'err'|'warn'|'info', until }
   let themeStatus = {
     ok: true, theme_id: activeThemeId, theme_name: "", compile_ms: 0,
-    fps: 60, map_fps: 20, fallback: false, error: null, shader_error: null,
-    mode: "gles60_js"
+    target_fps: 30, fps: 30, map_fps: 20, fallback: false, error: null, shader_error: null,
+    mode: "v23_gles30"
   };
 
-  // 老用户 dash.conf 兼容配置（alpha 与实车 dash.conf 同步为 200；模拟器默认 r_show=true 方便双侧预览，实车默认 r_show=0）
+  // 老用户 dash.conf 配置（严格仅保留真机 v23_sandbox.h 实际导出的 8 个字段，绝不暴露不存在的 items/r_items/smooth！）
   const dashConf = {
-    show: true, r_show: true, bars: true, smooth: true, alpha: 200, tank_l: 90,
+    show: true, r_show: true, bars: true, alpha: 200, tank_l: 90,
     accent: "#22d3ee",
-    nav_box: 1, nav_side: "right",
-    items: ["power", "torque", "g", "rpm", "oil", "gearbox"],
-    r_items: ["tires", "pitch", "roll", "alt", "cons"]
+    nav_box: 1, nav_side: "right"
+  };
+  // 模拟器内部信息框项列表（仅供 drawDashBox 模拟 dash.c 渲染，绝不挂载到 bus.conf）
+  const dashBoxItems = {
+    left: ["power", "torque", "g", "rpm", "oil", "gearbox"],
+    right: ["tires", "pitch", "roll", "alt", "cons"]
   };
 
   // 环境模拟开关
   const env = {
     driveMode: "manual", // manual | auto_city | auto_pull | auto_offroad | csv
     carplayConnected: true,
-    idleFullscreen: true, // 断开 CarPlay 后：false=回原车地图，true=进全屏 60fps 自绘仪表
-    hasMapSwitch: false, // 模拟是否同时选装了 VW_HUD_4_OkMapSwitch（未装=双击切皮肤；已装=双击切地图/三连击切皮肤）
-    userNativeMap: false, // 方向盘双击 OK 切回原车地图
+    idleFullscreen: true, // 断开 CarPlay 后：false=回原车地图，true=进全屏自绘仪表
+    focusTheme: false,    // Discussion #19 极简二态：false=默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤0延迟双击切原车）；true=专注切皮肤模式(switch_off，0延迟双击切皮肤)
+    userNativeMap: false, // 方向盘 OK 手势切回原车地图
     forceLegacy22: false, // 保险丝第 2 层：手动切回 v22.1 经典模式
     navLive: true,
     night: false,
@@ -536,7 +539,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   const input = { gas: false, brake: false, left: false, right: false, boost: false };
   let launchActive = false, launchPhase = 0, launchT = 0;
 
-  // 方向盘 OK 键连击状态机（对齐实车 v23.0 480 ms 判定窗：未装切地图模块时双击即切皮肤；已装时双击切地图、三连击切皮肤）
+  // 方向盘 OK 键连击状态机（对齐 v24.3.3 Discussion #19 极简二态 480 ms 判定窗）
   const OK_WINDOW_MS = 480;
   const okKey = { taps: 0, lastTapAt: 0 };
 
@@ -559,6 +562,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     { action: "前方右转", road: "滨江大道", next: "中山路", type: "right" },
     { action: "前方左转", road: "景明高架", next: "清风大道", type: "left" },
     { action: "靠右驶入匝道", road: "滨海高速", next: "中心出口", type: "slight_right" },
+    { action: "前方掉头", road: "长江中路", next: "镜湖大道", type: "uturn" },
     { action: "进入环岛第2出口", road: "云帆路", next: "星河大道", type: "roundabout" }
   ];
 
@@ -566,7 +570,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   let csvFrames = [];
   let csvTime = 0;
 
-  // 10Hz CAN 采样快照 vs 60fps 平滑总线
+  // 10Hz CAN 采样快照 vs 平滑插值总线
   let canAccum = 0;
   let rawSnap = snapshotFromPhys();
   const smoothBus = Object.assign({}, rawSnap);
@@ -663,11 +667,12 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     }
     if (glLocs.u_res) gl.uniform2f(glLocs.u_res, W, H);
     if (glLocs.u_time) gl.uniform1f(glLocs.u_time, bus.sys.time);
-    if (glLocs.u_rpm) gl.uniform1f(glLocs.u_rpm, Math.max(0, Math.min(1, bus.rpm / 6500)));
-    if (glLocs.u_speed) gl.uniform1f(glLocs.u_speed, Math.max(0, Math.min(1, bus.speed / 250)));
-    if (glLocs.u_power) gl.uniform1f(glLocs.u_power, Math.max(0, Math.min(1, bus.power / 250)));
-    if (glLocs.u_pedal) gl.uniform1f(glLocs.u_pedal, Math.max(0, Math.min(1, bus.pedal / 100)));
-    if (glLocs.u_brake) gl.uniform1f(glLocs.u_brake, Math.max(0, Math.min(1, bus.brake / 80)));
+    // 严格对齐真机 src/cl_render/v23_gles.c:1673-1677 归一化分母（7000 / 240 / 265 / 100 / 80）
+    if (glLocs.u_rpm) gl.uniform1f(glLocs.u_rpm, bus.rpm / 7000);
+    if (glLocs.u_speed) gl.uniform1f(glLocs.u_speed, bus.speed / 240);
+    if (glLocs.u_power) gl.uniform1f(glLocs.u_power, bus.power / 265);
+    if (glLocs.u_pedal) gl.uniform1f(glLocs.u_pedal, bus.pedal / 100);
+    if (glLocs.u_brake) gl.uniform1f(glLocs.u_brake, bus.brake / 80);
     if (glLocs.u_g) gl.uniform2f(glLocs.u_g, bus.glat, bus.glong);
     if (glLocs.u_map_live) gl.uniform1f(glLocs.u_map_live, bus.sys.mapLive ? 1.0 : 0.0);
     if (glLocs.u_night) gl.uniform1f(glLocs.u_night, bus.sys.night ? 1.0 : 0.0);
@@ -675,14 +680,14 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     return true;
   }
 
-  // ==================== 4. JS 安全沙盒 + 死循环 10ms 强制掐断插桩 ====================
+  // ==================== 4. JS 安全沙盒 + 死循环 80ms 硬中断插桩（对齐真机 V23_FRAME_TIMEOUT_US） ====================
   function parseMetaQuick(code, fallbackId) {
     const mName = code.match(/name\s*:\s*["']([^"']+)["']/);
     const mDesc = code.match(/desc\s*:\s*["']([^"']+)["']/);
     return { id: fallbackId, name: mName ? mName[1] : fallbackId, desc: mDesc ? mDesc[1] : "" };
   }
 
-  // 给循环体注入单帧步数 + 10ms 超时看门狗，既 100% 模拟车机 QuickJS 中断，又绝不卡死浏览器
+  // 给循环体注入单帧步数 + 80ms 硬中断看门狗（建议单帧耗时 <10ms 以保证流畅，真机硬中断上限 80ms）
   function instrumentLoops(src) {
     // 跳过字符串和注释做简单安全的循环体头部注入
     let out = "";
@@ -783,7 +788,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     const wrapper =
       '"use strict";\n' +
       'var __steps = 0, __t0 = 0;\n' +
-      'function __g() { if (++__steps > 18000 || ((__steps & 255) === 0 && (__now() - __t0) > 10.0)) { throw new Error("单帧脚本执行超时 (>10ms 或疑似死循环)，已触发车机安全熔断"); } }\n' +
+      'function __g() { if (++__steps > 100000 || ((__steps & 255) === 0 && (__now() - __t0) > 80.0)) { throw new Error("单帧脚本执行超时 (>80ms / 死循环)，已触发车机安全熔断（建议单帧 <10ms）"); } }\n' +
       instrumented + "\n" +
       'var __list = [];\n' +
       'if (typeof THEMES !== "undefined" && Array.isArray(THEMES) && THEMES.length > 0) {\n' +
@@ -836,17 +841,17 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
 
     themeStatus = {
       ok: true, theme_id: entry.meta.id, theme_name: entry.meta.name,
-      compile_ms: compileMs || 0, fps: renderFpsMeasured, map_fps: mapFpsMeasured,
+      compile_ms: compileMs || 0, target_fps: 30, fps: renderFpsMeasured, map_fps: mapFpsMeasured,
       fallback: false, error: null,
       shader_error: shRes.ok ? null : shRes.err,
-      mode: env.forceLegacy22 ? "legacy_v22" : "gles60_js"
+      mode: env.forceLegacy22 ? "legacy_v22" : "v23_gles30"
     };
 
     if (!shRes.ok) {
-      showBanner("⚠️ 光效 Shader 编译失败，已自动仅关闭光效层（主皮肤正常 60fps）：" + shRes.err, "warn", 6.0);
+      showBanner("⚠️ 光效 Shader 编译失败，已自动仅关闭光效层（主皮肤正常）：" + shRes.err, "warn", 6.0);
     } else if (!opts.silent) {
-      const okHint = env.hasMapSwitch ? "三连击 OK 可循环切换" : "双击 OK 可循环切换";
-      const extra = opts.multiCount > 1 ? (" · 共导入 " + opts.multiCount + " 套皮肤，" + okHint) : "";
+      const okHint = env.focusTheme ? "专注切皮肤模式：0 延迟双击 OK 切皮肤" : "默认智能切换：双击 OK 切皮肤 / 三击 OK 切原车地图";
+      const extra = opts.multiCount > 1 ? (" · 共导入 " + opts.multiCount + " 套皮肤（" + okHint + "）") : "";
       showBanner("✓ 已热切换：" + themeStatus.theme_name + "（耗时 " + themeStatus.compile_ms + " ms" + extra + "）", "info", opts.multiCount > 1 ? 4.0 : 2.4);
     }
     updateStatusUI();
@@ -861,11 +866,11 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       const fullErr = "AI 皮肤脚本语法/加载错（" + lnTxt + res.err + "）";
       fallbackActive = true;
       themeStatus = {
-        ok: false, theme_id: idHint || activeThemeId, theme_name: "已回退内置默认皮肤",
-        compile_ms: 0, fps: renderFpsMeasured, map_fps: mapFpsMeasured,
-        fallback: true, error: fullErr, shader_error: null, mode: env.forceLegacy22 ? "legacy_v22" : "gles60_js"
+        ok: false, theme_id: idHint || activeThemeId, theme_name: "已回退内置默认经典版",
+        compile_ms: 0, target_fps: 30, fps: renderFpsMeasured, map_fps: mapFpsMeasured,
+        fallback: true, error: fullErr, shader_error: null, mode: env.forceLegacy22 ? "legacy_v22" : "v23_gles30"
       };
-      showBanner("⚠️ " + fullErr + " · 已自动回退内置默认 60fps 皮肤", "err", 6.5);
+      showBanner("⚠️ " + fullErr + " · 已自动回退内置默认经典版", "err", 6.5);
       updateStatusUI();
       return false;
     }
@@ -976,7 +981,8 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     // 导航状态：高德经典翠绿路线 + 路口转向分支
     if (env.navLive) {
       const navSplitX = 960 + steerShift * 0.42;
-      const navTurnOffset = NAV_ROADS[phys.navRoadIdx].type === "left" ? -220 : 220;
+      const curTurn = NAV_ROADS[phys.navRoadIdx].type;
+      const navTurnOffset = (curTurn === "left" || curTurn === "uturn") ? -220 : 220;
       c.strokeStyle = "#16a34a";
       c.lineWidth = 26;
       c.beginPath();
@@ -1012,7 +1018,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.beginPath(); c.moveTo(0, -16); c.lineTo(13, 12); c.lineTo(0, 6); c.lineTo(-13, 12); c.closePath(); c.fill();
     c.restore();
 
-    // 右下角小小的高德模拟水印 + 20fps 真实帧号标尺（肉眼对比底图 20fps vs 上层 60fps！）
+    // 右下角小小的高德模拟水印 + 20fps 真实帧号标尺
     c.fillStyle = night ? "rgba(15,23,42,0.7)" : "rgba(255,255,255,0.75)";
     c.beginPath(); c.roundRect(1140, 560, 190, 32, 8); c.fill();
     c.fillStyle = night ? "#94a3b8" : "#334155";
@@ -1049,40 +1055,58 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.fillStyle = "#b91c1c";
     c.beginPath(); c.moveTo(960, 466); c.lineTo(982, 512); c.lineTo(938, 512); c.closePath(); c.fill();
 
-    // 提示标牌
+    // 提示标牌（固定落在 y>=200 全天候安全区）
     c.fillStyle = "rgba(15,23,42,0.72)";
-    c.beginPath(); c.roundRect(700, 178, 520, 46, 12); c.fill();
+    c.beginPath(); c.roundRect(700, 200, 520, 46, 12); c.fill();
     c.fillStyle = "#f8fafc";
     c.font = "700 20px -apple-system,PingFang SC,sans-serif";
     c.textAlign = "center";
-    c.fillText("大众原车仪表地图 [窗口 33]（双击 OK 或连 CarPlay 切回）", 960, 208);
+    c.fillText("大众原车仪表地图 [窗口 33]（按 OK 手势或连 CarPlay 切回）", 960, 230);
   }
 
-  // ==================== 6. 显卡高速画笔 ctx（车机 GLES2 接口的 1:1 浏览器实现） ====================
+  // ==================== 6. 显卡高速画笔 ctx（与车机 GLES2 有效参数集合严格对齐） ====================
   function drawTurnArrowInternal(c, x, y, size, type, color) {
     c.save();
     c.translate(x + size / 2, y + size / 2);
     const s = size / 64;
     c.strokeStyle = color || "#ffffff";
     c.fillStyle = color || "#ffffff";
-    c.lineWidth = 8.5 * s;
+    c.lineWidth = 7.0 * s;
     c.lineCap = "round";
     c.lineJoin = "round";
-    if (type === "left" || type === "slight_left") {
-      c.beginPath(); c.moveTo(6 * s, 22 * s); c.lineTo(6 * s, -4 * s); c.lineTo(-14 * s, -12 * s); c.stroke();
-      c.beginPath(); c.moveTo(-22 * s, -16 * s); c.lineTo(-6 * s, -22 * s); c.lineTo(-10 * s, -2 * s); c.closePath(); c.fill();
+    if (type === "right") {
+      c.beginPath(); c.moveTo(-10 * s, 22 * s); c.lineTo(-10 * s, -4 * s); c.lineTo(10 * s, -4 * s); c.stroke();
+      c.beginPath(); c.moveTo(24 * s, -4 * s); c.lineTo(8 * s, -16 * s); c.lineTo(8 * s, 8 * s); c.closePath(); c.fill();
+    } else if (type === "left") {
+      c.beginPath(); c.moveTo(10 * s, 22 * s); c.lineTo(10 * s, -4 * s); c.lineTo(-10 * s, -4 * s); c.stroke();
+      c.beginPath(); c.moveTo(-24 * s, -4 * s); c.lineTo(-8 * s, -16 * s); c.lineTo(-8 * s, 8 * s); c.closePath(); c.fill();
+    } else if (type === "slight_right") {
+      c.beginPath(); c.moveTo(-8 * s, 22 * s); c.lineTo(-8 * s, 2 * s); c.lineTo(8 * s, -14 * s); c.stroke();
+      c.beginPath(); c.moveTo(18 * s, -24 * s); c.lineTo(1 * s, -19 * s); c.lineTo(13 * s, -7 * s); c.closePath(); c.fill();
+    } else if (type === "slight_left") {
+      c.beginPath(); c.moveTo(8 * s, 22 * s); c.lineTo(8 * s, 2 * s); c.lineTo(-8 * s, -14 * s); c.stroke();
+      c.beginPath(); c.moveTo(-18 * s, -24 * s); c.lineTo(-1 * s, -19 * s); c.lineTo(-13 * s, -7 * s); c.closePath(); c.fill();
+    } else if (type === "uturn") {
+      // 中国右行默认左掉头：右侧直行上升 -> 顶部半圆弧 -> 左侧下行箭头（与 v23_gles.c:2134-2141 几何一致）
+      c.beginPath(); c.moveTo(12 * s, 22 * s); c.lineTo(12 * s, -8 * s); c.stroke();
+      c.beginPath(); c.arc(0, -8 * s, 12 * s, Math.PI, Math.PI * 2, false); c.stroke();
+      c.beginPath(); c.moveTo(-12 * s, -8 * s); c.lineTo(-12 * s, 8 * s); c.stroke();
+      c.beginPath(); c.moveTo(-12 * s, 22 * s); c.lineTo(-22 * s, 6 * s); c.lineTo(-2 * s, 6 * s); c.closePath(); c.fill();
     } else if (type === "roundabout") {
+      const rcy = -2 * s, rr = 13 * s;
+      c.save();
+      c.globalAlpha = 0.35;
+      c.lineWidth = 5.5 * s;
+      c.beginPath(); c.arc(0, rcy, rr, 0, Math.PI * 2); c.stroke();
+      c.restore();
       c.lineWidth = 6.5 * s;
-      c.beginPath(); c.arc(0, -2 * s, 14 * s, 0, Math.PI * 2); c.stroke();
-      c.beginPath(); c.moveTo(0, 24 * s); c.lineTo(0, 12 * s); c.stroke();
-      c.beginPath(); c.moveTo(0, -16 * s); c.lineTo(0, -26 * s); c.stroke();
-      c.beginPath(); c.moveTo(0, -30 * s); c.lineTo(8 * s, -18 * s); c.lineTo(-8 * s, -18 * s); c.closePath(); c.fill();
-    } else if (type === "straight") {
-      c.beginPath(); c.moveTo(0, 22 * s); c.lineTo(0, -14 * s); c.stroke();
-      c.beginPath(); c.moveTo(0, -24 * s); c.lineTo(12 * s, -6 * s); c.lineTo(-12 * s, -6 * s); c.closePath(); c.fill();
+      c.beginPath(); c.moveTo(0, 24 * s); c.lineTo(0, rcy + rr); c.stroke();
+      c.beginPath(); c.arc(0, rcy, rr, -30 * Math.PI / 180, 90 * Math.PI / 180); c.stroke();
+      c.beginPath(); c.moveTo(11.3 * s, rcy - 6.5 * s); c.lineTo(18.2 * s, rcy - 10.5 * s); c.stroke();
+      c.beginPath(); c.moveTo(25 * s, rcy - 14.5 * s); c.lineTo(13.5 * s, rcy - 14.7 * s); c.lineTo(19.5 * s, rcy - 4.3 * s); c.closePath(); c.fill();
     } else {
-      c.beginPath(); c.moveTo(-6 * s, 22 * s); c.lineTo(-6 * s, -4 * s); c.lineTo(14 * s, -12 * s); c.stroke();
-      c.beginPath(); c.moveTo(22 * s, -16 * s); c.lineTo(6 * s, -22 * s); c.lineTo(10 * s, -2 * s); c.closePath(); c.fill();
+      c.beginPath(); c.moveTo(0, 22 * s); c.lineTo(0, -10 * s); c.stroke();
+      c.beginPath(); c.moveTo(0, -24 * s); c.lineTo(12 * s, -6 * s); c.lineTo(-12 * s, -6 * s); c.closePath(); c.fill();
     }
     c.restore();
   }
@@ -1113,8 +1137,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         if (cd.braking) return "BRK";
         return "OK";
       }
-      const rawKey = k + "Raw";
-      const v = bus[rawKey] !== undefined ? bus[rawKey] : bus[k];
+      const v = rawSnap[k] !== undefined ? rawSnap[k] : bus[k];
       if (k === "t100") return (bus.ready && !bus.ready.t100) ? "-" : (bus.t100 > 0 ? bus.t100.toFixed(1) : "-");
       if (k === "pmax") return String(Math.round(bus.pmax));
       if (k === "tqmax") return String(Math.round(bus.tqmax));
@@ -1187,7 +1210,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         opts = opts || {};
         if (!renderWebGLShader(bus)) return;
         c.save();
-        c.globalAlpha = opts.alpha === undefined ? 1.0 : opts.alpha;
+        // 对齐真机 v23_gles.c:1663-1689：忽略外部 alpha，仅支持 blend:"normal"|"add"
         if (opts.blend === "add") c.globalCompositeOperation = "lighter";
         c.drawImage(glCanvas, 0, 0, W, H);
         c.restore();
@@ -1236,7 +1259,8 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         if (opts.glow > 0) { c.shadowBlur = opts.glow; c.shadowColor = opts.glowColor || opts.color || "#fff"; }
         c.strokeStyle = opts.color || "#ffffff";
         c.lineWidth = opts.lineWidth || 2;
-        c.lineCap = opts.cap || "round";
+        // 对齐真机 v23_gles.c:1745-1759：车机直线为平头四边带，忽略 cap:'round'
+        c.lineCap = "butt";
         c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke();
         c.restore();
       },
@@ -1275,7 +1299,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         const majorEvery = opts.majorEvery || 5;
         const majorLen = opts.majorLen || 8;
         c.save();
-        c.lineCap = "round";
+        c.lineCap = "butt";
         for (let i = 0; i <= n; i++) {
           const f = i / n;
           const ang = (startDeg + (endDeg - startDeg) * f) * Math.PI / 180;
@@ -1299,7 +1323,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         c.save();
         c.translate(cx, cy);
         c.rotate(ang);
-        if (opts.glow > 0) { c.shadowBlur = opts.glow; c.shadowColor = opts.tipColor || opts.color || "#ff3b4e"; }
+        // 对齐真机 v23_gles.c:1869-1902：车机指针忽略 glow 参数
         const grd = c.createLinearGradient(-tail, 0, len, 0);
         grd.addColorStop(0, opts.color || "#ffffff");
         grd.addColorStop(0.7, opts.color || "#ffffff");
@@ -1314,7 +1338,6 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         c.closePath();
         c.fill();
         if (opts.hubRadius) {
-          c.shadowBlur = 0;
           c.fillStyle = opts.hubColor || "#111827";
           c.strokeStyle = "rgba(255,255,255,0.28)";
           c.lineWidth = 2;
@@ -1334,34 +1357,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         const litPos = f * nseg;
         const pulse = opts.pulse ? (0.72 + 0.28 * Math.sin(bus.sys.time * 20)) : 1.0;
 
-        // 方案 1：整条平滑四色热力渐变（与车机 dash.c 1:1 一致：<=22% 青绿 -> 34% 明黄 -> 56% 亮橙 -> >=80% 烈红）
-        let heatFill = null;
-        if (opts.dynamicHeat) {
-          const base = opts.baseRgb || [42, 232, 196];
-          let r, g, b;
-          if (f <= 0.22) {
-            r = base[0]; g = base[1]; b = base[2];
-          } else if (f < 0.34) {
-            const t = (f - 0.22) / 0.12;
-            r = Math.round(base[0] + (250 - base[0]) * t);
-            g = Math.round(base[1] + (218 - base[1]) * t);
-            b = Math.round(base[2] + (42  - base[2]) * t);
-          } else if (f < 0.56) {
-            const t = (f - 0.34) / 0.22;
-            r = Math.round(250 + (255 - 250) * t);
-            g = Math.round(218 + (134 - 218) * t);
-            b = Math.round(42  + (28  - 42)  * t);
-          } else if (f < 0.80) {
-            const t = (f - 0.56) / 0.24;
-            r = 255;
-            g = Math.round(134 + (48 - 134) * t);
-            b = Math.round(28  + (66 - 28)  * t);
-          } else {
-            r = 255; g = 48; b = 66;
-          }
-          heatFill = "rgb(" + r + "," + g + "," + b + ")";
-        }
-
+        // 对齐真机 v23_gles.c:1904-1936：忽略不存在的 warnSegs / dynamicHeat，仅按 redSegs>=3 自动取前 2 格 warnColor
         c.save();
         for (let s = 0; s < nseg; s++) {
           const isRed = s >= nseg - redSegs;
@@ -1378,7 +1374,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
           c.fillStyle = isRed ? "rgba(138,32,48,0.75)" : "rgba(42,56,70,0.62)";
           c.fill();
           if (fillAmt > 0.02) {
-            c.fillStyle = heatFill || (isRed ? (opts.redColor || "#ff3848") : (isWarn ? (opts.warnColor || "#ffbc34") : (opts.color || "#2ae8c4")));
+            c.fillStyle = isRed ? (opts.redColor || "#ff3848") : (isWarn ? (opts.warnColor || "#ffbc34") : (opts.color || "#2ae8c4"));
             c.globalAlpha = fillAmt * pulse;
             c.fill();
             c.globalAlpha = 1;
@@ -1426,13 +1422,12 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       text(str, x, y, opts) {
         opts = opts || {};
         c.save();
+        // 对齐真机 v23_gles.c:1980-2062：忽略 italic / glow / glowColor，仅生效 size / bold / color / align / baseline / maxWidth
         const weight = opts.bold ? "800" : "600";
-        const style = opts.italic ? "italic " : "";
-        c.font = style + weight + " " + (opts.size || 24) + "px -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif";
+        c.font = weight + " " + (opts.size || 24) + "px -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif";
         c.fillStyle = opts.color || "#ffffff";
         c.textAlign = opts.align || "left";
         c.textBaseline = opts.baseline || "alphabetic";
-        if (opts.glow > 0) { c.shadowBlur = opts.glow; c.shadowColor = opts.glowColor || opts.color || "#38bdf8"; }
         if (opts.maxWidth) c.fillText(String(str), x, y, opts.maxWidth);
         else c.fillText(String(str), x, y);
         c.restore();
@@ -1442,9 +1437,9 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         drawTurnArrowInternal(c, x, y, size, type, (opts && opts.color) || "#ffffff");
       },
 
-      drawNavCard(x, y, w, h, opts) {
-        opts = opts || {};
-        const alpha = ((opts.alpha !== undefined ? opts.alpha : dashConf.alpha) / 255).toFixed(3);
+      drawNavCard(x, y, w, h) {
+        // 对齐真机 v23_gles.c:2101-2106：忽略外部 opts.alpha，统一使用 dash.conf alpha
+        const alpha = (dashConf.alpha / 255).toFixed(3);
         c.save();
         c.fillStyle = "rgba(14,18,24," + alpha + ")";
         c.strokeStyle = "rgba(180,210,240,0.22)";
@@ -1474,19 +1469,23 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         c.font = "700 23px -apple-system,PingFang SC,sans-serif";
         c.fillText(bus.nav.road, x + 14, y + 102, w - 28);
 
-        // 车道指引模拟
-        const lanes = bus.nav.lanes || [];
-        if (lanes.length) {
-          const lx0 = x + (w - lanes.length * 36) / 2;
-          for (let i = 0; i < lanes.length; i++) {
-            const rec = lanes[i].rec;
-            c.fillStyle = rec ? "rgba(56,189,248,0.25)" : "rgba(255,255,255,0.06)";
-            c.beginPath(); c.roundRect(lx0 + i * 36, y + 122, 30, 32, 6); c.fill();
-            c.fillStyle = rec ? "#38bdf8" : "#64748b";
-            c.font = "700 18px -apple-system,sans-serif";
-            c.textAlign = "center";
-            c.fillText(lanes[i].dir, lx0 + i * 36 + 15, y + 144);
-          }
+        // C 层 navbox.c 原生卡片内部模拟车道示意（注意：不从 bus.nav.lanes 读取，bus.nav.lanes 固定为 []）
+        const navTurn = bus.nav.turnType;
+        const mockLanes = [
+          { dir: "↑", rec: false },
+          { dir: "↑", rec: false },
+          { dir: (navTurn === "left" || navTurn === "uturn") ? "↰" : "↱", rec: true },
+          { dir: "↱", rec: navTurn !== "left" && navTurn !== "uturn" }
+        ];
+        const lx0 = x + (w - mockLanes.length * 36) / 2;
+        for (let i = 0; i < mockLanes.length; i++) {
+          const rec = mockLanes[i].rec;
+          c.fillStyle = rec ? "rgba(56,189,248,0.25)" : "rgba(255,255,255,0.06)";
+          c.beginPath(); c.roundRect(lx0 + i * 36, y + 122, 30, 32, 6); c.fill();
+          c.fillStyle = rec ? "#38bdf8" : "#64748b";
+          c.font = "700 18px -apple-system,sans-serif";
+          c.textAlign = "center";
+          c.fillText(mockLanes[i].dir, lx0 + i * 36 + 15, y + 144);
         }
 
         // 分割线 + 底部三行
@@ -1514,7 +1513,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       },
 
       drawDashBox(x, y, w, side) {
-        const items = side === "right" ? dashConf.r_items : dashConf.items;
+        const items = side === "right" ? dashBoxItems.right : dashBoxItems.left;
         if (!items || !items.length) return;
         const n = items.length;
         const tier = n <= 5 ? { row: 59, val: 40, lab: 21, unit: 15, bh: 8 } :
@@ -1567,7 +1566,16 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
               const redSegs = (k === "rpm" || k === "brake") ? 4 : (k === "pedal" ? 2 : 3);
               let frac = smVal / it[3];
               if (k === "pedal" && frac > 0) frac = Math.pow(Math.min(1, frac), 0.75);
-              api.segBar(bx, by, bw, tier.bh, frac, { segs: 18, redSegs, dynamicHeat: true, baseRgb: accRgb });
+              // 模拟 dash.c 内置信息框的四色热力渐变（仅限内置 drawDashBox 内部使用，ctx.segBar 本身不支持 dynamicHeat）
+              const fc = Math.max(0, Math.min(1, Number(frac) || 0));
+              let hr, hg, hb;
+              if (fc <= 0.22) { hr = accRgb[0]; hg = accRgb[1]; hb = accRgb[2]; }
+              else if (fc < 0.34) { const t = (fc - 0.22) / 0.12; hr = Math.round(accRgb[0] + (250 - accRgb[0]) * t); hg = Math.round(accRgb[1] + (218 - accRgb[1]) * t); hb = Math.round(accRgb[2] + (42 - accRgb[2]) * t); }
+              else if (fc < 0.56) { const t = (fc - 0.34) / 0.22; hr = Math.round(250 + (255 - 250) * t); hg = Math.round(218 + (134 - 218) * t); hb = Math.round(42 + (28 - 42) * t); }
+              else if (fc < 0.80) { const t = (fc - 0.56) / 0.24; hr = 255; hg = Math.round(134 + (48 - 134) * t); hb = Math.round(28 + (66 - 28) * t); }
+              else { hr = 255; hg = 48; hb = 66; }
+              const heatFill = "rgb(" + hr + "," + hg + "," + hb + ")";
+              api.segBar(bx, by, bw, tier.bh, frac, { segs: 18, redSegs, color: heatFill, warnColor: heatFill, redColor: heatFill });
             } else if (it[2] === "bi") {
               api.biBar(bx, by, bw, tier.bh, smVal / it[3], { posColor: accHex, negColor: accHex });
             } else if (it[2] === "rng") {
@@ -1877,13 +1885,14 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       rawSnap = snapshotFromPhys();
     }
 
-    // 60fps 阻尼插值（开启对比关闭可肉眼看 60fps 丝滑 vs 10Hz 阶跃！）
+    // 平滑阻尼插值（严格对齐真机 v23_sandbox.h：全总线仅导出 rpmRaw / speedRaw / realSpeedRaw 3 个 *Raw 字段！）
     const alpha = env.smooth60 ? (1 - Math.exp(-15 * dt)) : 1.0;
     const smoothKeys = ["rpm", "speed", "realSpeed", "power", "torque", "pedal", "brake", "steer", "yaw", "g", "glong", "glat", "pitch", "roll", "oil", "gearbox", "alt"];
+    const rawExportKeys = { rpm: true, speed: true, realSpeed: true };
     for (const k of Object.keys(rawSnap)) {
       if (smoothKeys.indexOf(k) >= 0) {
         smoothBus[k] = (smoothBus[k] === undefined) ? rawSnap[k] : (smoothBus[k] + (rawSnap[k] - smoothBus[k]) * alpha);
-        smoothBus[k + "Raw"] = rawSnap[k];
+        if (rawExportKeys[k]) smoothBus[k + "Raw"] = rawSnap[k];
       } else {
         smoothBus[k] = rawSnap[k];
       }
@@ -1913,12 +1922,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       nextRoad: r.next,
       action: r.action,
       turnType: r.type,
-      lanes: [
-        { dir: "↑", rec: false },
-        { dir: "↑", rec: false },
-        { dir: r.type === "left" ? "↰" : "↱", rec: true },
-        { dir: "↱", rec: r.type !== "left" }
-      ]
+      lanes: [] // 对齐真机 v23_sandbox.h:1231：当前版本固定返回空数组 []
     };
     smoothBus.ready = {
       power: true,
@@ -1945,11 +1949,13 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     };
     if (env.coldStart) {
       // 模拟实车刚通电未就绪：C 端保证全为有限数字 0（绝不传 null/NaN 导致 .toFixed 崩溃）
-      smoothBus.oil = 0; smoothBus.oilRaw = 0;
-      smoothBus.gearbox = 0; smoothBus.gearboxRaw = 0;
+      smoothBus.oil = 0;
+      smoothBus.gearbox = 0;
       smoothBus.tpfl = 0; smoothBus.tpfr = 0; smoothBus.tprl = 0; smoothBus.tprr = 0;
       smoothBus.tires = "--·--";
-      smoothBus.alt = 0; smoothBus.altRaw = 0;
+      smoothBus.alt = 0;
+      smoothBus.cabin = 0;
+      smoothBus.wfl = 0; smoothBus.wfr = 0; smoothBus.wrl = 0; smoothBus.wrr = 0;
       smoothBus.t100 = 0;
     }
 
@@ -1964,7 +1970,17 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       width: W,
       height: H
     };
-    smoothBus.conf = dashConf;
+    // 严格仅暴露真机 v23_sandbox.h 实际导出的 8 个 conf 字段（绝不含 items / r_items / smooth）
+    smoothBus.conf = {
+      show: dashConf.show,
+      r_show: dashConf.r_show,
+      bars: dashConf.bars,
+      alpha: dashConf.alpha,
+      nav_box: dashConf.nav_box,
+      tank_l: dashConf.tank_l,
+      nav_side: dashConf.nav_side,
+      accent: dashConf.accent
+    };
     const demoLyrics = [
       "找个肩膀借我依靠 哭湿他的枕头",
       "风吹过晚霞 把回忆留在路口",
@@ -2113,15 +2129,19 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.restore();
   }
 
+  function hasCustomThemeLoaded() {
+    return !env.forceLegacy22 && !env.userNativeMap && (themeOrder.length > 1 || activeThemeId !== "default_classic");
+  }
+
   function settleOkTaps(nowMs) {
     if (okKey.taps <= 0) return;
     if ((nowMs - okKey.lastTapAt) < OK_WINDOW_MS) return;
     const taps = okKey.taps;
     okKey.taps = 0;
     okKey.lastTapAt = 0;
-    if (env.hasMapSwitch && taps === 2) {
-      env.userNativeMap = !env.userNativeMap;
-      showBanner(env.userNativeMap ? "方向盘双击 OK → 已切回大众原车地图 [33]" : "方向盘双击 OK → 已切回 60fps CarPlay 仪表", "info", 2.5);
+    // 默认智能切换 + 已装自定义皮肤：双击 OK 等待 480ms 无第 3 击后切换下一套皮肤
+    if (!env.focusTheme && hasCustomThemeLoaded() && taps === 2) {
+      cycleNextTheme();
     }
   }
 
@@ -2132,7 +2152,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     const remainFrac = Math.max(0, 1 - elapsed / OK_WINDOW_MS);
     const c = g2d;
     c.save();
-    const w = 440, h = 62, x = 960 - w / 2, y = 248;
+    const w = 480, h = 62, x = 960 - w / 2, y = 262;
     c.fillStyle = "rgba(8,14,26,0.88)";
     c.strokeStyle = "rgba(34,211,238,0.65)";
     c.lineWidth = 2;
@@ -2140,9 +2160,17 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.fillStyle = "#ffffff";
     c.font = "800 19px -apple-system,PingFang SC,sans-serif";
     c.textAlign = "center";
-    const hint = env.hasMapSwitch
-      ? (okKey.taps === 1 ? "OK ×1 · 双击切原车地图 / 三连击切皮肤" : "OK ×2 · 再按 1 次切皮肤，停顿切地图")
-      : "OK ×1 · 480ms 内再按 1 次切皮肤";
+    const hasCustom = hasCustomThemeLoaded();
+    let hint;
+    if (env.focusTheme) {
+      hint = hasCustom ? "OK ×1 · 专注切皮肤模式：再按 1 次 0 延迟切皮肤" : "OK ×1 · 专注切皮肤模式（尚未导入自定义皮肤）";
+    } else if (env.userNativeMap) {
+      hint = "OK ×1 · 当前在原车地图：再按 1 次 0 延迟切回 CarPlay 仪表";
+    } else if (hasCustom) {
+      hint = okKey.taps === 1 ? "OK ×1 · 双击切皮肤 / 三击切原车地图 [33]" : "OK ×2 · 停顿切皮肤，再按 1 次切原车地图";
+    } else {
+      hint = "OK ×1 · 无自定义皮肤：再按 1 次 0 延迟切原车地图 [33]";
+    }
     c.fillText(hint, 960, y + 32);
     c.fillStyle = "rgba(255,255,255,0.12)";
     c.fillRect(x + 20, y + 46, w - 40, 6);
@@ -2162,15 +2190,17 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.fillStyle = bg;
     c.strokeStyle = bd;
     c.lineWidth = 2;
-    c.beginPath(); c.roundRect(280, 66, 1360, 56, 14); c.fill(); c.stroke();
+    // 严格对齐真机 v23_gles.c:2315-2320：避开顶栏/车道扩展带 (y=0..190)，固定画在 y=200
+    c.beginPath(); c.roundRect(320, 200, 1280, 52, 14); c.fill(); c.stroke();
     c.fillStyle = "#ffffff";
     c.font = "700 22px -apple-system,PingFang SC,sans-serif";
     c.textAlign = "center";
-    c.fillText(bannerMsg.text, 960, 102, 1320);
+    c.textBaseline = "middle";
+    c.fillText(bannerMsg.text, 960, 226, 1240);
     c.restore();
   }
 
-  // ==================== 9. 主 60fps 渲染循环 ====================
+  // ==================== 9. 主渲染循环（浏览器按显示器刷新率预览，车机实车默认稳锁 30fps） ====================
   let lastFrameTs = performance.now();
 
   function tick(now) {
@@ -2210,12 +2240,12 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       if (compiledFallback && compiledFallback.run) compiledFallback.run(drawCtx, bus, {});
       g2d.save();
       g2d.fillStyle = "rgba(15,23,42,0.82)";
-      g2d.beginPath(); g2d.roundRect(740, 68, 440, 38, 10); g2d.fill();
+      g2d.beginPath(); g2d.roundRect(720, 200, 480, 40, 10); g2d.fill();
       g2d.fillStyle = "#fde047"; g2d.font = "700 18px -apple-system,sans-serif"; g2d.textAlign = "center";
-      g2d.fillText("保险丝第 2 层：已手动退回 v22.1 经典稳定通道", 960, 93);
+      g2d.fillText("保险丝第 2 层：已手动退回 v22.1 经典稳定通道", 960, 226);
       g2d.restore();
     } else {
-      // 正常 60fps .js 皮肤沙盒执行（带异常 & 超时自动回退！）
+      // 正常 .js 皮肤沙盒执行（带异常 & 超时自动回退！）
       const drawCtx = createDrawCtx(bus);
       const runner = (!fallbackActive && compiledCurrent && compiledCurrent.run) ? compiledCurrent : compiledFallback;
       const tRun0 = performance.now();
@@ -2223,10 +2253,10 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         if (!runner || !runner.run) throw new Error("默认皮肤引擎未初始化");
         runner.run(drawCtx, bus, themeState);
         const runMs = performance.now() - tRun0;
-        if (!fallbackActive && runMs > 12) {
+        if (!fallbackActive && runMs > 32) {
           slowFrames++;
-          if (slowFrames >= 30) {
-            throw new Error("连续 30 帧单帧耗时 " + runMs.toFixed(1) + "ms（掉帧看门狗熔断）");
+          if (slowFrames >= 60) {
+            throw new Error("连续 60 帧 JS 耗时 " + runMs.toFixed(1) + "ms（>32ms 掉帧看门狗熔断，建议单帧 <10ms）");
           }
         } else {
           slowFrames = 0;
@@ -2240,7 +2270,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
           themeStatus.ok = false;
           themeStatus.fallback = true;
           themeStatus.error = errText;
-          showBanner("⚠️ " + errText + " · 已自动回退内置默认 60fps 皮肤", "err", 7.0);
+          showBanner("⚠️ " + errText + " · 已自动回退内置默认经典版", "err", 7.0);
           updateStatusUI();
         }
         // 当帧立刻用内置默认皮肤补画，0 黑屏！
@@ -2273,7 +2303,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   function updateLiveHudBar(bus) {
     const elFps = document.getElementById("fpsBadge");
     if (elFps) {
-      elFps.textContent = renderFpsMeasured + " fps · 底图 " + (bus.sys.mapLive ? mapFpsMeasured + " fps" : "断开");
+      elFps.textContent = "预览 " + renderFpsMeasured + " fps（实车锁 30）· 底图 " + (bus.sys.mapLive ? mapFpsMeasured + " fps" : "断开");
     }
     const elSpd = document.getElementById("liveTele");
     if (elSpd) {
@@ -2302,7 +2332,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
 
   function checkParkingLock(actionName) {
     if (!env.parkingBypass && phys.speed > 3.0) {
-      showBanner("🔒 车辆行驶中（" + Math.round(phys.speed) + " km/h > 3 km/h），8080 禁止" + actionName + "！请先踩刹车停车，或双击 OK（装切地图模块时三连击 OK）切已存风格", "warn", 4.5);
+      showBanner("🔒 车辆行驶中（" + Math.round(phys.speed) + " km/h > 3 km/h），8080 禁止" + actionName + "！请先踩刹车停车，或双击方向盘 OK 切已存风格", "warn", 4.5);
       return false;
     }
     return true;
@@ -2350,16 +2380,29 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     }
     okKey.taps++;
     okKey.lastTapAt = now;
-    if (!env.hasMapSwitch) {
+    const hasCustom = hasCustomThemeLoaded();
+    if (env.focusTheme) {
+      // 专注切皮肤模式 (switch_off)：禁用 OK 切原车，有自定义皮肤时 0 延迟双击切皮肤
       if (okKey.taps >= 2) {
         okKey.taps = 0;
         okKey.lastTapAt = 0;
-        cycleNextTheme();
+        if (hasCustom) cycleNextTheme();
+        else showBanner("专注切皮肤模式已开启（禁用 OK 切原车）· 拖入自定义 my_theme.js 后即可 0 延迟双击切换", "info", 3.5);
+      }
+    } else if (!hasCustom) {
+      // 默认智能切换 + 无自定义皮肤：0 延迟双击 OK 切原车地图 [33]
+      if (okKey.taps >= 2) {
+        okKey.taps = 0;
+        okKey.lastTapAt = 0;
+        env.userNativeMap = !env.userNativeMap;
+        showBanner(env.userNativeMap ? "方向盘双击 OK（0 延迟）→ 已切回大众原车地图 [33]" : "方向盘双击 OK（0 延迟）→ 已切回 CarPlay 仪表", "info", 2.5);
       }
     } else if (okKey.taps >= 3) {
+      // 默认智能切换 + 有自定义皮肤：三击 OK 切原车地图 [33]（双击等 480ms 切皮肤）
       okKey.taps = 0;
       okKey.lastTapAt = 0;
-      cycleNextTheme();
+      env.userNativeMap = !env.userNativeMap;
+      showBanner(env.userNativeMap ? "方向盘三击 OK → 已切回大众原车地图 [33]" : "方向盘三击 OK → 已切回 CarPlay 仪表", "info", 2.5);
     }
   }
 
@@ -2414,7 +2457,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       showBanner("⚡ 途锐 3.0T 弹射起步中（憋转速 → 地板油 0-100 冲刺 → 急刹）", "info", 3.0);
     };
 
-    // 方向盘 OK 键（默认双击切皮肤；开启切原车地图模拟后 480ms 内双击切地图、三连击切皮肤）
+    // 方向盘 OK 键（Discussion #19 极简二态：默认装皮肤双击切皮肤/三击切原车、无皮肤 0 延迟双击切原车；专注切皮肤模式 0 延迟双击切皮肤）
     const btnOk = document.getElementById("btnOk");
     btnOk.addEventListener("pointerdown", (e) => { e.preventDefault(); btnOk.classList.add("pressed"); triggerOkTap(); });
     const okRel = () => { btnOk.classList.remove("pressed"); };
@@ -2424,7 +2467,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
 
     document.getElementById("btnOkDouble").onclick = () => {
       env.userNativeMap = !env.userNativeMap;
-      showBanner(env.userNativeMap ? "原车地图 [33] 快捷切换 → 已切回大众原车地图 [33]" : "原车地图 [33] 快捷切换 → 已切回 60fps 仪表", "info", 2.5);
+      showBanner(env.userNativeMap ? "原车地图 [33] 快捷切换 → 已切回大众原车地图 [33]" : "原车地图 [33] 快捷切换 → 已切回 CarPlay 仪表", "info", 2.5);
     };
 
     // 键盘试驾（在代码框打字时不拦截）
@@ -2451,12 +2494,12 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     document.getElementById("selDriveMode").onchange = (e) => { env.driveMode = e.target.value; launchActive = false; };
     document.getElementById("cbCarplay").onchange = (e) => { env.carplayConnected = e.target.checked; if (env.carplayConnected) env.userNativeMap = false; };
     document.getElementById("cbIdleFull").onchange = (e) => { env.idleFullscreen = e.target.checked; };
-    document.getElementById("cbMapSwitch").onchange = (e) => {
-      env.hasMapSwitch = e.target.checked;
+    document.getElementById("cbFocusTheme").onchange = (e) => {
+      env.focusTheme = e.target.checked;
       okKey.taps = 0; okKey.lastTapAt = 0;
       const sub = document.getElementById("okSub");
-      if (sub) sub.textContent = env.hasMapSwitch ? "双击/三击 O" : "O";
-      showBanner(env.hasMapSwitch ? "已模拟装切原车地图模块：480ms 内双击 OK 切原车地图 [33]，三连击 OK 切皮肤" : "已恢复默认手势：双击 OK（O 键）零延迟切皮肤", "info", 3.2);
+      if (sub) sub.textContent = env.focusTheme ? "0 延迟双击 O" : "O";
+      showBanner(env.focusTheme ? "专注切皮肤模式 (switch_off)：禁用 OK 切原车，0 延迟双击 OK 切皮肤" : "默认智能切换：有自定义皮肤时双击切皮肤 / 三击切原车，无皮肤时 0 延迟双击切原车", "info", 3.5);
     };
     document.getElementById("cbNav").onchange = (e) => { env.navLive = e.target.checked; };
     document.getElementById("cbNight").onchange = (e) => { env.night = e.target.checked; drawSimulatedCarPlayMap(); };
@@ -2465,7 +2508,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     document.getElementById("cbOem").onchange = (e) => { env.oemGuides = e.target.checked; };
     document.getElementById("cbSmooth").onchange = (e) => { env.smooth60 = e.target.checked; };
     document.getElementById("cbLock20").onchange = (e) => { env.lockMap20fps = e.target.checked; };
-    document.getElementById("cbLegacy").onchange = (e) => { env.forceLegacy22 = e.target.checked; themeStatus.mode = env.forceLegacy22 ? "legacy_v22" : "gles60_js"; updateStatusUI(); };
+    document.getElementById("cbLegacy").onchange = (e) => { env.forceLegacy22 = e.target.checked; themeStatus.mode = env.forceLegacy22 ? "legacy_v22" : "v23_gles30"; updateStatusUI(); };
     document.getElementById("cbBypass").onchange = (e) => { env.parkingBypass = e.target.checked; };
 
     // 热试跑（内存盘热重载模拟，0 闪存写入）
@@ -2481,7 +2524,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       const code = document.getElementById("codeEditor").value;
       const ok = activateThemeCode(code, activeThemeId, { silent: true, registerIntoStore: true });
       if (!ok) return;
-      showBanner("💾 已校验通过并固化保存「" + themeStatus.theme_name + "」（双击方向盘 OK 可切出，装切地图模块时三连击 OK）", "info", 3.5);
+      showBanner("💾 已校验通过并固化保存「" + themeStatus.theme_name + "」（双击方向盘 OK 切皮肤，默认态三击 OK 切原车地图）", "info", 3.5);
     };
 
     // 导出当前 .js 单文件（直接发 Discussions 或留存）
@@ -2591,7 +2634,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         "function render(ctx, bus) {",
         "  ctx.clear(8,13,22,1);",
         "  if (bus.sys.mapLive) ctx.drawMap(0,0,1920,639);",
-        "  ctx.drawShader({ alpha: 1.0 });",
+        "  ctx.drawShader({ blend: 'normal' });",
         "  ctx.drawDashBox(5,200,295,'left');",
         "  if (bus.nav.live) ctx.drawNavCard(1620,200,295,308);",
         "}"
@@ -2603,20 +2646,21 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     // 复制给手机 AI（DSH Go / DeepSeek / ChatGPT）用的极简创作提示词
     document.getElementById("btnCopyPrompt").onclick = () => {
       const prompt = [
-        "请直接往 my_theme.js 的 THEMES 数组里帮我写 1~3 套途锐 MH2p 60fps 仪表皮肤（遵循文件头里的注释规范：分辨率 1920x639，避开顶部导航与车道指引扩展栏 y<190 [组件顶边统一对齐 y>=200]、左下/右下挡位车速斜梯形 y>=518、底部正中全天候常驻原车小路 x=795..1130 y=580..639，以及开启 ACC 时底部正中 x=760..1160 y=495..639 的原车遮挡区）。",
-        "写完后请提示我：直接双击打开单文件 preview.html 并把 my_theme.js 拖进浏览器预览试驾（W/S 油门刹车，可勾 ACC/冷车测试，双击 O 键切换风格；模拟已装切原车地图模块时三连击 O 切风格）。",
+        "请直接往 my_theme.js 的 THEMES 数组里帮我写 1~3 套途锐 MH2p 仪表皮肤（API 已冻结，请严格只使用文件头注释里列出的字段与 ctx 接口，严禁使用不存在的 bus.conf.items 或非列表 *Raw 字段；车机实车默认稳锁 30fps，ctx.poly 填充仅支持凸多边形；分辨率 1920x639，组件顶边统一对齐 y>=200，避开底左右斜梯形 y>=518、底部正中常驻小路 x=795..1130 y=580..639 及 ACC 扩展区 x=760..1160 y=495..639）。",
+        "如需音乐封面与实时歌词，请使用 bus.media.* 与 ctx.drawCoverBlur / ctx.drawCover / ctx.drawMediaText。",
+        "写完后请提示我：双击打开参考沙盒 preview.html（仓库内为 tools/preview/index.html）把 my_theme.js 拖进页面验证布局与数据结构（W/S 油门刹车，O 键模拟方向盘 OK：默认装皮肤双击切皮肤/三击切原车，专注切皮肤模式 0 延迟双击切皮肤），通过后再刷上车实测。",
         "我想要的风格是：______"
       ].join("\n");
       navigator.clipboard?.writeText(prompt).then(() => showBanner("✓ 已复制极简提示词，连同 my_theme.js 一起发给 AI 即可！", "info", 4));
     };
 
-    // 老用户 dash.conf 快捷预设联动
+    // 老用户 dash.conf 快捷预设联动（仅更新内部 dashBoxItems，不污染 bus.conf）
     document.querySelectorAll("[data-dash-preset]").forEach((btn) => {
       btn.onclick = () => {
         const [l, r] = btn.dataset.dashPreset.split("|");
-        dashConf.items = l.split(",");
-        dashConf.r_items = r.split(",");
-        showBanner("✓ 已更新老用户 dash.conf 勾选（1 号默认皮肤实时生效）", "info", 2.5);
+        dashBoxItems.left = l.split(",");
+        dashBoxItems.right = r.split(",");
+        showBanner("✓ 已更新内置信息框预览项（默认经典皮肤实时生效）", "info", 2.5);
       };
     });
     document.querySelectorAll("[data-accent]").forEach((btn) => {

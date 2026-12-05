@@ -23,9 +23,12 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
     static final File V23_MODE = new File("/mnt/app/eso/bin/apps/cluster/v23_mode");
     static final File V23_MODE_TMP = new File("/tmp/v23_mode");
     static final File V23_FALLBACK = new File("/tmp/v23_fallback_v22");
+    static final File CUSTOM_THEME_PERSIST = new File("/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js");
+    static final File CUSTOM_THEME_LIVE = new File("/tmp/theme_live.js");
+    static final File CUSTOM_THEME_LIVE_ALT = new File("/tmp/v23_theme_live.js");
     static final long DEACT_DELAY_MS = 100L;      // 缩放键附带的 deactivateAutozoom 会在 1~20ms 内紧跟 zoomIndex，100ms 可彻底过滤
-    static final long DOUBLE_TAP_MAX_MS = 2000L;  // 第 1 击与第 2 击最大间隔（连按 2 下切换 CarPlay ↔ 原车地图）
-    static final long TRIPLE_WAIT_MS = 480L;      // v23 启用且在 CarPlay 界面时：第 2 击后等待 480ms 判断是否为 OK 三连击盲切皮肤
+    static final long DOUBLE_TAP_MAX_MS = 2000L;  // 第 1 击与第 2 击最大间隔（双击触发手势）
+    static final long TRIPLE_WAIT_MS = 480L;      // 默认智能切换且存在自定义皮肤时：第 2 击后等待 480ms 判断是否为三击切原车地图
     static final long MAP_COOLDOWN_MS = 2500L;    // 切地图后 2.5s 冷却（过滤仪表在 167ms/1345ms 自动补发的 Autozoom 回弹）
     static final long THEME_COOLDOWN_MS = 800L;   // 切皮肤后 0.8s 短冷却，避免误连跳
     final de.vw.mib.bap.mqbab2.common.api.navigation.NavigationService d;
@@ -34,15 +37,18 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
     private int seq;
     private int themeSeq;
     private boolean logged;
-    // 方向盘右侧 OK 键连击状态（方案 A）：
-    //   - 未选装切原车地图（switch_off 存在，默认态）且 v23 活跃：双击 OK = 零延迟切换下一套 v23 皮肤
-    //   - 已选装切原车地图（switch_off 不存在）且 v23 活跃：双击 OK = 切原车地图（480ms 判窗），三连击 OK = 切下一套 v23 皮肤
-    //   - 未启用 v23：仅未设 switch_off 时双击 OK 切原车地图
+    // 方向盘右侧 OK 键极简二态手势（v24.3.3，底层沿用 switch_off 保持 100% 老车兼容）：
+    //   - 默认智能切换（switch_off 不存在，focusTheme == false）：
+    //       * v23 活跃且存在自定义皮肤：双击 OK（等 480ms 判窗）= 切下一套皮肤，三击 OK = 切原车地图
+    //       * 无自定义皮肤或非 v23（含当前已在原车地图）：0 延迟双击 OK = 立刻切换 CarPlay ↔ 原车地图
+    //   - 专注切皮肤模式（switch_off 存在，focusTheme == true）：
+    //       * v23 活跃且存在自定义皮肤：0 延迟双击 OK = 立刻切下一套皮肤（不等待 480ms，不触发三击切原车）
+    //       * 无自定义皮肤或非 v23：不响应 OK 切原车地图
     private long pendingDeactAt;      // 待确认的独立 deactivateAutozoom 时间戳（0=无）
     private long lastOkTapAt;         // 上次已确认的独立 OK 按键时间
     private int  lastOkAct;           // 1=activateAutozoom, -1=deactivateAutozoom
     private int  okTapCount;          // 当前连击次数 (0, 1, 2)
-    private long pendingDoubleAt;     // 第 2 击暂挂时间戳（480ms 内若无第 3 击则触发双击切图）
+    private long pendingDoubleAt;     // 第 2 击暂挂时间戳（默认态+有自定义皮肤时 480ms 内无第 3 击则提交切下一套皮肤）
     private long cooldownUntil;       // 防连跳冷却截止时间戳
 
     NavZoom(de.vw.mib.bap.mqbab2.common.api.navigation.NavigationService d) {
@@ -66,7 +72,20 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
         return Rebind.hold != null && (V23_MODE.exists() || V23_MODE_TMP.exists()) && !V23_FALLBACK.exists();
     }
 
-    private void fireV23NextTheme(String reason) {
+    private static boolean hasCustomTheme() {
+        return (CUSTOM_THEME_PERSIST.exists() && CUSTOM_THEME_PERSIST.length() > 0L)
+            || (CUSTOM_THEME_LIVE.exists() && CUSTOM_THEME_LIVE.length() > 0L)
+            || (CUSTOM_THEME_LIVE_ALT.exists() && CUSTOM_THEME_LIVE_ALT.length() > 0L);
+    }
+
+    private void resetOkState() {
+        okTapCount = 0;
+        lastOkTapAt = 0;
+        lastOkAct = 0;
+        pendingDoubleAt = 0;
+    }
+
+    private synchronized void fireV23NextTheme(String reason) {
         try {
             FileWriter fw = new FileWriter(V23_SELECT, false);
             fw.write("next #" + (++themeSeq) + "\n");
@@ -77,20 +96,29 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
         }
     }
 
-    /** 记录一次已确认的独立 OK 键按下（act: 1=activate, -1=deactivate）。
-     *  交互规则（方案 A）：
-     *    - v23 启用且未选装切原车地图（switch_off 存在，默认态）：连按 2 下 OK = 零延迟切换下一套 v23 皮肤；
-     *    - v23 启用且已选装切原车地图（switch_off 不存在）：连按 2 下 OK（等 480ms）= 切原车地图，连按 3 下 OK = 切下一套 v23 皮肤；
-     *    - 未启用 v23：仅未设 switch_off 时连按 2 下 OK 切原车地图。 */
+    /** 记录一次已确认的独立 OK 键按下（act: 1=activate, -1=deactivate），调用方必须持有 this 锁。
+     *  极简二态手势规则（v24.3.3）：
+     *    - focusTheme = SWITCH_OFF.exists() 为 false（默认智能切换）：
+     *        * v23On && hasCustomTheme()：双击（等 480ms）= 切下一套皮肤，三击 = 切原车地图；
+     *        * !v23On || !hasCustomTheme()：0 延迟双击 = 立刻切换 CarPlay ↔ 原车地图；
+     *    - focusTheme 为 true（专注切皮肤模式）：
+     *        * v23On && hasCustomTheme()：0 延迟双击 = 立刻切下一套皮肤（不等待 480ms，不触发三击切原车）；
+     *        * !v23On || !hasCustomTheme()：不响应 OK 切原车地图。 */
     private void recordOkTap(long ts, int act) {
-        boolean mapSwOn = !SWITCH_OFF.exists();
+        boolean focusTheme = SWITCH_OFF.exists();
         boolean v23On = isV23Active();
-        if (!mapSwOn && !v23On) return;
-        if (Rebind.streamHold == null) {
-            lastOkTapAt = 0;
-            okTapCount = 0;
-            pendingDoubleAt = 0;
+        boolean customTheme = v23On && hasCustomTheme();
+        if (focusTheme && !customTheme) {
+            resetOkState();
             return;
+        }
+        if (Rebind.streamHold == null) {
+            resetOkState();
+            return;
+        }
+        // GPS 校时若将系统墙钟大幅回拨，清零悬空冷却避免按键长时间失效
+        if (cooldownUntil > 0L && (cooldownUntil - ts) > (MAP_COOLDOWN_MS + 1000L)) {
+            cooldownUntil = 0L;
         }
         if (ts < cooldownUntil) {
             Log.log("switch: ok tap ignored (cooldown) act=" + act);
@@ -98,56 +126,51 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
         }
         long dt = ts - lastOkTapAt;
         // 过滤同方向 540~660ms 的 BAP 重试帧
-        if (lastOkTapAt > 0 && act == lastOkAct && dt >= 540L && dt <= 660L) {
+        if (lastOkTapAt > 0L && act == lastOkAct && dt >= 540L && dt <= 660L) {
             Log.log("switch: ignored possible 600ms BAP retry dt=" + dt + "ms act=" + act);
             return;
         }
-        // 已累计 2 击且处于三连击判定窗口内（仅 mapSwOn && v23On 共存模式会进入此态）-> 触发 v23 盲切下一套皮肤
-        if (okTapCount == 2 && v23On && lastOkTapAt > 0 && dt >= 100L && dt <= TRIPLE_WAIT_MS) {
-            okTapCount = 0;
-            lastOkTapAt = 0;
-            lastOkAct = 0;
-            pendingDoubleAt = 0;
-            cooldownUntil = ts + THEME_COOLDOWN_MS;
-            fireV23NextTheme("OK triple-tap");
-            return;
+        // 已累计 2 击且处于三连击判定窗口内（仅默认智能切换 + 有自定义皮肤态会进入 pendingDoubleAt > 0）-> 三击切原车地图
+        if (okTapCount == 2 && pendingDoubleAt > 0L && lastOkTapAt > 0L) {
+            if (dt >= 0L && dt < 100L) {
+                return;
+            }
+            if (!focusTheme && dt >= 100L && dt <= TRIPLE_WAIT_MS) {
+                resetOkState();
+                cooldownUntil = ts + MAP_COOLDOWN_MS;
+                Log.log("switch: OK triple-tap detected dt=" + dt + "ms (" + act + ") -> toggle map");
+                Rebind.requestToggle("ok-triple-tap");
+                return;
+            }
         }
-        if (okTapCount == 1 && lastOkTapAt > 0 && dt >= 110L && dt <= DOUBLE_TAP_MAX_MS) {
-            if (v23On && !mapSwOn) {
-                // 方案 A 默认态（未装切原车地图）：双击 OK 零延迟立刻切下一套 v23 皮肤
-                okTapCount = 0;
-                lastOkTapAt = 0;
-                lastOkAct = 0;
-                pendingDoubleAt = 0;
-                cooldownUntil = ts + THEME_COOLDOWN_MS;
-                fireV23NextTheme("OK double-tap");
-            } else if (v23On && mapSwOn) {
-                // 共存态（同时装了切原车地图）：暂挂第 2 击 480ms，继续按第 3 下切皮肤，否则切原车地图
-                okTapCount = 2;
-                lastOkTapAt = ts;
-                lastOkAct = act;
-                pendingDoubleAt = ts;
-                Log.log("switch: OK tap #2 dt=" + dt + "ms (v23+mapSwitch active, waiting " + TRIPLE_WAIT_MS + "ms for triple-tap)");
-            } else if (mapSwOn) {
-                okTapCount = 0;
-                lastOkTapAt = 0;
-                lastOkAct = 0;
-                pendingDoubleAt = 0;
+        if (okTapCount == 1 && lastOkTapAt > 0L && dt >= 110L && dt <= DOUBLE_TAP_MAX_MS) {
+            if (customTheme) {
+                if (focusTheme) {
+                    // 专注切皮肤模式：0 延迟双击立刻切下一套皮肤
+                    resetOkState();
+                    cooldownUntil = ts + THEME_COOLDOWN_MS;
+                    fireV23NextTheme("OK double-tap (focus)");
+                } else {
+                    // 默认智能切换 + 有自定义皮肤：暂挂第 2 击 480ms，继续按第 3 下切原车地图，否则切下一套皮肤
+                    okTapCount = 2;
+                    lastOkTapAt = ts;
+                    lastOkAct = act;
+                    pendingDoubleAt = ts;
+                    Log.log("switch: OK tap #2 dt=" + dt + "ms (custom theme active, waiting " + TRIPLE_WAIT_MS + "ms for triple-tap to toggle map)");
+                }
+            } else {
+                // 默认智能切换 + 无自定义皮肤 / 经典通道 / 当前在原车地图：0 延迟双击立刻切原车/CarPlay 地图
+                resetOkState();
                 cooldownUntil = ts + MAP_COOLDOWN_MS;
                 Log.log("switch: OK double-tap detected dt=" + dt + "ms (" + act + ") -> toggle map");
                 Rebind.requestToggle("ok-double-tap");
-            } else {
-                okTapCount = 1;
-                lastOkTapAt = ts;
-                lastOkAct = act;
-                pendingDoubleAt = 0;
             }
         } else {
             okTapCount = 1;
             lastOkTapAt = ts;
             lastOkAct = act;
-            pendingDoubleAt = 0;
-            Log.log("switch: OK tap #1 act=" + act + " cpHold=" + (Rebind.hold != null ? 1 : 0));
+            pendingDoubleAt = 0L;
+            Log.log("switch: OK tap #1 act=" + act + " cpHold=" + (Rebind.hold != null ? 1 : 0) + " customTheme=" + (customTheme ? 1 : 0) + " focusTheme=" + (focusTheme ? 1 : 0));
         }
     }
 
@@ -157,35 +180,39 @@ public final class NavZoom implements de.vw.mib.bap.mqbab2.common.api.navigation
                 Thread.sleep(50);
                 int p = 0;
                 long now = System.currentTimeMillis();
-                long fireDeact = 0;
                 boolean firePendingDouble = false;
                 synchronized (this) {
-                    if (pendingDeactAt > 0 && (now - pendingDeactAt) >= DEACT_DELAY_MS) {
-                        fireDeact = pendingDeactAt;
-                        pendingDeactAt = 0;
+                    if (pendingDeactAt > 0L && now < pendingDeactAt) {
+                        pendingDeactAt = now;
                     }
-                    // 若第 2 击后超过 480ms 仍未收到第 3 击（且当前没有待判定的 deactivateAutozoom），提交双击切图或归零
-                    if (okTapCount == 2 && pendingDeactAt == 0 && lastOkTapAt > 0 && (now - lastOkTapAt) > TRIPLE_WAIT_MS) {
-                        if (pendingDoubleAt > 0) {
+                    if (pendingDeactAt > 0L && (now - pendingDeactAt) >= DEACT_DELAY_MS) {
+                        long fireDeact = pendingDeactAt;
+                        pendingDeactAt = 0L;
+                        // 先结算到期的独立 deactivateAutozoom，防止它恰好作为第 3 击到达时被下方超时分支抢先提交双击
+                        recordOkTap(fireDeact, -1);
+                    }
+                    if (okTapCount == 2 && lastOkTapAt > 0L && now < lastOkTapAt) {
+                        resetOkState();
+                    }
+                    // 若第 2 击后超过 480ms 仍未收到第 3 击（且当前无待判定 deactivateAutozoom），提交双击切下一套皮肤
+                    if (okTapCount == 2 && pendingDeactAt == 0L && lastOkTapAt > 0L && (now - lastOkTapAt) > TRIPLE_WAIT_MS) {
+                        if (pendingDoubleAt > 0L) {
                             firePendingDouble = true;
-                            cooldownUntil = now + MAP_COOLDOWN_MS;
+                            cooldownUntil = now + THEME_COOLDOWN_MS;
                         }
-                        okTapCount = 0;
-                        lastOkTapAt = 0;
-                        lastOkAct = 0;
-                        pendingDoubleAt = 0;
+                        resetOkState();
                     }
-                    if (pending != 0 && now - lastSent >= 150) {
+                    if (pending != 0 && now - lastSent >= 150L) {
                         p = pending;
                         pending = 0;
                     }
                 }
-                if (fireDeact > 0) {
-                    synchronized (this) { recordOkTap(fireDeact, -1); }
-                }
                 if (firePendingDouble) {
-                    Log.log("switch: OK double-tap committed after triple-tap window -> toggle map");
-                    Rebind.requestToggle("ok-double-tap");
+                    if (isV23Active() && hasCustomTheme()) {
+                        fireV23NextTheme("OK double-tap");
+                    } else {
+                        Log.log("switch: OK double-tap expired (custom theme no longer active)");
+                    }
                 }
                 if (p == 0 || Rebind.hold == null) continue;
                 boolean out = p > 0;
