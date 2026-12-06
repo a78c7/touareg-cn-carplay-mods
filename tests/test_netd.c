@@ -541,13 +541,14 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_TEST_STOCK_WPA");
     }
 
-    /* 14) v23_always_clear / v23_fps20 新白闪排查开关 + 旧开关兼容 + no_online_main_user 弹窗开关（status + diag 同步） */
+    /* 14) v23_rate10 / v23_fps20 新白闪排查开关 + 旧开关兼容 + no_online_main_user 弹窗开关（status + diag 同步） */
     {
-        char cl_dir[320], pf_dir[320], f_ac[384], f_20[384], f_gl[384], f_rg[384], f_pf[384];
+        char cl_dir[320], pf_dir[320], f_ac[384], f_r10[384], f_20[384], f_gl[384], f_rg[384], f_pf[384];
         snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
         snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
         assert(mkdir(cl_dir, 0755) == 0);
         snprintf(f_ac, sizeof(f_ac), "%s/v23_always_clear", cl_dir);
+        snprintf(f_r10, sizeof(f_r10), "%s/v23_rate10", cl_dir);
         snprintf(f_20, sizeof(f_20), "%s/v23_fps20", cl_dir);
         snprintf(f_gl, sizeof(f_gl), "%s/v23_gl_finish", cl_dir);
         snprintf(f_rg, sizeof(f_rg), "%s/v23_map_rgba32", cl_dir);
@@ -559,6 +560,7 @@ static void test_http_security_and_routing(void) {
         const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "\"v23_always_clear\":0") != NULL);
+        assert(strstr(resp, "\"v23_rate10\":0") != NULL);
         assert(strstr(resp, "\"v23_fps20\":0") != NULL);
         assert(strstr(resp, "\"v23_gl_finish\":0") != NULL);
         assert(strstr(resp, "\"v23_map_rgba32\":0") != NULL);
@@ -570,6 +572,12 @@ static void test_http_security_and_routing(void) {
             "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=1";
         run_http_req(req_ac, strlen(req_ac), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ac));
+
+        const char *req_r10 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nname=v23_rate10&val=1";
+        run_http_req(req_r10, strlen(req_r10), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_r10));
 
         const char *req_20 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -598,6 +606,7 @@ static void test_http_security_and_routing(void) {
         /* /api/status 与 /api/diag 均必须实时反映全部开关=1 */
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "\"v23_always_clear\":1") != NULL);
+        assert(strstr(resp, "\"v23_rate10\":1") != NULL);
         assert(strstr(resp, "\"v23_fps20\":1") != NULL);
         assert(strstr(resp, "\"v23_gl_finish\":1") != NULL);
         assert(strstr(resp, "\"v23_map_rgba32\":1") != NULL);
@@ -606,7 +615,7 @@ static void test_http_security_and_routing(void) {
         const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(strstr(resp, "v23_always_clear=1 v23_fps20=1 v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
+        assert(strstr(resp, "v23_always_clear=1 v23_rate10=1 v23_fps20=1 v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
 
         /* 依次关闭并核验文件删除 */
         const char *req_ac0 =
@@ -614,6 +623,12 @@ static void test_http_security_and_routing(void) {
             "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=0";
         run_http_req(req_ac0, strlen(req_ac0), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ac));
+
+        const char *req_r100 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nname=v23_rate10&val=0";
+        run_http_req(req_r100, strlen(req_r100), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_r10));
 
         const char *req_200 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"

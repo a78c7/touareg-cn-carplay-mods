@@ -342,7 +342,7 @@ body.live-fs main{max-width:1200px;padding:10px}
       <div class="row"><label>v23 AI 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑 v22.1 经典通道）；开启后支持 CarPlay 地图与自定义皮肤同屏（v24.1 默认双纹理零闪屏渲染），方向盘默认双击 OK 盲切皮肤、三击切原车（开启「专注切皮肤模式」后 0 延迟双击切皮肤），异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row"><label>独立 60fps GLES2 动画仪表（试验，gles60_mode）<span class="sub">无 CarPlay 地图流时启用独立 OpenGL ES 2.0 60fps 仪表；有 CarPlay 地图流时自动切回地图模式</span></label><input type="checkbox" id="tg_gles60_mode" onchange="doToggle('gles60_mode',this.checked)"></div>
       <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" onchange="doToggle('no_online_main_user',this.checked)"></div>
-      <div class="row"><label>白闪 A/B 排查：每帧强制清屏 (v23_always_clear)<span class="sub">关闭延迟跳清屏优化，恢复每帧显式 glClear；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_always_clear" onchange="doToggle('v23_always_clear',this.checked)"></div>
+      <div class="row"><label>白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)<span class="sub">将仪表合成器由 30Hz 切回原厂 10Hz（还原 v23.6 历史零闪配置）；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_rate10" onchange="doToggle('v23_rate10',this.checked)"></div>
       <div class="row"><label>白闪 A/B 排查：20fps 刷屏节拍 (v23_fps20)<span class="sub">将 GL 仪表刷屏从 30fps 降为 20fps，排查与原车合成器异步撞帧白闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_fps20" onchange="doToggle('v23_fps20',this.checked)"></div>
       <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">勾选后下次重启跳过全部改装插件，快速回归纯原厂状态排障</span></label><input type="checkbox" id="tg_safe_mode" onchange="doToggle('safe_mode',this.checked)"></div>
     </div>
@@ -833,7 +833,7 @@ async function loadStatus(){
     document.getElementById('tg_v23_mode').checked=!!tg.v23_mode;
     document.getElementById('tg_gles60_mode').checked=!!tg.gles60_mode;
     document.getElementById('tg_no_online_main_user').checked=!!tg.no_online_main_user;
-    document.getElementById('tg_v23_always_clear').checked=!!tg.v23_always_clear;
+    document.getElementById('tg_v23_rate10').checked=!!tg.v23_rate10;
     document.getElementById('tg_v23_fps20').checked=!!tg.v23_fps20;
     document.getElementById('tg_safe_mode').checked=!!tg.safe_mode;
     const pfHint=document.getElementById('pfOnlineHint');

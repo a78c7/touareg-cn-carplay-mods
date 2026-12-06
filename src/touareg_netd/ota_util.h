@@ -146,10 +146,11 @@ static const ota_slot_t OTA_ALLOWLIST[] = {
 #define OTA_MAX_SLOTS (sizeof(OTA_ALLOWLIST) / sizeof(OTA_ALLOWLIST[0]))
 
 /* 已退役的历史 A/B 排查标志文件白名单（无 8080 UI 入口，仅在 OTA 落盘成功后自动清理防残留污染；
- * 绝不纳入仍在 8080 UI 使用或用户自主配置的现役开关，如 v23_always_clear / v23_fps20 /
- * v23_mode / gles60_mode / v23_rate10 / v23_rate60 / v23_no_white_shield / switch_off /
+ * 绝不纳入仍在 8080 UI 使用或用户自主配置的现役开关，如 v23_rate10 / v23_fps20 /
+ * v23_mode / gles60_mode / v23_rate60 / v23_no_white_shield / switch_off /
  * siri_short / zoom_flip / ka_off / disable / safe_mode） */
 static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
+    "v23_always_clear",
     "v23_gl_finish",
     "v23_no_gl_finish",
     "v23_map_rgba32",

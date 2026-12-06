@@ -492,19 +492,62 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     }
     assert(v23_detect_white_streak_row(cur, prev, W, H, 10) == 0);
 
-    /* 2) 突发单行纯白横带（y=20 整行 250,250,250）-> 必须触发拦截 */
+    /* 2) 突发单行纯白横带（y=20 整行 250,250,250）-> 暗底必须触发拦截 */
     for (int x = 0; x < W; x++) {
         uint8_t *p = cur + ((size_t)20 * (size_t)W + (size_t)x) * 4u;
         p[0] = 250; p[1] = 250; p[2] = 250; p[3] = 255;
     }
     assert(v23_detect_white_streak_row(cur, prev, W, H, 15) == 1);
 
-    /* 3) 白天整屏浅白高德地图（prev_nbright_pct >= 85）-> 绝不误杀 */
+    /* 3) 白天高德地图（prev_nbright_pct >= 35，常态 55%~73% 与浅白 >=85%）-> 绝不误杀（Issue #14） */
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 35) == 0);
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 55) == 0);
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 70) == 0);
     assert(v23_detect_white_streak_row(cur, prev, W, H, 88) == 0);
     assert(v23_detect_white_streak_row(cur, prev, W, H, 95) == 0);
 
+    /* 3b) 高德白天正常暖白底色 #F5F3EE (B=238,G=243,R=245) 即使在暗底切换瞬间也绝不误判为纯白横条 */
+    for (int x = 0; x < W; x++) {
+        uint8_t *p = cur + ((size_t)20 * (size_t)W + (size_t)x) * 4u;
+        p[0] = 238; p[1] = 243; p[2] = 245; p[3] = 255;
+    }
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 10) == 0);
+
+    /* 3c) 顶栏/底栏 UI 边缘（y=2, y=60）出现纯白导航卡片 -> 中央纵带保护不误杀 */
+    for (int x = 0; x < W; x++) {
+        uint8_t *pt = cur + ((size_t)2  * (size_t)W + (size_t)x) * 4u;
+        uint8_t *pb = cur + ((size_t)60 * (size_t)W + (size_t)x) * 4u;
+        pt[0] = 252; pt[1] = 252; pt[2] = 252; pt[3] = 255;
+        pb[0] = 252; pb[1] = 252; pb[2] = 252; pb[3] = 255;
+    }
+    assert(v23_detect_white_streak_row(cur, prev, W, H, 10) == 0);
+
     free(prev);
     free(cur);
+
+    /* 3d) 核验 v23_gles.c 超时放行分支必须同步更新 last_valid_slot = cur_slot（防 #14 10 秒死循环）
+     * 且包含 is_crisp_day_map 清晰白天切换护栏 */
+    {
+        FILE *gf = fopen("src/cl_render/v23_gles.c", "rb");
+        assert(gf != NULL);
+        fseek(gf, 0, SEEK_END);
+        long gsz = ftell(gf);
+        assert(gsz > 0 && gsz < 512 * 1024);
+        fseek(gf, 0, SEEK_SET);
+        char *gt = (char *)malloc((size_t)gsz + 1u);
+        assert(gt != NULL);
+        assert(fread(gt, 1, (size_t)gsz, gf) == (size_t)gsz);
+        gt[gsz] = '\0';
+        fclose(gf);
+        const char *p_day = strstr(gt, "int is_crisp_day_map =");
+        const char *p_str = p_day ? strstr(p_day, "v23_detect_white_streak_row(") : NULL;
+        assert(p_day != NULL && p_str != NULL && p_day < p_str);
+        const char *p_rel = strstr(gt, "650ms 的真实浅白界面");
+        const char *p_sl  = p_rel ? strstr(p_rel, "g_v23_probe.last_valid_slot") : NULL;
+        const char *p_el  = p_rel ? strstr(p_rel, "} else {") : NULL;
+        assert(p_rel != NULL && p_sl != NULL && p_el != NULL && p_sl < p_el);
+        free(gt);
+    }
 
     /* 4) 低清封面 64x64 渐变图双线性放大到 384x384：零越界、平滑过渡、Alpha=255 */
     const int SW = 64, SH = 64, DW = 384, DH = 384;

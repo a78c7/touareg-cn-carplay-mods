@@ -1382,7 +1382,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_always_clear=%d v23_fps20=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
+        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_always_clear=%d v23_rate10=%d v23_fps20=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
@@ -1392,7 +1392,8 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "zoom_flip"), dir_file_exists(cl_dir, "switch_off"),
         dir_file_exists(cl_dir, "siri_short"), dir_file_exists(cl_dir, "gles60_mode"),
         dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_force_zerocopy"),
-        dir_file_exists(cl_dir, "v23_always_clear"), dir_file_exists(cl_dir, "v23_fps20"),
+        dir_file_exists(cl_dir, "v23_always_clear"), dir_file_exists(cl_dir, "v23_rate10"),
+        dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
         dir_file_exists(pf_dir, "no_online_main_user"));
     if (l + 256 < CAP) {
@@ -1513,7 +1514,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_always_clear\":%d,\"v23_fps20\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_always_clear\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
@@ -1541,6 +1542,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "v23_mode"),
         dir_file_exists(cl_dir, "v23_force_zerocopy"),
         dir_file_exists(cl_dir, "v23_always_clear"),
+        dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "v23_gl_finish"),
         dir_file_exists(cl_dir, "v23_map_rgba32"),
@@ -2033,6 +2035,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             form_get(body, "val", val, sizeof(val));
             int is_popup = (strcmp(name, "no_online_main_user") == 0);
             int is_flash_ab = (strcmp(name, "v23_always_clear") == 0 ||
+                               strcmp(name, "v23_rate10") == 0 ||
                                strcmp(name, "v23_fps20") == 0 ||
                                strcmp(name, "v23_gl_finish") == 0 ||
                                strcmp(name, "v23_map_rgba32") == 0);

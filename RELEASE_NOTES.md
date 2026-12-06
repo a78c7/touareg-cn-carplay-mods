@@ -1,5 +1,17 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v24.3.3-rc2
+> **本版为 `v24.3.3` 公测候选第 2 版（Pre-release），直接替代已标警的 `v24.3.3-rc1`；已装车友在 8080「运维」页上传 `touareg-ota-v24.3.3-rc2.tar` 并点「软重启车机」即可无缝升级，并自动清理已退役的 `v23_always_clear` 残留开关。**
+
+- **紧急根治 `test3`/`rc1` 白天高德误触冻屏 P0 Bug（Issue #14，`src/cl_render/v23_white_streak.h` + `src/cl_render/v23_gles.c`）**：
+  - **斩断 650ms 超时放行 10 秒死循环**：补齐 `v23_gles.c` 护盾满 20 帧/650ms 超时放行分支遗漏的 `g_v23_probe.last_valid_slot = cur_slot`，彻底杜绝一次触发引发连续 ~15 轮（~10 秒）反复锁死的连锁冻屏；
+  - **杜绝白天浅白高德地图误触发**：将 `v23_detect_white_streak_row` 启用条件由 `prev_nbright_pct < 85` 收紧至 `< 35`（仅暗/中性底图生效），纯白阈值由 `> 235` 提至 `>= 246`（排除高德正常暖白底色 `#F5F3EE`），跳过顶/底 8px UI 栏，并在 `v23_gles.c` 增加清晰白天地图切换护栏（`roi_edges >= 120 && roi_active_blks >= 6 && roi_nbright_pct >= 45`）。
+- **白闪排查开关迭代与自动清理（`src/touareg_netd/` + `USB/未选模块/VW_HUD_3_CarPlayCluster/Update/install.sh`）**：
+  - 实车日志与皮肤源码核实排除「每帧强制清屏（`v23_always_clear`）」，现将其移出 8080 面板并加入 OTA / U 盘自动清理白名单（共 12 项），升级本版自动清除残留；
+  - 在 8080「运维」页新增 **`白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)`**（与原有 **`20fps 刷屏节拍 (v23_fps20)`** 并列，方便一键验证原厂 10Hz 合成器与 20fps 节拍对白闪的对照效果）。
+- **完整继承 `v24.3.3-rc1` 全部功能与 6 项 P0 加固**：
+  - 含方向盘 `OK` 键极简二态（裁撤独立 `VW_HUD_4_OkMapSwitch`）、「驾驶推荐全套」默认纳入 `8080` 零干扰无线控制台、`clusterd` 全量单调时钟 + SHM `fstat` 校验、`touareg_netd` 先内存验签后落盘 + 单批原子回滚、`MediaBridge` 零 `clearNotification` 句柄复用与 4 秒防抖、专辑封面延迟重试、无损 CarPlay 卸载保留 CarLife 及 `v23` 皮肤 API 冻结删齐。
+
 ## v24.3.3-rc1
 > **本版为 `v24.3.3` 公测候选版（Pre-release），已装车友后续可直接通过 8080 无线 OTA 无缝升级至 `v24.3.3` 正式版。**  
 > **Discussion #19 与 Issue #32 社区尾项全面收口 + 全链路 6 项 P0 底层安全与稳定性加固 + `v23` 皮肤 API 冻结与浏览器参考沙盒反向删齐止血**：本版本集中兑现社区实测反馈并根除第一性原理审计锁定的 6 项高危暗雷——裁撤多余的 `VW_HUD_4_OkMapSwitch` 假模块并将方向盘 `OK` 键重构为极简二态、「驾驶推荐全套」默认纳入 `8080` 零干扰无线控制台并修复 `--verify` 误要求 `wpa.conf` 与空选保存陷阱；全面加固 `clusterd` 单调时钟、`touareg_netd` 首次口令原地落盘、先内存验签后碰 eMMC 且自动清理退役排查开关的原子回滚 OTA 引擎、不误毁 CarLife 的无损 CarPlay 卸载，以及 `MediaBridge` 零 `clearNotification` 温和刷新与专辑封面失败延迟重试；同步冻结 `v23` 皮肤脚本 API 并反向删净 14 处幽灵字段/无效参数。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.3-rc1.tar`** 并点「软重启车机」即可无缝更新全部核心组件；如需同步获取新版桌面「改装设置」、无损 CarPlay 卸载脚本与新版 `VW_WiFi_Dev` / `VW_HUD_3` 安装脚本，请下载本版 `zip` 包解压至 U 盘使用。

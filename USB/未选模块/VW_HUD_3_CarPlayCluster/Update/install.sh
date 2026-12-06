@@ -93,7 +93,7 @@ elif [[ -s $MOD_PATH/themes_user/my_theme.js && ! -f $MOD_PATH/v23_off ]]; then
 else
     rm -f $D/v23_mode
 fi
-rm -f $D/disable $D/safe_mode $D/triple_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading $D/v23_gl_finish $D/v23_no_gl_finish $D/v23_map_rgba32 $D/v23_force_zerocopy $D/v23_no_zerocopy $D/v23_map_roi $D/v23_nvwsi_fifo $D/v23_no_nvwsi_fifo $D/v23_no_fifo $D/v23_force_vis0 $D/v23_keep_vis1
+rm -f $D/disable $D/safe_mode $D/triple_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading $D/v23_always_clear $D/v23_gl_finish $D/v23_no_gl_finish $D/v23_map_rgba32 $D/v23_force_zerocopy $D/v23_no_zerocopy $D/v23_map_roi $D/v23_nvwsi_fifo $D/v23_no_nvwsi_fifo $D/v23_no_fifo $D/v23_force_vis0 $D/v23_keep_vis1
 # v22.0: record zero-wear crash baselines for 3-crash safe-mode fuse
 ls /mnt/crashlogs/core/dio_manager*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/dio_base_cores
 ls /mnt/crashlogs/core/cl_render*.core.gz /mnt/crashlogs/core/clusterd*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/render_base_cores

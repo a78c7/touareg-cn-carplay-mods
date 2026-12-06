@@ -371,7 +371,9 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
                             (uint32_t)roi_edges * 3u <= (uint32_t)g_v23_probe.last_valid_edges &&
                             roi_nbright_pct >= (int)g_v23_probe.last_valid_nbright + 15);
     int had_valid_map    = (g_v23_probe.last_valid_edges >= 45u && g_v23_probe.last_valid_blks >= 4u);
-    int streak_rows      = (had_valid_map && g_v23_probe.last_valid_slot != cur_slot)
+    /* 正常清晰白天地图（含出隧道/冷启暗→亮合法切换）拥有完整路网边缘与分区，绝不误判为白横条撕裂（Issue #14） */
+    int is_crisp_day_map = (roi_nbright_pct >= 45 && roi_edges >= 120 && roi_active_blks >= 6);
+    int streak_rows      = (had_valid_map && !is_crisp_day_map && g_v23_probe.last_valid_slot != cur_slot)
         ? v23_detect_white_streak_row(cur,
                                       g_v23_probe.ring[g_v23_probe.last_valid_slot & (V23_PROBE_RING - 1)],
                                       V23_PROBE_W, V23_PROBE_H,
@@ -414,8 +416,9 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
             if (out_shield_hold) *out_shield_hold = 1;
             return prev_night;
         }
-        /* 持续超过 20 帧或 650ms 的真实浅白界面：自动放行并解除护盾，绝不卡死正常画面 */
+        /* 持续超过 20 帧或 650ms 的真实浅白界面：自动放行并同步推进基准槽位，彻底杜绝再次锁死死循环（Issue #14） */
         g_v23_probe.shield_hold_frames = 0u;
+        g_v23_probe.last_valid_slot    = cur_slot;
         g_v23_probe.last_valid_edges   = (uint16_t)roi_edges;
         g_v23_probe.last_valid_blks    = (uint8_t)roi_active_blks;
         g_v23_probe.last_valid_nbright = (uint8_t)roi_nbright_pct;

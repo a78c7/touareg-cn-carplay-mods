@@ -580,15 +580,16 @@ static void test_ota_batch_rollback_and_tx_safety(void) {
 }
 
 static void test_ota_cleanup_retired_flags(void) {
-    /* 核验退役白名单精确为 11 项，不包含任何现役或用户开关 */
+    /* 核验退役白名单精确为 12 项（含已实测排除的 v23_always_clear），不包含任何现役或用户开关 */
     static const char *const retired_flags[] = {
+        "v23_always_clear",
         "v23_gl_finish", "v23_no_gl_finish", "v23_map_rgba32",
         "v23_force_zerocopy", "v23_no_zerocopy", "v23_map_roi",
         "v23_nvwsi_fifo", "v23_no_nvwsi_fifo", "v23_no_fifo",
         "v23_force_vis0", "v23_keep_vis1"
     };
     static const char *const preserved_flags[] = {
-        "v23_always_clear", "v23_fps20", "v23_mode", "gles60_mode",
+        "v23_fps20", "v23_mode", "gles60_mode",
         "v23_rate10", "v23_rate60", "v23_no_white_shield",
         "switch_off", "siri_short", "zoom_flip", "ka_off", "disable", "safe_mode"
     };
@@ -704,7 +705,7 @@ static void test_ota_cleanup_retired_flags(void) {
         assert(stat(fpath, &st) == 0);
     }
 
-    /* 4) 真实 OTA 升级成功落盘（0）：11 个退役开关全部自动删除，现役与用户开关 100% 完好保留 */
+    /* 4) 真实 OTA 升级成功落盘（0）：12 个退役开关全部自动删除，现役与用户开关 100% 完好保留 */
     tfd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     assert(tfd >= 0);
     tar_append_entry(tfd, "touareg_netd", '0', "NETD_V3", strlen("NETD_V3"));
@@ -715,7 +716,7 @@ static void test_ota_cleanup_retired_flags(void) {
     close(tfd);
     assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
     assert(strstr(msg, "升级成功") != NULL);
-    assert(strstr(msg, "已清理 11 项旧排查开关") != NULL);
+    assert(strstr(msg, "已清理 12 项旧排查开关") != NULL);
     for (size_t i = 0; i < n_retired; i++) {
         snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
         assert(stat(fpath, &st) != 0);

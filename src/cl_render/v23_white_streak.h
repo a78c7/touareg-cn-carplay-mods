@@ -14,31 +14,35 @@
 #include <stdint.h>
 
 /*
- * 检测单帧突发纯白横条撕裂（输入为 QNX RGBX8888 小端 [B, G, R, X] 探针缓冲，如 160x64）。
- * - 仅当上一已确认有效帧 prev != NULL 且 prev_nbright_pct < 85（防误杀白天整屏浅白高德地图）时启用；
- * - 按 y += 2、x += 2 采样（160px 宽每行 80 采样点），统计 r>235 && g>235 && b>235 的纯白像素；
- * - 若当前帧某行纯白占比 >= 75%（如 80 点中 >= 60）而上一有效帧同行 < 25%（< 20），记为异常白横条。
+ * 检测暗底单帧突发纯白横条撕裂（输入为 QNX RGBX8888 小端 [B, G, R, X] 探针缓冲，如 160x64）。
+ * - 仅在上一有效帧为暗/中性底图（prev_nbright_pct < 35）时启用，彻底杜绝白天浅白高德地图
+ *   （常态 nbright=55%~73%、底色 #F5F3EE=(245,243,238)）滚动时持续误触发（Issue #14）；
+ * - 仅扫描中央地图有效纵带（h>=32 时跳过顶部/底部 8px UI 栏，避免顶部白色导航卡片误判）；
+ * - 像素阈值收紧为 r>=246 && g>=246 && b>=246（排除高德正常暖白底 #F5F3EE），
+ *   单行纯白占比 >= 75%（如 80 点中 >= 60）而上一有效帧同行 < 25%（< 20）时记为异常白横条。
  * 返回触发白横条的行数（>= 1 即触发护盾）。
  */
 static inline int v23_detect_white_streak_row(const uint8_t *cur, const uint8_t *prev,
                                               int w, int h, int prev_nbright_pct) {
     if (!cur || !prev || w < 16 || h < 8) return 0;
-    if (prev_nbright_pct >= 85) return 0;
+    if (prev_nbright_pct >= 35) return 0;
 
+    int y_start = (h >= 32) ? 8 : 0;
+    int y_end   = (h >= 32) ? (h - 8) : h;
     int row_samples = (w + 1) / 2;
     int cur_thresh  = (row_samples * 3) / 4; /* >= 75% (80 -> 60) */
     int prev_thresh = row_samples / 4;       /* <  25% (80 -> 20) */
     int hit_rows = 0;
 
-    for (int y = 0; y < h; y += 2) {
+    for (int y = y_start; y < y_end; y += 2) {
         int w_cur = 0, w_prev = 0;
         const uint8_t *rc = cur  + (size_t)y * (size_t)w * 4u;
         const uint8_t *rp = prev + (size_t)y * (size_t)w * 4u;
         for (int x = 0; x < w; x += 2) {
             const uint8_t *pc = rc + (size_t)x * 4u;
             const uint8_t *pp = rp + (size_t)x * 4u;
-            if (pc[2] > 235u && pc[1] > 235u && pc[0] > 235u) w_cur++;
-            if (pp[2] > 235u && pp[1] > 235u && pp[0] > 235u) w_prev++;
+            if (pc[2] >= 246u && pc[1] >= 246u && pc[0] >= 246u) w_cur++;
+            if (pp[2] >= 246u && pp[1] >= 246u && pp[0] >= 246u) w_prev++;
         }
         if (w_cur >= cur_thresh && w_prev < prev_thresh) {
             hit_rows++;
