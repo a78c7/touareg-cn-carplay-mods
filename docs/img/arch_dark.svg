@@ -20,8 +20,8 @@
     <text x="30" y="129" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" fill="#8b949e">Turn · Road · Lane · ETA</text>
 
     <rect x="20" y="146" width="174" height="42" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
-    <text x="30" y="164" font-size="11.5" font-weight="600" fill="#e6edf3">Personal Hotspot</text>
-    <text x="30" y="179" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" fill="#8b949e">Web :8080 · SSH :2012</text>
+    <text x="30" y="164" font-size="11.5" font-weight="600" fill="#e6edf3">CarPlay LAN / Hotspot</text>
+    <text x="30" y="179" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" fill="#8b949e">10.174.189.1:8080 · SSH</text>
   </g>
 
   <!-- Connectors: iPhone -> MH2p -->
@@ -43,7 +43,7 @@
 
     <rect x="425" y="46" width="161" height="42" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
     <text x="435" y="64" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#e6edf3">cl_render + clusterd</text>
-    <text x="435" y="79" font-size="10" fill="#8b949e">GLES2 60fps · QuickJS</text>
+    <text x="435" y="79" font-size="10" fill="#8b949e">GLES2 30fps · QuickJS</text>
 
     <!-- Row 2 -->
     <rect x="254" y="96" width="161" height="42" rx="6" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
@@ -69,7 +69,7 @@
   <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
     <rect x="636" y="14" width="194" height="54" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.25"/>
     <text x="648" y="36" font-size="12" font-weight="700" fill="#e6edf3">12&quot; Digital Cockpit</text>
-    <text x="648" y="54" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#58a6ff">1920×639 Map + 60fps</text>
+    <text x="648" y="54" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#58a6ff">1920×639 Map + 30fps</text>
 
     <rect x="636" y="78" width="194" height="54" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1.25"/>
     <text x="648" y="100" font-size="12" font-weight="700" fill="#e6edf3">Head-Up Display (HUD)</text>

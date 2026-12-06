@@ -1,0 +1,44 @@
+name: 安装排障与 Bug 反馈
+description: 安装失败、仪表不出图、闪屏或车机异常排查（附日志可最快定位）
+title: "[排障] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先核对主页 4 条门槛（是否 2019–2023 15 寸+12 寸车、高德是否 iPhone 12+ & iOS 17.4+、是否拔掉第三方无线转换盒）。
+        **隐私提醒：请只上传自动脱敏日志或 U 盘 `Logs/`，严禁上传本车 `backup/` 原厂备份目录。**
+
+  - type: input
+    id: car_model
+    attributes:
+      label: 1. 车型年份与屏幕配置
+      placeholder: "例如：2021 款中规途锐 3.0T（15 寸中控 + 12 寸液晶仪表）"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_and_ver
+    attributes:
+      label: 2. 车机系统版本与改装包版本
+      description: 车机系统号可在「设置 → 系统信息」或 U 盘 Logs 里查看（如 P2878 / P2838）
+      placeholder: "例如：系统 P2838，改装包 v24.3.3，手机 iPhone 15 Pro (iOS 18.2)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 3. 遇到了什么现象？
+      description: 请说明之前是否去改装店刷过车、勾选了哪些功能、以及实车表现
+      placeholder: "例如：刷完重启无报错，中控已全屏无线 CarPlay，但仪表导航页仍是原车地图……"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 4. 脱敏诊断包或 U 盘 Logs（拖入上传，切勿传 backup/）
+      description: 已装 8080 控制台可在 http://10.174.189.1:8080 → 日志 下载 touareg_diag_sanitized.txt；未装请直接拖入 U 盘 Logs/ 目录下的日志文本
+      placeholder: "把 touareg_diag_sanitized.txt 或 Logs/ 里的 .log 文件直接拖到这里"
+    validations:
+      required: false
