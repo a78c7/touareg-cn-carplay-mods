@@ -12,7 +12,7 @@ body:
     attributes:
       label: 分享类型 / Package Type
       options:
-        - "v23 自定义 60fps 仪表皮肤 (my_theme.js / .zip)"
+        - "v23 自定义仪表皮肤 (my_theme.js / .zip)"
         - "仪表信息框布局配置 (dash.conf)"
         - "免拆 U 盘功能模块包 (Mods .zip)"
         - "欧版或同平台车型适配包 (EU / MH2p Adaptation)"

@@ -3,9 +3,7 @@
 [← 目录](README.md)
 
 <div align="center">
-  <img src="img/carplay_preview.png" alt="途锐 15 寸全屏无线 CarPlay、原厂黑边对比与前风挡无边框 W-HUD 透射联动示意" width="92%">
-  <br>
-  <sub><i>15 寸满屏 CarPlay 与前风挡 W-HUD 联动示意（100% 模拟界面、零隐私脱敏展示）。</i></sub>
+  <img src="img/carplay_viewport.svg" alt="15 寸 Discover Premium (1920×1020) CarPlay 视口扩展几何示意：1152×592 扩至 1673×748" width="96%">
 </div>
 
 ## 1. 全屏 CarPlay 改了什么

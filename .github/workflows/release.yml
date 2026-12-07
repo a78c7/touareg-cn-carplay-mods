@@ -39,7 +39,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' RELEASE_NOTES.md > notes.md 2>/dev/null || true
-          printf '\n- **首次安装 / 从 `v22.01` 及更早版本升级**：下载 `touareg-cn-carplay-mods-%s.zip`，解压全部内容到 FAT32 U 盘根目录，**先运行「改装设置」勾选模块并保存**再上车刷入（`v22.01` 及更早版本因尚未内置 Ed25519 验签，升级到 `%s` 须先走 U 盘覆盖刷入一次，原有 `web.pin` 自动保留）。\n- **已装 `v22.1+` 无线控制台后续升级**：直接下载 `touareg-ota-%s.tar`，连无线 CarPlay 直接打开 `http://10.174.189.1:8080`（或连热点访问 `http://touareg.local:8080`）→ 开关运维 → 离线无线升级（先在内存校验官方 Ed25519 签名与 SHA-256，通过后再写入车机并支持单批原子回滚）。\n- **完整性校验**：下载 `SHA256SUMS.txt` 可核对全部发布产物哈希。\n' "$TAG" "$TAG" "$TAG" >> notes.md
+          printf '\n### 怎么下载？（别下错文件）\n\n- **第一次安装（或从 `v22.01` 及更早版本升级）**：下载 **`touareg-cn-carplay-mods-%s.zip`**（**请勿下载底部的 `Source code`**）。解压全部文件到 ≤32 GB FAT32 U 盘根目录，**先双击运行「改装设置」点「驾驶推荐全套」并保存**，再上车插前排数据 USB 口自动完成。\n- **已装 `v22.1+` 无线控制台的老用户升级（免插 U 盘）**：下载 **`touareg-ota-%s.tar`**，连无线 CarPlay 后手机打开 `http://10.174.189.1:8080` → **运维** → **离线无线升级**（自动校验官方签名，支持一键回滚）。\n- **文件校验**：`SHA256SUMS.txt` 供核对安装包哈希，普通车主无需下载。\n' "$TAG" "$TAG" >> notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "SHA256SUMS.txt" --clobber
           else
