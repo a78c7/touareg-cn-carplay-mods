@@ -935,7 +935,7 @@ static int ota_rollback_backup(const char *app_root, char *msg, size_t msz) {
             }
             if (ll == 0) continue;
             if (strncmp(line, "prev_version=", 13) == 0) {
-                snprintf(prev_ver, sizeof(prev_ver), "%s", line + 13);
+                snprintf(prev_ver, sizeof(prev_ver), "%.*s", (int)(sizeof(prev_ver) - 1), line + 13);
                 has_prev_ver = 1;
                 continue;
             }
