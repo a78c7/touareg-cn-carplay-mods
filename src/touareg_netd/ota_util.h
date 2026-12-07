@@ -1035,7 +1035,59 @@ static int diag_contains_ci(const char *hay, const char *ndl) {
     return 0;
 }
 
-/* Redact sensitive lines (Wi-Fi PSK/SSID, PIN, SSH keys, nav destination/road names, VIN/phone)
+static int diag_is_mac17(const char *s) {
+    for (int k = 0; k < 17; k++) {
+        unsigned char c = (unsigned char)s[k];
+        if (!c) return 0;
+        if ((k % 3) == 2) {
+            if (c != ':') return 0;
+        } else {
+            if (!isxdigit(c)) return 0;
+        }
+    }
+    return 1;
+}
+
+/* 脱敏 cl_probe.log SessionSetup pretty-print JSON 行中的 "deviceID" 与 "name" : "..."，
+ * 避免误伤 theme_status.json 等紧凑单行 JSON 里的 "theme_name":"..." / "name":"..." 皮肤名。 */
+static int diag_sanitize_json_kv_line(const char *line, const char *p, char *dst, size_t cap) {
+    const char *key_out = NULL;
+    const char *q = NULL;
+    if (diag_starts_ci(p, "\"deviceID\"")) {
+        q = p + 10;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        key_out = "deviceID";
+    } else if (diag_starts_ci(p, "\"name\"")) {
+        /* 仅匹配独立缩进行且冒号前带空白的 Apple ASPrintF 风格 `"name" : "..."`，
+         * 不碰紧凑 JSON `"name":"..."` 及 `"theme_name":"..."`。 */
+        q = p + 6;
+        if (*q != ' ' && *q != '\t') return 0;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        q++;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != '"') return 0;
+        key_out = "name";
+    } else {
+        return 0;
+    }
+
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' ||
+                       line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        len--;
+    }
+    int has_comma = (len > 0 && line[len - 1] == ',');
+    int indent = (int)(p - line);
+    if (indent > 64) indent = 64;
+    snprintf(dst, cap, "%.*s\"%s\" : \"[REDACTED]\"%s\n",
+             indent, line, key_out, has_comma ? "," : "");
+    return 1;
+}
+
+/* Redact sensitive lines (Wi-Fi PSK/SSID, PIN, SSH keys, nav destination/road names,
+ * AirPlay device name/deviceID, MAC addresses, VIN/phone)
  * into dst so exported diagnostic bundles are safe to post on GitHub Issues. */
 static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
     if (!cap) return;
@@ -1047,10 +1099,13 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
     while (*p == ' ' || *p == '\t') p++;
     for (int i = 0; redact_prefixes[i]; i++) {
         if (diag_starts_ci(p, redact_prefixes[i])) {
-            snprintf(dst, cap, "%.*s%s[REDACTED]\n", (int)(p - line), line, redact_prefixes[i]);
+            int indent = (int)(p - line);
+            if (indent > 64) indent = 64;
+            snprintf(dst, cap, "%.*s%s[REDACTED]\n", indent, line, redact_prefixes[i]);
             return;
         }
     }
+    if (diag_sanitize_json_kv_line(line, p, dst, cap)) return;
     /* Redact inline sensitive markers (case-insensitive) */
     static const char *sensitive_ci[] = {
         "psk=", "pin=", "x-pin:", "password=", "token=", "private key", "ssh-ed25519", "chacha", "vin=", NULL
@@ -1061,9 +1116,19 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
             return;
         }
     }
-    /* Copy line while masking standalone 17-char VINs (e.g. WVG...) and 11-digit CN phone numbers */
+    /* Copy line while masking standalone 6-octet MAC addresses (XX:XX:XX:XX:XX:XX),
+     * 17-char VINs (e.g. WVG...), and 11-digit CN phone numbers */
     size_t di = 0;
     for (size_t i = 0; line[i] && di + 1 < cap; ) {
+        if (isxdigit((unsigned char)line[i]) &&
+            (i == 0 || (!isxdigit((unsigned char)line[i - 1]) && line[i - 1] != ':')) &&
+            diag_is_mac17(line + i) &&
+            !isxdigit((unsigned char)line[i + 17]) && line[i + 17] != ':') {
+            const char *tag = "[REDACTED]";
+            for (size_t k = 0; tag[k] && di + 1 < cap; k++) dst[di++] = tag[k];
+            i += 17;
+            continue;
+        }
         if (isalnum((unsigned char)line[i]) && (i == 0 || !isalnum((unsigned char)line[i - 1]))) {
             size_t j = i;
             int digits = 0, uppers = 0;

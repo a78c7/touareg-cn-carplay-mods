@@ -1230,9 +1230,231 @@ static void test_wpa_ctrl_zero_kill(void) {
     if (system(rmcmd) != 0) {}
 }
 
+/* 严格校验字符串为合法 UTF-8，防止日志截断劈开中文多字节字符 */
+static int is_valid_utf8(const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80u) { i++; continue; }
+        size_t need = 0;
+        if ((c & 0xE0u) == 0xC0u) need = 2;
+        else if ((c & 0xF0u) == 0xE0u) need = 3;
+        else if ((c & 0xF8u) == 0xF0u) need = 4;
+        else return 0;
+        if (i + need > n) return 0;
+        for (size_t k = 1; k < need; k++) {
+            if (((unsigned char)s[i + k] & 0xC0u) != 0x80u) return 0;
+        }
+        i += need;
+    }
+    return 1;
+}
+
+static void test_diag_bundle_head_tail_and_fold(void) {
+    char tmpdir[] = "/tmp/touareg_diag_p1_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    char pin_path[256], log_dir[256];
+    snprintf(pin_path, sizeof(pin_path), "%s/web_pin", tmpdir);
+    snprintf(log_dir, sizeof(log_dir), "%s/logs", tmpdir);
+    assert(mkdir(log_dir, 0755) == 0);
+    write_pin_file(pin_path, "839201\n");
+
+    setenv("NETD_PIN_FILE", pin_path, 1);
+    setenv("NETD_SYS_LOG_DIR", log_dir, 1);
+    setenv("NETD_FORCE_SPEED_KMH", "0", 1);
+    pin_reset_rate_limit();
+
+    uint32_t ip_owner = htonl(0xC0A82B02u);
+    size_t rcap = 300u * 1024u;
+    char *resp = (char *)malloc(rcap);
+    assert(resp != NULL);
+
+    /* 1) >12KB cl_probe.log：前 4KB 握手头 + 省略分隔 + 后 10KB 尾部 + UTF-8/行边界完整 + 隐私脱敏 */
+    {
+        char p[320];
+        snprintf(p, sizeof(p), "%s/cl_probe.log", log_dir);
+        FILE *fp = fopen(p, "wb");
+        assert(fp != NULL);
+        fputs("[0.100] SessionSetup COLD_BOOT_HEAD_MARKER\n", fp);
+        fputs("{\n", fp);
+        fputs("    \"deviceID\" : \"20:0e:2b:98:34:44\"\n", fp);
+        fputs("    \"macAddress\" : \"00:00:22:44:66:88\"\n", fp);
+        fputs("    \"name\" : \"张三的iPhone\"\n", fp);
+        fputs("}\n", fp);
+        /* 中间填充约 28 KB 含中文 UTF-8 行，确保触发 >12KB 拆分且 tail_off 极可能落在中文字符中 */
+        for (int i = 0; i < 420; i++) {
+            fprintf(fp, "[%03d.123] MID_LINE_%04d 仪表画面中文测试数据_途锐全屏导航流_rx_ok\n", i + 1, i);
+        }
+        fputs("[998.000] SessionSetup TAIL_RECONNECT_MARKER\n", fp);
+        fputs("    \"name\" : \"李四的CarPlay\"\n", fp);
+        fputs("    \"deviceID\" : \"aa:bb:cc:dd:ee:ff\"\n", fp);
+        fputs("[999.999] TAIL_FINAL_HEARTBEAT_OK\n", fp);
+        fclose(fp);
+    }
+
+    /* 2) 13 KB 边界文件（12KB < fsz < 14KB）：头尾重叠区应无缝衔接、零重复、无 omitted 分隔行 */
+    {
+        char p[320];
+        snprintf(p, sizeof(p), "%s/vwcn.log", log_dir);
+        FILE *fp = fopen(p, "wb");
+        assert(fp != NULL);
+        for (int i = 0; i < 180; i++) {
+            fprintf(fp, "[00:00:%02d] VWCN_OVERLAP_LINE_%04d payload=0123456789abcdef0123456789abcdef\n",
+                    i % 60, i);
+        }
+        fclose(fp);
+    }
+
+    /* 3) >100 KB dio_cluster.log：头段 Identify/INJECT: 0x5200 保留 + 真实交替 RG_Update/in_payload 折叠
+     *    + 纯连续 in_payload (RG) 折叠 + 尾部最新事件保留 */
+    {
+        char p[320];
+        snprintf(p, sizeof(p), "%s/dio_cluster.log", log_dir);
+        FILE *fp = fopen(p, "wb");
+        assert(fp != NULL);
+        fputs("[00:00:26] Identify: session=1 ok\n", fp);
+        fputs("[00:00:27] INJECT: 0x5200 StartRouteGuidanceUpdates ok\n", fp);
+        for (int i = 0; i < 220; i++) {
+            fprintf(fp, "[00:%02d:%02d] sendToSession[%d]: sid=1 msgid=0x5201 (RG_Update)\n",
+                    (i / 60) + 1, i % 60, i + 10);
+            fprintf(fp, "    in_payload (RG) (144 bytes): 40 40 00 90 52 01 00 06 00 00 00 10 00 05 00 01 "
+                        "01 00 11 00 04 e6 9c aa e7 9f a5 e4 bd 8d e7 bd ae 00 00 0c 00 00 00 00 00 %02x\n",
+                    i & 0xff);
+        }
+        fputs("[00:06:00] DIO_RECONNECT_MID_EVENT_MARKER\n", fp);
+        for (int i = 0; i < 15; i++) {
+            fprintf(fp, "    in_payload (RG) (64 bytes): 40 40 00 40 52 01 seq=%02d\n", i);
+        }
+        fputs("[00:06:30] DIO_TAIL_FINAL_OK\n", fp);
+        fclose(fp);
+    }
+
+    /* 4) theme_status.json：紧凑单行皮肤名绝不能被脱敏误伤 */
+    {
+        char p[320];
+        snprintf(p, sizeof(p), "%s/theme_status.json", log_dir);
+        FILE *fp = fopen(p, "wb");
+        assert(fp != NULL);
+        fputs("{\"ok\":true,\"mode\":\"v23_gles60\",\"theme_name\":\"双表巡航 · 地图中置\","
+              "\"themes\":[{\"id\":\"twin_gauge_map\",\"name\":\"双表巡航 · 地图中置\"},"
+              "{\"id\":\"classic\",\"name\":\"经典原厂风\"}]}\n", fp);
+        fclose(fp);
+    }
+
+    const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+    run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    const char *body = strstr(resp, "\r\n\r\n");
+    assert(body != NULL);
+    body += 4;
+    assert(is_valid_utf8(body, strlen(body)) == 1);
+
+    /* 核验 cl_probe.log：头尾保留 + omitted 分隔 + 隐私脱敏零泄露 */
+    const char *sec_probe = strstr(body, "--- /tmp/cl_probe.log (sanitized head+tail,");
+    assert(sec_probe != NULL);
+    const char *sec_probe_end = strstr(sec_probe + 10, "\n--- /tmp/");
+    assert(sec_probe_end != NULL);
+    size_t probe_len = (size_t)(sec_probe_end - sec_probe);
+    char *probe_txt = (char *)malloc(probe_len + 1u);
+    assert(probe_txt != NULL);
+    memcpy(probe_txt, sec_probe, probe_len);
+    probe_txt[probe_len] = '\0';
+    assert(strstr(probe_txt, "COLD_BOOT_HEAD_MARKER") != NULL);
+    assert(strstr(probe_txt, "... [omitted ") != NULL);
+    assert(strstr(probe_txt, "TAIL_RECONNECT_MARKER") != NULL);
+    assert(strstr(probe_txt, "TAIL_FINAL_HEARTBEAT_OK") != NULL);
+    assert(strstr(probe_txt, "张三的iPhone") == NULL);
+    assert(strstr(probe_txt, "李四的CarPlay") == NULL);
+    assert(strstr(probe_txt, "20:0e:2b:98:34:44") == NULL);
+    assert(strstr(probe_txt, "00:00:22:44:66:88") == NULL);
+    assert(strstr(probe_txt, "aa:bb:cc:dd:ee:ff") == NULL);
+    assert(strstr(probe_txt, "\"name\" : \"[REDACTED]\"") != NULL);
+    assert(strstr(probe_txt, "\"deviceID\" : \"[REDACTED]\"") != NULL);
+    assert(strstr(probe_txt, "\"macAddress\" : \"[REDACTED]\"") != NULL);
+    free(probe_txt);
+
+    /* 核验 vwcn.log（13 KB 重叠区）：无 omitted，头尾完整，无重复行 */
+    const char *sec_vwcn = strstr(body, "--- /tmp/vwcn.log (sanitized head+tail,");
+    assert(sec_vwcn != NULL);
+    const char *sec_vwcn_end = strstr(sec_vwcn + 10, "\n--- /tmp/");
+    assert(sec_vwcn_end != NULL);
+    size_t vwcn_len = (size_t)(sec_vwcn_end - sec_vwcn);
+    char *vwcn_txt = (char *)malloc(vwcn_len + 1u);
+    assert(vwcn_txt != NULL);
+    memcpy(vwcn_txt, sec_vwcn, vwcn_len);
+    vwcn_txt[vwcn_len] = '\0';
+    assert(strstr(vwcn_txt, "... [omitted ") == NULL);
+    assert(strstr(vwcn_txt, "VWCN_OVERLAP_LINE_0000") != NULL);
+    assert(strstr(vwcn_txt, "VWCN_OVERLAP_LINE_0179") != NULL);
+    const char *dup_chk = strstr(vwcn_txt, "VWCN_OVERLAP_LINE_0055");
+    assert(dup_chk != NULL && strstr(dup_chk + 1, "VWCN_OVERLAP_LINE_0055") == NULL);
+    free(vwcn_txt);
+
+    /* 核验 dio_cluster.log：头部 Identify/INJECT 保留 + 两种 RG 折叠生效 + 尾部完整 */
+    const char *sec_dio = strstr(body, "--- /tmp/dio_cluster.log (sanitized head+tail,");
+    assert(sec_dio != NULL);
+    const char *sec_dio_end = strstr(sec_dio + 10, "\n--- /tmp/");
+    assert(sec_dio_end != NULL);
+    size_t dio_len = (size_t)(sec_dio_end - sec_dio);
+    char *dio_txt = (char *)malloc(dio_len + 1u);
+    assert(dio_txt != NULL);
+    memcpy(dio_txt, sec_dio, dio_len);
+    dio_txt[dio_len] = '\0';
+    assert(strstr(dio_txt, "Identify: session=1 ok") != NULL);
+    assert(strstr(dio_txt, "INJECT: 0x5200 StartRouteGuidanceUpdates ok") != NULL);
+    assert(strstr(dio_txt, "collapsed ") != NULL);
+    assert(strstr(dio_txt, "repeated in_payload (RG) lines") != NULL);
+    assert(strstr(dio_txt, "DIO_RECONNECT_MID_EVENT_MARKER") != NULL);
+    assert(strstr(dio_txt, "seq=00") != NULL);
+    assert(strstr(dio_txt, "seq=14") != NULL);
+    assert(strstr(dio_txt, "seq=07") == NULL); /* 中间纯连续 RG 行已折叠 */
+    assert(strstr(dio_txt, "DIO_TAIL_FINAL_OK") != NULL);
+    assert(dio_len < 6000u); /* >45 KB 原始 RG 刷屏经折叠压至远小于 6 KB */
+    free(dio_txt);
+
+    /* 核验 theme_status.json 完整未误伤 */
+    assert(strstr(body, "\"theme_name\":\"双表巡航 · 地图中置\"") != NULL);
+    assert(strstr(body, "\"name\":\"双表巡航 · 地图中置\"") != NULL);
+    assert(strstr(body, "\"name\":\"经典原厂风\"") != NULL);
+
+    /* 5) CAP = 256 KB 全局上限压测：填满全部 21 个白名单日志各 30 KB，确保严格 <= CAP 且无越界 */
+    for (int i = 0; SYS_LOG_ALLOW[i]; i++) {
+        char p[320];
+        snprintf(p, sizeof(p), "%s/%s", log_dir, SYS_LOG_ALLOW[i]);
+        FILE *fp = fopen(p, "wb");
+        assert(fp != NULL);
+        for (int ln = 0; ln < 450; ln++) {
+            fprintf(fp, "[%02d:%02d:%02d] LOG_%d_LINE_%04d padding_0123456789abcdef0123456789abcdef\n",
+                    (ln / 60) % 24, ln % 60, i % 60, i, ln);
+        }
+        fclose(fp);
+    }
+    run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    const char *cl_hdr = strstr(resp, "Content-Length: ");
+    assert(cl_hdr != NULL);
+    unsigned long cl_val = strtoul(cl_hdr + 16, NULL, 10);
+    body = strstr(resp, "\r\n\r\n");
+    assert(body != NULL);
+    body += 4;
+    assert(cl_val > 200000u && cl_val < 256u * 1024u);
+    assert(strlen(body) == (size_t)cl_val);
+
+    free(resp);
+    unsetenv("NETD_SYS_LOG_DIR");
+    unsetenv("NETD_PIN_FILE");
+    unsetenv("NETD_FORCE_SPEED_KMH");
+
+    char rmcmd[256];
+    snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);
+    if (system(rmcmd) != 0) {}
+}
+
 int main(void) {
     test_dns_read_name();
     test_http_security_and_routing();
+    test_diag_bundle_head_tail_and_fold();
     test_wpa_ctrl_zero_kill();
     puts("test_netd: ALL PASSED");
     return 0;

@@ -445,6 +445,11 @@ static const char *get_toggle_path(void) {
     return (p && p[0]) ? p : "/tmp/vwcn_toggle";
 }
 
+static const char *get_sys_log_dir(void) {
+    const char *p = getenv("NETD_SYS_LOG_DIR");
+    return (p && p[0]) ? p : "/tmp";
+}
+
 /* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑明文，零隐私泄露） */
 static size_t append_media_state_summary(char *dst, size_t cap) {
     FILE *fp = fopen(get_media_state_path(), "r");
@@ -1362,10 +1367,339 @@ static void read_small_text(const char *path, char *out, size_t sz, const char *
     fclose(fp);
 }
 
+static int diag_buf_append(char *buf, size_t *l, size_t cap, const char *s, size_t sl) {
+    if (!s || sl == 0) return 1;
+    if (*l >= cap || sl >= cap - *l) return 0;
+    memcpy(buf + *l, s, sl);
+    *l += sl;
+    buf[*l] = '\0';
+    return 1;
+}
+
+static int diag_buf_append_str(char *buf, size_t *l, size_t cap, const char *s) {
+    return s ? diag_buf_append(buf, l, cap, s, strlen(s)) : 1;
+}
+
+static void diag_advance_snprintf(size_t *l, size_t cap, int n) {
+    if (n <= 0 || *l >= cap) return;
+    if ((size_t)n >= cap - *l) *l = cap - 1;
+    else *l += (size_t)n;
+}
+
+/* 若超长单行截断落在 UTF-8 多字节字符中间，回退到完整字符边界 */
+static size_t diag_utf8_trim_incomplete(const char *s, size_t n) {
+    if (n == 0) return 0;
+    size_t i = n;
+    while (i > 0 && (((unsigned char)s[i - 1]) & 0xC0u) == 0x80u) i--;
+    if (i == 0) return n;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = 1;
+    if ((lead & 0x80u) == 0) need = 1;
+    else if ((lead & 0xE0u) == 0xC0u) need = 2;
+    else if ((lead & 0xF0u) == 0xE0u) need = 3;
+    else if ((lead & 0xF8u) == 0xF0u) need = 4;
+    if (n - (i - 1) < need) return i - 1;
+    return n;
+}
+
+/* 读取完整一行（上限 lcap-1）；超长行做 UTF-8 边界修剪后消费至 '\n' 防残片污染下一行 */
+static int diag_read_line(FILE *fp, char *line, size_t lcap) {
+    if (!fgets(line, (int)lcap, fp)) return 0;
+    size_t n = strlen(line);
+    if (n > 0 && line[n - 1] != '\n') {
+        int ch;
+        while ((ch = fgetc(fp)) != EOF && ch != '\n') {}
+        n = diag_utf8_trim_incomplete(line, n);
+        if (n + 1 < lcap) {
+            line[n] = '\n';
+            line[n + 1] = '\0';
+        } else if (lcap >= 2) {
+            size_t t = diag_utf8_trim_incomplete(line, lcap - 2);
+            line[t] = '\n';
+            line[t + 1] = '\0';
+        }
+    }
+    return 1;
+}
+
+typedef struct {
+    int enabled;
+    int in_run;
+    unsigned suppressed;
+    int has_pending_hdr;
+    char pending_hdr[256];
+    char last_hdr[256];
+    char last_payload[2200];
+} diag_rg_fold_t;
+
+static int diag_is_rg_payload(const char *s) {
+    return strstr(s, "in_payload (RG)") != NULL;
+}
+
+static int diag_is_rg_hdr(const char *s) {
+    return strstr(s, "sendToSession") != NULL && strstr(s, "RG_Update") != NULL;
+}
+
+/* 写入折叠状态机输出，同时严守单段输出预算 out_limit 与全局缓冲区 cap */
+static int diag_rg_emit(char *buf, size_t *l, size_t cap,
+                        size_t *out_written, size_t out_limit,
+                        const char *s, int allow_over_limit) {
+    size_t sl = strlen(s);
+    if (sl == 0) return 1;
+    if (!allow_over_limit && *out_written > 0 && *out_written + sl > out_limit) return 0;
+    if (!diag_buf_append(buf, l, cap, s, sl)) return 0;
+    *out_written += sl;
+    return 1;
+}
+
+/* 冲刷 dio_cluster.log 连续 in_payload (RG) 折叠段，保留首条 + 折叠计数 + 末条 */
+static int diag_rg_flush(diag_rg_fold_t *f, char *buf, size_t *l, size_t cap,
+                         size_t *out_written, size_t out_limit, int allow_over_limit) {
+    int ok = 1;
+    if (!f->enabled) return 1;
+    if (f->suppressed > 1u) {
+        char note[128];
+        snprintf(note, sizeof(note), "  ... [collapsed %u repeated in_payload (RG) lines] ...\n",
+                 f->suppressed - 1u);
+        if (!diag_rg_emit(buf, l, cap, out_written, out_limit, note, allow_over_limit)) ok = 0;
+    }
+    if (ok && f->suppressed >= 1u) {
+        if (f->last_hdr[0]) {
+            if (!diag_rg_emit(buf, l, cap, out_written, out_limit, f->last_hdr, allow_over_limit)) ok = 0;
+        }
+        if (ok && f->last_payload[0]) {
+            if (!diag_rg_emit(buf, l, cap, out_written, out_limit, f->last_payload, allow_over_limit)) ok = 0;
+        }
+    }
+    f->in_run = 0;
+    f->suppressed = 0;
+    f->last_hdr[0] = '\0';
+    f->last_payload[0] = '\0';
+    if (ok && f->has_pending_hdr) {
+        if (!diag_rg_emit(buf, l, cap, out_written, out_limit, f->pending_hdr, allow_over_limit)) ok = 0;
+    }
+    f->has_pending_hdr = 0;
+    f->pending_hdr[0] = '\0';
+    return ok;
+}
+
+/* 向折叠状态机喂入一行已脱敏文本；返回 1 继续，返回 0 表示触发 out_limit 或 cap 上限 */
+static int diag_rg_feed(diag_rg_fold_t *f, const char *san,
+                        char *buf, size_t *l, size_t cap,
+                        size_t *out_written, size_t out_limit) {
+    if (!f->enabled) {
+        return diag_rg_emit(buf, l, cap, out_written, out_limit, san, 0);
+    }
+    if (diag_is_rg_hdr(san)) {
+        if (f->has_pending_hdr) {
+            /* 连续两条 RG_Update 头行中间未跟 payload：先完整收口旧段再暂存新头行 */
+            if (!diag_rg_flush(f, buf, l, cap, out_written, out_limit, 1)) return 0;
+        }
+        snprintf(f->pending_hdr, sizeof(f->pending_hdr), "%.255s", san);
+        f->has_pending_hdr = 1;
+        return 1;
+    }
+    if (diag_is_rg_payload(san)) {
+        if (!f->in_run) {
+            if (f->has_pending_hdr) {
+                if (!diag_rg_emit(buf, l, cap, out_written, out_limit, f->pending_hdr, 0)) return 0;
+                f->has_pending_hdr = 0;
+                f->pending_hdr[0] = '\0';
+            }
+            if (!diag_rg_emit(buf, l, cap, out_written, out_limit, san, 0)) return 0;
+            f->in_run = 1;
+            f->suppressed = 0;
+            f->last_hdr[0] = '\0';
+            f->last_payload[0] = '\0';
+        } else {
+            f->suppressed++;
+            if (f->has_pending_hdr) {
+                snprintf(f->last_hdr, sizeof(f->last_hdr), "%s", f->pending_hdr);
+                f->has_pending_hdr = 0;
+                f->pending_hdr[0] = '\0';
+            } else {
+                f->last_hdr[0] = '\0';
+            }
+            snprintf(f->last_payload, sizeof(f->last_payload), "%.2199s", san);
+        }
+        return 1;
+    }
+    /* 非 RG 普通关键行（Identify / INJECT: 0x5200 / 断连 / 报错等）：先完整冲刷折叠段再输出本行 */
+    if (!diag_rg_flush(f, buf, l, cap, out_written, out_limit, 1)) return 0;
+    return diag_rg_emit(buf, l, cap, out_written, out_limit, san, 0);
+}
+
+/* 将单份白名单日志按“<=12KB 全量 / >12KB 前 4KB 握手头 + 省略分隔 + 后 10KB 尾部”写入诊断包，
+ * 严格按完整行/UTF-8 边界截断并对 dio_cluster.log 折叠重复 in_payload (RG) 十六进制刷屏。 */
+static void diag_append_log_file(FILE *fp, const char *log_name, char *buf, size_t *l, size_t cap) {
+    const long SPLIT_THRESH = 12288L;
+    const size_t HEAD_LIMIT = 4096u;
+    const size_t TAIL_LIMIT = 10240u;
+    const long DIO_HEAD_SCAN_MAX = 32768L;
+    const long DIO_TAIL_WINDOW = 65536L;
+
+    if (!fp || !log_name || !buf || !l || *l + 512u >= cap) return;
+
+    long fsz = -1;
+    if (fseek(fp, 0, SEEK_END) == 0) {
+        fsz = ftell(fp);
+        (void)fseek(fp, 0, SEEK_SET);
+    }
+
+    int is_dio = (strcmp(log_name, "dio_cluster.log") == 0);
+    char hdr[160];
+    if (fsz > SPLIT_THRESH) {
+        snprintf(hdr, sizeof(hdr), "\n--- /tmp/%.64s (sanitized head+tail, %ld bytes) ---\n", log_name, fsz);
+    } else {
+        snprintf(hdr, sizeof(hdr), "\n--- /tmp/%.64s (sanitized) ---\n", log_name);
+    }
+    if (!diag_buf_append_str(buf, l, cap, hdr)) return;
+
+    /* 分配行读写与折叠状态在堆上，避免增大 QNX 线程栈压 */
+    char *line = (char *)malloc(2048u);
+    char *san = (char *)malloc(2200u);
+    diag_rg_fold_t *fold = (diag_rg_fold_t *)calloc(1, sizeof(diag_rg_fold_t));
+    if (!line || !san || !fold) {
+        free(line); free(san); free(fold);
+        return;
+    }
+    fold->enabled = is_dio;
+
+    /* 1) <= 12 KB 小文件：完整读取，不截断 */
+    if (fsz >= 0 && fsz <= SPLIT_THRESH) {
+        size_t out_n = 0;
+        while (*l + 256u < cap && diag_read_line(fp, line, 2048u)) {
+            diag_sanitize_line(line, san, 2200u);
+            if (!diag_rg_feed(fold, san, buf, l, cap, &out_n, (size_t)SPLIT_THRESH + 2048u)) break;
+        }
+        (void)diag_rg_flush(fold, buf, l, cap, &out_n, (size_t)SPLIT_THRESH + 2048u, 1);
+        free(line); free(san); free(fold);
+        return;
+    }
+
+    /* 2) > 12 KB 大文件：先保留前 4 KB 握手头（严格落在完整行边界） */
+    size_t head_out = 0;
+    long head_end = 0;
+    int hit_eof = 0;
+    while (*l + 256u < cap) {
+        long before_pos = ftell(fp);
+        if (before_pos < 0) before_pos = head_end;
+        if (is_dio && before_pos >= DIO_HEAD_SCAN_MAX && head_out > 0) break;
+        if (!diag_read_line(fp, line, 2048u)) { hit_eof = 1; break; }
+        diag_sanitize_line(line, san, 2200u);
+        if (!diag_rg_feed(fold, san, buf, l, cap, &head_out, HEAD_LIMIT)) {
+            /* 下一行会使头段超 4 KB：回退到本行行首，确保不丢失且无缝对接 */
+            (void)fseek(fp, before_pos, SEEK_SET);
+            head_end = before_pos;
+            break;
+        }
+        long after_pos = ftell(fp);
+        if (after_pos >= 0) head_end = after_pos;
+        if (head_out >= HEAD_LIMIT) break;
+    }
+
+    if (hit_eof || (fsz >= 0 && head_end >= fsz)) {
+        (void)diag_rg_flush(fold, buf, l, cap, &head_out, HEAD_LIMIT, 1);
+        free(line); free(san); free(fold);
+        return;
+    }
+
+    /* 3) dio_cluster.log 尾段优先尝试最近 64 KB 折叠窗口（若折叠后 <= 10 KB 则完整呈现至 EOF，
+     *    否则自动回退到精确尾 10 KB，保证永远保留最新日志不丢失最后一秒） */
+    long tail_off = (fsz > (long)TAIL_LIMIT) ? (fsz - (long)TAIL_LIMIT) : 0L;
+    if (is_dio && fsz > head_end + (long)TAIL_LIMIT) {
+        long cand_off = (fsz > DIO_TAIL_WINDOW) ? (fsz - DIO_TAIL_WINDOW) : head_end;
+        if (cand_off < head_end) cand_off = head_end;
+        char *tmp_out = (char *)malloc(TAIL_LIMIT + 1u);
+        diag_rg_fold_t *tf = (diag_rg_fold_t *)calloc(1, sizeof(diag_rg_fold_t));
+        if (tmp_out && tf) {
+            tf->enabled = 1;
+            tmp_out[0] = '\0';
+            size_t tl = 0, tout = 0;
+            if (fseek(fp, cand_off, SEEK_SET) == 0) {
+                if (cand_off > head_end) {
+                    int ch;
+                    while ((ch = fgetc(fp)) != EOF && ch != '\n') {}
+                }
+                long aligned = ftell(fp);
+                int fit = 1;
+                while (diag_read_line(fp, line, 2048u)) {
+                    diag_sanitize_line(line, san, 2200u);
+                    if (!diag_rg_feed(tf, san, tmp_out, &tl, TAIL_LIMIT + 1u, &tout, TAIL_LIMIT)) {
+                        fit = 0;
+                        break;
+                    }
+                }
+                if (fit && !diag_rg_flush(tf, tmp_out, &tl, TAIL_LIMIT + 1u, &tout, TAIL_LIMIT, 0)) {
+                    fit = 0;
+                }
+                if (fit && aligned >= head_end) {
+                    (void)diag_rg_flush(fold, buf, l, cap, &head_out, HEAD_LIMIT, 1);
+                    if (aligned > head_end) {
+                        char sep[96];
+                        snprintf(sep, sizeof(sep), "... [omitted %ld bytes] ...\n", aligned - head_end);
+                        if (!diag_buf_append_str(buf, l, cap, sep)) {
+                            free(tmp_out); free(tf);
+                            free(line); free(san); free(fold);
+                            return;
+                        }
+                    }
+                    (void)diag_buf_append(buf, l, cap, tmp_out, tl);
+                    free(tmp_out); free(tf);
+                    free(line); free(san); free(fold);
+                    return;
+                }
+            }
+        }
+        free(tmp_out);
+        free(tf);
+        (void)fseek(fp, head_end, SEEK_SET);
+    }
+
+    /* 4) 头尾重叠（如 12~14 KB 文件）：直接无缝续读至 EOF，零重复、零虚假省略行 */
+    if (tail_off <= head_end) {
+        size_t cont_out = 0;
+        while (*l + 256u < cap && diag_read_line(fp, line, 2048u)) {
+            diag_sanitize_line(line, san, 2200u);
+            if (!diag_rg_feed(fold, san, buf, l, cap, &cont_out, TAIL_LIMIT + 2048u)) break;
+        }
+        (void)diag_rg_flush(fold, buf, l, cap, &cont_out, TAIL_LIMIT + 2048u, 1);
+        free(line); free(san); free(fold);
+        return;
+    }
+
+    /* 5) 头尾分离：先冲刷头段折叠态，再跳转尾段起点并跳过首个半截行对齐 UTF-8/行首边界 */
+    (void)diag_rg_flush(fold, buf, l, cap, &head_out, HEAD_LIMIT, 1);
+    if (fseek(fp, tail_off, SEEK_SET) == 0) {
+        int ch;
+        while ((ch = fgetc(fp)) != EOF && ch != '\n') {}
+        long tail_aligned = ftell(fp);
+        if (tail_aligned > head_end) {
+            char sep[96];
+            snprintf(sep, sizeof(sep), "... [omitted %ld bytes] ...\n", tail_aligned - head_end);
+            if (!diag_buf_append_str(buf, l, cap, sep)) {
+                free(line); free(san); free(fold);
+                return;
+            }
+        }
+        memset(fold, 0, sizeof(*fold));
+        fold->enabled = is_dio;
+        size_t tail_out = 0;
+        while (*l + 256u < cap && diag_read_line(fp, line, 2048u)) {
+            diag_sanitize_line(line, san, 2200u);
+            if (!diag_rg_feed(fold, san, buf, l, cap, &tail_out, TAIL_LIMIT + 2048u)) break;
+        }
+        (void)diag_rg_flush(fold, buf, l, cap, &tail_out, TAIL_LIMIT + 2048u, 1);
+    }
+
+    free(line); free(san); free(fold);
+}
+
 static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     const size_t CAP = 256u * 1024u;
     char *buf = (char *)malloc(CAP);
     if (!buf) { send_json(fd, 500, 0, "内存不足"); return; }
+    buf[0] = '\0';
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
@@ -1376,7 +1710,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
-    l += (size_t)snprintf(buf + l, CAP - l,
+    diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
@@ -1395,10 +1729,10 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "v23_always_clear"), dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
-        dir_file_exists(pf_dir, "no_online_main_user"));
+        dir_file_exists(pf_dir, "no_online_main_user")));
     if (l + 256 < CAP) {
         l += append_media_state_summary(buf + l, CAP - l);
-        l += (size_t)snprintf(buf + l, CAP - l, "\n");
+        diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "\n"));
     }
 
     /* Include dash.conf & cl.conf (non-sensitive display config) */
@@ -1406,15 +1740,14 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     for (int i = 0; cfgs[i] && l + 1024 < CAP; i++) {
         FILE *fp = fopen(cfgs[i], "r");
         if (!fp) continue;
-        l += (size_t)snprintf(buf + l, CAP - l, "--- %s ---\n", cfgs[i]);
+        diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "--- %s ---\n", cfgs[i]));
         char line[512], san[540];
         while (fgets(line, sizeof(line), fp) && l + 600 < CAP) {
             diag_sanitize_line(line, san, sizeof(san));
-            size_t sl = strlen(san);
-            memcpy(buf + l, san, sl); l += sl;
+            if (!diag_buf_append_str(buf, &l, CAP, san)) break;
         }
         fclose(fp);
-        l += (size_t)snprintf(buf + l, CAP - l, "\n");
+        diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "\n"));
     }
 
     /* Include crashlog directory listing (names & sizes only) */
@@ -1422,35 +1755,26 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     for (int i = 0; cdirs[i] && l + 1024 < CAP; i++) {
         DIR *d = opendir(cdirs[i]);
         if (!d) continue;
-        l += (size_t)snprintf(buf + l, CAP - l, "--- ls %s ---\n", cdirs[i]);
+        diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "--- ls %s ---\n", cdirs[i]));
         struct dirent *de;
         int n = 0;
         while ((de = readdir(d)) != NULL && n < 40 && l + 256 < CAP) {
             if (de->d_name[0] == '.') continue;
-            l += (size_t)snprintf(buf + l, CAP - l, "  %s\n", de->d_name);
+            diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "  %s\n", de->d_name));
             n++;
         }
         closedir(d);
     }
 
-    /* Tail last 12 KB of each allowlisted /tmp log with automatic redaction */
+    /* Include each allowlisted /tmp log (head 4KB + tail 10KB when > 12KB) with automatic redaction */
+    const char *sys_log_dir = get_sys_log_dir();
     for (int i = 0; SYS_LOG_ALLOW[i] && l + 2048 < CAP; i++) {
-        char path[256];
-        snprintf(path, sizeof(path), "/tmp/%s", SYS_LOG_ALLOW[i]);
+        char path[384];
+        int pn = snprintf(path, sizeof(path), "%s/%s", sys_log_dir, SYS_LOG_ALLOW[i]);
+        if (pn <= 0 || (size_t)pn >= sizeof(path)) continue;
         FILE *fp = fopen(path, "r");
         if (!fp) continue;
-        if (fseek(fp, 0, SEEK_END) == 0) {
-            long fsz = ftell(fp);
-            if (fsz > 12288) fseek(fp, fsz - 12288, SEEK_SET);
-            else fseek(fp, 0, SEEK_SET);
-        }
-        l += (size_t)snprintf(buf + l, CAP - l, "\n--- /tmp/%s (sanitized tail) ---\n", SYS_LOG_ALLOW[i]);
-        char line[512], san[540];
-        while (fgets(line, sizeof(line), fp) && l + 600 < CAP) {
-            diag_sanitize_line(line, san, sizeof(san));
-            size_t sl = strlen(san);
-            memcpy(buf + l, san, sl); l += sl;
-        }
+        diag_append_log_file(fp, SYS_LOG_ALLOW[i], buf, &l, CAP);
         fclose(fp);
     }
 

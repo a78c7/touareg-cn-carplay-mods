@@ -75,7 +75,7 @@ Optional modules: wired **15" Full-Screen Baidu CarLife+ with HUD** (independent
 3. **Run the configurator & save (required)**: Launch `改装设置（Windows）.exe` or `改装设置（Mac）.command`, click the driver preset, set a 6–16 character console PIN, and click **Save** (all modules default to off; if prompted as unsigned, allow via Windows "More info → Run anyway" or macOS Privacy & Security).
 4. **Flash in the car**: Safely eject → **start the engine** → plug into a **front data USB port** (center console or armrest; rear ports are charge-only, no hubs/extensions). Wait ~10 s for automatic flashing and reboots, then remove the USB when prompted.
 
-Once connected to CarPlay, switch the cluster to the Navigation tab and press **`VIEW`** on the steering wheel to collapse the side dials. If black sidebars remain after the first flash, forget the car in iPhone CarPlay settings and reconnect once.
+Once connected to CarPlay, switch the cluster to the Navigation tab to display the map and data widgets; to hide the translucent side dial boxes for a full-width map view, toggle them off in the 15" head-unit **Settings → Instrument Cluster** menu. If black sidebars remain after the first flash, forget the car in iPhone CarPlay settings and reconnect once.
 
 ---
 

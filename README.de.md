@@ -75,7 +75,7 @@ Optional: kabelgebundenes **15" Vollbild-Baidu-CarLife+ mit HUD**, Blocker für 
 3. **Konfigurator ausführen & speichern (Pflicht)**: `改装设置（Windows）.exe` oder `改装设置（Mac）.command` starten, empfohlenes Paket wählen, 6–16-stellige PIN vergeben und speichern (alle Module sind standardmäßig aus; bei Unsigniert-Hinweis unter Windows/macOS manuell freigeben).
 4. **Im Fahrzeug flashen**: Stick sicher auswerfen → **Motor starten** → in einen **vorderen Daten-USB-Port** stecken (Mittelkonsole/Armlehne; keine Hubs/Verlängerungen). Nach ~10 s startet das Update automatisch mit mehreren Neustarts; Stick nach Aufforderung abziehen.
 
-Nach CarPlay-Verbindung im Cockpit zur Navigationsansicht wechseln und **`VIEW`** am Lenkrad drücken, um die Rundinstrumente auszublenden. Bei anhaltenden schwarzen Rändern das Fahrzeug einmal in den iPhone-CarPlay-Einstellungen ignorieren und neu koppeln.
+Nach CarPlay-Verbindung im Cockpit zur Navigationsansicht wechseln, um Karte und Datenboxen anzuzeigen; zum Ausblenden der seitlichen halbtransparenten Rundinstrumente/Anzeigefelder für die Vollbildkarte diese im 15"-Infotainment unter **Einstellungen → Kombiinstrument** deaktivieren. Bei anhaltenden schwarzen Rändern das Fahrzeug einmal in den iPhone-CarPlay-Einstellungen ignorieren und neu koppeln.
 
 ---
 

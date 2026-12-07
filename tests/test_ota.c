@@ -131,7 +131,7 @@ static void test_sha256_and_ed25519_vectors(void) {
 }
 
 static void test_diag_sanitize(void) {
-    char san[256];
+    char san[512];
     diag_sanitize_line("psk=\"MySecretPass123\" pin=889900\n", san, sizeof(san));
     assert(strstr(san, "MySecretPass123") == NULL && strstr(san, "889900") == NULL);
     diag_sanitize_line("GET /api/diag?pin=654321 HTTP/1.1\n", san, sizeof(san));
@@ -148,6 +148,42 @@ static void test_diag_sanitize(void) {
     assert(strstr(san, "WVGZZZCRZPD012345") == NULL && strstr(san, "13812345678") == NULL);
     diag_sanitize_line("t=1700000000 spd=86.5 rpm=2100\n", san, sizeof(san));
     assert(strcmp(san, "t=1700000000 spd=86.5 rpm=2100\n") == 0);
+
+    /* P1-1 正例：cl_probe.log SessionSetup 的 "name" : "..."、"deviceID" 与 MAC 地址脱敏 */
+    diag_sanitize_line("    \"name\" : \"张三的 iPhone\"\n", san, sizeof(san));
+    assert(strcmp(san, "    \"name\" : \"[REDACTED]\"\n") == 0);
+    diag_sanitize_line("    \"name\" : \"张三的 iPhone\",\n", san, sizeof(san));
+    assert(strcmp(san, "    \"name\" : \"[REDACTED]\",\n") == 0);
+    diag_sanitize_line("    \"deviceID\" : \"20:0e:2b:98:34:44\"\n", san, sizeof(san));
+    assert(strcmp(san, "    \"deviceID\" : \"[REDACTED]\"\n") == 0);
+    diag_sanitize_line("    \"deviceID\":\"AA:BB:CC:DD:EE:FF\",\n", san, sizeof(san));
+    assert(strcmp(san, "    \"deviceID\" : \"[REDACTED]\",\n") == 0);
+    diag_sanitize_line("    \"macAddress\" : \"00:00:22:44:66:88\"\n", san, sizeof(san));
+    assert(strcmp(san, "    \"macAddress\" : \"[REDACTED]\"\n") == 0);
+    diag_sanitize_line("peer=a1:B2:c3:D4:e5:F6 connected bssid=11:22:33:44:55:66\n", san, sizeof(san));
+    assert(strcmp(san, "peer=[REDACTED] connected bssid=[REDACTED]\n") == 0);
+
+    /* P1-1 反例：严禁误伤 theme_status.json 紧凑皮肤名、3 段时间戳及常规十六进制日志 */
+    const char *theme_line =
+        "{\"ok\":true,\"mode\":\"v23_gles60\",\"theme_name\":\"双表巡航 · 地图中置\","
+        "\"themes\":[{\"id\":\"twin_gauge_map\",\"name\":\"双表巡航 · 地图中置\"}]}\n";
+    diag_sanitize_line(theme_line, san, sizeof(san));
+    assert(strcmp(san, theme_line) == 0);
+    diag_sanitize_line("    \"name\":\"双表巡航 · 地图中置\",\n", san, sizeof(san));
+    assert(strcmp(san, "    \"name\":\"双表巡航 · 地图中置\",\n") == 0);
+
+    const char *ts_line = "[00:01:53] sendToSession[259]: sid=1 msgid=0x5201 (RG_Update)\n";
+    diag_sanitize_line(ts_line, san, sizeof(san));
+    assert(strcmp(san, ts_line) == 0);
+
+    const char *hex_line = "    in_payload (RG) (144 bytes): 40 40 00 90 52 01 00 06 00 00\n";
+    diag_sanitize_line(hex_line, san, sizeof(san));
+    assert(strcmp(san, hex_line) == 0);
+
+    /* 7 段冒号序列及超长首尾段不得误判为 6 段 MAC */
+    const char *non_mac = "ext=aa:bb:cc:dd:ee:ff:00 bad1=012:34:56:78:9a:bc bad2=11:22:33:44:55:667\n";
+    diag_sanitize_line(non_mac, san, sizeof(san));
+    assert(strcmp(san, non_mac) == 0);
 }
 
 static void test_ota_octal_overflow(void) {
