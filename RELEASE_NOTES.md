@@ -30,7 +30,7 @@
   - **冻结皮肤脚本 API 并删净 24 处幽灵字段/无效参数**：明确浏览器预览器为布局与数据结构参考沙盒（实车默认稳锁 `30fps`、`ctx.poly` 仅支持凸多边形），彻底删除真机不存在的 3 项 `bus.conf.items/r_items/smooth`、14 个非列表 `*Raw` 与 7 处静默丢弃绘图参数，补齐全部 `bus.media.*` 接口说明并对齐 `apple_music_demo.js` 顶边安全区（`y=200`）与三方逐字节同步；
   - **首页视觉与新手排障重构**：第一性原理精简中/英/德三语 `README`、新增 GitHub Issue 排障表单与发版防下错指引、同步更新 `USB/AGENTS.md`，清空主干 `tools/test-packs/` 滞留的 10 个历史测试 `.zip`。
 - **车机核心产物校验和与验证（全部通过 QNX ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 直接 `gl*`、Java `48.0`、Host ASan+UBSan GCC/Clang、Go `-race` 与 `cppcheck` 全量门禁）**：
-  - `cl_render`（`1,534,696 B`）：`71a37c07ef9c58ca421c0319c1d7948bf36ad7e743bb7daa99bc0c7ab84f4226`
+  - `cl_render`（`1,534,696 B`）：`ab60dfe752ee13bc4226fd090841fabc4b3f3c8a0ad418ab97087e9549fb28c4`
   - `touareg_netd`（`190,336 B`）：`8ed48668615d9a5c7cf7eee705ee688b87b62b0178f7e07bc28edcdc17977bdf`
   - `clusterd`（`22,104 B`）：`95c2546792bbb8878597d33c81c9edc10ccdffedf84352fa231c0f76b1adc657`
   - `cl_probe.so`（`46,792 B`）：`5d76de56a821a7ebbe3711bc61f27598cc66bcce038e2ca2f6bc107dcb34b036`

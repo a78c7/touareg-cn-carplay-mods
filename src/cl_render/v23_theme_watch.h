@@ -40,6 +40,7 @@ typedef enum {
 
 typedef struct {
     int            skip_persisted_on_boot;
+    int            skip_sig_pending;
     v23_file_sig_t skip_saved_sig;
     int            had_live;
     int            had_saved;
@@ -100,10 +101,26 @@ static inline v23_file_sig_t v23_stat_theme_sig_path(const char *path) {
 }
 
 /* /tmp 位于 QNX /dev/shmem（严禁 rename）：优先以 seq_path 的递增序号作为新版本提交完成信号；
- * 若 seq_path 存在但正处于 0 字节截断暂态或瞬态读错，则标 transient_err=1 沿用上次 seq 跳过本轮。 */
+ * 若 live_path 正处于二次覆写 O_TRUNC 0 字节暂态且 seq_path 仍在位，或 seq_path 处于 0 字节截断暂态/瞬态读错，
+ * 均标 transient_err=1 沿用上次有效状态跳过本轮，消除微秒窗误退回闪屏。 */
 static inline v23_file_sig_t v23_stat_live_sig_paths(const char *live_path, const char *seq_path) {
-    v23_file_sig_t sig = v23_stat_theme_sig_path(live_path);
-    if (sig.transient_err || !sig.exists || !seq_path || !seq_path[0]) {
+    struct stat lst;
+    v23_file_sig_t sig;
+    memset(&sig, 0, sizeof(sig));
+    if (stat(live_path, &lst) != 0) {
+        return v23_classify_stat_sig(-1, errno, 0, 0u, 0u);
+    }
+    if (lst.st_size <= 0) {
+        if (seq_path && seq_path[0]) {
+            struct stat sst;
+            if (stat(seq_path, &sst) == 0 || (errno != ENOENT && errno != ENOTDIR)) {
+                sig.transient_err = 1;
+            }
+        }
+        return sig;
+    }
+    sig = v23_classify_stat_sig(0, 0, (int64_t)lst.st_mtime, (uint64_t)lst.st_size, (uint64_t)lst.st_ino);
+    if (!seq_path || !seq_path[0]) {
         return sig;
     }
     struct stat sst;
@@ -149,7 +166,9 @@ static inline void v23_theme_watch_init(v23_theme_watch_t *w,
                                         v23_file_sig_t boot_saved_sig) {
     memset(w, 0, sizeof(*w));
     w->skip_persisted_on_boot = boot_sentinel_present ? 1 : 0;
-    if (!boot_saved_sig.transient_err) {
+    if (boot_saved_sig.transient_err) {
+        if (w->skip_persisted_on_boot) w->skip_sig_pending = 1;
+    } else {
         w->skip_saved_sig = boot_saved_sig;
     }
 }
@@ -185,7 +204,10 @@ static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
 
     /* 第二刀：若冷启动曾因哨兵跳过旧固化皮肤，一旦检测 my_theme.js 指纹变化（重新固化保存），立即解除锁定 */
     if (w->skip_persisted_on_boot && !saved_transient) {
-        if (!saved_sig.exists) {
+        if (w->skip_sig_pending) {
+            w->skip_saved_sig = saved_sig;
+            w->skip_sig_pending = 0;
+        } else if (!saved_sig.exists) {
             /* 原坏文件已被删除：更新基线，确保随后新建文件必定触发解锁 */
             w->skip_saved_sig.exists = 0;
             w->skip_saved_sig.mtime = 0;
@@ -209,10 +231,10 @@ static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
         w->had_live = 1;
         return V23_WATCH_LOAD_LIVE;
     }
-    if (!has_live && !live_transient && w->had_live) {
+    if (!has_live && !live_transient && !saved_transient && w->had_live) {
         w->had_live = 0;
         if (has_saved) {
-            if (!saved_transient) w->last_saved_sig = saved_sig;
+            w->last_saved_sig = saved_sig;
             w->had_saved = 1;
             w->saved_miss_streak = 0;
             return V23_WATCH_LOAD_SAVED;

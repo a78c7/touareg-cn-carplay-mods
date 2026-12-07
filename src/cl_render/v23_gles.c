@@ -109,7 +109,9 @@ static void v23_diag(const char *fmt, ...) {
     if (pfx >= (int)sizeof(buf) - 2) pfx = (int)sizeof(buf) - 2;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf + pfx, sizeof(buf) - 2 - (size_t)pfx, fmt, ap);
+    /* 传入 sizeof(buf) - 1 - pfx 确保截断时 vsnprintf 写满 buf[0..sizeof-3] 并在 buf[sizeof-2] 写 NUL，
+     * 随后 buf[total++] = '\n' 恰好覆写该 NUL，绝不向日志写入嵌入 '\0' */
+    int n = vsnprintf(buf + pfx, sizeof(buf) - 1 - (size_t)pfx, fmt, ap);
     va_end(ap);
     if (n < 0) return;
     int total = pfx + n;

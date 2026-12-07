@@ -1040,7 +1040,15 @@ static void test_v23_theme_reload_hardening(void) {
         assert(s_mid.exists == 1 && s_mid.transient_err == 0 && s_mid.ino == 1u);
         assert(v23_theme_watch_poll(&w, 1, s_mid, empty, &cleared) == V23_WATCH_NONE);
 
+        /* 模拟二次热试跑 live.js 正被 open(O_TRUNC) 截断为 0 字节而 seq 仍在位 -> 标 transient_err=1，绝不误退回 builtin */
+        f = fopen(live_p, "wb"); assert(f); fclose(f);
+        v23_file_sig_t s_live_zero = v23_stat_live_sig_paths(live_p, seq_p);
+        assert(s_live_zero.transient_err == 1);
+        assert(v23_theme_watch_poll(&w, 1, s_live_zero, empty, &cleared) == V23_WATCH_NONE);
+        assert(w.had_live == 1);
+
         /* 模拟 seq 正被 O_TRUNC 为 0 字节暂态 -> 标 transient_err=1，沿用上次 seq 跳过本轮，绝不误退回 builtin */
+        f = fopen(live_p, "wb"); assert(f); fputs("const THEME={id:'v2_longer_payload'};", f); fclose(f);
         f = fopen(seq_p, "wb"); assert(f); fclose(f);
         v23_file_sig_t s_zero = v23_stat_live_sig_paths(live_p, seq_p);
         assert(s_zero.transient_err == 1);
@@ -1056,6 +1064,47 @@ static void test_v23_theme_reload_hardening(void) {
 
         unlink(live_p);
         unlink(seq_p);
+    }
+
+    /* 8f. 红队边界回归：live 消失同时遇 saved_transient=1（had_saved=0 与 had_saved=1 双态）均推迟决策绝不误读/闪回 builtin；
+     *     以及冷启动 boot_saved_sig.transient_err=1 时延迟捕获 skip_saved_sig 不误解锁 */
+    {
+        v23_file_sig_t live_1   = { 1, 0, 0, 1u, 0 };
+        v23_file_sig_t saved_v2 = { 1, 1700002000LL, 12345u, 5002u, 0 };
+
+        /* 场景 A（首次固化 had_saved=0）：live 消失 + saved_transient=1 -> 推迟 1 轮，绝不闪回 builtin */
+        v23_theme_watch_t w0;
+        v23_theme_watch_init(&w0, 0, empty);
+        assert(v23_theme_watch_poll(&w0, 1, live_1, empty, &cleared) == V23_WATCH_LOAD_LIVE);
+        assert(w0.had_live == 1 && w0.had_saved == 0);
+        assert(v23_theme_watch_poll(&w0, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(w0.had_live == 1 && w0.had_saved == 0);
+        /* 下轮 /mnt/app 恢复可见 saved_v2 -> 一步直切 V23_WATCH_LOAD_SAVED（0 次闪回 builtin） */
+        assert(v23_theme_watch_poll(&w0, 1, empty, saved_v2, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(w0.had_live == 0 && w0.had_saved == 1);
+
+        /* 场景 B（已有固化 had_saved=1）：live 消失 + saved_transient=1 -> 推迟 1 轮，绝不驱动读 EBUSY 文件 */
+        v23_theme_watch_t w1;
+        v23_theme_watch_init(&w1, 0, saved_v1);
+        assert(v23_theme_watch_poll(&w1, 1, empty, saved_v1, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(v23_theme_watch_poll(&w1, 1, live_1, saved_v1, &cleared) == V23_WATCH_LOAD_LIVE);
+        assert(w1.had_live == 1 && w1.had_saved == 1);
+        assert(v23_theme_watch_poll(&w1, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(w1.had_live == 1 && w1.had_saved == 1);
+        /* 恢复后直接加载最新 saved_v2 */
+        assert(v23_theme_watch_poll(&w1, 1, empty, saved_v2, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(w1.had_live == 0 && w1.had_saved == 1 && w1.last_saved_sig.ino == 5002u);
+
+        /* 场景 C（冷启动哨兵 + boot_saved_sig.transient_err=1）：首轮恢复时捕获旧指纹继续跳过，改写新文件才解锁 */
+        v23_theme_watch_t wb;
+        v23_theme_watch_init(&wb, 1, transient);
+        assert(wb.skip_persisted_on_boot == 1 && wb.skip_sig_pending == 1);
+        assert(v23_theme_watch_poll(&wb, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(wb.skip_persisted_on_boot == 1 && wb.skip_sig_pending == 1);
+        assert(v23_theme_watch_poll(&wb, 1, empty, saved_v1, &cleared) == V23_WATCH_NONE);
+        assert(wb.skip_persisted_on_boot == 1 && wb.skip_sig_pending == 0 && cleared == 0);
+        assert(v23_theme_watch_poll(&wb, 1, empty, saved_v2, &cleared) == V23_WATCH_LOAD_SAVED);
+        assert(wb.skip_persisted_on_boot == 0 && cleared == 1);
     }
 
     printf("  [PASS] v23 theme reload hardening: transient stat, 4-poll miss debounce, FNV-1a dedup & live_seq race guard\n");
