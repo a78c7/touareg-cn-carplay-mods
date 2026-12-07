@@ -117,7 +117,7 @@ function render(ctx, bus, state) {
 - `ctx.drawNavCard(x, y, w, h)` — 渲染大字 CarPlay 导航卡（无额外 `opts` 参数，透明度由 `dash.conf` `alpha` 统一控制）
 - `ctx.drawTurnArrow(x, y, size, turnType, opts)` — 单独绘制转向矢量图标（`turnType`: `"straight"|"left"|"right"|"slight_left"|"slight_right"|"uturn"|"roundabout"`；`opts`: `{ color }`）
 - `ctx.drawCoverBlur(opts)` — 渲染全屏专辑封面光学毛玻璃背景（硬件双线性模糊 + 切歌 0.65s 叠化 + 左侧柔暗护目蒙版；无封面时自动绘深色渐变底）；`opts`: `{ alpha, darken, vignette }`
-- `ctx.drawCover(x, y, w, h, opts)` — 绘制圆角高清专辑封面（384×384 居中裁方，需结合 `bus.media.hasCover`）；`opts`: `{ radius, alpha, borderWidth, borderColor }`
+- `ctx.drawCover(x, y, w, h, opts)` — 绘制圆角高清专辑封面（384×384 居中裁方，需结合 `bus.media.hasCover`）；`opts`: `{ radius, alpha, borderWidth, borderColor, rotationDeg }`（`rotationDeg` 围绕封面中心顺时针旋转角度，支持跨 `360°` 持续累加实现黑胶旋转）
 - `ctx.drawMediaText(slot, str, x, y, opts)` — 在独立 2 槽动态歌词纹理（`slot`: `0` 主行 / `1` 副行）中绘制高频刷新歌词/歌名，**不挤占主 512 槽表盘字形图集**，内置自动缩字与省略号截断；`opts`: `{ size, bold, color, align, baseline, maxWidth, shadow }`
 
 ---

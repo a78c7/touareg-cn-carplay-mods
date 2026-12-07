@@ -2219,7 +2219,21 @@ static void v23_op_draw_cover(void *u, float x, float y, float w, float h, const
     }
     if (!mc->inited || !mc->cover_valid || !mc->cover_tex || !gc->prog_map || w <= 1.0f || h <= 1.0f) return;
     float q[24];
-    v23_ndc_quad(q, x, y, w, h, (float)gc->win_w, (float)gc->win_h);
+    float ww = (float)gc->win_w, wh = (float)gc->win_h;
+    v23_ndc_quad(q, x, y, w, h, ww, wh);
+    float degrees = v23_normalize_rotation_deg(o->rotation_deg);
+    if (degrees != 0.0f && ww > 0.0f && wh > 0.0f) {
+        float angle = degrees * 0.017453292519943295f;
+        float c = nav_cosf(angle), s = nav_sinf(angle);
+        float cx = x + w * 0.5f, cy = y + h * 0.5f;
+        /* 在屏幕像素空间围绕中心刚体旋转 quad 顶点，保持 v_uv 不变，避免宽屏拉伸形变 */
+        for (int i = 0; i < 24; i += 4) {
+            float dx = (q[i + 2] - 0.5f) * w;
+            float dy = (q[i + 3] - 0.5f) * h;
+            q[i]     = (cx + c * dx - s * dy) / ww * 2.0f - 1.0f;
+            q[i + 1] = 1.0f - (cy + s * dx + c * dy) / wh * 2.0f;
+        }
+    }
     v23_use_prog(gc, gc->prog_map);
     v23_bind_tex0(gc, mc->cover_tex);
     gl_Uniform1i(gc->loc.map_tex, 0);

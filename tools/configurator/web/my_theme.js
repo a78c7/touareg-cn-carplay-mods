@@ -70,7 +70,7 @@
  *    - ctx.drawNavCard(x, y, w, h)                     // 复用大字导航卡（无 alpha 覆盖参数，透明度由 dash.conf 控制）
  *    - ctx.drawTurnArrow(x, y, size, bus.nav.turnType, { color }) // 支持 straight/left/right/slight_left/slight_right/uturn/roundabout
  *    - ctx.drawCoverBlur({ alpha, darken, vignette })  // 全屏专辑封面毛玻璃模糊底（自带切歌 0.65s 叠化与护目暗幕）
- *    - ctx.drawCover(x, y, w, h, { radius, alpha, borderWidth, borderColor }) // 高清圆角专辑封面（需先判 bus.media.hasCover）
+ *    - ctx.drawCover(x, y, w, h, { radius, alpha, borderWidth, borderColor, rotationDeg }) // 高清圆角专辑封面（需先判 bus.media.hasCover；rotationDeg 支持跨 360° 持续累加黑胶旋转）
  *    - ctx.drawMediaText(slot, str, x, y, { size, bold, color, align, baseline, maxWidth, shadow })
  *      * 音乐歌词/歌名专用独立 2 槽纹理（slot: 0 主行 / 1 副行），高频刷新歌词不挤占主表盘 512 槽字形图集，内置自动缩字与省略号截断。
  *

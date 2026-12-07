@@ -25,6 +25,8 @@ typedef struct {
     int cover_blur_n, cover_n, media_text_n;
     int dash_left_n, dash_right_n, nav_left_n, nav_right_n;
     float last_r, last_g, last_b, last_a;
+    float cover_rots[16];
+    int   cover_rot_n;
     char last_text[128];
     char last_arrow[32];
 } mock_rec_t;
@@ -57,7 +59,12 @@ static void m_nav(void *u, float x, float y, float w, float h, int a) {
 }
 static void m_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgba_t c) { (void)x;(void)y;(void)sz;(void)c; mock_rec_t *m = (mock_rec_t *)u; m->arrow_n++; snprintf(m->last_arrow, sizeof(m->last_arrow), "%s", tp ? tp : ""); }
 static void m_cover_blur(void *u, const v23_cover_blur_opts_t *o) { (void)o; ((mock_rec_t *)u)->cover_blur_n++; }
-static void m_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)o; ((mock_rec_t *)u)->cover_n++; }
+static void m_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) {
+    (void)x; (void)y; (void)w; (void)h;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->cover_n++;
+    if (o && m->cover_rot_n < 16) m->cover_rots[m->cover_rot_n++] = o->rotation_deg;
+}
 static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) { (void)slot;(void)s;(void)x;(void)y;(void)o; ((mock_rec_t *)u)->media_text_n++; }
 
 static v23_draw_ops_t make_ops(mock_rec_t *m) {
@@ -585,6 +592,61 @@ int main(void) {
         }
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + 7 fuses + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
+    /* 13. Issue #16 ctx.drawCover({ rotationDeg }): positive/negative, >360 wrap, NaN/Infinity/overflow guards */
+    {
+        if (fabsf(v23_normalize_rotation_deg(0.0f) - 0.0f) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(45.5f) - 45.5f) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(-135.25f) - (-135.25f)) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(360.0f) - 0.0f) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(-360.0f) - 0.0f) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(765.0f) - 45.0f) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(-405.0f) - (-45.0f)) > 1e-5f ||
+            fabsf(v23_normalize_rotation_deg(36000.25f) - 0.25f) > 1e-4f ||
+            v23_normalize_rotation_deg(NAN) != 0.0f ||
+            v23_normalize_rotation_deg(INFINITY) != 0.0f ||
+            v23_normalize_rotation_deg(-INFINITY) != 0.0f) {
+            fprintf(stderr, "FAIL v23_normalize_rotation_deg direct bounds\n");
+            fails++;
+        }
+
+        mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+        v23_draw_ops_t ops = make_ops(&rec);
+        v23_sandbox_t sb;
+        v23_sandbox_init(&sb, &ops);
+        const char *rotjs =
+            "const THEME={id:'vinyl_rot',name:'黑胶旋转单测'};\n"
+            "function render(ctx, bus) {\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: 45 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: -135.5 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: 765 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: -405 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: 36000.25 });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: NaN });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: Infinity });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: -Infinity });\n"
+            "  ctx.drawCover(100, 200, 280, 280, { radius: 140, rotationDeg: 1e40 });\n"
+            "}\n";
+        v23_bus_t bus = make_bus(1, 0);
+        bus.media_has_cover = 1;
+        const float want_rots[10] = { 0.0f, 45.0f, -135.5f, 45.0f, -45.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f };
+        if (v23_sandbox_load_code(&sb, "vinyl_rot.js", rotjs, strlen(rotjs)) != 0 ||
+            v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+            rec.cover_rot_n != 10) {
+            fprintf(stderr, "FAIL drawCover rotationDeg load/render (n=%d err=%s)\n", rec.cover_rot_n, sb.last_err);
+            fails++;
+        } else {
+            for (int i = 0; i < 10; i++) {
+                if (!isfinite(rec.cover_rots[i]) || fabsf(rec.cover_rots[i] - want_rots[i]) > 1e-3f) {
+                    fprintf(stderr, "FAIL drawCover rotationDeg[%d]: got=%.4f want=%.4f\n",
+                            i, rec.cover_rots[i], want_rots[i]);
+                    fails++;
+                }
+            }
+        }
+        v23_sandbox_destroy(&sb);
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
     return fails;
 }

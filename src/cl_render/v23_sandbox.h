@@ -122,9 +122,17 @@ typedef struct {
 } v23_cover_blur_opts_t;
 
 typedef struct {
-    float radius, alpha, border_width;
+    float radius, alpha, border_width, rotation_deg;
     v23_rgba_t border_col;
 } v23_cover_opts_t;
+
+/* 将封面旋转角归一化到 (-360, 360)，非有限值安全归零，支持黑胶持续累加跨圈旋转 */
+static inline float v23_normalize_rotation_deg(float degrees) {
+    if (!isfinite(degrees) || degrees == 0.0f) return 0.0f;
+    float r = fmodf(degrees, 360.0f);
+    if (!isfinite(r) || r == 0.0f) return 0.0f;
+    return r;
+}
 
 typedef struct {
     float size, max_width, shadow;
@@ -1068,10 +1076,12 @@ static JSValue v23_fn_draw_cover(JSContext *ctx, JSValueConst th, int argc, JSVa
         JSValueConst opt = (argc > 4) ? argv[4] : JS_UNDEFINED;
         v23_rgba_t none = { 0, 0, 0, 0, 0 };
         v23_cover_opts_t o;
+        memset(&o, 0, sizeof(o));
         o.radius       = v23_opt_f(ctx, opt, "radius", 22.0f);
         o.alpha        = v23_opt_f(ctx, opt, "alpha", 1.0f);
         o.border_width = v23_opt_f(ctx, opt, "borderWidth", 0.0f);
         o.border_col   = v23_opt_col(ctx, opt, "borderColor", none);
+        o.rotation_deg = v23_normalize_rotation_deg(v23_opt_f(ctx, opt, "rotationDeg", 0.0f));
         g->ops->draw_cover(g->ops->user, x, y, w, h, &o);
     }
     return JS_UNDEFINED;
