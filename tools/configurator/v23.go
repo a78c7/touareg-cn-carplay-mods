@@ -32,7 +32,7 @@ var (
 	reV23BlockCmt = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	reV23LineCmt  = regexp.MustCompile(`//[^\n]*`)
 	reV23Forbid   = regexp.MustCompile(`\b(window|document|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|eval|Function|importScripts|setTimeout|setInterval)\b`)
-	reV23Name     = regexp.MustCompile(`\bname\s*:\s*["']([^"']{1,60})["']`)
+	reV23Name     = regexp.MustCompile(`(?:^|[\s,{])["']?name["']?\s*:\s*["']([^"']{1,60})["']`)
 )
 
 func (p pkg) v23Dir() string {

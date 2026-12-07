@@ -83,3 +83,83 @@ func TestV23ConfigRoundTrip(t *testing.T) {
 		t.Fatalf("expected cleared state, got %+v", st2)
 	}
 }
+
+func TestV23ThemeNameRegex(t *testing.T) {
+	cases := []struct {
+		desc string
+		code string
+		want string // "" 表示不应匹配，readV23 回退为 "my_theme.js"
+	}{
+		{
+			desc: "标准 JS 键名 + 双引号中文",
+			code: `const THEME = { id: 't1', name: "中文名", render(ctx, bus) {} };`,
+			want: "中文名",
+		},
+		{
+			desc: "JSON 风格双引号键名（Issue #16 黑胶皮肤）",
+			code: "const THEME = {\n  \"id\": \"vinyl\",\n  \"name\": \"CarPlay 黑胶播放器\",\n  render(ctx, bus) {}\n};\n",
+			want: "CarPlay 黑胶播放器",
+		},
+		{
+			desc: "JSON 风格紧贴花括号无空格",
+			code: `const THEME = {"name": "CarPlay 黑胶播放器", render(ctx, bus) {}};`,
+			want: "CarPlay 黑胶播放器",
+		},
+		{
+			desc: "单引号键名 + 单引号值",
+			code: `const THEME = { id: 'x', 'name': 'x', render(ctx, bus) {} };`,
+			want: "x",
+		},
+		{
+			desc: "顶格 name 键名",
+			code: `name: "顶格皮肤"`,
+			want: "顶格皮肤",
+		},
+		{
+			desc: "不误匹配 JSON 风格 username",
+			code: `const cfg = { "username": "foo", render(ctx, bus) {} };`,
+			want: "",
+		},
+		{
+			desc: "不误匹配 filename",
+			code: `const cfg = { filename: "bar", render(ctx, bus) {} };`,
+			want: "",
+		},
+		{
+			desc: "username/filename 在前时跳过并正确提取后续真实 name",
+			code: `const cfg = { "username": "foo", filename: "bar", "name": "CarPlay 黑胶播放器", render(ctx, bus) {} };`,
+			want: "CarPlay 黑胶播放器",
+		},
+	}
+
+	root := t.TempDir()
+	themeDir := filepath.Join(root, "Mods", "VW_HUD_3_CarPlayCluster", "Update", "themes_user")
+	if err := os.MkdirAll(themeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	themePath := filepath.Join(themeDir, "my_theme.js")
+	p := pkg{Root: root}
+
+	for _, tc := range cases {
+		m := reV23Name.FindStringSubmatch(tc.code)
+		got := ""
+		if len(m) >= 2 {
+			got = m[1]
+		}
+		if got != tc.want {
+			t.Errorf("[%s] reV23Name mismatch: got %q, want %q (code=%q)", tc.desc, got, tc.want, tc.code)
+		}
+
+		if err := os.WriteFile(themePath, []byte(tc.code), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		st := p.readV23()
+		wantName := tc.want
+		if wantName == "" {
+			wantName = "my_theme.js"
+		}
+		if st.ThemeName != wantName {
+			t.Errorf("[%s] readV23 ThemeName mismatch: got %q, want %q", tc.desc, st.ThemeName, wantName)
+		}
+	}
+}
