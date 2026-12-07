@@ -65,6 +65,28 @@ is_elf() {
     [ "$(dd if="$1" bs=1 skip=1 count=3 2>/dev/null)" = "ELF" ]
 }
 
+# 按常见图片/归档魔数识别无扩展名或伪装扩展名的二进制文件（纯 POSIX sh / QNX ksh 兼容）
+is_binary_magic() {
+    [ -f "$1" ] || return 1
+    _bm4=$(dd if="$1" bs=1 count=4 2>/dev/null)
+    _png=$(printf '\211PNG')
+    _zip=$(printf 'PK\003\004')
+    if [ "$_bm4" = "$_png" ] || [ "$_bm4" = "$_zip" ]; then
+        return 0
+    fi
+    _bm6=$(dd if="$1" bs=1 count=6 2>/dev/null)
+    case "$_bm6" in
+        GIF87a|GIF89a) return 0 ;;
+    esac
+    _bm2=$(dd if="$1" bs=1 count=2 2>/dev/null)
+    _jpg=$(printf '\377\330')
+    _gz=$(printf '\037\213')
+    if [ "$_bm2" = "$_jpg" ] || [ "$_bm2" = "$_gz" ]; then
+        return 0
+    fi
+    return 1
+}
+
 file_size_bytes() {
     [ -f "$1" ] || { echo 0; return 1; }
     ls -l "$1" 2>/dev/null | awk 'NR==1 { print $5 + 0 }'
@@ -647,11 +669,14 @@ F2="$OUT/02_restore_hunt.txt"
                 _s="$_d/$_sub"
                 [ -f "$_s" ] || continue
                 ls -l "$_s" 2>/dev/null || true
-                # 检测敏感/可疑关键词
+                # 检测敏感/可疑关键词（显式关闭 ChallengeResponseAuthentication=no 不误报，仅对真实 challenge 引用或启用告警）
                 _hits=$(awk '
                     { low = tolower($0)
+                      sub(/\r$/, "", low)
                       if (low ~ /sshd/) h["sshd"]=1
-                      if (low ~ /challenge/) h["challenge"]=1
+                      chk = low
+                      gsub(/challengeresponseauthentication[ \t]*[= \t][ \t]*no([^a-z0-9_]|$)/, " ", chk)
+                      if (chk ~ /(^|[^a-z0-9_])challenge([^a-z0-9_]|$)/ || chk ~ /challengeresponseauthentication/) h["challenge"]=1
                       if (low ~ /servicemgrmibhigh/) h["servicemgrmibhigh"]=1
                       if (low ~ /shadow/) h["shadow"]=1
                     }
@@ -766,21 +791,34 @@ F2="$OUT/02_restore_hunt.txt"
         _dcands=$(ls -la "$_dd" 2>/dev/null | awk '
         /^-/ {
             sz = $5 + 0
-            if (sz <= 0 || sz > 32768) next
+            if (sz <= 0) next
             name = $NF
             if (name == "." || name == "..") next
             low = tolower(name)
-            if (low ~ /\.(so|jar|jxe|zip|gz|tar|bin|core|elf|db|sqlite|crt|der|pem|key|p12)$/) next
             if (low ~ /(id_rsa|id_ed25519|_key|wpa\.conf|web\.pin|shadow|passwd|secret)/) next
-            print name
+            if (low ~ /\.(crt|der|pem|key|p12)$/) next
+            if (low ~ /\.(png|jpg|jpeg|gif|bmp|ico|webp|bin|so|so\.[0-9]+|jar|jxe|zip|gz|tar|core|elf|db|sqlite|ttf|otf)$/) {
+                printf "BIN:%s:%d\n", name, sz
+                next
+            }
+            if (sz > 32768) next
+            printf "CHK:%s:%d\n", name, sz
         }')
-        for _fn in $_dcands; do
+        for _ent in $_dcands; do
+            _kind="${_ent%%:*}"
+            _rest="${_ent#*:}"
+            _fn="${_rest%:*}"
+            _sz="${_rest##*:}"
             _fp="$_dd/$_fn"
             [ -f "$_fp" ] || continue
-            if is_elf "$_fp"; then
-                echo "[ELF] $_fp ($(file_size_bytes "$_fp") B)"
+            if [ "$_kind" = "BIN" ]; then
+                echo "skipped binary: $_fp ${_sz} B"
+            elif is_elf "$_fp"; then
+                echo "[ELF] $_fp (${_sz} B)"
+            elif is_binary_magic "$_fp"; then
+                echo "skipped binary: $_fp ${_sz} B"
             else
-                echo "[FILE] $_fp ($(file_size_bytes "$_fp") B)"
+                echo "[FILE] $_fp (${_sz} B)"
                 dump_sanitized "$_fp" 60
             fi
         done
