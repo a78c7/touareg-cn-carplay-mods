@@ -748,6 +748,184 @@ static void test_v23_media_cover_retry_fsm(void) {
     printf("  [PASS] v23_media.h cover decode delayed-retry FSM (300ms x2, lock after 3 fails, stale-result guard)\n");
 }
 
+/* ---------------- 7. 真实 v23_media.h 封面脱敏滚动日志、清空/切歌竞态门禁与 4096B media.state 解析 ---------------- */
+
+static void test_v23_media_hardening(void) {
+    /* 7a. A.1: 脱敏封面解码有界滚动日志（零路径/歌名明文泄漏 + 满额尾部保留截断 + 无 rename） */
+    {
+        char tmpl[] = "/tmp/touareg_v23_cover_log_XXXXXX";
+        int fd = mkstemp(tmpl);
+        assert(fd >= 0);
+        close(fd);
+        unlink(tmpl);
+
+        const char *p1 = "/ramdisks/sys/si/SecretSong_13812345678_cover_0.jpg";
+        const char *p2 = "/ramdisks/sys/si/AnotherSong_cover_1.jpg";
+        uint32_t h1a = v23_media_path_hash(p1);
+        uint32_t h1b = v23_media_path_hash(p1);
+        uint32_t h2  = v23_media_path_hash(p2);
+        assert(h1a != 0u && h1a == h1b && h1a != h2);
+        assert(v23_media_path_hash("") == 0u && v23_media_path_hash(NULL) == 0u);
+
+        v23_media_log_cover_to(tmpl, 1024u, 512u, 1000ULL, 1, 600, 600, 48120, 48120u, 1700000001, 12350ULL, 1, 0u, p1);
+        v23_media_log_cover_to(tmpl, 1024u, 512u, 2000ULL, 0, 0, 0, 128, 64u, 1700000002, 540ULL, 2, 1u, p2);
+
+        FILE *lf = fopen(tmpl, "rb");
+        assert(lf != NULL);
+        char lbuf[2048];
+        size_t ln = fread(lbuf, 1, sizeof(lbuf) - 1u, lf);
+        fclose(lf);
+        lbuf[ln] = '\0';
+        assert(strstr(lbuf, "[1000] v23_media: cover ok 600x600 size=48120 read=48120 mt=1700000001 dt=12.4ms seq=1 retry=0 path_set=1") != NULL);
+        assert(strstr(lbuf, "[2000] v23_media: cover fail 0x0 size=128 read=64 mt=1700000002 dt=0.5ms seq=2 retry=1 path_set=1") != NULL);
+        /* 严禁泄漏原始路径/文件名/歌名/手机号 */
+        assert(strstr(lbuf, "SecretSong") == NULL);
+        assert(strstr(lbuf, "13812345678") == NULL);
+        assert(strstr(lbuf, "/ramdisks/") == NULL);
+        assert(strstr(lbuf, "AnotherSong") == NULL);
+
+        /* 持续写入超过上限 1024B，验证文件大小严格受限且保留最新完整行 */
+        for (int i = 3; i <= 25; i++) {
+            v23_media_log_cover_to(tmpl, 1024u, 512u, (uint64_t)(i * 1000), 1, 384, 384,
+                                   10000 + i, (size_t)(10000 + i), 1700000000 + i, 8000ULL, i, 0u, p1);
+            struct stat st;
+            assert(stat(tmpl, &st) == 0 && st.st_size > 0 && (size_t)st.st_size <= 1024u);
+        }
+        lf = fopen(tmpl, "rb");
+        assert(lf != NULL);
+        ln = fread(lbuf, 1, sizeof(lbuf) - 1u, lf);
+        fclose(lf);
+        lbuf[ln] = '\0';
+        assert(ln > 0u && ln <= 1024u);
+        assert(lbuf[0] == '['); /* 尾部截断后首行仍对齐换行边界，无半截乱行 */
+        assert(strstr(lbuf, "seq=25 ") != NULL);
+        assert(strstr(lbuf, "seq=1 ") == NULL);
+        unlink(tmpl);
+    }
+
+    /* 7b. A.2: 清空封面与后台 worker 解码竞态门禁（v23_cover_result_matches） */
+    {
+        /* 正常一致放行 */
+        assert(v23_cover_result_matches("/ramdisks/c1.jpg", 5,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 1);
+        /* raw_cover 已清空时，后台 worker 刚解完的旧图必须丢弃，绝不重新置回 cover_valid=1 */
+        assert(v23_cover_result_matches("", 6,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        assert(v23_cover_result_matches("", 5,
+                                        "", 0, 0, 0,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        /* 清空重置 req_path 后，即使尚未发新请求而 raw_cover 碰巧同路径同 seq，旧结果也必须丢弃 */
+        assert(v23_cover_result_matches("/ramdisks/c1.jpg", 5,
+                                        "", 0, 0, 0,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        /* 切歌路径不一致 -> 丢弃 */
+        assert(v23_cover_result_matches("/ramdisks/c2.jpg", 6,
+                                        "/ramdisks/c2.jpg", 6, 1001, 5000,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        /* 切歌到新路径但新文件尚未入队（req 仍停留在旧图）-> 与 raw_cover/raw_cseq 不一致仍丢弃 */
+        assert(v23_cover_result_matches("/ramdisks/c2.jpg", 6,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        /* 同路径但 cseq 递增 -> 丢弃旧 seq 结果 */
+        assert(v23_cover_result_matches("/ramdisks/c1.jpg", 6,
+                                        "/ramdisks/c1.jpg", 6, 1000, 4096,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        /* 同路径同 seq 但原地覆写导致 mtime/size 变化 -> 丢弃旧指纹结果 */
+        assert(v23_cover_result_matches("/ramdisks/c1.jpg", 5,
+                                        "/ramdisks/c1.jpg", 5, 1001, 4096,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+        assert(v23_cover_result_matches("/ramdisks/c1.jpg", 5,
+                                        "/ramdisks/c1.jpg", 5, 1000, 8192,
+                                        "/ramdisks/c1.jpg", 5, 1000, 4096) == 0);
+
+        /* 核验生产源码接线：consume 经由 v23_cover_result_matches 门控，worker 不再打 stderr 黑洞 */
+        FILE *mf = fopen("src/cl_render/v23_media.h", "rb");
+        assert(mf != NULL);
+        assert(fseek(mf, 0, SEEK_END) == 0);
+        long msz = ftell(mf);
+        assert(msz > 1000 && msz < 256 * 1024);
+        rewind(mf);
+        char *mt = (char *)malloc((size_t)msz + 1u);
+        assert(mt != NULL);
+        size_t mn = fread(mt, 1, (size_t)msz, mf);
+        fclose(mf);
+        mt[mn] = '\0';
+        const char *p_worker  = strstr(mt, "v23_media_worker_entry(void *arg)");
+        const char *p_consume = strstr(mt, "v23_media_consume_async_cover(");
+        const char *p_reload  = strstr(mt, "v23_media_reload_cover(");
+        assert(p_worker && p_consume && p_reload && p_worker < p_consume && p_consume < p_reload);
+        const char *p_logcall = strstr(p_worker, "v23_media_log_cover_to(");
+        assert(p_logcall && p_logcall < p_consume);
+        assert(strstr(p_worker, "fprintf(stderr") == NULL);
+        const char *p_match = strstr(p_consume, "v23_cover_result_matches(");
+        const char *p_cov1  = strstr(p_consume, "mc->cover_valid = 1;");
+        assert(p_match && p_cov1 && p_match < p_cov1 && p_cov1 < p_reload);
+        const char *p_clr_req = strstr(p_reload, "mc->req_path[0] = '\\0';");
+        const char *p_clr_res = strstr(p_reload, "mc->res_ready = 0;");
+        assert(p_clr_req && p_clr_res);
+        free(mt);
+    }
+
+    /* 7c. A.3: /tmp/media.state 4096B 读缓冲（>2048B 全中文超长元数据不截断 END=1；>4096B 缺 END=1 安全拒收） */
+    {
+        assert(V23_MEDIA_STATE_BUF_SZ == 4096u);
+        char tmpl[] = "/tmp/touareg_media_state_XXXXXX";
+        int fd = mkstemp(tmpl);
+        assert(fd >= 0);
+        close(fd);
+
+        /* 构造 ~3100 字节全中文超长元数据（旧 2048B 缓冲必截断末尾 cover/cseq/seq/END=1） */
+        FILE *sf = fopen(tmpl, "wb");
+        assert(sf != NULL);
+        fputs("active=1\nplaying=1\nsource=carplay\napp=QQ音乐\ntitle=", sf);
+        for (int i = 0; i < 300; i++) fputs("中", sf); /* 900B UTF-8 */
+        fputs("\nartist=", sf);
+        for (int i = 0; i < 300; i++) fputs("歌", sf); /* 900B UTF-8 */
+        fputs("\nalbum=", sf);
+        for (int i = 0; i < 300; i++) fputs("专", sf); /* 900B UTF-8 */
+        fputs("\npos=12345\ndur=246800\ncover=/ramdisks/sys/si/carplay_cover_art_7.jpg\ncseq=19\nseq=88\nEND=1\n", sf);
+        fclose(sf);
+
+        struct stat st_f;
+        assert(stat(tmpl, &st_f) == 0 && st_f.st_size > 2048 && st_f.st_size < 4096);
+        v23_media_state_parsed_t parsed;
+        memset(&parsed, 0, sizeof(parsed));
+        assert(v23_media_read_state_file(tmpl, &parsed) == 1);
+        assert(parsed.active == 1 && parsed.playing == 1);
+        assert(strcmp(parsed.source, "carplay") == 0);
+        assert(strcmp(parsed.app, "QQ音乐") == 0);
+        assert(parsed.pos_ms == 12345.0 && parsed.dur_ms == 246800.0);
+        assert(strcmp(parsed.cover, "/ramdisks/sys/si/carplay_cover_art_7.jpg") == 0);
+        assert(parsed.cseq == 19 && parsed.seq == 88);
+        assert(strlen(parsed.title) == sizeof(parsed.title) - 1u);
+        assert(strlen(parsed.artist) == sizeof(parsed.artist) - 1u);
+        assert(strlen(parsed.album) == sizeof(parsed.album) - 1u);
+
+        /* 构造 >4096B 极端超长文件（END=1 被截断在 4095B 之外）-> 必须返回 0 且不污染旧输出 */
+        sf = fopen(tmpl, "wb");
+        assert(sf != NULL);
+        fputs("active=0\nplaying=0\ntitle=", sf);
+        for (int i = 0; i < 4200; i++) fputc('A', sf);
+        fputs("\ncover=\ncseq=99\nEND=1\n", sf);
+        fclose(sf);
+        assert(v23_media_read_state_file(tmpl, &parsed) == 0);
+        assert(parsed.active == 1 && parsed.cseq == 19);
+
+        /* 歌名内误含 "END=1" 但缺少独立 END=1 哨兵行 -> 必须返回 0（防半写误认） */
+        sf = fopen(tmpl, "wb");
+        assert(sf != NULL);
+        fputs("active=1\ntitle=WEEKEND=1\ncover=/ramdisks/c1.jpg\n", sf);
+        fclose(sf);
+        assert(v23_media_read_state_file(tmpl, &parsed) == 0);
+
+        unlink(tmpl);
+    }
+
+    printf("  [PASS] v23_media.h cover sanitized rolling log, clear/switch race guard & 4096B media.state parser\n");
+}
+
 int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
@@ -756,6 +934,7 @@ int main(void) {
     test_v23_theme_watch_boot_and_unlock();
     test_white_streak_bilinear_and_clusterd_order();
     test_v23_media_cover_retry_fsm();
+    test_v23_media_hardening();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

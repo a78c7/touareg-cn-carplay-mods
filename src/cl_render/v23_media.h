@@ -16,12 +16,22 @@
 #ifndef V23_MEDIA_H
 #define V23_MEDIA_H
 
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
+
+#define V23_MEDIA_STATE_PATH     "/tmp/media.state"
+#define V23_MEDIA_STATE_BUF_SZ   4096u
+#define V23_COVER_LOG_PATH       "/tmp/v23_cover.log"
+#define V23_COVER_LOG_MAX_BYTES  16384u
+#define V23_COVER_LOG_KEEP_BYTES 8192u
 
 /* 封面单次解码失败延迟重试状态机（纯可移植 C，宿主机单测可定义 V23_MEDIA_RETRY_ONLY 直测）：
  * 首次失败后延迟 300ms 允许重试最多 2 次（合计最多 3 次尝试），超过后锁死当前指纹直到 path/seq/mtime/size 任一变化。 */
@@ -96,6 +106,183 @@ static inline void v23_cover_retry_finish(v23_cover_retry_t *r,
     }
 }
 
+/* 安全定长字符串拷贝（零 snprintf 截断告警，保证 NUL 结尾） */
+static inline void v23_media_copy_str(char *dst, size_t dsz, const char *src) {
+    if (!dst || dsz == 0u) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= dsz) n = dsz - 1u;
+    if (n > 0u) memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static inline int64_t v23_parse_i64(const char *s) {
+    if (!s) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    int neg = 0;
+    if (*s == '-') { neg = 1; s++; }
+    int64_t v = 0;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
+    return neg ? -v : v;
+}
+
+/* 封面路径脱敏哈希（32-bit FNV-1a）：与 media_state 脱敏摘要一致，日志绝不落盘原始路径或歌名明文 */
+static inline uint32_t v23_media_path_hash(const char *path) {
+    if (!path || !path[0]) return 0u;
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        h ^= (uint32_t)(*p);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* 脱敏封面解码有界滚动日志写入（默认 /tmp/v23_cover.log，上限 16KB、满时保留尾部 8KB 并原地 O_TRUNC，
+ * 严禁在 QNX /tmp RAMFS 调用 rename()，供 touareg_netd 诊断包采集） */
+static inline void v23_media_log_cover_to(const char *log_path, size_t max_bytes, size_t keep_bytes,
+                                          uint64_t ts_ms, int ok, int sw, int sh,
+                                          off_t sz, size_t nr, time_t mt, uint64_t dt_us,
+                                          int seq, uint32_t retry_no, const char *path) {
+    if (!log_path || !log_path[0]) return;
+    int path_set = (path && path[0]) ? 1 : 0;
+    unsigned int path_len = path_set ? (unsigned int)strlen(path) : 0u;
+    uint32_t path_hash = v23_media_path_hash(path);
+    unsigned long dt_tenths = (unsigned long)((dt_us + 50ULL) / 100ULL);
+    char line[320];
+    int n = snprintf(line, sizeof(line),
+                     "[%llu] v23_media: cover %s %dx%d size=%lld read=%lu mt=%lld dt=%lu.%lums seq=%d retry=%u path_set=%d path_len=%u path_hash=%08x\n",
+                     (unsigned long long)ts_ms, ok ? "ok" : "fail", sw, sh,
+                     (long long)sz, (unsigned long)nr, (long long)mt,
+                     dt_tenths / 10UL, dt_tenths % 10UL, seq, (unsigned int)retry_no,
+                     path_set, path_len, (unsigned int)path_hash);
+    if (n <= 0) return;
+    size_t llen = ((size_t)n >= sizeof(line)) ? (sizeof(line) - 1u) : (size_t)n;
+
+    struct stat st;
+    if (max_bytes > 0u && stat(log_path, &st) == 0 && st.st_size >= 0 &&
+        (size_t)st.st_size + llen > max_bytes) {
+        size_t want_keep = (keep_bytes < max_bytes) ? keep_bytes : (max_bytes / 2u);
+        if (want_keep + llen > max_bytes) {
+            want_keep = (max_bytes > llen) ? (max_bytes - llen) : 0u;
+        }
+        char *tail = (want_keep > 0u) ? (char *)malloc(want_keep) : NULL;
+        const char *keep_ptr = NULL;
+        size_t keep_len = 0u;
+        if (tail) {
+            int rfd = open(log_path, O_RDONLY);
+            if (rfd >= 0) {
+                off_t off = ((size_t)st.st_size > want_keep) ? (st.st_size - (off_t)want_keep) : 0;
+                if (lseek(rfd, off, SEEK_SET) == off) {
+                    ssize_t rn = read(rfd, tail, want_keep);
+                    if (rn > 0) {
+                        if (off > 0) {
+                            const char *nl = (const char *)memchr(tail, '\n', (size_t)rn);
+                            if (nl && (size_t)((nl + 1) - tail) < (size_t)rn) {
+                                keep_ptr = nl + 1;
+                                keep_len = (size_t)rn - (size_t)(keep_ptr - tail);
+                            }
+                        } else {
+                            keep_ptr = tail;
+                            keep_len = (size_t)rn;
+                        }
+                    }
+                }
+                close(rfd);
+            }
+        }
+        int wfd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (wfd >= 0) {
+            if (keep_ptr && keep_len > 0u) {
+                if (write(wfd, keep_ptr, keep_len) < 0) {}
+            }
+            if (write(wfd, line, llen) < 0) {}
+            close(wfd);
+        }
+        free(tail);
+        return;
+    }
+
+    int wfd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (wfd >= 0) {
+        if (write(wfd, line, llen) < 0) {}
+        close(wfd);
+    }
+}
+
+/* 后台异步解码结果有效性校验：
+ * 1) 当前封面已清空（raw_cover 为空）或无有效请求（req_path 为空）时一律拒绝置回 cover_valid=1；
+ * 2) 结果路径/seq 必须与当前 raw_cover/raw_cseq 一致，且与最新提交请求的 (path, seq, mtime, size) 一致，不一致则丢弃。 */
+static inline int v23_cover_result_matches(const char *raw_cover, int raw_cseq,
+                                           const char *req_path, int req_seq, time_t req_mt, off_t req_sz,
+                                           const char *res_path, int res_seq, time_t res_mt, off_t res_sz) {
+    if (!raw_cover || !raw_cover[0] || !req_path || !req_path[0] || !res_path || !res_path[0]) return 0;
+    if (res_seq != raw_cseq || strcmp(res_path, raw_cover) != 0) return 0;
+    if (res_seq != req_seq || res_mt != req_mt || res_sz != req_sz || strcmp(res_path, req_path) != 0) return 0;
+    return 1;
+}
+
+typedef struct {
+    int    active;
+    int    playing;
+    int    cseq;
+    int    seq;
+    double pos_ms;
+    double dur_ms;
+    char   source[16];
+    char   app[64];
+    char   title[256];
+    char   artist[256];
+    char   album[200];
+    char   cover[256];
+} v23_media_state_parsed_t;
+
+/* 读取并解析 /tmp/media.state（4096B 栈缓冲防全中文超长元数据截断末尾 END=1；半写/截断无独立 END=1 行时返回 0 保持旧态） */
+static inline int v23_media_read_state_file(const char *path, v23_media_state_parsed_t *out) {
+    if (!path || !path[0] || !out) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char buf[V23_MEDIA_STATE_BUF_SZ];
+    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
+    fclose(f);
+    buf[n] = '\0';
+    if (n <= 8u) return 0;
+
+    v23_media_state_parsed_t st;
+    memset(&st, 0, sizeof(st));
+    int seen_end = 0;
+    char *p = buf;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        size_t ln = strlen(p);
+        if (ln > 0u && p[ln - 1u] == '\r') p[--ln] = '\0';
+        char *eq = strchr(p, '=');
+        if (eq) {
+            *eq = '\0';
+            const char *k = p;
+            const char *v = eq + 1;
+            if (strcmp(k, "active") == 0) st.active = atoi(v);
+            else if (strcmp(k, "playing") == 0) st.playing = atoi(v);
+            else if (strcmp(k, "source") == 0) v23_media_copy_str(st.source, sizeof(st.source), v);
+            else if (strcmp(k, "app") == 0) v23_media_copy_str(st.app, sizeof(st.app), v);
+            else if (strcmp(k, "title") == 0) v23_media_copy_str(st.title, sizeof(st.title), v);
+            else if (strcmp(k, "artist") == 0) v23_media_copy_str(st.artist, sizeof(st.artist), v);
+            else if (strcmp(k, "album") == 0) v23_media_copy_str(st.album, sizeof(st.album), v);
+            else if (strcmp(k, "pos") == 0) st.pos_ms = (double)v23_parse_i64(v);
+            else if (strcmp(k, "dur") == 0) st.dur_ms = (double)v23_parse_i64(v);
+            else if (strcmp(k, "cover") == 0) v23_media_copy_str(st.cover, sizeof(st.cover), v);
+            else if (strcmp(k, "cseq") == 0) st.cseq = atoi(v);
+            else if (strcmp(k, "seq") == 0) st.seq = atoi(v);
+            else if (strcmp(k, "END") == 0 && strcmp(v, "1") == 0) seen_end = 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (!seen_end) return 0;
+    *out = st;
+    return 1;
+}
+
 #ifndef V23_MEDIA_RETRY_ONLY
 
 #define STBI_ONLY_JPEG
@@ -111,7 +298,6 @@ static inline void v23_cover_retry_finish(v23_cover_retry_t *r,
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
-#define V23_MEDIA_STATE_PATH "/tmp/media.state"
 #define V23_COVER_SZ         384
 #define V23_BLUR_W           128
 #define V23_BLUR_H           64
@@ -556,10 +742,8 @@ static void *v23_media_worker_entry(void *arg) {
         mc->res_ready = 1;
         pthread_mutex_unlock(&mc->wmx);
 
-        fprintf(stderr,
-                "v23_media: cover %s %dx%d size=%lld read=%lu dt=%.1fms seq=%d retry=%u path=%s\n",
-                ok ? "ok" : "fail", sw, sh, (long long)sz, (unsigned long)nr,
-                (double)dt_us / 1000.0, seq, retry_no, path);
+        v23_media_log_cover_to(V23_COVER_LOG_PATH, V23_COVER_LOG_MAX_BYTES, V23_COVER_LOG_KEEP_BYTES,
+                               done_ms, ok, sw, sh, sz, nr, mt, dt_us, seq, retry_no, path);
     }
 
     free(local_cov);
@@ -577,46 +761,53 @@ static void v23_media_consume_async_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_
     }
     int ok = mc->res_ok;
     char rpath[256];
-    snprintf(rpath, sizeof(rpath), "%s", mc->res_path);
+    v23_media_copy_str(rpath, sizeof(rpath), mc->res_path);
     int rseq = mc->res_seq;
     time_t rmt = mc->res_mt;
     off_t rsz = mc->res_sz;
     uint64_t done_ms = mc->res_done_ms;
-    mc->last_cover_sw = mc->res_sw;
-    mc->last_cover_sh = mc->res_sh;
-    if (ok && mc->cover_tex && mc->blur_tex && mc->blur_prev_tex && mc->stage_cov && mc->stage_blur) {
-        gl_ActiveTexture(GL_TEXTURE0);
-        gl_BindTexture(GL_TEXTURE_2D, mc->cover_tex);
-        if (cur_tex0_ptr) *cur_tex0_ptr = mc->cover_tex;
-        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, V23_COVER_SZ, V23_COVER_SZ, GL_RGBA, GL_UNSIGNED_BYTE, mc->stage_cov);
-        mc->cover_valid = 1;
+    int matched = v23_cover_result_matches(mc->raw_cover, mc->raw_cseq,
+                                           mc->req_path, mc->req_seq, mc->req_mt, mc->req_sz,
+                                           rpath, rseq, rmt, rsz);
+    if (matched) {
+        mc->last_cover_sw = mc->res_sw;
+        mc->last_cover_sh = mc->res_sh;
+        if (ok && mc->cover_tex && mc->blur_tex && mc->blur_prev_tex && mc->stage_cov && mc->stage_blur) {
+            gl_ActiveTexture(GL_TEXTURE0);
+            gl_BindTexture(GL_TEXTURE_2D, mc->cover_tex);
+            if (cur_tex0_ptr) *cur_tex0_ptr = mc->cover_tex;
+            if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, V23_COVER_SZ, V23_COVER_SZ, GL_RGBA, GL_UNSIGNED_BYTE, mc->stage_cov);
+            mc->cover_valid = 1;
 
-        if (mc->blur_valid) {
-            GLuint tmp_t = mc->blur_prev_tex;
-            mc->blur_prev_tex = mc->blur_tex;
-            mc->blur_tex = tmp_t;
-            mc->blur_has_prev = 1;
-            mc->blur_fade = 0.0f;
-        } else {
-            mc->blur_has_prev = 0;
-            mc->blur_fade = 1.0f;
+            if (mc->blur_valid) {
+                GLuint tmp_t = mc->blur_prev_tex;
+                mc->blur_prev_tex = mc->blur_tex;
+                mc->blur_tex = tmp_t;
+                mc->blur_has_prev = 1;
+                mc->blur_fade = 0.0f;
+            } else {
+                mc->blur_has_prev = 0;
+                mc->blur_fade = 1.0f;
+            }
+            gl_BindTexture(GL_TEXTURE_2D, mc->blur_tex);
+            if (cur_tex0_ptr) *cur_tex0_ptr = mc->blur_tex;
+            gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, V23_BLUR_W, V23_BLUR_H, GL_RGBA, GL_UNSIGNED_BYTE, mc->stage_blur);
+            mc->blur_valid = 1;
+
+            v23_media_copy_str(mc->loaded_cover_path, sizeof(mc->loaded_cover_path), rpath);
+            mc->loaded_cover_seq = rseq;
+            mc->loaded_cover_mt  = rmt;
+            mc->loaded_cover_sz  = rsz;
         }
-        gl_BindTexture(GL_TEXTURE_2D, mc->blur_tex);
-        if (cur_tex0_ptr) *cur_tex0_ptr = mc->blur_tex;
-        gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, V23_BLUR_W, V23_BLUR_H, GL_RGBA, GL_UNSIGNED_BYTE, mc->stage_blur);
-        mc->blur_valid = 1;
-
-        snprintf(mc->loaded_cover_path, sizeof(mc->loaded_cover_path), "%s", mc->res_path);
-        mc->loaded_cover_seq = mc->res_seq;
-        mc->loaded_cover_mt  = mc->res_mt;
-        mc->loaded_cover_sz  = mc->res_sz;
     }
     mc->res_ready = 0;
     pthread_mutex_unlock(&mc->wmx);
 
-    v23_cover_retry_finish(&mc->retry, rpath, rseq, rmt, rsz, ok,
-                           done_ms ? done_ms : (v23_now_us() / 1000ULL));
+    if (matched) {
+        v23_cover_retry_finish(&mc->retry, rpath, rseq, rmt, rsz, ok,
+                               done_ms ? done_ms : (v23_now_us() / 1000ULL));
+    }
 }
 
 static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
@@ -629,6 +820,16 @@ static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
         mc->blur_fade = 1.0f;
         mc->loaded_cover_path[0] = '\0';
         v23_cover_retry_reset(&mc->retry);
+        if (mc->worker_started) {
+            pthread_mutex_lock(&mc->wmx);
+            mc->req_pending = 0;
+            mc->req_path[0] = '\0';
+            mc->req_seq = 0;
+            mc->req_mt = 0;
+            mc->req_sz = 0;
+            mc->res_ready = 0;
+            pthread_mutex_unlock(&mc->wmx);
+        }
         return;
     }
     if (!mc->allow_cover_decode || !mc->worker_started) return;
@@ -642,7 +843,7 @@ static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
     }
 
     pthread_mutex_lock(&mc->wmx);
-    snprintf(mc->req_path, sizeof(mc->req_path), "%s", mc->raw_cover);
+    v23_media_copy_str(mc->req_path, sizeof(mc->req_path), mc->raw_cover);
     mc->req_seq     = mc->raw_cseq;
     mc->req_mt      = st.st_mtime;
     mc->req_sz      = st.st_size;
@@ -652,22 +853,46 @@ static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
     pthread_mutex_unlock(&mc->wmx);
 }
 
-static inline int64_t v23_parse_i64(const char *s) {
-    if (!s) return 0;
-    while (*s == ' ' || *s == '\t') s++;
-    int neg = 0;
-    if (*s == '-') { neg = 1; s++; }
-    int64_t v = 0;
-    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
-    return neg ? -v : v;
-}
-
 static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float dt, uint64_t now_us, GLuint *cur_tex0_ptr) {
     if (!mc || !bus) return;
     uint64_t now_ms = now_us / 1000ULL;
 
-    /* 优先消费后台工作线程已解码好的封面像素（<1ms 轻量纹理上传） */
+    int did_poll = 0;
+    if (now_ms - mc->last_poll_ms >= 100ULL) {
+        mc->last_poll_ms = now_ms;
+        did_poll = 1;
+        v23_media_state_parsed_t st;
+        if (v23_media_read_state_file(V23_MEDIA_STATE_PATH, &st)) {
+            /* 仅在进度值真正变动或刚恢复播放时刷新插值锚点，避免歌词/封面触发 seq++ 时进度条往回回弹 */
+            double new_pos = st.pos_ms >= 0.0 ? st.pos_ms : 0.0;
+            int new_act = st.active ? 1 : 0;
+            int new_pl  = st.playing ? 1 : 0;
+            if (!mc->has_pos_stamp || new_pos != mc->raw_pos_ms ||
+                (new_act && !mc->raw_active) || (new_pl && !mc->raw_playing)) {
+                mc->raw_pos_ms = new_pos;
+                mc->pos_stamp_us = now_us;
+                mc->has_pos_stamp = 1;
+            }
+            mc->raw_active = new_act;
+            mc->raw_playing = new_pl;
+            mc->raw_dur_ms = st.dur_ms >= 0.0 ? st.dur_ms : 0.0;
+            mc->raw_cseq = st.cseq;
+            mc->raw_seq = st.seq;
+            v23_media_copy_str(mc->raw_source, sizeof(mc->raw_source), st.source);
+            v23_media_copy_str(mc->raw_app, sizeof(mc->raw_app), st.app);
+            v23_media_copy_str(mc->raw_title, sizeof(mc->raw_title), st.title);
+            v23_media_copy_str(mc->raw_artist, sizeof(mc->raw_artist), st.artist);
+            v23_media_copy_str(mc->raw_album, sizeof(mc->raw_album), st.album);
+            v23_media_copy_str(mc->raw_cover, sizeof(mc->raw_cover), st.cover);
+        }
+    }
+
+    /* 消费后台工作线程已解码好的封面像素（<1ms 轻量纹理上传；先于 reload_cover 便于立即可用并即时丢弃切歌/清空后的陈旧结果） */
     v23_media_consume_async_cover(mc, cur_tex0_ptr);
+
+    if (did_poll) {
+        v23_media_reload_cover(mc, cur_tex0_ptr);
+    }
 
     if (mc->blur_has_prev && mc->blur_fade < 1.0f) {
         mc->blur_fade += dt * 1.55f; /* ~0.65 秒平滑叠化 */
@@ -675,71 +900,6 @@ static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float
             mc->blur_fade = 1.0f;
             mc->blur_has_prev = 0;
         }
-    }
-
-    if (now_ms - mc->last_poll_ms >= 100ULL) {
-        mc->last_poll_ms = now_ms;
-        FILE *f = fopen(V23_MEDIA_STATE_PATH, "rb");
-        if (f) {
-            char buf[2048];
-            size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-            fclose(f);
-            buf[n] = '\0';
-            if (n > 8 && strstr(buf, "END=1")) {
-                int active = 0, playing = 0, cseq = 0, seq = 0;
-                double pos = 0.0, dur = 0.0;
-                char src[16] = "", app[64] = "", title[256] = "", artist[256] = "", album[200] = "", cover[256] = "";
-                char *p = buf;
-                while (*p) {
-                    char *nl = strchr(p, '\n');
-                    if (nl) *nl = '\0';
-                    size_t ln = strlen(p);
-                    if (ln > 0 && p[ln - 1] == '\r') p[--ln] = '\0';
-                    char *eq = strchr(p, '=');
-                    if (eq) {
-                        *eq = '\0';
-                        const char *k = p;
-                        const char *v = eq + 1;
-                        if (strcmp(k, "active") == 0) active = atoi(v);
-                        else if (strcmp(k, "playing") == 0) playing = atoi(v);
-                        else if (strcmp(k, "source") == 0) snprintf(src, sizeof(src), "%s", v);
-                        else if (strcmp(k, "app") == 0) snprintf(app, sizeof(app), "%s", v);
-                        else if (strcmp(k, "title") == 0) snprintf(title, sizeof(title), "%s", v);
-                        else if (strcmp(k, "artist") == 0) snprintf(artist, sizeof(artist), "%s", v);
-                        else if (strcmp(k, "album") == 0) snprintf(album, sizeof(album), "%s", v);
-                        else if (strcmp(k, "pos") == 0) pos = (double)v23_parse_i64(v);
-                        else if (strcmp(k, "dur") == 0) dur = (double)v23_parse_i64(v);
-                        else if (strcmp(k, "cover") == 0) snprintf(cover, sizeof(cover), "%s", v);
-                        else if (strcmp(k, "cseq") == 0) cseq = atoi(v);
-                        else if (strcmp(k, "seq") == 0) seq = atoi(v);
-                    }
-                    if (!nl) break;
-                    p = nl + 1;
-                }
-                /* 仅在进度值真正变动或刚恢复播放时刷新插值锚点，避免歌词/封面触发 seq++ 时进度条往回回弹 */
-                double new_pos = pos >= 0.0 ? pos : 0.0;
-                int new_act = active ? 1 : 0;
-                int new_pl  = playing ? 1 : 0;
-                if (!mc->has_pos_stamp || new_pos != mc->raw_pos_ms ||
-                    (new_act && !mc->raw_active) || (new_pl && !mc->raw_playing)) {
-                    mc->raw_pos_ms = new_pos;
-                    mc->pos_stamp_us = now_us;
-                    mc->has_pos_stamp = 1;
-                }
-                mc->raw_active = new_act;
-                mc->raw_playing = new_pl;
-                mc->raw_dur_ms = dur >= 0.0 ? dur : 0.0;
-                mc->raw_cseq = cseq;
-                mc->raw_seq = seq;
-                snprintf(mc->raw_source, sizeof(mc->raw_source), "%s", src);
-                snprintf(mc->raw_app, sizeof(mc->raw_app), "%s", app);
-                snprintf(mc->raw_title, sizeof(mc->raw_title), "%s", title);
-                snprintf(mc->raw_artist, sizeof(mc->raw_artist), "%s", artist);
-                snprintf(mc->raw_album, sizeof(mc->raw_album), "%s", album);
-                snprintf(mc->raw_cover, sizeof(mc->raw_cover), "%s", cover);
-            }
-        }
-        v23_media_reload_cover(mc, cur_tex0_ptr);
     }
 
     double interp_pos = mc->raw_pos_ms;
