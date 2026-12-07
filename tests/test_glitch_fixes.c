@@ -399,10 +399,10 @@ static void test_v23_state_machines(void) {
 /* ---------------- 4. Issue #14 v23 冷启动顺序门控与固化文件解锁状态机回归 ---------------- */
 
 static void test_v23_theme_watch_boot_and_unlock(void) {
-    v23_file_sig_t empty = { 0, 0, 0, 0 };
-    v23_file_sig_t saved_old = { 1, 1700000100LL, 40960u, 1001u };
-    v23_file_sig_t live_a    = { 1, 1700000200LL, 2048u,  2001u };
-    v23_file_sig_t saved_new = { 1, 1700000250LL, 2048u,  1002u };
+    v23_file_sig_t empty     = { 0, 0, 0, 0, 0 };
+    v23_file_sig_t saved_old = { 1, 1700000100LL, 40960u, 1001u, 0 };
+    v23_file_sig_t live_a    = { 1, 1700000200LL, 2048u,  2001u, 0 };
+    v23_file_sig_t saved_new = { 1, 1700000250LL, 2048u,  1002u, 0 };
     int cleared = 0;
 
     /* 场景 1：无哨兵正常冷启动 -> ready_written=0 前绝不加载用户皮肤（防撞 15s 启动超时），首帧报平安后立即加载 */
@@ -926,6 +926,141 @@ static void test_v23_media_hardening(void) {
     printf("  [PASS] v23_media.h cover sanitized rolling log, clear/switch race guard & 4096B media.state parser\n");
 }
 
+/* ---------------- 8. 皮肤热重载防抖、瞬态 stat 错误隔离、FNV-1a 去重与 live_seq 暂态保护 ---------------- */
+
+static void test_v23_theme_reload_hardening(void) {
+    v23_file_sig_t empty     = { 0, 0, 0, 0, 0 };
+    v23_file_sig_t transient = { 0, 0, 0, 0, 1 };
+    v23_file_sig_t saved_v1  = { 1, 1700001000LL, 12345u, 5001u, 0 };
+    int cleared = 0;
+
+    /* 8a. v23_classify_stat_sig 严格区分 ENOENT/ENOTDIR/0B 与 EINTR/EBUSY/EAGAIN/EIO 瞬态错误 */
+    {
+        v23_file_sig_t s_ok    = v23_classify_stat_sig(0, 0, 100LL, 512u, 42u);
+        v23_file_sig_t s_zero  = v23_classify_stat_sig(0, 0, 100LL, 0u, 42u);
+        v23_file_sig_t s_noent = v23_classify_stat_sig(-1, ENOENT, 0, 0u, 0u);
+        v23_file_sig_t s_ndir  = v23_classify_stat_sig(-1, ENOTDIR, 0, 0u, 0u);
+        v23_file_sig_t s_busy  = v23_classify_stat_sig(-1, EBUSY, 0, 0u, 0u);
+        v23_file_sig_t s_intr  = v23_classify_stat_sig(-1, EINTR, 0, 0u, 0u);
+        v23_file_sig_t s_again = v23_classify_stat_sig(-1, EAGAIN, 0, 0u, 0u);
+        v23_file_sig_t s_io    = v23_classify_stat_sig(-1, EIO, 0, 0u, 0u);
+        assert(s_ok.exists == 1 && s_ok.transient_err == 0 && s_ok.size == 512u && s_ok.ino == 42u);
+        assert(s_zero.exists == 0 && s_zero.transient_err == 0);
+        assert(s_noent.exists == 0 && s_noent.transient_err == 0);
+        assert(s_ndir.exists == 0 && s_ndir.transient_err == 0);
+        assert(s_busy.exists == 0 && s_busy.transient_err == 1);
+        assert(s_intr.exists == 0 && s_intr.transient_err == 1);
+        assert(s_again.exists == 0 && s_again.transient_err == 1);
+        assert(s_io.exists == 0 && s_io.transient_err == 1);
+    }
+
+    /* 8b. 瞬态 stat() 错误：稳态复用上一轮有效 sig 绝不误切内置，也不清 skip_saved_sig */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 0, saved_v1);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_v1, &cleared) == V23_WATCH_LOAD_SAVED);
+        for (int i = 0; i < 10; i++) {
+            assert(v23_theme_watch_poll(&w, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+            assert(w.had_saved == 1 && w.saved_miss_streak == 0);
+        }
+        /* 恢复正常同指纹：绝不触发二次重载 */
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_v1, &cleared) == V23_WATCH_NONE);
+
+        /* 冷启动哨兵跳过期间遇到 transient_err 不得误清 skip_saved_sig */
+        v23_theme_watch_init(&w, 1, saved_v1);
+        assert(v23_theme_watch_poll(&w, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(w.skip_persisted_on_boot == 1 && w.skip_saved_sig.exists == 1);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_v1, &cleared) == V23_WATCH_NONE);
+        assert(w.skip_persisted_on_boot == 1);
+    }
+
+    /* 8c. saved 缺失 4 轮防抖：前 3 轮恢复 0 闪屏；穿插瞬态错不推进计数；连续 4 轮缺失才切 builtin */
+    {
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 0, saved_v1);
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_v1, &cleared) == V23_WATCH_LOAD_SAVED);
+
+        /* 连续 3 轮 ENOENT -> 仍保持 had_saved=1 不回退 */
+        for (int k = 1; k <= 3; k++) {
+            assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_NONE);
+            assert(w.had_saved == 1 && w.saved_miss_streak == k);
+        }
+        /* 第 4 轮恢复 -> 计数清零且不重载 */
+        assert(v23_theme_watch_poll(&w, 1, empty, saved_v1, &cleared) == V23_WATCH_NONE);
+        assert(w.had_saved == 1 && w.saved_miss_streak == 0);
+
+        /* 缺失 2 轮 + 穿插 2 轮 transient_err（不推进）+ 再缺失 2 轮 -> 第 4 次真缺失精确触发 builtin */
+        assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_NONE);
+        assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_NONE);
+        assert(w.saved_miss_streak == 2);
+        assert(v23_theme_watch_poll(&w, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(v23_theme_watch_poll(&w, 1, empty, transient, &cleared) == V23_WATCH_NONE);
+        assert(w.saved_miss_streak == 2 && w.had_saved == 1);
+        assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_NONE);
+        assert(w.saved_miss_streak == 3 && w.had_saved == 1);
+        assert(v23_theme_watch_poll(&w, 1, empty, empty, &cleared) == V23_WATCH_LOAD_BUILTIN);
+        assert(w.had_saved == 0 && w.saved_miss_streak == 0);
+    }
+
+    /* 8d. 64 位 FNV-1a 内容哈希去重（同内容热切来源/重复保存跳过重建；改 1 字节或熔断态必须重载） */
+    {
+        const char *code_a = "const THEME={id:'t1',name:'测试'};function render(ctx,b){ctx.clear(0,0,0,1);}";
+        const char *code_b = "const THEME={id:'t1',name:'测试'};function render(ctx,b){ctx.clear(1,0,0,1);}";
+        uint64_t ha = v23_fnv1a64(code_a, strlen(code_a));
+        uint64_t hb = v23_fnv1a64(code_b, strlen(code_b));
+        assert(ha != 0ULL && hb != 0ULL && ha != hb);
+
+        uint64_t out_h = 0;
+        assert(v23_theme_content_unchanged(1, 0, strlen(code_a), ha, code_a, strlen(code_a), &out_h) == 1 && out_h == ha);
+        assert(v23_theme_content_unchanged(1, 0, strlen(code_a), ha, code_b, strlen(code_b), &out_h) == 0 && out_h == hb);
+        assert(v23_theme_content_unchanged(1, 1, strlen(code_a), ha, code_a, strlen(code_a), &out_h) == 0); /* fallback_active=1 必重载 */
+        assert(v23_theme_content_unchanged(0, 0, strlen(code_a), ha, code_a, strlen(code_a), &out_h) == 0); /* using_user=0 必重载 */
+    }
+
+    /* 8e. v23_stat_live_sig_paths：seq 为提交完成信号，0 字节暂态沿用上次 seq 跳过本轮 */
+    {
+        char live_p[] = "/tmp/test_v23_live_XXXXXX";
+        char seq_p[]  = "/tmp/test_v23_seq_XXXXXX";
+        int fd1 = mkstemp(live_p), fd2 = mkstemp(seq_p);
+        assert(fd1 >= 0 && fd2 >= 0);
+        close(fd1); close(fd2);
+
+        FILE *f = fopen(live_p, "wb"); assert(f); fputs("const THEME={id:'v1'};", f); fclose(f);
+        f = fopen(seq_p, "wb"); assert(f); fputs("1\n", f); fclose(f);
+
+        v23_theme_watch_t w;
+        v23_theme_watch_init(&w, 0, empty);
+        v23_file_sig_t s1 = v23_stat_live_sig_paths(live_p, seq_p);
+        assert(s1.exists == 1 && s1.transient_err == 0 && s1.ino == 1u);
+        assert(v23_theme_watch_poll(&w, 1, s1, empty, &cleared) == V23_WATCH_LOAD_LIVE);
+
+        /* 模拟 live.js 刚覆写完更大内容但 seq 仍停在 1 -> 不提前触发重复读取 */
+        f = fopen(live_p, "wb"); assert(f); fputs("const THEME={id:'v2_longer_payload'};", f); fclose(f);
+        v23_file_sig_t s_mid = v23_stat_live_sig_paths(live_p, seq_p);
+        assert(s_mid.exists == 1 && s_mid.transient_err == 0 && s_mid.ino == 1u);
+        assert(v23_theme_watch_poll(&w, 1, s_mid, empty, &cleared) == V23_WATCH_NONE);
+
+        /* 模拟 seq 正被 O_TRUNC 为 0 字节暂态 -> 标 transient_err=1，沿用上次 seq 跳过本轮，绝不误退回 builtin */
+        f = fopen(seq_p, "wb"); assert(f); fclose(f);
+        v23_file_sig_t s_zero = v23_stat_live_sig_paths(live_p, seq_p);
+        assert(s_zero.transient_err == 1);
+        assert(v23_theme_watch_poll(&w, 1, s_zero, empty, &cleared) == V23_WATCH_NONE);
+        assert(w.had_live == 1);
+
+        /* seq 写完 2 -> 精确触发 1 次 V23_WATCH_LOAD_LIVE */
+        f = fopen(seq_p, "wb"); assert(f); fputs("2\n", f); fclose(f);
+        v23_file_sig_t s2 = v23_stat_live_sig_paths(live_p, seq_p);
+        assert(s2.exists == 1 && s2.transient_err == 0 && s2.ino == 2u);
+        assert(v23_theme_watch_poll(&w, 1, s2, empty, &cleared) == V23_WATCH_LOAD_LIVE);
+        assert(v23_theme_watch_poll(&w, 1, s2, empty, &cleared) == V23_WATCH_NONE);
+
+        unlink(live_p);
+        unlink(seq_p);
+    }
+
+    printf("  [PASS] v23 theme reload hardening: transient stat, 4-poll miss debounce, FNV-1a dedup & live_seq race guard\n");
+}
+
 int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
@@ -935,6 +1070,7 @@ int main(void) {
     test_white_streak_bilinear_and_clusterd_order();
     test_v23_media_cover_retry_fsm();
     test_v23_media_hardening();
+    test_v23_theme_reload_hardening();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

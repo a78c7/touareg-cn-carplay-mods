@@ -14,14 +14,21 @@
 #ifndef V23_THEME_WATCH_H
 #define V23_THEME_WATCH_H
 
+#include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+
+/* 固化皮肤缺失防抖轮数（250ms × 4 ≈ 1 秒连续确认缺失才回退内置版，防 /mnt/app 瞬态抖动闪屏） */
+#define V23_SAVED_MISS_DEBOUNCE 4
 
 typedef struct {
     int      exists;
     int64_t  mtime;
     uint64_t size;
     uint64_t ino;
+    int      transient_err; /* 非 ENOENT/ENOTDIR 的 stat() 瞬态错误，或 live_seq 0 字节暂态 */
 } v23_file_sig_t;
 
 typedef enum {
@@ -36,9 +43,100 @@ typedef struct {
     v23_file_sig_t skip_saved_sig;
     int            had_live;
     int            had_saved;
+    int            saved_miss_streak;
     v23_file_sig_t last_live_sig;
     v23_file_sig_t last_saved_sig;
 } v23_theme_watch_t;
+
+/* 64 位 FNV-1a 内容哈希（用于热试跑→固化保存、重复点击保存时 0 闪屏跳过重建沙箱） */
+static inline uint64_t v23_fnv1a64(const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static inline int v23_theme_content_unchanged(int using_user, int fallback_active,
+                                              size_t loaded_len, uint64_t loaded_hash,
+                                              const char *new_code, size_t new_len,
+                                              uint64_t *out_hash) {
+    uint64_t h = (new_code && new_len > 0) ? v23_fnv1a64(new_code, new_len) : 0ULL;
+    if (out_hash) *out_hash = h;
+    return (using_user && !fallback_active && new_code && new_len > 0 &&
+            new_len == loaded_len && h == loaded_hash) ? 1 : 0;
+}
+
+/* 归类 stat() 返回值：区分真实缺失（ENOENT/ENOTDIR 或 0 字节）与瞬态错误（EINTR/EBUSY/EAGAIN/EIO 等） */
+static inline v23_file_sig_t v23_classify_stat_sig(int stat_rc, int err_no,
+                                                   int64_t mtime, uint64_t size, uint64_t ino) {
+    v23_file_sig_t sig;
+    memset(&sig, 0, sizeof(sig));
+    if (stat_rc == 0) {
+        if (size > 0u) {
+            sig.exists = 1;
+            sig.mtime  = mtime;
+            sig.size   = size;
+            sig.ino    = ino;
+        }
+        return sig;
+    }
+    if (err_no != ENOENT && err_no != ENOTDIR) {
+        sig.transient_err = 1;
+    }
+    return sig;
+}
+
+static inline v23_file_sig_t v23_stat_theme_sig_path(const char *path) {
+    struct stat st;
+    if (stat(path, &st) == 0) {
+        return v23_classify_stat_sig(0, 0, (int64_t)st.st_mtime,
+                                     st.st_size > 0 ? (uint64_t)st.st_size : 0u,
+                                     (uint64_t)st.st_ino);
+    }
+    return v23_classify_stat_sig(-1, errno, 0, 0u, 0u);
+}
+
+/* /tmp 位于 QNX /dev/shmem（严禁 rename）：优先以 seq_path 的递增序号作为新版本提交完成信号；
+ * 若 seq_path 存在但正处于 0 字节截断暂态或瞬态读错，则标 transient_err=1 沿用上次 seq 跳过本轮。 */
+static inline v23_file_sig_t v23_stat_live_sig_paths(const char *live_path, const char *seq_path) {
+    v23_file_sig_t sig = v23_stat_theme_sig_path(live_path);
+    if (sig.transient_err || !sig.exists || !seq_path || !seq_path[0]) {
+        return sig;
+    }
+    struct stat sst;
+    if (stat(seq_path, &sst) != 0) {
+        if (errno != ENOENT && errno != ENOTDIR) {
+            sig.transient_err = 1;
+        }
+        return sig;
+    }
+    if (sst.st_size <= 0) {
+        sig.transient_err = 1;
+        return sig;
+    }
+    FILE *sf = fopen(seq_path, "r");
+    if (!sf) {
+        if (errno != ENOENT && errno != ENOTDIR) {
+            sig.transient_err = 1;
+        }
+        return sig;
+    }
+    unsigned long long seq = 0;
+    int got = fscanf(sf, "%llu", &seq);
+    fclose(sf);
+    if (got != 1 || seq == 0ULL) {
+        sig.transient_err = 1;
+        return sig;
+    }
+    /* 以 seq 作为提交完成版本号：在 live_js 刚写完、seq 尚未递增前不提前触发重复读取 */
+    sig.mtime = 0;
+    sig.size  = 0;
+    sig.ino   = (uint64_t)seq;
+    return sig;
+}
 
 static inline int v23_file_sig_diff(const v23_file_sig_t *a, const v23_file_sig_t *b) {
     if (a->exists != b->exists) return 1;
@@ -51,7 +149,9 @@ static inline void v23_theme_watch_init(v23_theme_watch_t *w,
                                         v23_file_sig_t boot_saved_sig) {
     memset(w, 0, sizeof(*w));
     w->skip_persisted_on_boot = boot_sentinel_present ? 1 : 0;
-    w->skip_saved_sig = boot_saved_sig;
+    if (!boot_saved_sig.transient_err) {
+        w->skip_saved_sig = boot_saved_sig;
+    }
 }
 
 static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
@@ -65,14 +165,33 @@ static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
         return V23_WATCH_NONE;
     }
 
+    /* 瞬态错误处理：沿用上一轮有效指纹，绝不推进缺失计数或误判文件被删除 */
+    int live_transient  = live_sig.transient_err ? 1 : 0;
+    int saved_transient = saved_sig.transient_err ? 1 : 0;
+    if (live_transient) {
+        if (w->had_live) {
+            live_sig = w->last_live_sig;
+        } else {
+            memset(&live_sig, 0, sizeof(live_sig));
+        }
+    }
+    if (saved_transient) {
+        if (w->had_saved) {
+            saved_sig = w->last_saved_sig;
+        } else {
+            memset(&saved_sig, 0, sizeof(saved_sig));
+        }
+    }
+
     /* 第二刀：若冷启动曾因哨兵跳过旧固化皮肤，一旦检测 my_theme.js 指纹变化（重新固化保存），立即解除锁定 */
-    if (w->skip_persisted_on_boot) {
+    if (w->skip_persisted_on_boot && !saved_transient) {
         if (!saved_sig.exists) {
             /* 原坏文件已被删除：更新基线，确保随后新建文件必定触发解锁 */
             w->skip_saved_sig.exists = 0;
             w->skip_saved_sig.mtime = 0;
             w->skip_saved_sig.size = 0;
             w->skip_saved_sig.ino = 0;
+            w->skip_saved_sig.transient_err = 0;
         } else if (v23_file_sig_diff(&saved_sig, &w->skip_saved_sig)) {
             w->skip_persisted_on_boot = 0;
             if (out_cleared_boot_skip) *out_cleared_boot_skip = 1;
@@ -81,30 +200,43 @@ static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
 
     int has_live  = live_sig.exists ? 1 : 0;
     int has_saved = (!w->skip_persisted_on_boot && saved_sig.exists) ? 1 : 0;
+    if (has_saved && !saved_transient) {
+        w->saved_miss_streak = 0;
+    }
 
-    if (has_live && (!w->had_live || v23_file_sig_diff(&live_sig, &w->last_live_sig))) {
+    if (has_live && !live_transient && (!w->had_live || v23_file_sig_diff(&live_sig, &w->last_live_sig))) {
         w->last_live_sig = live_sig;
         w->had_live = 1;
         return V23_WATCH_LOAD_LIVE;
     }
-    if (!has_live && w->had_live) {
+    if (!has_live && !live_transient && w->had_live) {
         w->had_live = 0;
         if (has_saved) {
-            w->last_saved_sig = saved_sig;
+            if (!saved_transient) w->last_saved_sig = saved_sig;
             w->had_saved = 1;
+            w->saved_miss_streak = 0;
             return V23_WATCH_LOAD_SAVED;
         }
         w->had_saved = 0;
+        w->saved_miss_streak = 0;
         return V23_WATCH_LOAD_BUILTIN;
     }
-    if (!has_live && has_saved && (!w->had_saved || v23_file_sig_diff(&saved_sig, &w->last_saved_sig))) {
+    if (!has_live && has_saved && !saved_transient &&
+        (!w->had_saved || v23_file_sig_diff(&saved_sig, &w->last_saved_sig))) {
         w->last_saved_sig = saved_sig;
         w->had_saved = 1;
+        w->saved_miss_streak = 0;
         return V23_WATCH_LOAD_SAVED;
     }
-    if (!has_live && !has_saved && w->had_saved) {
-        w->had_saved = 0;
-        return V23_WATCH_LOAD_BUILTIN;
+    if (!has_live && !has_saved && !saved_transient && w->had_saved) {
+        if (w->saved_miss_streak < V23_SAVED_MISS_DEBOUNCE) {
+            w->saved_miss_streak++;
+        }
+        if (w->saved_miss_streak >= V23_SAVED_MISS_DEBOUNCE) {
+            w->had_saved = 0;
+            w->saved_miss_streak = 0;
+            return V23_WATCH_LOAD_BUILTIN;
+        }
     }
     return V23_WATCH_NONE;
 }

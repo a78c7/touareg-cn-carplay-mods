@@ -102,18 +102,23 @@ static void v23_diag_reset(void) {
 }
 
 static void v23_diag(const char *fmt, ...) {
-    char buf[384];
+    char buf[416];
+    unsigned long long ms = (unsigned long long)(v23_now_us() / 1000ULL);
+    int pfx = snprintf(buf, sizeof(buf) - 2, "[%llu] ", ms);
+    if (pfx < 0) pfx = 0;
+    if (pfx >= (int)sizeof(buf) - 2) pfx = (int)sizeof(buf) - 2;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(buf, sizeof(buf) - 2, fmt, ap);
+    int n = vsnprintf(buf + pfx, sizeof(buf) - 2 - (size_t)pfx, fmt, ap);
     va_end(ap);
     if (n < 0) return;
-    if (n >= (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
-    buf[n++] = '\n';
-    buf[n] = '\0';
+    int total = pfx + n;
+    if (total >= (int)sizeof(buf) - 2) total = (int)sizeof(buf) - 2;
+    buf[total++] = '\n';
+    buf[total] = '\0';
     int fd = open("/tmp/v23_diag.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (fd >= 0) {
-        (void)write(fd, buf, (size_t)n);
+        (void)write(fd, buf, (size_t)total);
         close(fd);
     }
     LOG("%s", buf);
@@ -2431,33 +2436,12 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
 /* ---- 读取外部皮肤文件（最大 128 KB） ---- */
 static v23_file_sig_t v23_stat_theme_sig(const char *path) {
-    v23_file_sig_t sig;
-    memset(&sig, 0, sizeof(sig));
-    struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > 0) {
-        sig.exists = 1;
-        sig.mtime  = (int64_t)st.st_mtime;
-        sig.size   = (uint64_t)st.st_size;
-        sig.ino    = (uint64_t)st.st_ino;
-    }
-    return sig;
+    return v23_stat_theme_sig_path(path);
 }
 
-/* /tmp 位于 QNX /dev/shmem（严禁 rename），热试跑原地覆写时 st_ino 不变；
- * 叠加读取 touareg_netd 写入的 /tmp/v23_theme_live_seq，防止 1 秒内连点同大小热试跑漏检。 */
+/* /tmp 位于 QNX /dev/shmem（严禁 rename），以 /tmp/v23_theme_live_seq 为新版本提交完成信号 */
 static v23_file_sig_t v23_stat_live_sig(const char *path) {
-    v23_file_sig_t sig = v23_stat_theme_sig(path);
-    if (sig.exists) {
-        FILE *sf = fopen("/tmp/v23_theme_live_seq", "r");
-        if (sf) {
-            unsigned long long seq = 0;
-            if (fscanf(sf, "%llu", &seq) == 1 && seq > 0ULL) {
-                sig.ino = (uint64_t)seq;
-            }
-            fclose(sf);
-        }
-    }
-    return sig;
+    return v23_stat_live_sig_paths(path, "/tmp/v23_theme_live_seq");
 }
 
 static char *v23_read_theme_file(const char *path, size_t *len_out) {
@@ -3001,6 +2985,8 @@ static int v23_run_gl_loop(int with_carplay_map) {
 
     int using_user = 0;
     int fallback_active = 0;
+    size_t loaded_user_len = 0;
+    uint64_t loaded_user_hash = 0;
     int slow_frames = 0;
     int timeout_streak = 0;
     int clean_boot_frames = 0;
@@ -3070,6 +3056,8 @@ static int v23_run_gl_loop(int with_carplay_map) {
             struct stat st_sel;
             v23_file_sig_t live_sig  = v23_stat_live_sig(V23_LIVE_THEME_PATH);
             v23_file_sig_t saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
+            int prev_had_live  = theme_watch.had_live;
+            int prev_had_saved = theme_watch.had_saved;
             int cleared_boot_skip = 0;
             v23_watch_action_t act = v23_theme_watch_poll(&theme_watch, ready_written, live_sig, saved_sig, &cleared_boot_skip);
             if (cleared_boot_skip) {
@@ -3089,53 +3077,83 @@ static int v23_run_gl_loop(int with_carplay_map) {
             }
 
             if (need_reload) {
-                if (using_user) { v23_sandbox_destroy(user_sb); using_user = 0; }
-                fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
-                snprintf(cur_source, sizeof(cur_source), "%s", load_src);
+                int skipped_same_hash = 0;
                 if (load_path) {
-                    /* 写冷启动哨兵（10 帧稳定或受控降级/优雅退出时立即清除） */
-                    int sfd = open("/tmp/v23_theme_loading", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                    if (sfd >= 0) close(sfd);
-                    boot_sentinel_active = 1; clean_boot_frames = 0;
-
                     size_t flen = 0;
                     char *fcode = v23_read_theme_file(load_path, &flen);
-                    if (!fcode) {
-                        fallback_active = 1;
+                    uint64_t fhash = 0;
+                    if (fcode && v23_theme_content_unchanged(using_user, fallback_active,
+                                                             loaded_user_len, loaded_user_hash,
+                                                             fcode, flen, &fhash)) {
+                        /* 内容哈希与运行中皮肤完全一致（如热试跑→固化保存、重复点击保存）：
+                         * 仅更新来源与状态 JSON、清哨兵，跳过销毁重建沙箱与全量纹理重传（0 闪屏）。 */
+                        snprintf(cur_source, sizeof(cur_source), "%s", load_src);
                         if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
-                        snprintf(cur_err, sizeof(cur_err), "读取皮肤失败或超过 128KB 上限");
-                        v23_set_banner(gc, "皮肤读取失败或超 128KB，已自动回退内置默认经典版", 2, 7);
-                        v23_diag("theme load failed: read error (%s)", load_path);
-                    } else if (v23_sandbox_init(user_sb, &ops) != 0 ||
-                               v23_sandbox_load_code(user_sb, load_path, fcode, flen) != 0) {
-                        fallback_active = 1;
-                        if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
-                        snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err[0] ? user_sb->last_err : "皮肤加载失败");
-                        v23_sandbox_destroy(user_sb);
-                        char bm[320];
-                        snprintf(bm, sizeof(bm), "AI 皮肤加载报错（%.180s）· 已自动回退内置默认皮肤", cur_err);
-                        v23_set_banner(gc, bm, 2, 8);
-                        v23_diag("theme load error: %s", cur_err);
+                        v23_diag("theme reload skipped (unchanged hash=%016llx sz=%llu src=%s)",
+                                 (unsigned long long)fhash, (unsigned long long)flen, load_src);
+                        v23_write_status_json(user_sb, gc, cur_source, fallback_active, cur_err, meas_fps, meas_map_fps);
+                        free(fcode);
+                        skipped_same_hash = 1;
                     } else {
-                        using_user = 1;
-                        v23_compile_user_shader(gc, &user_sb->metas[0]);
-                        char bm[200];
-                        snprintf(bm, sizeof(bm), "已热加载 60fps 皮肤：%s（共 %d 套）", user_sb->metas[0].name, user_sb->entry_count);
-                        v23_set_banner(gc, bm, 0, 3);
-                        v23_diag("theme loaded ok: %s (%d entries)", user_sb->metas[0].name, user_sb->entry_count);
+                        if (using_user) { v23_sandbox_destroy(user_sb); using_user = 0; }
+                        loaded_user_len = 0; loaded_user_hash = 0;
+                        fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
+                        snprintf(cur_source, sizeof(cur_source), "%s", load_src);
+                        /* 写冷启动哨兵（10 帧稳定或受控降级/优雅退出时立即清除） */
+                        int sfd = open("/tmp/v23_theme_loading", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                        if (sfd >= 0) close(sfd);
+                        boot_sentinel_active = 1; clean_boot_frames = 0;
+
+                        if (!fcode) {
+                            fallback_active = 1;
+                            if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
+                            snprintf(cur_err, sizeof(cur_err), "读取皮肤失败或超过 128KB 上限");
+                            v23_set_banner(gc, "皮肤读取失败或超 128KB，已自动回退内置默认经典版", 2, 7);
+                            v23_diag("theme load failed: read error (%s)", load_path);
+                        } else if (v23_sandbox_init(user_sb, &ops) != 0 ||
+                                   v23_sandbox_load_code(user_sb, load_path, fcode, flen) != 0) {
+                            fallback_active = 1;
+                            if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
+                            snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err[0] ? user_sb->last_err : "皮肤加载失败");
+                            v23_sandbox_destroy(user_sb);
+                            char bm[320];
+                            snprintf(bm, sizeof(bm), "AI 皮肤加载报错（%.180s）· 已自动回退内置默认皮肤", cur_err);
+                            v23_set_banner(gc, bm, 2, 8);
+                            v23_diag("theme load error: %s", cur_err);
+                        } else {
+                            const v23_file_sig_t *lsig = (act == V23_WATCH_LOAD_LIVE) ? &live_sig : &saved_sig;
+                            using_user = 1;
+                            loaded_user_len = flen;
+                            loaded_user_hash = fhash;
+                            v23_compile_user_shader(gc, &user_sb->metas[0]);
+                            char bm[200];
+                            snprintf(bm, sizeof(bm), "已热加载 60fps 皮肤：%s（共 %d 套）", user_sb->metas[0].name, user_sb->entry_count);
+                            v23_set_banner(gc, bm, 0, 3);
+                            v23_diag("theme loaded ok: %s (%d entries, src=%s mt=%lld sz=%llu ino=%llu)",
+                                     user_sb->metas[0].name, user_sb->entry_count, load_src,
+                                     (long long)lsig->mtime, (unsigned long long)flen, (unsigned long long)lsig->ino);
+                        }
+                        if (fcode) free(fcode);
                     }
-                    if (fcode) free(fcode);
                 } else {
+                    if (using_user) { v23_sandbox_destroy(user_sb); using_user = 0; }
+                    loaded_user_len = 0; loaded_user_hash = 0;
+                    fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
+                    snprintf(cur_source, sizeof(cur_source), "%s", load_src);
                     if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                     v23_compile_user_shader(gc, NULL);
                     v23_set_banner(gc, "已切回内置默认 60fps 经典版", 0, 3);
+                    v23_diag("theme switched to builtin (had_live=%d had_saved=%d saved_exists=%d)",
+                             prev_had_live, prev_had_saved, saved_sig.exists);
                 }
-                gc->map_roi_valid = 0;
-                gc->map_full_upload_rem = V23_MAP_FB_BUFS;
-                if (with_carplay_map && !gc->map_zero_copy && gc->map_ever_flipped) {
-                    v23_upload_map_slot(gc, gc->map_active_slot, 1);
+                if (!skipped_same_hash) {
+                    gc->map_roi_valid = 0;
+                    gc->map_full_upload_rem = V23_MAP_FB_BUFS;
+                    if (with_carplay_map && !gc->map_zero_copy && gc->map_ever_flipped) {
+                        v23_upload_map_slot(gc, gc->map_active_slot, 1);
+                    }
+                    v23_write_status_json(using_user ? user_sb : fb_sb, gc, cur_source, fallback_active, cur_err, meas_fps, meas_map_fps);
                 }
-                v23_write_status_json(using_user ? user_sb : fb_sb, gc, cur_source, fallback_active, cur_err, meas_fps, meas_map_fps);
             }
 
             /* 检查多皮肤切换索引 /tmp/v23_theme_select（支持整数 0..7 / -1 及 "next #seq" / "prev #seq"，

@@ -1867,32 +1867,104 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         int is_save = (strcmp(target, "/api/theme/save") == 0);
         const char *live_env = getenv("NETD_THEME_LIVE_PATH");
         const char *live_path = (live_env && live_env[0]) ? live_env : "/tmp/theme_live.js";
-        char dst_path[384], write_path[400];
-        if (is_save) {
-            const char *app_root = get_app_root();
-            char dir1[320], dir2[352];
-            snprintf(dir1, sizeof(dir1), "%s/eso/bin/apps/cluster", app_root);
-            snprintf(dir2, sizeof(dir2), "%s/themes_user", dir1);
-            snprintf(dst_path, sizeof(dst_path), "%s/my_theme.js", dir2);
-            int wn = snprintf(write_path, sizeof(write_path), "%s.new", dst_path);
-            if (wn <= 0 || (size_t)wn >= sizeof(write_path)) {
-                send_json(cfd, 500, 0, "皮肤路径过长");
+        if (!is_save) {
+            /* /tmp 位于 QNX /dev/shmem（严禁 rename）：先在内存收齐完整 HTTP body（<=128 KB），
+             * 再单次 write() 落盘 /tmp/theme_live.js 并递增 /tmp/v23_theme_live_seq，
+             * 消除慢网流式写盘期间被 250ms 轮询撞上半截文件或上传中断破坏旧热试跑皮肤的竞态。 */
+            uint8_t *live_buf = (uint8_t *)malloc(clen);
+            if (!live_buf) {
+                send_json(cfd, 500, 0, "内存不足，无法接收皮肤");
                 return 0;
             }
-            mount_app_rw();
-            mkdir(dir2, 0755);
-        } else {
-            /* /tmp 位于 QNX /dev/shmem（严禁 rename）：内存热试跑直接原地覆写 dst_path，绝不建 .new / 调 rename() */
-            snprintf(dst_path, sizeof(dst_path), "%s", live_path);
-            snprintf(write_path, sizeof(write_path), "%s", dst_path);
+            size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
+            if (pre > clen) pre = clen;
+            size_t got_body = 0;
+            int io_ok = 1;
+            int io_errno = 0;
+            if (pre > 0) {
+                memcpy(live_buf, req + hdr_len, pre);
+                got_body = pre;
+            }
+            struct timeval tv_th = { 10, 0 };
+            setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv_th, sizeof(tv_th));
+            while (io_ok && got_body < clen) {
+                ssize_t r = recv(cfd, live_buf + got_body, clen - got_body, 0);
+                if (r <= 0) { io_ok = 0; io_errno = errno; break; }
+                got_body += (size_t)r;
+            }
+            if (!io_ok || got_body != clen) {
+                free(live_buf);
+                if (!g_dry_test) {
+                    fprintf(stderr, "[netd %lu] theme live truncated: got=%lu/%lu errno=%d\n",
+                            (unsigned long)time(NULL), (unsigned long)got_body, (unsigned long)clen, io_errno);
+                    fflush(stderr);
+                }
+                send_json(cfd, 400, 0, "皮肤上传中断");
+                return 0;
+            }
+            int tfd = open(live_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (tfd < 0) {
+                int oe = errno;
+                free(live_buf);
+                if (!g_dry_test) {
+                    fprintf(stderr, "[netd %lu] theme live open failed: path=%s errno=%d\n",
+                            (unsigned long)time(NULL), live_path, oe);
+                    fflush(stderr);
+                }
+                send_json(cfd, 500, 0, "无法写入皮肤文件");
+                return 0;
+            }
+            size_t written = 0;
+            while (written < clen) {
+                ssize_t w = write(tfd, live_buf + written, clen - written);
+                if (w <= 0) { io_ok = 0; io_errno = errno; break; }
+                written += (size_t)w;
+            }
+            close(tfd);
+            free(live_buf);
+            if (!io_ok || written != clen) {
+                unlink(live_path);
+                if (!g_dry_test) {
+                    fprintf(stderr, "[netd %lu] theme live write failed: written=%lu/%lu errno=%d\n",
+                            (unsigned long)time(NULL), (unsigned long)written, (unsigned long)clen, io_errno);
+                    fflush(stderr);
+                }
+                send_json(cfd, 500, 0, "无法写入皮肤文件");
+                return 0;
+            }
+            static unsigned long s_theme_live_seq = 0;
+            s_theme_live_seq++;
+            int sfd = open(get_theme_live_seq_path(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (sfd >= 0) {
+                char sb[32];
+                int sl = snprintf(sb, sizeof(sb), "%lu\n", s_theme_live_seq);
+                if (sl > 0 && write(sfd, sb, (size_t)sl) < 0) {}
+                close(sfd);
+            }
+            nlog("theme live ok: bytes=%lu seq=%lu", (unsigned long)clen, s_theme_live_seq);
+            send_json(cfd, 200, 1, "已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效");
+            return 0;
         }
+        char dst_path[384], write_path[400];
+        const char *app_root = get_app_root();
+        char dir1[320], dir2[352];
+        snprintf(dir1, sizeof(dir1), "%s/eso/bin/apps/cluster", app_root);
+        snprintf(dir2, sizeof(dir2), "%s/themes_user", dir1);
+        snprintf(dst_path, sizeof(dst_path), "%s/my_theme.js", dir2);
+        int wn = snprintf(write_path, sizeof(write_path), "%s.new", dst_path);
+        if (wn <= 0 || (size_t)wn >= sizeof(write_path)) {
+            send_json(cfd, 500, 0, "皮肤路径过长");
+            return 0;
+        }
+        mount_app_rw();
+        mkdir(dir2, 0755);
         int tfd = open(write_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (tfd < 0) {
             int oe = errno;
-            if (is_save) mount_app_ro();
+            mount_app_ro();
             if (!g_dry_test) {
-                fprintf(stderr, "[netd %lu] theme %s open failed: path=%s errno=%d\n",
-                        (unsigned long)time(NULL), is_save ? "save" : "live", write_path, oe);
+                fprintf(stderr, "[netd %lu] theme save open failed: path=%s errno=%d\n",
+                        (unsigned long)time(NULL), write_path, oe);
                 fflush(stderr);
             }
             send_json(cfd, 500, 0, "无法写入皮肤文件");
@@ -1918,45 +1990,30 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; io_errno = errno; break; }
             written += (size_t)r;
         }
-        if (io_ok && written == clen && is_save) fsync(tfd);
+        if (io_ok && written == clen) fsync(tfd);
         close(tfd);
         int commit_ok = 0;
         int commit_errno = 0;
         if (io_ok && written == clen) {
-            if (is_save) {
-                if (rename(write_path, dst_path) == 0) {
-                    commit_ok = 1;
-                } else {
-                    commit_errno = errno;
-                    unlink(write_path);
-                }
-            } else {
-                static unsigned long s_theme_live_seq = 0;
+            if (rename(write_path, dst_path) == 0) {
                 commit_ok = 1;
-                s_theme_live_seq++;
-                int sfd = open(get_theme_live_seq_path(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                if (sfd >= 0) {
-                    char sb[32];
-                    int sl = snprintf(sb, sizeof(sb), "%lu\n", s_theme_live_seq);
-                    if (sl > 0 && write(sfd, sb, (size_t)sl) < 0) {}
-                    close(sfd);
-                }
+            } else {
+                commit_errno = errno;
+                unlink(write_path);
             }
         } else {
             unlink(write_path);
         }
-        if (is_save) {
-            if (commit_ok) {
-                unlink(live_path);
-                unlink("/tmp/v23_theme_loading");
-            }
-            mount_app_ro();
+        if (commit_ok) {
+            unlink(live_path);
+            unlink(get_theme_live_seq_path());
+            unlink("/tmp/v23_theme_loading");
         }
+        mount_app_ro();
         if (!io_ok || written != clen) {
             if (!g_dry_test) {
-                fprintf(stderr, "[netd %lu] theme %s truncated: written=%lu/%lu errno=%d\n",
-                        (unsigned long)time(NULL), is_save ? "save" : "live",
-                        (unsigned long)written, (unsigned long)clen, io_errno);
+                fprintf(stderr, "[netd %lu] theme save truncated: written=%lu/%lu errno=%d\n",
+                        (unsigned long)time(NULL), (unsigned long)written, (unsigned long)clen, io_errno);
                 fflush(stderr);
             }
             send_json(cfd, 400, 0, "皮肤上传中断");
@@ -1968,8 +2025,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
             send_json(cfd, 500, 0, "替换皮肤文件失败");
         } else {
-            send_json(cfd, 200, 1, is_save ? "已固化保存 my_theme.js 到车机，约 1 秒自动热加载"
-                                           : "已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效");
+            nlog("theme save ok: bytes=%lu", (unsigned long)clen);
+            send_json(cfd, 200, 1, "已固化保存 my_theme.js 到车机，约 1 秒自动热加载");
         }
         return 0;
     }
@@ -2082,12 +2139,18 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             form_get(body, "act", act, sizeof(act));
             form_get(body, "idx", idx_s, sizeof(idx_s));
             if (strcmp(act, "reset") == 0) {
-                unlink("/tmp/theme_live.js");
+                const char *live_env = getenv("NETD_THEME_LIVE_PATH");
+                const char *live_path = (live_env && live_env[0]) ? live_env : "/tmp/theme_live.js";
+                char saved_path[448];
+                int sn = snprintf(saved_path, sizeof(saved_path), "%.380s/themes_user/my_theme.js", get_cluster_dir());
+                unlink(live_path);
+                unlink(get_theme_live_seq_path());
                 unlink("/tmp/v23_theme_select");
                 unlink("/tmp/v23_theme_loading");
                 mount_app_rw();
-                unlink(CLUSTER_DIR "/themes_user/my_theme.js");
+                if (sn > 0 && (size_t)sn < sizeof(saved_path)) unlink(saved_path);
                 mount_app_ro();
+                nlog("theme reset ok: reverted to builtin");
                 send_json(cfd, 200, 1, "已清除自定义皮肤，切回内置默认 60fps 经典版");
             } else {
                 int fd_sel = open("/tmp/v23_theme_select", O_WRONLY | O_CREAT | O_TRUNC, 0666);

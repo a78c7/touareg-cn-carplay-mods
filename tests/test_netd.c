@@ -677,9 +677,21 @@ static void test_http_security_and_routing(void) {
         assert(mkdir(cl_root, 0755) == 0 || errno == EEXIST);
         setenv("NETD_THEME_LIVE_PATH", live_js, 1);
         setenv("NETD_THEME_LIVE_SEQ_PATH", live_seq, 1);
+        setenv("NETD_CLUSTER_DIR", cl_root, 1);
 
-        /* 先热试跑写入 live_js（不建 .new、不调 rename，且写入递增 seq） */
-        const char *live_body = "const THEME={name:'LIVE'};";
+        /* 捕获 stderr 校验 /api/theme/live、/api/theme/save、/api/theme/select(reset) 状态日志（零皮肤正文泄漏） */
+        char log_cap[460];
+        snprintf(log_cap, sizeof(log_cap), "%s/theme_netd_stderr.log", tmpdir);
+        fflush(stderr);
+        int saved_stderr = dup(STDERR_FILENO);
+        assert(saved_stderr >= 0);
+        int cap_fd = open(log_cap, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(cap_fd >= 0);
+        assert(dup2(cap_fd, STDERR_FILENO) >= 0);
+        close(cap_fd);
+
+        /* 先热试跑写入 live_js（内存收齐单次落盘、不建 .new、不调 rename，且写入递增 seq） */
+        const char *live_body = "const THEME={name:'LIVE_SECRET_BODY_TOKEN'};";
         char req_live[512];
         int n_live = snprintf(req_live, sizeof(req_live),
             "POST /api/theme/live HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -689,7 +701,7 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_live, (size_t)n_live, ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(live_js) && !file_exists(live_new));
         assert(file_exists(live_seq));
-        char seq1[32] = {0}, seq2[32] = {0};
+        char seq1[32] = {0}, seq2[32] = {0}, seq_after_trunc[32] = {0};
         FILE *qfp = fopen(live_seq, "r");
         assert(qfp != NULL && fgets(seq1, sizeof(seq1), qfp) != NULL);
         fclose(qfp);
@@ -700,8 +712,27 @@ static void test_http_security_and_routing(void) {
         fclose(qfp);
         assert(atoi(seq2) > atoi(seq1));
 
-        /* 再固化保存到 saved_js：成功必须原子替换并清理 live_js，无残留 .new */
-        const char *save_body = "const THEME={name:'SAVED_V1'};";
+        /* 模拟 /api/theme/live 慢网中途断流（声明 Content-Length=100 但仅传 10B）：
+         * 必须返回 400、不破坏原有 live_js 内容且不递增 live_seq（证明已收齐内存后再落盘） */
+        const char *req_live_trunc =
+            "POST /api/theme/live HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 100\r\n\r\nconst HALF";
+        run_http_req(req_live_trunc, strlen(req_live_trunc), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL && file_exists(live_js));
+        char live_chk[128];
+        FILE *lfp = fopen(live_js, "rb");
+        assert(lfp != NULL);
+        size_t ln = fread(live_chk, 1, sizeof(live_chk) - 1, lfp);
+        live_chk[ln] = '\0';
+        fclose(lfp);
+        assert(strcmp(live_chk, live_body) == 0);
+        qfp = fopen(live_seq, "r");
+        assert(qfp != NULL && fgets(seq_after_trunc, sizeof(seq_after_trunc), qfp) != NULL);
+        fclose(qfp);
+        assert(atoi(seq_after_trunc) == atoi(seq2));
+
+        /* 再固化保存到 saved_js：成功必须原子替换并清理 live_js 与 live_seq，无残留 .new */
+        const char *save_body = "const THEME={name:'SAVED_V1_SECRET_BODY'};";
         char req_save[512];
         int n_save = snprintf(req_save, sizeof(req_save),
             "POST /api/theme/save HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -710,7 +741,7 @@ static void test_http_security_and_routing(void) {
         assert(n_save > 0 && (size_t)n_save < sizeof(req_save));
         run_http_req(req_save, (size_t)n_save, ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(file_exists(saved_js) && !file_exists(live_js) && !file_exists(new_js));
+        assert(file_exists(saved_js) && !file_exists(live_js) && !file_exists(live_seq) && !file_exists(new_js));
 
         /* 模拟半截断上传（声明 Content-Length=100 但实际只发 10B）：必须返回 400 且保留原有 SAVED_V1 不被损坏 */
         const char *req_trunc =
@@ -726,8 +757,32 @@ static void test_http_security_and_routing(void) {
         fclose(sfp);
         assert(strcmp(check_buf, save_body) == 0);
 
+        /* 验证 /api/theme/select (act=reset) 清理 saved_js 并打简洁状态日志 */
+        const char *req_reset =
+            "POST /api/theme/select HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 9\r\n\r\nact=reset";
+        run_http_req(req_reset, strlen(req_reset), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(saved_js) && !file_exists(live_js));
+
+        fflush(stderr);
+        assert(dup2(saved_stderr, STDERR_FILENO) >= 0);
+        close(saved_stderr);
+
+        char log_txt[2048];
+        FILE *lgf = fopen(log_cap, "rb");
+        assert(lgf != NULL);
+        size_t lgn = fread(log_txt, 1, sizeof(log_txt) - 1, lgf);
+        log_txt[lgn] = '\0';
+        fclose(lgf);
+        assert(strstr(log_txt, "theme live ok: bytes=") != NULL);
+        assert(strstr(log_txt, "theme save ok: bytes=") != NULL);
+        assert(strstr(log_txt, "theme reset ok: reverted to builtin") != NULL);
+        assert(strstr(log_txt, "LIVE_SECRET_BODY_TOKEN") == NULL);
+        assert(strstr(log_txt, "SAVED_V1_SECRET_BODY") == NULL);
+
         unsetenv("NETD_THEME_LIVE_PATH");
         unsetenv("NETD_THEME_LIVE_SEQ_PATH");
+        unsetenv("NETD_CLUSTER_DIR");
     }
 
     /* 16) /api/diag 脱敏 media_state 状态摘要：含 active/playing/source/app/title_len/cover_set/cseq/seq 且零歌名/歌手明文 */
