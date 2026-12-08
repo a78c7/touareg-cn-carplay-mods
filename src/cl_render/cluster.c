@@ -2775,6 +2775,11 @@ static void carpos_dbg(const char *what, int a, int b) {
 static void *carpos_worker(void *arg) {
     (void)arg;
     sigset_t all; sigfillset(&all); pthread_sigmask(SIG_BLOCK, &all, NULL);   /* daemon signals stay on the main thread */
+#ifdef USE_DASH
+    /* 车标视觉识别属后台低频 CPU 扫描（单次 ~70-155ms），显式较解码/GL 渲染线程（base-1）再降 2 级至 base-3，
+     * 与封面异步解码线程同级，杜绝同优先级抢占把 QuickJS 80ms 挂钟超时顶爆触发跳帧（Issue #14） */
+    nav_lower_thread_prio(2);
+#endif
     unsigned seq = 0;
     carpos_dbg("worker-started", 0, 0);
     for (;;) {

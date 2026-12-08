@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include "aeabi_shim.h"
+#include "clusterd_wd.h"
 
 typedef struct { volatile uint32_t magic, write_pos, total_bytes, flags; } shm_head_t;
 
@@ -325,7 +326,8 @@ int main(int argc, char **argv) {
      * (/tmp/cl_render_ready = its pid); a renderer that never reports within 12 s is restarted. */
     int new_stream = 1, stage = 0, zoomed = 0, idr_retried = 0;
     int fast_crash_cnt = 0, v23_fail_cnt = 0, safe_logged = 0, gles_child = 0, v23_child = 0;
-    uint32_t wd_bytes = 0; int wd_init = 0, wd_frozen = 0; time_t wd_last_wake = 0; unsigned wd_seq = 0;
+    clusterd_wd_t wd;
+    memset(&wd, 0, sizeof wd);
     time_t shown_t = 0;
     const char *did = getenv("CL_DISPID");
     if (!did || !*did) { setenv("CL_DISPID", "58", 1); did = "58"; }
@@ -470,7 +472,7 @@ int main(int argc, char **argv) {
                     _exit(127);
                 }
                 started = mono_sec(); stage = 0; idr_retried = 0; gles_child = 0; v23_child = want_v23;
-                if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; wd_init = 0; wd_frozen = 0; g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; }
+                if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; }
                 logm(want_v23 ? "v23 60fps renderer started" : "renderer started", child);
             } else if (stage == 0 && mono_sec() - started >= 2) {
                 /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
@@ -527,27 +529,19 @@ int main(int argc, char **argv) {
                     FILE *f = fopen("/tmp/clusterd.log", "a");
                     if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)time(NULL), v, app, nav); fclose(f); }
                     auto_va = v;
-                    if (s) { wd_init = 1; wd_bytes = s->total_bytes; wd_frozen = 0; }
+                    if (s) clusterd_wd_on_va_change(&wd, s->total_bytes);
                 } else if (s) {
-                    /* 行车静止流看门狗：车速 >= 18 km/h 正常导航行驶时若连续 6 秒码率 < 600 kbps，自动唤醒高德副屏 */
-                    uint32_t cur_b = s->total_bytes;
-                    if (!wd_init) { wd_init = 1; wd_bytes = cur_b; }
-                    else {
-                        uint32_t db = cur_b - wd_bytes;
-                        wd_bytes = cur_b;
-                        float spd = nav ? read_speed_kmh() : -1.0f;
-                        if (nav && spd >= 18.0f && db < 75000u) {
-                            if (++wd_frozen >= 6 && (wd_last_wake == 0 || now_t - wd_last_wake >= 25)) {
-                                char cmd[48];
-                                snprintf(cmd, sizeof cmd, "wake 2 #w%u\n", ++wd_seq);
-                                send_cmd(cmd);
-                                logs("watchdog: cluster stream static while driving, sent wake");
-                                wd_last_wake = now_t;
-                                wd_frozen = 0;
-                            }
-                        } else {
-                            wd_frozen = 0;
-                        }
+                    /* 行车静止流看门狗（Issue #14）：车速 >= 18 km/h 且连续 12s 码率 < 120 kbps 才分级唤醒，
+                     * 优先无感 idr，60s 冷却仍未恢复再温和 wake 1，绝不发 zoomin/zoomout 抖动地图 */
+                    float spd = nav ? read_speed_kmh() : -1.0f;
+                    char cmd[48];
+                    clusterd_wd_action_t act = clusterd_wd_tick(&wd, nav, spd, s->total_bytes, now_t, cmd, sizeof cmd);
+                    if (act == CLUSTERD_WD_SEND_IDR) {
+                        send_cmd(cmd);
+                        logs("watchdog: cluster stream static (<120kbps x12s) while driving, sent idr");
+                    } else if (act == CLUSTERD_WD_SEND_WAKE1) {
+                        send_cmd(cmd);
+                        logs("watchdog: cluster stream still static after idr, sent wake 1");
                     }
                 }
             }

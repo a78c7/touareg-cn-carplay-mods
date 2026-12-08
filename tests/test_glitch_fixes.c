@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "cluster_h264_shm.h"
+#include "clusterd_wd.h"
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
 #include "v23_theme_watch.h"
@@ -1110,6 +1111,92 @@ static void test_v23_theme_reload_hardening(void) {
     printf("  [PASS] v23 theme reload hardening: transient stat, 4-poll miss debounce, FNV-1a dedup & live_seq race guard\n");
 }
 
+/* ---------------- 9. Issue #14 行车看门狗防误唤醒 + carpos_worker 降优回归 ---------------- */
+
+static void test_clusterd_wd_and_carpos_prio(void) {
+    clusterd_wd_t w;
+    memset(&w, 0, sizeof w);
+    char cmd[48];
+    uint32_t bytes = 1000000u;
+    time_t now = 100;
+
+    /* 9a. 首次采样仅建基线，不触发 */
+    assert(clusterd_wd_tick(&w, 1, 110.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+
+    /* 9b. 阴雨夜间高速直线 10 分钟（码率 200~550 kbps = 25000~68750 B/s，旧 600 kbps 必误触）：必须 0 触发 */
+    for (int i = 0; i < 600; i++) {
+        bytes += (i % 2 == 0) ? 25000u : 55000u;
+        assert(clusterd_wd_tick(&w, 1, 120.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    }
+
+    /* 9c. 短暂 11 秒极低码率（<120 kbps）随后恢复：未满 12 秒阈值，0 触发且计数器清零 */
+    for (int i = 0; i < 11; i++) {
+        bytes += 4000u;
+        assert(clusterd_wd_tick(&w, 1, 95.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    }
+    bytes += 20000u;
+    assert(clusterd_wd_tick(&w, 1, 95.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    assert(w.frozen_sec == 0 && w.tier == 0);
+
+    /* 9d. 低速 (<18 km/h) 或非导航 (nav=0) 长时间 0 字节停流：必须 0 触发 */
+    for (int i = 0; i < 30; i++) {
+        assert(clusterd_wd_tick(&w, 1, 12.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+        assert(clusterd_wd_tick(&w, 0, 100.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    }
+
+    /* 9e. 真停流（<120 kbps）连续满 12 秒 -> 第 1 级仅发无感 idr（零 zoomin/zoomout） */
+    for (int i = 0; i < 11; i++) {
+        bytes += 1000u;
+        assert(clusterd_wd_tick(&w, 1, 88.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    }
+    bytes += 1000u;
+    assert(clusterd_wd_tick(&w, 1, 88.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_SEND_IDR);
+    assert(strcmp(cmd, "idr #w1\n") == 0);
+    assert(w.tier == 1 && w.has_woken == 1);
+
+    /* 9f. 60 秒冷却窗口内即使持续停流也不得连发 */
+    for (int i = 0; i < 59; i++) {
+        assert(clusterd_wd_tick(&w, 1, 88.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    }
+
+    /* 9g. 满 60 秒冷却且依然未恢复 -> 第 2 级温和升为 wake 1（仍绝不发 wake 2） */
+    assert(clusterd_wd_tick(&w, 1, 88.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_SEND_WAKE1);
+    assert(strcmp(cmd, "wake 1 #w2\n") == 0);
+    assert(strstr(cmd, "wake 2") == NULL);
+
+    /* 9h. 一旦恢复正常码率（>=15 KB/s）且支持 32 位 uint32_t 回绕 -> 档位自动回 0 */
+    bytes = 0xFFFFFFF0u;
+    clusterd_wd_on_va_change(&w, bytes);
+    bytes += 20000u; /* 回绕跨越 0 */
+    assert(clusterd_wd_tick(&w, 1, 88.0f, bytes, now++, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+    assert(w.tier == 0 && w.frozen_sec == 0);
+
+    /* 9i. 静态防回归守卫：确认 carpos_worker 显式调用 nav_lower_thread_prio(2)，且 clusterd.c 无 wake 2 */
+    {
+        FILE *f = fopen("src/cl_render/cluster.c", "rb");
+        assert(f != NULL);
+        int in_carpos = 0, found_lower = 0;
+        char ln[512];
+        while (fgets(ln, sizeof ln, f)) {
+            if (strstr(ln, "static void *carpos_worker(")) in_carpos = 1;
+            else if (in_carpos && strstr(ln, "for (;;)")) break;
+            if (in_carpos && strstr(ln, "nav_lower_thread_prio(2)")) found_lower = 1;
+        }
+        fclose(f);
+        assert(found_lower == 1);
+    }
+    {
+        FILE *f = fopen("src/clusterd/clusterd.c", "rb");
+        assert(f != NULL);
+        char ln[512];
+        while (fgets(ln, sizeof ln, f)) {
+            assert(strstr(ln, "\"wake 2") == NULL);
+        }
+        fclose(f);
+    }
+    printf("  [PASS] Issue #14: clusterd_wd (<120kbps x12s, 60s cooldown, idr->wake 1) & carpos_worker prio-2\n");
+}
+
 int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
@@ -1120,6 +1207,7 @@ int main(void) {
     test_v23_media_cover_retry_fsm();
     test_v23_media_hardening();
     test_v23_theme_reload_hardening();
+    test_clusterd_wd_and_carpos_prio();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

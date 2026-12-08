@@ -1336,7 +1336,7 @@ static const char *USB_MOUNTS[] = {
 };
 
 static const char *SYS_LOG_ALLOW[] = {
-    "cl_probe.log", "cl_wired.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
+    "cl_probe.log", "cl_wired.log", "carlife_probe.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
     "dio_cluster.log", "dash.state", "cluster_cp.state", "cl_render_dbg", "cl_car_dbg",
     "v23_diag.log", "v23_cover.log", "v23_fallback_v22", "theme_status.json",
     "vw_popup_filter.log",

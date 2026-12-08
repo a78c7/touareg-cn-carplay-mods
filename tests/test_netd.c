@@ -807,15 +807,13 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "SecretSinger") == NULL);
         assert(strstr(resp, "SecretAlbum") == NULL);
 
-        /* 核验 /tmp/v23_cover.log 已纳入 SYS_LOG_ALLOW（同步进入 /api/diag 诊断包与 /api/dl 白名单） */
-        int found_cover_log = 0;
+        /* 核验 /tmp/v23_cover.log 与 /tmp/carlife_probe.log 均已纳入 SYS_LOG_ALLOW（同步进入 /api/diag 与 /api/dl 白名单） */
+        int found_cover_log = 0, found_carlife_log = 0;
         for (int i = 0; SYS_LOG_ALLOW[i]; i++) {
-            if (strcmp(SYS_LOG_ALLOW[i], "v23_cover.log") == 0) {
-                found_cover_log = 1;
-                break;
-            }
+            if (strcmp(SYS_LOG_ALLOW[i], "v23_cover.log") == 0) found_cover_log = 1;
+            if (strcmp(SYS_LOG_ALLOW[i], "carlife_probe.log") == 0) found_carlife_log = 1;
         }
-        assert(found_cover_log == 1);
+        assert(found_cover_log == 1 && found_carlife_log == 1);
 
         unsetenv("NETD_MEDIA_STATE_PATH");
     }
