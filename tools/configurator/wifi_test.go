@@ -371,15 +371,22 @@ func TestWifiPersistStopTempDevPreservesStockWlanIP(t *testing.T) {
 	}
 	fn := s[start : start+end+2]
 
-	tmp := t.TempDir()
-	logFile := filepath.Join(tmp, "persist.log")
-	traceFile := filepath.Join(tmp, "trace.log")
-	script := `
+	runStop := func(t *testing.T, ourDhcp string, preStateFile bool) string {
+		t.Helper()
+		tmp := t.TempDir()
+		logFile := filepath.Join(tmp, "persist.log")
+		traceFile := filepath.Join(tmp, "trace.log")
+		if preStateFile {
+			_ = os.WriteFile("/tmp/wpa_bcm2_ctrl_state", []byte("CONNECTED\n"), 0o644)
+			t.Cleanup(func() { _ = os.Remove("/tmp/wpa_bcm2_ctrl_state") })
+		}
+		script := `
 LOG="` + logFile + `"
 TEMP_ON="` + filepath.Join(tmp, "temp_on") + `"
 TEMP_OFF="` + filepath.Join(tmp, "temp_off") + `"
 TEMP_REMAIN="` + filepath.Join(tmp, "temp_rem") + `"
 was_bcm2_up=1
+our_bcm2_dhcp=` + ourDhcp + `
 pidin() { echo "123 /mnt/app/armle/usr/sbin/wpa_supplicant-2.5-wapi -D qwdi -i bcm2 -c /tmp/stock.conf"; }
 stop_bcm2_dhcp() { echo "STOP_DHCP" >> "` + traceFile + `"; }
 stop_sshd_listener() { echo "STOP_SSHD" >> "` + traceFile + `"; }
@@ -394,16 +401,33 @@ ifconfig() {
 }
 ` + fn + "\nstop_temp_dev\n"
 
-	cmd := exec.Command("sh", "-c", script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("stop_temp_dev failed: %v\n%s", err, string(out))
+		cmd := exec.Command("sh", "-c", script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("stop_temp_dev failed: %v\n%s", err, string(out))
+		}
+		traceBytes, _ := os.ReadFile(traceFile)
+		return string(traceBytes)
 	}
-	traceBytes, _ := os.ReadFile(traceFile)
-	trace := string(traceBytes)
-	if !strings.Contains(trace, "STOP_SSHD") {
-		t.Fatalf("expected STOP_SSHD, got:\n%s", trace)
-	}
-	if strings.Contains(trace, "IFCONFIG_DELETE") || strings.Contains(trace, "STOP_DHCP") || strings.Contains(trace, "RESTORE_HAPD") {
-		t.Fatalf("stock WLAN bcm2 IP or DHCP must NOT be touched when had_our_wpa=0, got:\n%s", trace)
-	}
+
+	t.Run("stock_wlan_even_with_stale_ctrl_state_preserves_ip", func(t *testing.T) {
+		trace := runStop(t, "0", true)
+		if !strings.Contains(trace, "STOP_SSHD") {
+			t.Fatalf("expected STOP_SSHD, got:\n%s", trace)
+		}
+		if strings.Contains(trace, "IFCONFIG_DELETE") || strings.Contains(trace, "STOP_DHCP") || strings.Contains(trace, "RESTORE_HAPD") {
+			t.Fatalf("stock WLAN bcm2 IP or DHCP must NOT be touched even if stale wpa_bcm2_ctrl_state exists, got:\n%s", trace)
+		}
+	})
+
+	t.Run("wpa_ctrl_injected_dhcp_cleaned_even_after_netids_unlinked", func(t *testing.T) {
+		trace := runStop(t, "1", false)
+		for _, want := range []string{"STOP_DHCP", "IFCONFIG_DELETE 192.168.43.88", "STOP_SSHD"} {
+			if !strings.Contains(trace, want) {
+				t.Fatalf("expected %q when our_bcm2_dhcp=1 (reverse race), got:\n%s", want, trace)
+			}
+		}
+		if strings.Contains(trace, "RESTORE_HAPD") {
+			t.Fatalf("zero-kill wpa_ctrl mode must not restart hostapd, got:\n%s", trace)
+		}
+	})
 }

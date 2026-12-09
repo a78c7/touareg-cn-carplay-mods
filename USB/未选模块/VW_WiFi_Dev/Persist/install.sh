@@ -203,19 +203,18 @@ stop_temp_dev() {
         kill "$p" 2>/dev/null
         had_our_wpa=1
     done
-    had_our_ctrl=0
-    if [ -f /tmp/wpa_bcm2_ctrl_state ] || [ -f /tmp/wpa_ctrl_netids ]; then
-        had_our_ctrl=1
-    fi
-    if [ "$had_our_wpa" -eq 1 ] || [ "$had_our_ctrl" -eq 1 ]; then
+    # 仅在我方自启 wpa_supplicant、我方曾为 wpa.conf 拉起 dhcp.client、或仍存我方 wpa_ctrl 注入 ID 表时清理 bcm2 DHCP/IP；
+    # 绝不依赖可能跨进程残留的 /tmp/wpa_bcm2_ctrl_state，确保原厂中控 WLAN 托管热点 IP 零误摘且 wpa_ctrl 反向竞态零漏清（Discussion #35）
+    if [ "$had_our_wpa" -eq 1 ] || [ "${our_bcm2_dhcp:-0}" -eq 1 ] || [ -f /tmp/wpa_ctrl_netids ]; then
         stop_bcm2_dhcp
         old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
         if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
             ifconfig bcm2 delete "$old_ip" 2>/dev/null
         fi
     else
-        echo "temp_dev: stock WLAN owns bcm2 (had_our_wpa=0, had_our_ctrl=0) -> preserving bcm2 IP, stopping sshd only" >> "$LOG"
+        echo "temp_dev: stock WLAN owns bcm2 (had_our_wpa=0, our_bcm2_dhcp=0) -> preserving bcm2 IP, stopping sshd only" >> "$LOG"
     fi
+    our_bcm2_dhcp=0
     stop_sshd_listener
     rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN" /tmp/wpa_bcm2_ctrl_state
     if [ "$had_our_wpa" -eq 1 ]; then
@@ -260,6 +259,7 @@ stop_temp_dev() {
 
     dev_active=0
     was_bcm2_up=0
+    our_bcm2_dhcp=0
     last_dhcp_ts=0
     last_req_sig=""
     temp_left=0
@@ -318,6 +318,7 @@ stop_temp_dev() {
                 start_temp_dev
                 dev_active=1
                 was_bcm2_up=0
+                our_bcm2_dhcp=0
             fi
 
             if [ $((tick % 6)) -eq 0 ]; then
@@ -347,6 +348,7 @@ stop_temp_dev() {
                             ifconfig bcm2 up 2>/dev/null
                             stop_bcm2_dhcp
                             ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
+                            our_bcm2_dhcp=1
                             last_dhcp_ts=$now_t
                             echo "bcm2 active -> dhcp requested (prev_ip=$cur_ip)" >> "$LOG"
                         fi
@@ -361,6 +363,7 @@ stop_temp_dev() {
                         fi
                         echo "bcm2 disconnected (cleared $old_ip)" >> "$LOG"
                         was_bcm2_up=0
+                        our_bcm2_dhcp=0
                     fi
                 fi
             fi

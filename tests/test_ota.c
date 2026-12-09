@@ -146,6 +146,8 @@ static void test_diag_sanitize(void) {
     assert(strstr(san, "WVGZZZCRZPD012345") == NULL);
     diag_sanitize_line("car WVGZZZCRZPD012345 tel 13812345678 ok\n", san, sizeof(san));
     assert(strstr(san, "WVGZZZCRZPD012345") == NULL && strstr(san, "13812345678") == NULL);
+    diag_sanitize_line("Dec 09 01:00:00 wpa_supplicant associated ssid=MyHomeWiFi5G ok\n", san, sizeof(san));
+    assert(strstr(san, "MyHomeWiFi5G") == NULL);
     diag_sanitize_line("t=1700000000 spd=86.5 rpm=2100\n", san, sizeof(san));
     assert(strcmp(san, "t=1700000000 spd=86.5 rpm=2100\n") == 0);
 

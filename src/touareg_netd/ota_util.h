@@ -1116,6 +1116,14 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
             return;
         }
     }
+    /* 行内独立 ssid= 脱敏（词边界守卫，避免子串误伤 bssid=） */
+    for (const char *sp = line; *sp; sp++) {
+        if (diag_starts_ci(sp, "ssid=") &&
+            (sp == line || (!isalnum((unsigned char)sp[-1]) && sp[-1] != '_'))) {
+            snprintf(dst, cap, "[REDACTED SENSITIVE LINE]\n");
+            return;
+        }
+    }
     /* Copy line while masking standalone 6-octet MAC addresses (XX:XX:XX:XX:XX:XX),
      * 17-char VINs (e.g. WVG...), and 11-digit CN phone numbers */
     size_t di = 0;

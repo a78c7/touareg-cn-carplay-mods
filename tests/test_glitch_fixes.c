@@ -1196,7 +1196,7 @@ static void test_clusterd_wd_and_carpos_prio(void) {
     }
     /* 9j. NaN 车速防误触发（!(speed_kmh >= 18.0f)）与 cl_probe/cl_wired 退出期防 UAF 析构守卫 */
     {
-        float nan_spd = 0.0f / 0.0f;
+        float nan_spd = strtof("nan", NULL);
         clusterd_wd_t wn;
         memset(&wn, 0, sizeof wn);
         assert(clusterd_wd_tick(&wn, 1, nan_spd, 1000u, 10, cmd, sizeof cmd) == CLUSTERD_WD_NONE);

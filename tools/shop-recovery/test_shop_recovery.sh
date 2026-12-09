@@ -510,7 +510,32 @@ RPT14B="$S14/usb/ShopAudit/audit_2/REPORT.txt"
 [ ! -s "$AUDIT14_ERR" ] || fail "S14b VW_ShopAudit wrote stderr: $(cat "$AUDIT14_ERR")"
 grep -q "compare(dio_manager vs dio_manager.org): IDENTICAL" "$RPT14B" || fail "S14b missing IDENTICAL compare"
 grep -q "cksum dio_manager.org" "$RPT14B" || fail "S14b missing cksum dio_manager.org"
-pass "VW_ShopAudit dio_manager.real + slot 97 + cmp/cksum (DIFFERENT & IDENTICAL) verified"
+
+# 同步核验 QNX RAM disk 缺失 cmp 时的 cksum 回退路径（绝不能误报 DIFFERENT）
+NOCMP_BIN="$TMP/nocmp_bin"
+mkdir -p "$NOCMP_BIN"
+for tool in sh ksh awk dd ls mkdir cp rm cat grep cksum sync touch uname mount chmod; do
+    _tp=$(command -v "$tool" 2>/dev/null || true)
+    [ -n "$_tp" ] && [ -x "$_tp" ] && ln -sf "$_tp" "$NOCMP_BIN/$tool"
+done
+PATH="$NOCMP_BIN" \
+    RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    REGION="CN" OEM="VW" TYPE="G36" RELEASE_TYPE="P" SOFTWARE_VERSION="2878" \
+    MEDIA_PATH="$S14/usb" \
+    MOD_PATH="$S14/usb/Mods/VW_ShopAudit/Update" \
+    AUDIT_APP_ROOT="$S14/app" \
+    AUDIT_OTA_ROOT="$S14/ota" \
+    AUDIT_SYSTEM_ROOT="$S14/sys" \
+    AUDIT_PERSIST_ROOT="$S14/persist_new" \
+    AUDIT_CRASH_ROOT="$S14/crash" \
+    AUDIT_MISC_ROOT="$S14/misc1" \
+    AUDIT_SWUP_ROOT="$S14/swup" \
+    AUDIT_SKIP_MOUNT=1 \
+    sh "$AUDIT_SH" >/dev/null 2>"$AUDIT14_ERR"
+RPT14C="$S14/usb/ShopAudit/audit_3/REPORT.txt"
+[ ! -s "$AUDIT14_ERR" ] || fail "S14c (no-cmp) VW_ShopAudit wrote stderr: $(cat "$AUDIT14_ERR")"
+grep -q "compare(dio_manager vs dio_manager.org): IDENTICAL (cksum+size match, cmp unavailable)" "$RPT14C" || fail "S14c (no-cmp) failed cksum fallback or falsely reported DIFFERENT!"
+pass "VW_ShopAudit dio_manager.real + slot 97 + cmp/cksum (DIFFERENT, IDENTICAL & no-cmp fallback) verified"
 
 echo ""
 echo "ALL 14 SANDBOX SCENARIOS PASSED!"

@@ -324,7 +324,37 @@ F1="$OUT/01_boot_entry.txt"
     fi
 
     # 商业双件套 / HiCar 套壳关键检测：全量扫描 dio_manager*（含 dio_manager.org / dio_manager.real）
-    # 并做 cmp -s / cksum 一致性核对（Issues #16/#39/#41/#42）
+    # 并做 cmp -s / cksum 一致性核对（Issues #16/#39/#41/#42；严防 QNX RAM disk 缺 cmp 误报 DIFFERENT）
+    compare_dio_pair() {
+        _ca_f="$1"
+        _cb_f="$2"
+        _clbl="$3"
+        [ -f "$_ca_f" ] && [ -f "$_cb_f" ] || return 0
+        if command -v cmp >/dev/null 2>&1; then
+            if cmp -s "$_ca_f" "$_cb_f" 2>/dev/null; then
+                echo "  compare($_clbl): IDENTICAL (byte-for-byte equal)"
+            else
+                echo "  compare($_clbl): DIFFERENT"
+            fi
+        elif command -v cksum >/dev/null 2>&1; then
+            _ck1=$(cksum "$_ca_f" 2>/dev/null | awk 'NR==1 { print $1 ":" $2 }')
+            _ck2=$(cksum "$_cb_f" 2>/dev/null | awk 'NR==1 { print $1 ":" $2 }')
+            if [ -n "$_ck1" ] && [ "$_ck1" = "$_ck2" ]; then
+                echo "  compare($_clbl): IDENTICAL (cksum+size match, cmp unavailable)"
+            elif [ -n "$_ck1" ] && [ -n "$_ck2" ]; then
+                echo "  compare($_clbl): DIFFERENT (cksum+size mismatch, cmp unavailable)"
+            else
+                echo "  compare($_clbl): UNAVAILABLE"
+            fi
+        else
+            echo "  compare($_clbl): UNAVAILABLE (no cmp/cksum in RAM disk)"
+        fi
+        if command -v cksum >/dev/null 2>&1; then
+            echo "  cksum ${_ca_f##*/} : $(cksum "$_ca_f" 2>/dev/null)"
+            echo "  cksum ${_cb_f##*/} : $(cksum "$_cb_f" 2>/dev/null)"
+        fi
+    }
+
     _dio="$_bin/apps/dio_manager"
     _dio_org="$_bin/apps/dio_manager.org"
     echo ""
@@ -342,33 +372,16 @@ F1="$OUT/01_boot_entry.txt"
     done
     if [ -e "$_dio_org" ]; then
         add_warn "dio_manager.org present (shop dio_manager replacement detected; must restore stock dio_manager together with boot entry)"
-        if [ -f "$_dio" ] && [ -f "$_dio_org" ]; then
-            if cmp -s "$_dio" "$_dio_org" 2>/dev/null; then
-                echo "  compare(dio_manager vs dio_manager.org): IDENTICAL (byte-for-byte equal)"
-            else
-                echo "  compare(dio_manager vs dio_manager.org): DIFFERENT"
-            fi
-            if command -v cksum >/dev/null 2>&1; then
-                echo "  cksum dio_manager     : $(cksum "$_dio" 2>/dev/null)"
-                echo "  cksum dio_manager.org : $(cksum "$_dio_org" 2>/dev/null)"
-            fi
-        fi
+        compare_dio_pair "$_dio" "$_dio_org" "dio_manager vs dio_manager.org"
     fi
     if [ -n "$_dio_other" ]; then
         add_warn "dio_manager companion file(s) detected ($_dio_other; shop / HiCar wrapper likely blocking LD_PRELOAD, see Issues #41/#42)"
-        for _cbn in $_dio_other; do
-            _cf="$_bin/apps/$_cbn"
-            if [ -f "$_dio" ] && [ -f "$_cf" ]; then
-                if cmp -s "$_dio" "$_cf" 2>/dev/null; then
-                    echo "  compare(dio_manager vs $_cbn): IDENTICAL (byte-for-byte equal)"
-                else
-                    echo "  compare(dio_manager vs $_cbn): DIFFERENT"
-                fi
-                if command -v cksum >/dev/null 2>&1; then
-                    echo "  cksum dio_manager : $(cksum "$_dio" 2>/dev/null)"
-                    echo "  cksum $_cbn : $(cksum "$_cf" 2>/dev/null)"
-                fi
-            fi
+        for _cf in "$_bin/apps"/dio_manager*; do
+            [ -f "$_cf" ] || continue
+            _cbn="${_cf##*/}"
+            [ "$_cbn" = "dio_manager" ] && continue
+            [ "$_cbn" = "dio_manager.org" ] && continue
+            compare_dio_pair "$_dio" "$_cf" "dio_manager vs $_cbn"
         done
     fi
     if [ -f "$_dio" ] && [ ! -e "$_dio_org" ]; then

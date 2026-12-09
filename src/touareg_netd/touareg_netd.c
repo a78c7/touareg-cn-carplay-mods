@@ -1770,12 +1770,15 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
         }
         (void)dup2(pfd[1], STDOUT_FILENO);
         if (pfd[1] > 2) close(pfd[1]);
+        /* 避免把监听套接字或未设 FD_CLOEXEC 的父进程 fd 继承给 sloginfo 子进程 */
+        for (int fd_i = 3; fd_i < 64; fd_i++) close(fd_i);
         char *argv_exec[2];
         argv_exec[0] = (char *)bin;
         argv_exec[1] = NULL;
         execv(bin, argv_exec);
         _exit(127);
     }
+    (void)setpgid(pid, pid);
     close(pfd[1]);
 
     int fl = fcntl(pfd[0], F_GETFL, 0);
@@ -1801,6 +1804,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     unsigned matched = 0;
     size_t ring_head = 0, ring_cnt = 0;
     int timed_out = 0;
+    int got_eof = 0;
     uint64_t deadline = diag_mono_ms() + (uint64_t)timeout_ms;
 
     for (;;) {
@@ -1823,7 +1827,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
             if (errno == EINTR || errno == EAGAIN) continue;
             break;
         }
-        if (n == 0) break;
+        if (n == 0) { got_eof = 1; break; }
         total_read += (size_t)n;
         for (ssize_t i = 0; i < n; i++) {
             char c = rbuf[i];
@@ -1875,7 +1879,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     }
 
     close(pfd[0]);
-    if (timed_out || total_read >= SLOG_MAX_READ) {
+    if (!got_eof) {
         (void)kill(-pid, SIGKILL);
         (void)kill(pid, SIGKILL);
     }
@@ -3940,7 +3944,10 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
                  g_ctrl_injected_cnt > 0 ? "ctrl_inject" : (g_ps_wpa ? "managed" : "stock"));
             snprintf(s_last_state, sizeof(s_last_state), "%s", wstate);
         }
-        if (st_rc == 1) {
+        /* 仅在我方自启 wpa_supplicant 或零杀进程热注入热点期间写 WPA_CTRL_STATE_PATH；
+         * 纯原厂中控 WLAN 托管（mode=stock）严禁创建该文件，防 Persist/install.sh stop_temp_dev 误判（Discussion #35） */
+        int our_managed = (g_ps_wpa || g_ctrl_injected_cnt > 0);
+        if (st_rc == 1 && our_managed) {
             if (!g_ctrl_connected || !file_exists(WPA_CTRL_STATE_PATH)) {
                 write_tmp_text_inplace(WPA_CTRL_STATE_PATH, "CONNECTED\n");
                 g_ctrl_connected = 1;

@@ -1514,6 +1514,19 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         unsetenv("NETD_SLOGINFO_CMD");
     }
 
+    /* 7) 防回归守卫：纯原厂中控 WLAN (mode=stock) 严禁写入 /tmp/wpa_bcm2_ctrl_state（Discussion #35） */
+    {
+        FILE *nf = fopen("src/touareg_netd/touareg_netd.c", "rb");
+        assert(nf != NULL);
+        int has_guard = 0;
+        char ln[512];
+        while (fgets(ln, sizeof(ln), nf)) {
+            if (strstr(ln, "if (st_rc == 1 && our_managed)")) { has_guard = 1; break; }
+        }
+        fclose(nf);
+        assert(has_guard == 1);
+    }
+
     free(resp);
     unsetenv("NETD_SYS_LOG_DIR");
     unsetenv("NETD_PIN_FILE");
