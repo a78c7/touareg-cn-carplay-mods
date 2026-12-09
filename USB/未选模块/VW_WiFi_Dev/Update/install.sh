@@ -81,17 +81,49 @@ preflight_readonly_check() {
 
     _dio="$_bin/apps/dio_manager"
     _dio_org="$_bin/apps/dio_manager.org"
+    _dio_comp=""
+    for _df in "$_bin/apps"/dio_manager*; do
+        [ -e "$_df" ] || continue
+        _dbn="${_df##*/}"
+        [ "$_dbn" = "dio_manager" ] && continue
+        _dio_comp="${_dio_comp:+$_dio_comp }$_dbn"
+    done
     if [ -e "$_dio_org" ]; then
         _warn=1
         echo "WARN: suspected shop dio_manager replacement detected (dio_manager.org present; do NOT restore servicemgrmibhigh without also restoring stock dio_manager; see Issue #16)"
-        [ -e "$_dio" ] && ls -l "$_dio" 2>/dev/null || true
-        ls -l "$_dio_org" 2>/dev/null || true
-    elif [ -f "$_dio" ]; then
+        for _df in "$_bin/apps"/dio_manager*; do
+            [ -e "$_df" ] && ls -l "$_df" 2>/dev/null || true
+        done
+    elif [ -n "$_dio_comp" ]; then
+        _warn=1
+        echo "WARN: suspected shop / HiCar dio_manager replacement detected (companion file(s): $_dio_comp; LD_PRELOAD may be blocked, see Issues #16/#41/#42)"
+        for _df in "$_bin/apps"/dio_manager*; do
+            [ -e "$_df" ] && ls -l "$_df" 2>/dev/null || true
+        done
+    fi
+    if [ -f "$_dio" ] && [ ! -e "$_dio_org" ]; then
         _dsz=$(ls -l "$_dio" 2>/dev/null | awk 'NR==1 { print $5 + 0 }')
         if [ -n "$_dsz" ] && [ "$_dsz" -gt 0 ] && [ "$_dsz" -lt 500000 ]; then
             _warn=1
             echo "WARN: dio_manager size is unusually small (${_dsz} bytes < 500000; stock is ~958KB, may be a shop wrapper; see Issue #16)"
             ls -l "$_dio" 2>/dev/null || true
+        fi
+    fi
+
+    _bp="$_app/eso/hmi/lsd/config/bundles.properties"
+    if [ -f "$_bp" ]; then
+        _slot97=$(awk '
+        {
+            sub(/\r$/, "")
+            if ($0 ~ /^[ \t]*Bundle\.(Name|Activator)\.97[ \t]*=/) {
+                if ($0 !~ /VWClusterNav/ && $0 !~ /vwcn/) print $0
+            }
+        }
+        ' "$_bp" 2>/dev/null)
+        if [ -n "$_slot97" ]; then
+            _warn=1
+            echo "WARN: bundles.properties slot 97 is occupied by a third-party bundle (VW_HUD_2 will abort to avoid conflict; see Issues #41/#42):"
+            printf '%s\n' "$_slot97"
         fi
     fi
 

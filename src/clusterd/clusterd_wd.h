@@ -81,8 +81,8 @@ static inline clusterd_wd_action_t clusterd_wd_tick(
         return CLUSTERD_WD_NONE;
     }
 
-    /* 非导航或低速/停车时不判定为行车假死 */
-    if (!nav || speed_kmh < CLUSTERD_WD_MIN_SPEED_KMH) {
+    /* 非导航、低速/停车或 NaN 车速时不判定为行车假死 */
+    if (!nav || !(speed_kmh >= CLUSTERD_WD_MIN_SPEED_KMH)) {
         w->frozen_sec = 0;
         return CLUSTERD_WD_NONE;
     }

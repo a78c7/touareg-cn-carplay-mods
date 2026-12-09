@@ -323,20 +323,56 @@ F1="$OUT/01_boot_entry.txt"
         fi
     fi
 
-    # 商业双件套关键检测：dio_manager.org / 异常小体积 dio_manager 与 .j/autorunner/challenge.pub
+    # 商业双件套 / HiCar 套壳关键检测：全量扫描 dio_manager*（含 dio_manager.org / dio_manager.real）
+    # 并做 cmp -s / cksum 一致性核对（Issues #16/#39/#41/#42）
     _dio="$_bin/apps/dio_manager"
     _dio_org="$_bin/apps/dio_manager.org"
     echo ""
-    echo "-- dio_manager & shop payload check (Issue #16 variant B) --"
+    echo "-- dio_manager & shop payload check (Issues #16/#39/#41/#42) --"
+    _dio_other=""
+    for _df in "$_bin/apps"/dio_manager*; do
+        [ -e "$_df" ] || continue
+        _dbn="${_df##*/}"
+        _ftag="non-ELF"; is_elf "$_df" && _ftag="ELF"
+        _fsz=$(file_size_bytes "$_df")
+        echo "  $_dbn : $_ftag (${_fsz} B)"
+        if [ "$_dbn" != "dio_manager" ] && [ "$_dbn" != "dio_manager.org" ]; then
+            _dio_other="${_dio_other:+$_dio_other }$_dbn"
+        fi
+    done
     if [ -e "$_dio_org" ]; then
-        _dtag="non-ELF"; is_elf "$_dio" && _dtag="ELF"
-        _dotag="non-ELF"; is_elf "$_dio_org" && _dotag="ELF"
-        echo "dio_manager     : $_dtag ($(file_size_bytes "$_dio") B)"
-        echo "dio_manager.org : $_dotag ($(file_size_bytes "$_dio_org") B)"
         add_warn "dio_manager.org present (shop dio_manager replacement detected; must restore stock dio_manager together with boot entry)"
-    elif [ -f "$_dio" ]; then
+        if [ -f "$_dio" ] && [ -f "$_dio_org" ]; then
+            if cmp -s "$_dio" "$_dio_org" 2>/dev/null; then
+                echo "  compare(dio_manager vs dio_manager.org): IDENTICAL (byte-for-byte equal)"
+            else
+                echo "  compare(dio_manager vs dio_manager.org): DIFFERENT"
+            fi
+            if command -v cksum >/dev/null 2>&1; then
+                echo "  cksum dio_manager     : $(cksum "$_dio" 2>/dev/null)"
+                echo "  cksum dio_manager.org : $(cksum "$_dio_org" 2>/dev/null)"
+            fi
+        fi
+    fi
+    if [ -n "$_dio_other" ]; then
+        add_warn "dio_manager companion file(s) detected ($_dio_other; shop / HiCar wrapper likely blocking LD_PRELOAD, see Issues #41/#42)"
+        for _cbn in $_dio_other; do
+            _cf="$_bin/apps/$_cbn"
+            if [ -f "$_dio" ] && [ -f "$_cf" ]; then
+                if cmp -s "$_dio" "$_cf" 2>/dev/null; then
+                    echo "  compare(dio_manager vs $_cbn): IDENTICAL (byte-for-byte equal)"
+                else
+                    echo "  compare(dio_manager vs $_cbn): DIFFERENT"
+                fi
+                if command -v cksum >/dev/null 2>&1; then
+                    echo "  cksum dio_manager : $(cksum "$_dio" 2>/dev/null)"
+                    echo "  cksum $_cbn : $(cksum "$_cf" 2>/dev/null)"
+                fi
+            fi
+        done
+    fi
+    if [ -f "$_dio" ] && [ ! -e "$_dio_org" ]; then
         _dsz=$(file_size_bytes "$_dio")
-        echo "dio_manager     : $(is_elf "$_dio" && echo ELF || echo non-ELF) (${_dsz} B)"
         if [ -n "$_dsz" ] && [ "$_dsz" -gt 0 ] && [ "$_dsz" -lt 500000 ]; then
             add_warn "dio_manager size unusually small (${_dsz} B < 500000; stock is ~958KB)"
         fi
@@ -523,6 +559,18 @@ F4="$OUT/04_carplay_cluster_fs.txt"
             for (i = start; i <= NR; i++) printf "  L%d: %s\n", i, all[i]
         }
         ' "$_bp" 2>/dev/null || true
+        _slot97_ext=$(awk '
+        {
+            sub(/\r$/, "")
+            if ($0 ~ /^[ \t]*Bundle\.(Name|Activator)\.97[ \t]*=/) {
+                if ($0 !~ /VWClusterNav/ && $0 !~ /vwcn/) print $0
+            }
+        }
+        ' "$_bp" 2>/dev/null)
+        if [ -n "$_slot97_ext" ]; then
+            _s97_one=$(printf '%s\n' "$_slot97_ext" | awk 'NR==1{print; exit}')
+            add_warn "bundles.properties slot 97 occupied by third-party bundle (${_s97_one}; VW_HUD_2 will abort to avoid conflict, see Issues #41/#42)"
+        fi
     else
         echo "(not found: $_bp)"
     fi

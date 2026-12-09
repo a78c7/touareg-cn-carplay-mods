@@ -1439,6 +1439,81 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     assert(cl_val > 200000u && cl_val < 256u * 1024u);
     assert(strlen(body) == (size_t)cl_val);
 
+    /* 6) sloginfo 脱敏过滤采集测试（Issue #14）：关键词命中、隐私脱敏、最新尾段保留、超时不阻塞与缺省静默跳过 */
+    {
+        char mock_ok[320], mock_hang[320];
+        snprintf(mock_ok, sizeof(mock_ok), "%s/mock_sloginfo.sh", tmpdir);
+        snprintf(mock_hang, sizeof(mock_hang), "%s/mock_sloginfo_hang.sh", tmpdir);
+
+        FILE *sf = fopen(mock_ok, "wb");
+        assert(sf != NULL);
+        fputs("#!/bin/sh\n"
+              "echo 'Dec 09 01:00:00  1  1000  unrelated noise line should be filtered out'\n"
+              "i=1\n"
+              "while [ $i -le 130 ]; do\n"
+              "  echo \"Dec 09 01:01:00  2  2000  screen WFD_COMMIT_ENTIRE_DEVICE seq=$i peer=11:22:33:44:55:66\"\n"
+              "  i=$((i + 1))\n"
+              "done\n"
+              "echo 'Dec 09 01:02:00  2  2000  displaymanager nvmap dio_manager car WVGZZZCRZPD012345 tel 13812345678'\n"
+              "echo 'Dec 09 01:02:01  2  2000  dumper: /mnt/crashlogs/core/dio_manager.0088.core.gz psk=TopSecret999'\n", sf);
+        fclose(sf);
+        assert(chmod(mock_ok, 0755) == 0);
+
+        FILE *hf = fopen(mock_hang, "wb");
+        assert(hf != NULL);
+        fputs("#!/bin/sh\n"
+              "echo 'Dec 09 01:03:00  2  2000  screen hang_before_sleep_marker'\n"
+              "sleep 5\n", hf);
+        fclose(hf);
+        assert(chmod(mock_hang, 0755) == 0);
+
+        /* 6a) 正常采集：仅保留关键词行、保留最新尾段（seq=130 在、seq=1 被环形挤出）、全部隐私脱敏 */
+        setenv("NETD_SLOGINFO_CMD", mock_ok, 1);
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        const char *sec_slog = strstr(resp, "--- sloginfo (sanitized filtered tail,");
+        assert(sec_slog != NULL);
+        const char *sec_slog_end = strstr(sec_slog + 10, "\n--- /tmp/");
+        assert(sec_slog_end != NULL);
+        size_t slen = (size_t)(sec_slog_end - sec_slog);
+        assert(slen < 13000u); /* 单块严守 12 KB 上限 + 标题 */
+        char *stxt = (char *)malloc(slen + 1u);
+        assert(stxt != NULL);
+        memcpy(stxt, sec_slog, slen);
+        stxt[slen] = '\0';
+        assert(strstr(stxt, "unrelated noise line") == NULL);
+        assert(strstr(stxt, "seq=1 ") == NULL);
+        assert(strstr(stxt, "seq=130 ") != NULL);
+        assert(strstr(stxt, "11:22:33:44:55:66") == NULL);
+        assert(strstr(stxt, "WVGZZZCRZPD012345") == NULL);
+        assert(strstr(stxt, "13812345678") == NULL);
+        assert(strstr(stxt, "TopSecret999") == NULL);
+        assert(strstr(stxt, "[REDACTED]") != NULL);
+        assert(strstr(stxt, "displaymanager nvmap dio_manager") != NULL);
+        assert(is_valid_utf8(stxt, slen) == 1);
+        free(stxt);
+
+        /* 6b) 挂起进程硬超时保护（400ms）：不阻塞 8080 且正常返回 200 OK 并标注 timeout */
+        setenv("NETD_SLOGINFO_CMD", mock_hang, 1);
+        setenv("NETD_SLOGINFO_TIMEOUT_MS", "400", 1);
+        uint64_t t0_ms = diag_mono_ms();
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+        uint64_t dt_ms = diag_mono_ms() - t0_ms;
+        assert(dt_ms < 2000ULL);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "timeout") != NULL);
+        assert(strstr(resp, "hang_before_sleep_marker") != NULL);
+        unsetenv("NETD_SLOGINFO_TIMEOUT_MS");
+
+        /* 6c) 不可用 / 非 QNX 缺省路径：静默跳过，绝不报错、不污染诊断包 */
+        setenv("NETD_SLOGINFO_CMD", "/nonexistent/path/sloginfo_missing", 1);
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "--- sloginfo ") == NULL);
+
+        unsetenv("NETD_SLOGINFO_CMD");
+    }
+
     free(resp);
     unsetenv("NETD_SYS_LOG_DIR");
     unsetenv("NETD_PIN_FILE");

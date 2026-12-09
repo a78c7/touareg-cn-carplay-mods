@@ -203,12 +203,18 @@ stop_temp_dev() {
         kill "$p" 2>/dev/null
         had_our_wpa=1
     done
-    stop_bcm2_dhcp
-    if [ "$had_our_wpa" -eq 1 ] || [ "$was_bcm2_up" -eq 1 ]; then
+    had_our_ctrl=0
+    if [ -f /tmp/wpa_bcm2_ctrl_state ] || [ -f /tmp/wpa_ctrl_netids ]; then
+        had_our_ctrl=1
+    fi
+    if [ "$had_our_wpa" -eq 1 ] || [ "$had_our_ctrl" -eq 1 ]; then
+        stop_bcm2_dhcp
         old_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
         if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
             ifconfig bcm2 delete "$old_ip" 2>/dev/null
         fi
+    else
+        echo "temp_dev: stock WLAN owns bcm2 (had_our_wpa=0, had_our_ctrl=0) -> preserving bcm2 IP, stopping sshd only" >> "$LOG"
     fi
     stop_sshd_listener
     rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN" /tmp/wpa_bcm2_ctrl_state
@@ -318,42 +324,44 @@ stop_temp_dev() {
                 ensure_pf_bcm2
             fi
 
-            # 仅在临时开发模式激活时管理 bcm2 DHCP（三保险：ifconfig status: active / touareg_netd ctrl STATUS / 自启 wpa_bcm2.log）
-            ifout=$(ifconfig bcm2 2>/dev/null)
-            bcm2_linked=0
-            if echo "$ifout" | grep -q "status: active"; then
-                bcm2_linked=1
-            elif [ -f /tmp/wpa_bcm2_ctrl_state ] && grep -q "^CONNECTED" /tmp/wpa_bcm2_ctrl_state 2>/dev/null; then
-                bcm2_linked=1
-            elif [ -f /tmp/wpa_bcm2.log ] && pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
-                last_wpa=$(grep -E "CTRL-EVENT-CONNECTED|CTRL-EVENT-DISCONNECTED|QWDI_EVENT_DISASSOC|CTRL-EVENT-TERMINATING" /tmp/wpa_bcm2.log 2>/dev/null | tail -n 1)
-                case "$last_wpa" in
-                    *CTRL-EVENT-CONNECTED*) bcm2_linked=1 ;;
-                esac
-            fi
-            if [ "$bcm2_linked" -eq 1 ]; then
-                cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
-                if [ "$was_bcm2_up" -eq 0 ] || [ -z "$cur_ip" ] || [ "$cur_ip" = "0.0.0.0" ]; then
-                    now_t=$((tick * 4))
-                    if [ $((now_t - last_dhcp_ts)) -ge 15 ] || [ "$was_bcm2_up" -eq 0 ]; then
-                        ensure_pf_bcm2
-                        ifconfig bcm2 up 2>/dev/null
-                        stop_bcm2_dhcp
-                        ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
-                        last_dhcp_ts=$now_t
-                        echo "bcm2 active -> dhcp requested (prev_ip=$cur_ip)" >> "$LOG"
-                    fi
+            # 仅当存在自管 wpa.conf 时才代管 bcm2 DHCP；原厂中控 WLAN 托管热点时绝不干预其 DHCP 或摘除其 IP（Discussion #35）
+            if [ -s "$D/wpa.conf" ]; then
+                ifout=$(ifconfig bcm2 2>/dev/null)
+                bcm2_linked=0
+                if echo "$ifout" | grep -q "status: active"; then
+                    bcm2_linked=1
+                elif [ -f /tmp/wpa_bcm2_ctrl_state ] && grep -q "^CONNECTED" /tmp/wpa_bcm2_ctrl_state 2>/dev/null; then
+                    bcm2_linked=1
+                elif [ -f /tmp/wpa_bcm2.log ] && pidin arg 2>/dev/null | grep "[w]pa_supplicant-2.5-wapi" | grep -q "wifi_dev/wpa\.conf"; then
+                    last_wpa=$(grep -E "CTRL-EVENT-CONNECTED|CTRL-EVENT-DISCONNECTED|QWDI_EVENT_DISASSOC|CTRL-EVENT-TERMINATING" /tmp/wpa_bcm2.log 2>/dev/null | tail -n 1)
+                    case "$last_wpa" in
+                        *CTRL-EVENT-CONNECTED*) bcm2_linked=1 ;;
+                    esac
                 fi
-                was_bcm2_up=1
-            else
-                if [ "$was_bcm2_up" -eq 1 ]; then
-                    stop_bcm2_dhcp
-                    old_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
-                    if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
-                        ifconfig bcm2 delete "$old_ip" 2>/dev/null
+                if [ "$bcm2_linked" -eq 1 ]; then
+                    cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
+                    if [ "$was_bcm2_up" -eq 0 ] || [ -z "$cur_ip" ] || [ "$cur_ip" = "0.0.0.0" ]; then
+                        now_t=$((tick * 4))
+                        if [ $((now_t - last_dhcp_ts)) -ge 15 ] || [ "$was_bcm2_up" -eq 0 ]; then
+                            ensure_pf_bcm2
+                            ifconfig bcm2 up 2>/dev/null
+                            stop_bcm2_dhcp
+                            ( trap "" HUP; exec /usr/sbin/dhcp.client -h touareg -H -n -R -t 1 -i bcm2 >/tmp/dhcp_bcm2.log 2>&1 ) </dev/null &
+                            last_dhcp_ts=$now_t
+                            echo "bcm2 active -> dhcp requested (prev_ip=$cur_ip)" >> "$LOG"
+                        fi
                     fi
-                    echo "bcm2 disconnected (cleared $old_ip)" >> "$LOG"
-                    was_bcm2_up=0
+                    was_bcm2_up=1
+                else
+                    if [ "$was_bcm2_up" -eq 1 ]; then
+                        stop_bcm2_dhcp
+                        old_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
+                        if [ -n "$old_ip" ] && [ "$old_ip" != "0.0.0.0" ]; then
+                            ifconfig bcm2 delete "$old_ip" 2>/dev/null
+                        fi
+                        echo "bcm2 disconnected (cleared $old_ip)" >> "$LOG"
+                        was_bcm2_up=0
+                    fi
                 fi
             fi
         else

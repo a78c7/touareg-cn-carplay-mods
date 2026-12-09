@@ -283,13 +283,49 @@ static int modernize_main(void *m, int night) {
 }
 
 /* ---------- session commands ---------- */
+/* 实锤防崩溃加固（Issue #14 dio_manager 熄火/TearDown 产 core 排查）：
+ *   原实现 g_session 为裸指针，TearDown 仅异步置 g_rx_stop=1 后即调 real() 销毁 session，
+ *   此时后台 rx_thread 可能正持有旧 g_session 进入 AirPlayReceiverSessionSendCommand 引发 UAF。
+ *   现引入 g_sess_lk + g_sess_inflight 引用计数 + shutting_down 标志，TearDown(full) 与进程析构
+ *   均先置空 g_session 并等待所有在途 SendCommand 归零，杜绝自死锁与悬空指针崩溃。 */
 static void *volatile g_session;
+static volatile int g_rx_stop, g_rx_running;
+static pthread_mutex_t g_sess_lk = PTHREAD_MUTEX_INITIALIZER;
+static volatile int g_sess_inflight = 0;
+static volatile int g_shutting_down = 0;
+
+static void *session_acquire(int require_rx) {
+    pthread_mutex_lock(&g_sess_lk);
+    void *sess = (g_shutting_down || (require_rx && g_rx_stop)) ? NULL : g_session;
+    if (sess) g_sess_inflight++;
+    pthread_mutex_unlock(&g_sess_lk);
+    return sess;
+}
+static void session_release(void) {
+    pthread_mutex_lock(&g_sess_lk);
+    if (g_sess_inflight > 0) g_sess_inflight--;
+    pthread_mutex_unlock(&g_sess_lk);
+}
+static void session_clear_and_drain(int max_wait_ms) {
+    pthread_mutex_lock(&g_sess_lk);
+    g_session = NULL;
+    pthread_mutex_unlock(&g_sess_lk);
+    for (int w = 0; w < max_wait_ms; w += 5) {
+        pthread_mutex_lock(&g_sess_lk);
+        int inf = g_sess_inflight;
+        pthread_mutex_unlock(&g_sess_lk);
+        if (inf <= 0) break;
+        usleep(5000);
+    }
+}
+
 typedef int (*fn_sendcmd_t)(void *, void *, void *, void *);
 static void cmd_done(int status, void *resp, void *ctx) { plog("cmd '%s' completion status=%d", (const char *)ctx, status); }
 static int send_cmd_ex(const char *type, const char *url, const char *ik1, int64_t iv1, const char *ik2, int64_t iv2, int adj_empty) {
     static fn_sendcmd_t sc; if (!sc) sc = (fn_sendcmd_t)dlsym(RTLD_DEFAULT, "AirPlayReceiverSessionSendCommand");
-    void *sess = g_session;
-    if (!sc || !sess || cf_ready <= 0) return -1;
+    if (!sc || cf_ready <= 0) return -1;
+    void *sess = session_acquire(1);
+    if (!sess) return -1;
     void *cmd = cf_dictm(0, 0, dkey_cb, dval_cb), *p = cf_dictm(0, 0, dkey_cb, dval_cb);
     set_str(cmd, "type", type);
     set_str(p, "uuid", CLUSTER_UUID);
@@ -300,6 +336,7 @@ static int send_cmd_ex(const char *type, const char *url, const char *ik1, int64
     set_obj(cmd, "params", p); cf_rel(p);
     int rc = sc(sess, cmd, (void *)cmd_done, (void *)type);
     cf_rel(cmd);
+    session_release();
     plog("cmd '%s' sent rc=%d%s%s", type, rc, url ? " url=" : "", url ? url : "");
     return rc;
 }
@@ -310,8 +347,9 @@ static volatile int g_night = -1;
 static int send_cluster_night(int night) {
     static fn_sendcmd_t sc; if (!sc) sc = (fn_sendcmd_t)dlsym(RTLD_DEFAULT, "AirPlayReceiverSessionSendCommand");
     void **bt = (void **)dlsym(RTLD_DEFAULT, "kCFLBooleanTrue"), **bf = (void **)dlsym(RTLD_DEFAULT, "kCFLBooleanFalse");
-    void *sess = g_session;
-    if (!sc || !sess || !bt || !bf || cf_ready <= 0 || night < 0) return -1;
+    if (!sc || !bt || !bf || cf_ready <= 0 || night < 0) return -1;
+    void *sess = session_acquire(0);
+    if (!sess) return -1;
     void *cmd = cf_dictm(0, 0, dkey_cb, dval_cb), *p = cf_dictm(0, 0, dkey_cb, dval_cb);
     set_str(cmd, "type", "setNightMode");
     set_str(p, "uuid", CLUSTER_UUID);
@@ -319,23 +357,32 @@ static int send_cluster_night(int night) {
     set_obj(cmd, "params", p); cf_rel(p);
     int rc = sc(sess, cmd, (void *)cmd_done, (void *)"setNightMode(cluster)");
     cf_rel(cmd);
+    session_release();
     plog("cluster setNightMode %d rc=%d", night, rc);
     return rc;
 }
 /* v22.0: Siri short-press fallback command over AirPlay control channel (buttonDown=1 -> buttonUp=2) */
 static int send_siri_tap(void) {
     static fn_sendcmd_t sc; if (!sc) sc = (fn_sendcmd_t)dlsym(RTLD_DEFAULT, "AirPlayReceiverSessionSendCommand");
-    void *sess = g_session;
-    if (!sc || !sess || cf_ready <= 0) return -1;
+    if (!sc || cf_ready <= 0) return -1;
     int rc1 = -1, rc2 = -1;
     for (int step = 0; step < 2; step++) {
+        void *sess = session_acquire(1);
+        if (!sess) break;
         void *cmd = cf_dictm(0, 0, dkey_cb, dval_cb), *p = cf_dictm(0, 0, dkey_cb, dval_cb);
         set_str(cmd, "type", "requestSiri");
         set_i64(p, "siriAction", step == 0 ? 1 : 2);
         set_obj(cmd, "params", p); cf_rel(p);
         int rc = sc(sess, cmd, (void *)cmd_done, (void *)(step == 0 ? "requestSiri(down)" : "requestSiri(up)"));
         cf_rel(cmd);
-        if (step == 0) { rc1 = rc; usleep(120000); } else rc2 = rc;
+        session_release();
+        if (step == 0) {
+            rc1 = rc;
+            if (g_shutting_down || g_rx_stop) break;
+            usleep(120000);
+        } else {
+            rc2 = rc;
+        }
     }
     plog("cmd 'siri' tap sent rc1=%d rc2=%d", rc1, rc2);
     return (rc1 == 0 && rc2 == 0) ? 0 : -1;
@@ -510,7 +557,7 @@ static void shm_write(const uint8_t *d, uint32_t n) {
 
 /* ---------- stream 111 receiver ---------- */
 static int g_lsock = -1, g_port;
-static volatile int g_rx_stop, g_rx_running;
+/* rx state (g_rx_stop / g_rx_running declared above session_acquire) */
 static volatile long long g_last_rx_ms;   /* CLOCK_MONOTONIC ms of the last packet on stream 111 (keep-alive hold) */
 static long long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static pthread_mutex_t g_rx_lk = PTHREAD_MUTEX_INITIALIZER;
@@ -518,8 +565,8 @@ static int read_exact_timed(int fd, uint8_t *p, size_t n, const char *what, int 
     long long stall_start = 0, last_warn = 0;
     while (n) {
         struct pollfd pf = { fd, POLLIN, 0 };
-        int r = poll(&pf, 1, 500);
-        if (g_rx_stop) { if (err_out) *err_out = -2; return -1; }
+        int r = poll(&pf, 1, 100);
+        if (g_rx_stop || g_shutting_down) { if (err_out) *err_out = -2; return -1; }
         if (r == 0) {
             long long nm = mono_ms();
             if (!stall_start) stall_start = nm;
@@ -867,7 +914,9 @@ static int rx_start(void) {
     g_port = ntohs(a.sin6_port);
     g_rx_stop = 0; g_rx_running = 1; g_lsock = s;
     pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &at, rx_thread, (void *)(long)s) != 0) { g_rx_running = 0; close(s); return -1; }
+    int prc = pthread_create(&th, &at, rx_thread, (void *)(long)s);
+    pthread_attr_destroy(&at);
+    if (prc != 0) { g_rx_running = 0; close(s); return -1; }
     return g_port;
 }
 
@@ -897,7 +946,7 @@ EXPORT int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv) {
     static fn_select_t real;
     if (!real) real = (fn_select_t)dlsym(RTLD_NEXT, "select");
     if (!real) { errno = ENOSYS; return -1; }
-    if (!tv || tv->tv_sec < 20 || !g_alt) return real(n, r, w, e, tv);
+    if (!tv || tv->tv_sec < 20 || !g_alt || g_shutting_down) return real(n, r, w, e, tv);
     char nm[48] = "";
     if (pthread_getname_np(pthread_self(), nm, sizeof nm) != 0 || strcmp(nm, "AirPlayKeepAliveReceiver")) return real(n, r, w, e, tv);
     if (access("/mnt/app/eso/bin/apps/cluster/ka_off", F_OK) == 0) return real(n, r, w, e, tv);   /* switch: old behaviour */
@@ -997,7 +1046,9 @@ EXPORT int AirPlayReceiverSessionSetup(void *session, void *req, void **resp, vo
             clear_rg_state("new session");
             st_ctl++; st_s111 = 0; st_rx = 0; write_status("control_setup");
         } else if (want111) {
+            pthread_mutex_lock(&g_sess_lk);
             g_session = session;
+            pthread_mutex_unlock(&g_sess_lk);
             st_s111++; write_status("setup111");
             int port = -1;
             if (derive_keys(session, connID) == 0) {
@@ -1083,10 +1134,20 @@ EXPORT int AirPlayReceiverSessionTearDown(void *session, void *req, void *c, voi
         }
         if (full || has111) rx_stop(full ? "full teardown" : "111 teardown");
         if (full) {
-            g_session = NULL;
+            session_clear_and_drain(500);
             if (g_pairing_sess == session) { g_pairing_sess = NULL; g_pairing_obj = NULL; }
             clear_rg_state("teardown");
         }
     }
     return real ? (int)(long)real(session, req, c, d) : 0;
+}
+
+/* 进程正常退出/dlclose 析构保护：立即拦截新命令、置停 rx_thread 并短暂排空在途调用，
+ * 防止熄火/重启间隙后台 detached 线程访问正在销毁的 libairplay / CFLite 状态产 dio_manager core */
+__attribute__((destructor)) static void cl_probe_dtor(void) {
+    g_shutting_down = 1;
+    g_rx_stop = 1;
+    session_clear_and_drain(300);
+    for (int i = 0; i < 40 && g_rx_running; i++) usleep(10000);
+    if (g_shm) g_shm->flags = 0u;
 }

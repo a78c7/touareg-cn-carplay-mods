@@ -309,4 +309,101 @@ func TestShopPreflightReadonlyCheck(t *testing.T) {
 			t.Fatalf("expected small dio_manager warning, got:\n%s", out)
 		}
 	})
+
+	t.Run("shop_hicar_dio_real_and_slot97_conflict", func(t *testing.T) {
+		out := runCase(t, func(appRoot, _ string) {
+			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "servicemgrmibhigh"), elfStub, 0o755)
+			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "apps", "dio_manager"), elfStub, 0o755)
+			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "apps", "dio_manager.real"), elfStub, 0o755)
+			cfgDir := filepath.Join(appRoot, "eso", "hmi", "lsd", "config")
+			_ = os.MkdirAll(cfgDir, 0o755)
+			_ = os.WriteFile(filepath.Join(cfgDir, "bundles.properties"), []byte(
+				"Bundle.Startup.Lateload = 97\n"+
+					"Bundle.Name.97 = SmartizionIntegration.jar\n"+
+					"Bundle.Activator.97 = com.smartizion.Activator\n",
+			), 0o644)
+		})
+		for _, want := range []string{
+			"WARN: suspected shop / HiCar dio_manager replacement detected",
+			"dio_manager.real",
+			"WARN: dio_manager size is unusually small",
+			"WARN: bundles.properties slot 97 is occupied by a third-party bundle",
+			"SmartizionIntegration",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("HiCar/slot97 output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("own_slot97_vwcn_no_false_warn", func(t *testing.T) {
+		out := runCase(t, func(appRoot, _ string) {
+			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "servicemgrmibhigh"), elfStub, 0o755)
+			cfgDir := filepath.Join(appRoot, "eso", "hmi", "lsd", "config")
+			_ = os.MkdirAll(cfgDir, 0o755)
+			_ = os.WriteFile(filepath.Join(cfgDir, "bundles.properties"), []byte(
+				"Bundle.Name.97=VWClusterNav_v6.jar\n"+
+					"Bundle.Activator.97=vwcn.Activator\n",
+			), 0o644)
+		})
+		if strings.Contains(out, "WARN:") || !strings.Contains(out, "preflight: clean") {
+			t.Fatalf("own VWClusterNav slot 97 falsely triggered warning:\n%s", out)
+		}
+	})
+}
+
+func TestWifiPersistStopTempDevPreservesStockWlanIP(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "USB", "未选模块", "VW_WiFi_Dev", "Persist", "install.sh"))
+	if err != nil {
+		t.Fatalf("read Persist/install.sh: %v", err)
+	}
+	s := string(raw)
+	start := strings.Index(s, "stop_temp_dev() {")
+	if start < 0 {
+		t.Fatalf("stop_temp_dev not found")
+	}
+	end := strings.Index(s[start:], "\n}\n")
+	if end < 0 {
+		t.Fatalf("stop_temp_dev closing brace not found")
+	}
+	fn := s[start : start+end+2]
+
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "persist.log")
+	traceFile := filepath.Join(tmp, "trace.log")
+	script := `
+LOG="` + logFile + `"
+TEMP_ON="` + filepath.Join(tmp, "temp_on") + `"
+TEMP_OFF="` + filepath.Join(tmp, "temp_off") + `"
+TEMP_REMAIN="` + filepath.Join(tmp, "temp_rem") + `"
+was_bcm2_up=1
+pidin() { echo "123 /mnt/app/armle/usr/sbin/wpa_supplicant-2.5-wapi -D qwdi -i bcm2 -c /tmp/stock.conf"; }
+stop_bcm2_dhcp() { echo "STOP_DHCP" >> "` + traceFile + `"; }
+stop_sshd_listener() { echo "STOP_SSHD" >> "` + traceFile + `"; }
+ensure_hostapd_bcm0() { echo "RESTORE_HAPD" >> "` + traceFile + `"; }
+ifconfig() {
+    if [ "$1" = "bcm2" ] && [ "$2" = "delete" ]; then
+        echo "IFCONFIG_DELETE $3" >> "` + traceFile + `"
+        return 0
+    fi
+    echo "bcm2: flags=8843 status: active"
+    echo "        inet 192.168.43.88 netmask 0xffffff00"
+}
+` + fn + "\nstop_temp_dev\n"
+
+	cmd := exec.Command("sh", "-c", script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("stop_temp_dev failed: %v\n%s", err, string(out))
+	}
+	traceBytes, _ := os.ReadFile(traceFile)
+	trace := string(traceBytes)
+	if !strings.Contains(trace, "STOP_SSHD") {
+		t.Fatalf("expected STOP_SSHD, got:\n%s", trace)
+	}
+	if strings.Contains(trace, "IFCONFIG_DELETE") || strings.Contains(trace, "STOP_DHCP") || strings.Contains(trace, "RESTORE_HAPD") {
+		t.Fatalf("stock WLAN bcm2 IP or DHCP must NOT be touched when had_our_wpa=0, got:\n%s", trace)
+	}
 }

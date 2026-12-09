@@ -448,5 +448,69 @@ TAIL13=$(run_upstream_modkit_tail "$S9/app" "$S9/ota")
 echo "$TAIL13" | grep -q "setup ModKit persistence" || fail "ModKit tail should succeed again after Variant A rollback!"
 pass "Variant A rollback + ModKit USB flashing unlocked verified"
 
+# ---- 场景 14：Issue #41/#42/#39 补盲校验（dio_manager.real + Bundle.Name.97 冲突 + dio_manager cmp/cksum 比对） ----
+echo "=== [14] VW_ShopAudit dio_manager.real + slot 97 conflict + cmp/cksum check ==="
+S14="$TMP/s14"
+rm -rf "$S14"
+mkdir -p "$S14/app/eso/bin/apps" \
+         "$S14/app/eso/hmi/lsd/config" \
+         "$S14/app/root/.ssh" \
+         "$S14/ota/modkit/Mods" \
+         "$S14/sys/etc" \
+         "$S14/persist_new" \
+         "$S14/crash/core" \
+         "$S14/misc1" \
+         "$S14/usb/Mods/VW_ShopAudit/Update"
+mk_elf "$S14/app/eso/bin/servicemgrmibhigh" 493952 "STOCKSM"
+mk_elf "$S14/app/eso/bin/apps/dio_manager" 15436 "HICARWRAP"
+mk_elf "$S14/app/eso/bin/apps/dio_manager.real" 958480 "STOCKDIO"
+printf 'Bundle.Startup.Lateload = 97\nBundle.Name.97 = SmartizionIntegration.jar\nBundle.Activator.97 = com.smartizion.Activator\n' > "$S14/app/eso/hmi/lsd/config/bundles.properties"
+AUDIT14_ERR="$TMP/s14_audit.err"
+RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    REGION="CN" OEM="VW" TYPE="G36" RELEASE_TYPE="P" SOFTWARE_VERSION="2878" \
+    MEDIA_PATH="$S14/usb" \
+    MOD_PATH="$S14/usb/Mods/VW_ShopAudit/Update" \
+    AUDIT_APP_ROOT="$S14/app" \
+    AUDIT_OTA_ROOT="$S14/ota" \
+    AUDIT_SYSTEM_ROOT="$S14/sys" \
+    AUDIT_PERSIST_ROOT="$S14/persist_new" \
+    AUDIT_CRASH_ROOT="$S14/crash" \
+    AUDIT_MISC_ROOT="$S14/misc1" \
+    AUDIT_SWUP_ROOT="$S14/swup" \
+    AUDIT_SKIP_MOUNT=1 \
+    sh "$AUDIT_SH" >/dev/null 2>"$AUDIT14_ERR"
+RPT14="$S14/usb/ShopAudit/audit_1/REPORT.txt"
+[ -f "$RPT14" ] || fail "S14 REPORT.txt not generated"
+[ ! -s "$AUDIT14_ERR" ] || fail "S14 VW_ShopAudit wrote stderr: $(cat "$AUDIT14_ERR")"
+grep -q "dio_manager.real" "$RPT14" || fail "S14 missing dio_manager.real listing"
+grep -q "dio_manager companion file(s) detected" "$RPT14" || fail "S14 missing companion file warning"
+grep -q "compare(dio_manager vs dio_manager.real): DIFFERENT" "$RPT14" || fail "S14 missing cmp DIFFERENT line"
+grep -q "cksum dio_manager.real" "$RPT14" || fail "S14 missing cksum line"
+grep -q "dio_manager size unusually small" "$RPT14" || fail "S14 missing small dio_manager warning"
+grep -q "bundles.properties slot 97 occupied by third-party bundle" "$RPT14" || fail "S14 missing slot 97 warning"
+
+# 同步核验 Issue #39：dio_manager 与 dio_manager.org 同内容时输出 IDENTICAL + cksum
+rm -f "$S14/app/eso/bin/apps/dio_manager.real"
+mk_elf "$S14/app/eso/bin/apps/dio_manager" 958480 "IDENTICAL_STOCK"
+cp "$S14/app/eso/bin/apps/dio_manager" "$S14/app/eso/bin/apps/dio_manager.org"
+RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    REGION="CN" OEM="VW" TYPE="G36" RELEASE_TYPE="P" SOFTWARE_VERSION="2878" \
+    MEDIA_PATH="$S14/usb" \
+    MOD_PATH="$S14/usb/Mods/VW_ShopAudit/Update" \
+    AUDIT_APP_ROOT="$S14/app" \
+    AUDIT_OTA_ROOT="$S14/ota" \
+    AUDIT_SYSTEM_ROOT="$S14/sys" \
+    AUDIT_PERSIST_ROOT="$S14/persist_new" \
+    AUDIT_CRASH_ROOT="$S14/crash" \
+    AUDIT_MISC_ROOT="$S14/misc1" \
+    AUDIT_SWUP_ROOT="$S14/swup" \
+    AUDIT_SKIP_MOUNT=1 \
+    sh "$AUDIT_SH" >/dev/null 2>"$AUDIT14_ERR"
+RPT14B="$S14/usb/ShopAudit/audit_2/REPORT.txt"
+[ ! -s "$AUDIT14_ERR" ] || fail "S14b VW_ShopAudit wrote stderr: $(cat "$AUDIT14_ERR")"
+grep -q "compare(dio_manager vs dio_manager.org): IDENTICAL" "$RPT14B" || fail "S14b missing IDENTICAL compare"
+grep -q "cksum dio_manager.org" "$RPT14B" || fail "S14b missing cksum dio_manager.org"
+pass "VW_ShopAudit dio_manager.real + slot 97 + cmp/cksum (DIFFERENT & IDENTICAL) verified"
+
 echo ""
-echo "ALL 13 SANDBOX SCENARIOS PASSED!"
+echo "ALL 14 SANDBOX SCENARIOS PASSED!"

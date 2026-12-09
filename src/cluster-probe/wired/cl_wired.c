@@ -47,6 +47,7 @@ static volatile int g_accept_gen = 0;
 static volatile int g_started_gen = 0;
 static volatile int g_saw_fffb = 0;
 static volatile int g_thread_running = 0;
+static volatile int g_wired_shutting_down = 0;
 static pthread_mutex_t g_thr_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_wired_sess_seq = 0;
 
@@ -112,21 +113,22 @@ static int arr_replace(nme_array_t *a, const uint8_t *buf, size_t n) {
 static void *start_thread(void *arg) {
     (void)arg;
     int gen = g_accept_gen;
-    for (int i = 0; i < 60; i++) {
+    for (int i = 0; i < 60 && !g_wired_shutting_down; i++) {
         if (g_saw_fffb && i >= 10) break;
         usleep(100000);
         if (gen != g_accept_gen) gen = g_accept_gen;
     }
-    if (!disabled() && g_iap && g_started_gen != gen) {
+    void *iap = g_iap;
+    if (!g_wired_shutting_down && !disabled() && iap && g_started_gen != gen) {
         typedef int (*fn_start_t)(void *, int, const uint16_t *);
         fn_start_t fn = (fn_start_t)dlsym(RTLD_DEFAULT, "ICinemoIAP_StartRouteGuidanceUpdates");
         uint16_t id = g_rg_comp_id;
-        if (fn) {
-            int rc = fn(g_iap, 1, &id);
+        if (fn && !g_wired_shutting_down) {
+            int rc = fn(iap, 1, &id);
             w_rg_log("StartRouteGuidanceUpdates(iap=%p, comp=0x%04x) rc=%d (fffb=%d)",
-                     g_iap, id, rc, g_saw_fffb);
+                     iap, id, rc, g_saw_fffb);
             if (rc == 0) g_started_gen = gen;
-        } else {
+        } else if (!fn) {
             w_rg_log("ICinemoIAP_StartRouteGuidanceUpdates not found");
         }
     }
@@ -137,8 +139,9 @@ static void *start_thread(void *arg) {
 }
 
 static void kick_start(void) {
+    if (g_wired_shutting_down) return;
     pthread_mutex_lock(&g_thr_mtx);
-    if (!g_thread_running) {
+    if (!g_thread_running && !g_wired_shutting_down) {
         pthread_t t;
         pthread_attr_t at;
         pthread_attr_init(&at);
@@ -237,4 +240,12 @@ EXPORT int CinemoCreateIAP(void **out) {
 
 __attribute__((constructor)) static void cl_wired_init(void) {
     w_rg_log_init();
+}
+
+/* 进程正常退出/dlclose 析构保护：立即止停 start_thread 并清空 g_iap，
+ * 防止熄火/重启间隙 6s 延迟线程拿悬空 ICinemoIAP* 触发 SIGSEGV 产 dio_manager core */
+__attribute__((destructor)) static void cl_wired_dtor(void) {
+    g_wired_shutting_down = 1;
+    g_iap = NULL;
+    for (int i = 0; i < 30 && g_thread_running; i++) usleep(10000);
 }

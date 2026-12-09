@@ -34,6 +34,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1695,6 +1696,220 @@ static void diag_append_log_file(FILE *fp, const char *log_name, char *buf, size
     free(line); free(san); free(fold);
 }
 
+static const char *diag_resolve_sloginfo_bin(void) {
+    const char *env = getenv("NETD_SLOGINFO_CMD");
+    if (env && env[0]) {
+        if (strcmp(env, "off") == 0) return NULL;
+        return (access(env, X_OK) == 0) ? env : NULL;
+    }
+#ifdef __QNXNTO__
+    static const char *const cands[] = { "/bin/sloginfo", "/sbin/sloginfo", "/usr/bin/sloginfo", NULL };
+    for (int i = 0; cands[i]; i++) {
+        if (access(cands[i], X_OK) == 0) return cands[i];
+    }
+#endif
+    return NULL;
+}
+
+static int diag_slog_line_match(const char *line) {
+    static const char *const kws[] = {
+        "screen", "displaymanager", "nvmap", "wfd", "dio_manager",
+        "cl_render", "clusterd", "airplay", "carplay", "carlife",
+        "dumper", "sigsegv", "crash", "oom", "fault", "timeout", NULL
+    };
+    for (int i = 0; kws[i]; i++) {
+        if (diag_contains_ci(line, kws[i])) return 1;
+    }
+    return 0;
+}
+
+static uint64_t diag_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)time(NULL) * 1000ULL;
+}
+
+/* 脱敏采集 QNX sloginfo 关键尾段（仅匹配 screen/displaymanager/nvmap/WFD/dio_manager 等关键词），
+ * 采用 execv + 非阻塞 pipe + poll 硬超时（默认 1500ms）+ 固定环形行缓冲（单块上限 12KB），
+ * 非 QNX 或命令不可用时静默跳过，绝不阻塞 8080 控制台、绝不泄露隐私、绝不越界总缓冲 CAP。 */
+static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
+    const size_t SLOG_RING_SLOTS = 96u;
+    const size_t SLOG_LINE_CAP   = 256u;
+    const size_t SLOG_MAX_OUT    = 12288u;
+    const size_t SLOG_MAX_READ   = 2u * 1024u * 1024u;
+
+    if (!buf || !l || *l + 1024u >= cap) return;
+    const char *bin = diag_resolve_sloginfo_bin();
+    if (!bin) return;
+
+    int timeout_ms = 1500;
+    const char *to_env = getenv("NETD_SLOGINFO_TIMEOUT_MS");
+    if (to_env && to_env[0]) {
+        int v = atoi(to_env);
+        if (v >= 50 && v <= 5000) timeout_ms = v;
+    }
+
+    int pfd[2];
+    if (pipe(pfd) != 0) return;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]); close(pfd[1]);
+        return;
+    }
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        close(pfd[0]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        (void)dup2(pfd[1], STDOUT_FILENO);
+        if (pfd[1] > 2) close(pfd[1]);
+        char *argv_exec[2];
+        argv_exec[0] = (char *)bin;
+        argv_exec[1] = NULL;
+        execv(bin, argv_exec);
+        _exit(127);
+    }
+    close(pfd[1]);
+
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+
+    char *ring = (char *)calloc(SLOG_RING_SLOTS, SLOG_LINE_CAP);
+    char *raw_line = (char *)malloc(512u);
+    char *san_line = (char *)malloc(544u);
+    char *rbuf = (char *)malloc(4096u);
+    if (!ring || !raw_line || !san_line || !rbuf) {
+        free(ring); free(raw_line); free(san_line); free(rbuf);
+        close(pfd[0]);
+        (void)kill(-pid, SIGKILL);
+        (void)kill(pid, SIGKILL);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        return;
+    }
+
+    size_t rline_n = 0;
+    int rline_drop = 0;
+    size_t total_read = 0;
+    unsigned matched = 0;
+    size_t ring_head = 0, ring_cnt = 0;
+    int timed_out = 0;
+    uint64_t deadline = diag_mono_ms() + (uint64_t)timeout_ms;
+
+    for (;;) {
+        uint64_t now = diag_mono_ms();
+        if (now >= deadline) { timed_out = 1; break; }
+        int rem = (int)(deadline - now);
+        if (rem > 200) rem = 200;
+        struct pollfd pf;
+        pf.fd = pfd[0];
+        pf.events = POLLIN;
+        pf.revents = 0;
+        int pr = poll(&pf, 1, rem);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        ssize_t n = read(pfd[0], rbuf, 4096u);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN) continue;
+            break;
+        }
+        if (n == 0) break;
+        total_read += (size_t)n;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = rbuf[i];
+            if (c == '\n') {
+                size_t tn = diag_utf8_trim_incomplete(raw_line, rline_n);
+                raw_line[tn] = '\n';
+                raw_line[tn + 1] = '\0';
+                if (diag_slog_line_match(raw_line)) {
+                    matched++;
+                    diag_sanitize_line(raw_line, san_line, 544u);
+                    size_t sn = strlen(san_line);
+                    if (sn >= SLOG_LINE_CAP) {
+                        size_t trim = diag_utf8_trim_incomplete(san_line, SLOG_LINE_CAP - 2u);
+                        san_line[trim] = '\n';
+                        san_line[trim + 1] = '\0';
+                    }
+                    memcpy(ring + ring_head * SLOG_LINE_CAP, san_line, strlen(san_line) + 1u);
+                    ring_head = (ring_head + 1u) % SLOG_RING_SLOTS;
+                    if (ring_cnt < SLOG_RING_SLOTS) ring_cnt++;
+                }
+                rline_n = 0;
+                rline_drop = 0;
+            } else if (!rline_drop) {
+                if (rline_n + 2u < 512u) raw_line[rline_n++] = c;
+                else rline_drop = 1;
+            }
+        }
+        if (total_read >= SLOG_MAX_READ) break;
+    }
+
+    /* 处理末行无换行符的残余行 */
+    if (!timed_out && rline_n > 0) {
+        size_t tn = diag_utf8_trim_incomplete(raw_line, rline_n);
+        raw_line[tn] = '\n';
+        raw_line[tn + 1] = '\0';
+        if (diag_slog_line_match(raw_line)) {
+            matched++;
+            diag_sanitize_line(raw_line, san_line, 544u);
+            size_t sn = strlen(san_line);
+            if (sn >= SLOG_LINE_CAP) {
+                size_t trim = diag_utf8_trim_incomplete(san_line, SLOG_LINE_CAP - 2u);
+                san_line[trim] = '\n';
+                san_line[trim + 1] = '\0';
+            }
+            memcpy(ring + ring_head * SLOG_LINE_CAP, san_line, strlen(san_line) + 1u);
+            ring_head = (ring_head + 1u) % SLOG_RING_SLOTS;
+            if (ring_cnt < SLOG_RING_SLOTS) ring_cnt++;
+        }
+    }
+
+    close(pfd[0]);
+    if (timed_out || total_read >= SLOG_MAX_READ) {
+        (void)kill(-pid, SIGKILL);
+        (void)kill(pid, SIGKILL);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+
+    /* 从最新行倒推计算能在 12 KB 单块与全局 CAP 内完整容纳的起始槽位，保证保留最新尾段 */
+    if (ring_cnt > 0 || timed_out) {
+        size_t start_idx = (ring_head + SLOG_RING_SLOTS - ring_cnt) % SLOG_RING_SLOTS;
+        size_t avail = (cap > *l + 512u) ? (cap - *l - 512u) : 0u;
+        size_t budget = (avail < SLOG_MAX_OUT) ? avail : SLOG_MAX_OUT;
+        size_t keep = 0, used = 0;
+        for (size_t k = 0; k < ring_cnt; k++) {
+            size_t idx = (ring_head + SLOG_RING_SLOTS - 1u - k) % SLOG_RING_SLOTS;
+            size_t sl = strlen(ring + idx * SLOG_LINE_CAP);
+            if (used + sl > budget) break;
+            used += sl;
+            keep++;
+        }
+        size_t emit_start = (start_idx + (ring_cnt - keep)) % SLOG_RING_SLOTS;
+        char hdr[160];
+        snprintf(hdr, sizeof(hdr), "\n--- sloginfo (sanitized filtered tail, matched=%u kept=%u%s) ---\n",
+                 matched, (unsigned)keep, timed_out ? ", timeout" : "");
+        if (diag_buf_append_str(buf, l, cap, hdr)) {
+            for (size_t k = 0; k < keep; k++) {
+                size_t idx = (emit_start + k) % SLOG_RING_SLOTS;
+                if (!diag_buf_append_str(buf, l, cap, ring + idx * SLOG_LINE_CAP)) break;
+            }
+        }
+    }
+
+    free(ring); free(raw_line); free(san_line); free(rbuf);
+}
+
 static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     const size_t CAP = 256u * 1024u;
     char *buf = (char *)malloc(CAP);
@@ -1765,6 +1980,9 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         }
         closedir(d);
     }
+
+    /* Include filtered & sanitized QNX sloginfo tail (screen/displaymanager/nvmap/WFD/dio_manager) */
+    diag_append_sloginfo(buf, &l, CAP);
 
     /* Include each allowlisted /tmp log (head 4KB + tail 10KB when > 12KB) with automatic redaction */
     const char *sys_log_dir = get_sys_log_dir();

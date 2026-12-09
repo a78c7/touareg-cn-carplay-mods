@@ -1194,7 +1194,40 @@ static void test_clusterd_wd_and_carpos_prio(void) {
         }
         fclose(f);
     }
-    printf("  [PASS] Issue #14: clusterd_wd (<120kbps x12s, 60s cooldown, idr->wake 1) & carpos_worker prio-2\n");
+    /* 9j. NaN 车速防误触发（!(speed_kmh >= 18.0f)）与 cl_probe/cl_wired 退出期防 UAF 析构守卫 */
+    {
+        float nan_spd = 0.0f / 0.0f;
+        clusterd_wd_t wn;
+        memset(&wn, 0, sizeof wn);
+        assert(clusterd_wd_tick(&wn, 1, nan_spd, 1000u, 10, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+        for (int i = 0; i < 20; i++) {
+            assert(clusterd_wd_tick(&wn, 1, nan_spd, 1000u, 11 + i, cmd, sizeof cmd) == CLUSTERD_WD_NONE);
+        }
+        assert(wn.frozen_sec == 0);
+
+        FILE *fp = fopen("src/cluster-probe/cl_probe.c", "rb");
+        assert(fp != NULL);
+        int has_drain = 0, has_dtor = 0, has_attr_destroy = 0;
+        char ln[512];
+        while (fgets(ln, sizeof ln, fp)) {
+            if (strstr(ln, "session_clear_and_drain(")) has_drain = 1;
+            if (strstr(ln, "cl_probe_dtor(void)")) has_dtor = 1;
+            if (strstr(ln, "pthread_attr_destroy(&at)")) has_attr_destroy = 1;
+        }
+        fclose(fp);
+        assert(has_drain == 1 && has_dtor == 1 && has_attr_destroy == 1);
+
+        FILE *fw = fopen("src/cluster-probe/wired/cl_wired.c", "rb");
+        assert(fw != NULL);
+        int has_wdtor = 0, has_wflag = 0;
+        while (fgets(ln, sizeof ln, fw)) {
+            if (strstr(ln, "cl_wired_dtor(void)")) has_wdtor = 1;
+            if (strstr(ln, "g_wired_shutting_down")) has_wflag = 1;
+        }
+        fclose(fw);
+        assert(has_wdtor == 1 && has_wflag == 1);
+    }
+    printf("  [PASS] Issue #14: clusterd_wd (<120kbps x12s, 60s cooldown, idr->wake 1), carpos prio-2 & cl_probe/wired teardown guard\n");
 }
 
 int main(void) {

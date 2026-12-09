@@ -2678,7 +2678,9 @@ static void v23_upload_map_slot(v23_gl_ctx_t *gc, int sl, int force_full) {
 
 /* ---- 统一 60fps GLES2 + QuickJS 主循环（v23.4：with_carplay_map=1 与 =0 一律自建独立 own_ctx + 4 缓冲 own_win） ---- */
 static int v23_run_gl_loop(int with_carplay_map) {
-    /* GL 渲染线程礼貌降 1 级优先级，避免高负载期与 dio_manager 无线音频/解密抢占 CPU（#19） */
+    /* GL 渲染线程保持礼貌降 1 级（base-1），守住 dio_manager（base）无线音频/ChaCha20 解密零卡顿底线（#19）；
+     * #14 长途高德 80~258ms 跳帧已核实系 carpos_worker 同级抢占（已降 2 级至 base-3 与封面线程同级），
+     * 且纯经典直贴通道（v23_mode=0）实测仍约 9~10 分钟闪一次，故绝不冒险抬高 GL 线程优先级。 */
     v23_lower_thread_priority(1);
     screen_context_t own_ctx = NULL;
     screen_window_t  own_win = NULL;
