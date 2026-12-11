@@ -34,7 +34,7 @@
 <br>
 
 <div align="center">
-  <img src="docs/img/wechat_reward.jpg" alt="微信赞赏码（自愿请喝杯咖啡）" width="116">
+  <img src="docs/img/wechat_reward_qr.jpg" alt="微信赞赏码（自愿请喝杯咖啡）" width="124">
   <br>
   <sub>觉得好用？微信扫码自愿请作者喝杯咖啡（金额随心 · 全功能免费开源，不含一对一售后）</sub>
 </div>

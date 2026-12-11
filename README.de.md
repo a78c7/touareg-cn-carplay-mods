@@ -34,7 +34,7 @@ USB-Mod-Kit ohne Zerlegen für den chinesischen VW Touareg CR7 Vorfacelift (2019
 <br>
 
 <div align="center">
-  <img src="docs/img/wechat_reward.jpg" alt="WeChat-Spenden-QR-Code" width="116">
+  <img src="docs/img/wechat_reward_qr.jpg" alt="WeChat-Spenden-QR-Code" width="124">
   <br>
   <sub>Hilfreich? Optional per WeChat einen Kaffee ausgeben (Betrag frei · 100 % kostenlos &amp; quelloffen, kein 1:1-Support).</sub>
 </div>

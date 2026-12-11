@@ -34,7 +34,7 @@ Single-USB, no-disassembly toolkit for pre-facelift CN VW Touareg CR7 (2019–20
 <br>
 
 <div align="center">
-  <img src="docs/img/wechat_reward.jpg" alt="WeChat Tip QR Code" width="116">
+  <img src="docs/img/wechat_reward_qr.jpg" alt="WeChat Tip QR Code" width="124">
   <br>
   <sub>Found it useful? Scan with WeChat to optionally buy the author a coffee (any amount · 100% free &amp; open source, no 1-on-1 support).</sub>
 </div>
