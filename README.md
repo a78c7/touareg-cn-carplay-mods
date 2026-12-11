@@ -23,6 +23,8 @@
 
 <p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="累计下载"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="累计标星"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="点个赞（免登录）"></a></p>
 
+<p><a href="#支持作者"><img src="docs/img/badges/sponsor.svg" alt="微信赞赏：自愿请喝杯咖啡"></a></p>
+
 </div>
 
 <div align="center">
@@ -149,3 +151,17 @@
 本项目完全免费开源，**严禁商用、转售、付费代刷或商业捆绑**；如花钱购得请立即退款。仓库不含任何原厂受版权保护文件，与大众汽车（Volkswagen）、奥迪、保时捷、宾利、兰博基尼、Apple、Google、高德、百度无官方关联，刷机风险与质保影响由使用者自负（`Volkswagen`、`Touareg` 为 Volkswagen AG 注册商标；`CarPlay` 为 Apple Inc. 注册商标）。
 
 独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](LICENSE.ADDITIONAL-TERMS.md)**；`src/cl_render/` 及其编译产物 `cl_render` 与上游模块遵循 **[CC BY-NC-SA 4.0](LICENSES/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）；`docs/` 文档文字遵循 **CC BY-SA 4.0**；完整第三方声明见 **[THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md)**。
+
+---
+
+<a id="支持作者"></a>
+
+## 支持作者
+
+如果这套工具帮你省下了折腾时间或改装费，欢迎微信扫码自愿请作者喝杯咖啡（金额随心）：
+
+<div align="center">
+  <img src="docs/img/wechat_reward.jpg" alt="微信赞赏码（为爱发电）" width="220">
+  <br>
+  <sub>所有功能完全免费开源，无任何付费解锁内容；赞赏纯属自愿，不含一对一远程指导或售后支持。</sub>
+</div>

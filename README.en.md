@@ -23,6 +23,8 @@ Single-USB, no-disassembly toolkit for pre-facelift CN VW Touareg CR7 (2019–20
 
 <p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="Downloads"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="Stars"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="Like (no login)"></a></p>
 
+<p><a href="#support-the-author"><img src="docs/img/badges/sponsor.svg" alt="WeChat Tip: Optional Coffee"></a></p>
+
 </div>
 
 <div align="center">
@@ -142,3 +144,17 @@ Once connected to CarPlay, switch the cluster to the Navigation tab to display t
 Free and open source for personal, non-commercial use only (**no resale, paid flashing, or commercial bundling**). Contains zero proprietary OEM files and is unaffiliated with Volkswagen AG, Apple Inc., Google LLC, AMap, or Baidu; use at your own risk (`Volkswagen` and `Touareg` are registered trademarks of Volkswagen AG; `CarPlay` is a trademark of Apple Inc.).
 
 Original components: **[PolyForm Noncommercial 1.0.0](LICENSE) + [Additional Non-Commercial Terms](LICENSE.ADDITIONAL-TERMS.md)**. `src/cl_render/` (`cl_render`) and upstream modules: **[CC BY-NC-SA 4.0](LICENSES/CC-BY-NC-SA-4.0.md)** (no additional terms). `docs/` prose: **CC BY-SA 4.0**. Full notices in **[THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md)**.
+
+---
+
+<a id="support-the-author"></a>
+
+## Support the Author
+
+If this toolkit saved you time or retrofit costs, you can optionally buy the author a coffee via WeChat (any amount):
+
+<div align="center">
+  <img src="docs/img/wechat_reward.jpg" alt="WeChat Tip QR Code" width="220">
+  <br>
+  <sub>All features are 100% free and open source with no paywalls. Tips are strictly voluntary and do not include 1-on-1 remote support or warranty.</sub>
+</div>
