@@ -1,7 +1,7 @@
-# Publish a Release from main: Actions tab -> release -> Run workflow (enter the version, e.g. v23.0), or
-#   gh workflow run release.yml --repo a78c7/touareg-cn-carplay-mods -f tag=v23.0
-# (pushing a version tag also works). GitHub tests & cross-builds the configurator from source,
-# signs the offline OTA .tar with Ed25519 (requires repository secret OTA_SIGNING_KEY),
+# Publish a Release from main: Actions tab -> release -> Run workflow (enter the version, e.g. v25.0), or
+#   gh workflow run release.yml --repo a78c7/touareg-cn-carplay-mods -f tag=v25.0
+# (pushing a version tag also works). First runs the full pre-release verification gate, then cross-builds
+# the configurator from source, signs the offline OTA .tar with Ed25519 (requires secret OTA_SIGNING_KEY),
 # packs USB + licenses (tools/make_release.sh), and uploads .zip, .tar, and SHA256SUMS.txt.
 name: release
 on:
@@ -10,12 +10,34 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'version, e.g. v23.0'
+        description: 'version, e.g. v25.0'
         required: true
 permissions:
   contents: write
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+      - name: Install native verification dependencies
+        run: sudo apt-get update && sudo apt-get install -y cppcheck zlib1g-dev
+      - name: Verify tag matches VERSION
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          V=$(tr -d ' \r\n' < VERSION)
+          case "$TAG" in
+            "$V"|"$V"-*) echo "tag $TAG matches VERSION $V" ;;
+            *) echo "ERROR: release tag '$TAG' does not match VERSION '$V'" >&2; exit 1 ;;
+          esac
+      - name: Run full pre-release verification gate
+        run: CC=gcc sh tests/pre_release_check.sh
+
   release:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

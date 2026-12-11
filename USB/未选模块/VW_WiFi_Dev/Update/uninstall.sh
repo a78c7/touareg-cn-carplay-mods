@@ -12,7 +12,7 @@ slay -f touareg_netd 2>/dev/null
 slay -f wpa_supplicant-2.5-wapi 2>/dev/null
 for p in $(pidin arg | awk '/dhcp\.client/ && /bcm2/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
 
-rm -rf "$D"
+rm -rf "$D" /mnt/app/eso/bin/apps/.ota_backup /mnt/app/eso/bin/apps/.ota_stage
 [[ ! -e "/mnt/ota" ]] && mount -t qnx6 /dev/mnanda0t177.16 /mnt/ota 2>/dev/null
 mount -uw /mnt/ota 2>/dev/null || true
 rm -rf /mnt/ota/modkit/Mods/VW_WiFi_Dev 2>/dev/null || true

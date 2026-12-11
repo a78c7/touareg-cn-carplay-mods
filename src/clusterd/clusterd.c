@@ -7,21 +7,41 @@
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include "aeabi_shim.h"
 #include "cl_conf_parse.h"
 #include "clusterd_wd.h"
+#include "touareg_state_shm.h"
+
+#ifndef TOUAREG_VERSION
+#define TOUAREG_VERSION "v25.0"
+#endif
 
 typedef struct { volatile uint32_t magic, write_pos, total_bytes, flags; } shm_head_t;
+
+static touareg_state_shm_t *g_state_shm = NULL;
 
 static time_t mono_sec(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) return ts.tv_sec;
     return time(NULL);
+}
+
+static uint64_t mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)mono_sec() * 1000ULL;
 }
 
 static void logm(const char *m, int v) {
@@ -38,7 +58,190 @@ static void rebind(const char *seq) {
 }
 static void send_cmd(const char *c) {
     int fd = open("/tmp/cl_alt_cmd", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) { write(fd, c, strlen(c)); close(fd); chmod("/tmp/cl_alt_cmd", 0666); }
+    if (fd >= 0) {
+        fchmod(fd, 0666);
+        (void)write(fd, c, strlen(c));
+        close(fd);
+    }
+}
+
+/* ---- lo0 UDP (127.0.0.1:47201) 接收桥 + /touareg_dash_shm 无锁 Seqlock 单写者 ---- */
+static char g_last_dash_mirror[TOUAREG_DASH_LINE_CAP];
+static size_t g_last_dash_mirror_len = 0;
+static uint64_t g_last_dash_mirror_ms = 0;
+static uint32_t g_last_k_seq = 0;
+static uint64_t g_last_k_ms = 0;
+
+static void write_tmp_file_once(const char *path, const char *data, size_t len, int ensure_nl) {
+    char buf[TOUAREG_DASH_LINE_CAP + 4];
+    if (len > TOUAREG_DASH_LINE_CAP) len = TOUAREG_DASH_LINE_CAP;
+    memcpy(buf, data, len);
+    if (ensure_nl && (len == 0 || buf[len - 1] != '\n')) buf[len++] = '\n';
+    /* QNX /tmp (/dev/shmem) 不支持 rename()；避免 O_TRUNC 先清零，循环写满后再 ftruncate() 防短写截断 */
+    int fd = open(path, O_WRONLY | O_CREAT, 0666);
+    if (fd >= 0) {
+        fchmod(fd, 0666);
+        size_t off = 0;
+        while (off < len) {
+            ssize_t wn = write(fd, buf + off, len - off);
+            if (wn < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (wn == 0) break;
+            off += (size_t)wn;
+        }
+        if (off == len) {
+            if (ftruncate(fd, (off_t)len) < 0) {}
+        }
+        close(fd);
+    }
+}
+
+static void state_shm_init(void) {
+    int fd = shm_open(TOUAREG_STATE_SHM_NAME, O_RDWR | O_CREAT, 0666);
+    if (fd < 0) {
+        logm("state_shm open errno", errno);
+        return;
+    }
+    fchmod(fd, 0666);
+    if (ftruncate(fd, (off_t)sizeof(touareg_state_shm_t)) < 0) {
+        logm("state_shm ftruncate errno", errno);
+        close(fd);
+        return;
+    }
+    void *p = mmap(NULL, sizeof(touareg_state_shm_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        logm("state_shm mmap errno", errno);
+        return;
+    }
+    g_state_shm = (touareg_state_shm_t *)p;
+    touareg_shm_init(g_state_shm);
+    logm("state_shm ready", (int)sizeof(touareg_state_shm_t));
+}
+
+static int udp_bridge_open(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        logm("udp_bridge socket errno", errno);
+        return -1;
+    }
+    int on = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+#ifdef __QNXNTO__
+    addr.sin_len = sizeof(addr);
+#endif
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)TOUAREG_UDP_BRIDGE_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        logm("udp_bridge bind errno", errno);
+        close(fd);
+        return -1;
+    }
+    logm("udp_bridge listening port", TOUAREG_UDP_BRIDGE_PORT);
+    return fd;
+}
+
+static void udp_bridge_handle_pkt(const char *buf, size_t n) {
+    if (n < 4u || buf[1] != ' ') return;
+    char kind = buf[0];
+    if (kind != 'D' && kind != 'M' && kind != 'K') return;
+
+    char *endp = NULL;
+    unsigned long seq_ul = strtoul(buf + 2, &endp, 10);
+    if (!endp || endp == buf + 2 || *endp != ' ') return;
+    uint32_t seq = (uint32_t)seq_ul;
+    const char *payload = endp + 1;
+    size_t plen = (size_t)((buf + n) - payload);
+    if (plen == 0u) return;
+
+    uint64_t now_ms = mono_ms();
+    if (kind == 'D') {
+        while (plen > 0u && (payload[plen - 1u] == '\n' || payload[plen - 1u] == '\r')) plen--;
+        if (plen == 0u) return;
+        if (plen >= TOUAREG_DASH_LINE_CAP) plen = TOUAREG_DASH_LINE_CAP - 1u;
+        if (g_state_shm) touareg_shm_write_dash(g_state_shm, payload, plen, now_ms);
+        int changed = (plen != g_last_dash_mirror_len || memcmp(payload, g_last_dash_mirror, plen) != 0);
+        if (g_last_dash_mirror_ms == 0ULL ||
+            (changed && now_ms - g_last_dash_mirror_ms >= 250ULL) ||
+            (now_ms - g_last_dash_mirror_ms >= 1000ULL)) {
+            write_tmp_file_once("/tmp/dash.state", payload, plen, 1);
+            memcpy(g_last_dash_mirror, payload, plen);
+            g_last_dash_mirror[plen] = '\0';
+            g_last_dash_mirror_len = plen;
+            g_last_dash_mirror_ms = now_ms;
+        }
+    } else if (kind == 'M') {
+        if (plen >= TOUAREG_MEDIA_LINE_CAP) plen = TOUAREG_MEDIA_LINE_CAP - 1u;
+        if (g_state_shm) touareg_shm_write_media(g_state_shm, payload, plen, now_ms);
+        write_tmp_file_once("/tmp/media.state", payload, plen, 1);
+    } else if (kind == 'K') {
+        while (plen > 0u && (payload[plen - 1u] == '\n' || payload[plen - 1u] == '\r')) plen--;
+        if (plen == 0u || plen > 52u) return;
+        for (size_t i = 0; i < plen; i++) {
+            unsigned char c = (unsigned char)payload[i];
+            if (c < 0x20u || c >= 0x7Fu) return;
+        }
+        /* 按 seq 去重（2s 窗口兼顾重复发包防抖与 J9 重启后 seq 回卷归 1） */
+        if (seq != 0u && seq == g_last_k_seq && now_ms - g_last_k_ms < 2000ULL) return;
+        g_last_k_seq = seq;
+        g_last_k_ms = now_ms;
+
+        char cmd[72];
+        memcpy(cmd, payload, plen);
+        cmd[plen] = '\0';
+        if (strchr(cmd, '#') == NULL) {
+            char full[80];
+            snprintf(full, sizeof(full), "%s #%u\n", cmd, (unsigned)seq);
+            send_cmd(full);
+        } else {
+            char full[80];
+            snprintf(full, sizeof(full), "%s\n", cmd);
+            send_cmd(full);
+        }
+    }
+}
+
+static void udp_bridge_drain(int ufd) {
+    if (ufd < 0) return;
+    char pkt[2048];
+    for (int i = 0; i < 64; i++) {
+        ssize_t r = recvfrom(ufd, pkt, sizeof(pkt) - 1u, 0, NULL, NULL);
+        if (r <= 0) break;
+        pkt[r] = '\0';
+        udp_bridge_handle_pkt(pkt, (size_t)r);
+    }
+}
+
+/* 使用单次 poll 切片替代 usleep，零额外线程即时消费 lo0 UDP 包 */
+static void udp_bridge_wait(int ufd, int wait_ms) {
+    if (ufd < 0) {
+        if (wait_ms > 0) usleep((useconds_t)wait_ms * 1000u);
+        return;
+    }
+    uint64_t end = mono_ms() + (uint64_t)(wait_ms > 0 ? wait_ms : 0);
+    for (;;) {
+        udp_bridge_drain(ufd);
+        uint64_t now = mono_ms();
+        if (now >= end) break;
+        int rem = (int)(end - now);
+        struct pollfd pfd;
+        pfd.fd = ufd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, rem);
+        if (rc < 0 && errno != EINTR) {
+            usleep(20000);
+            break;
+        }
+    }
 }
 
 /* v15 auto view area: rules in cl.conf ("rule=<app name part or *>,<1 navigating|0 not|*>,<area index>",
@@ -72,25 +275,35 @@ static int g_fresh = -1;         /* -1 no guidance yet, 0 guidance was already r
 static int g_prev_nav;
 static char g_last_road[96];
 static int g_mode;               /* amap_turn from dash.conf, read by pick_va */
+/* 跨会话需在 new_stream 时归零的导航防抖状态，防止拔线重连后残留 2s 幽灵 nav=1 */
+static int g_nav_state_valid;
+static int g_nav_stable;
+static int g_last_side;
+static int g_last_lanes;
+static uint64_t g_nav_off_since_ms;
 static const char *const CL_CONF_PATHS[2] = {
     "/tmp/cl.conf",
     "/mnt/app/eso/bin/apps/cluster/cl.conf"
 };
 static int pick_va(char *app, int appcap, int *nav) {
-    char st[4096];
+    char st[16384];
     int side = 0, lanes = 0;
     app[0] = 0; *nav = 0;
-    if (read_file("/tmp/cluster_cp.state", st, sizeof st) > 0) {
+    int rn = read_file("/tmp/cluster_cp.state", st, sizeof st);
+    /* 必须校验完整性标记（含 current_slot: 且以换行收尾），屏蔽 dio_cluster.so O_TRUNC 写空瞬间；
+     * 同时对退出导航施加 >= 2000ms 单调毫秒防抖，根治高速导航中 1 秒无故连切 auto va 1 -> va 0（2026-12-11 实车抓现行）。 */
+    int complete = (rn > 0 && st[rn - 1] == '\n' && strstr(st, "current_slot:") != NULL);
+    if (complete) {
         int sess = strstr(st, "session_active:b:true") != NULL, rs = -1, rg = -1;
         char *p = strstr(st, "\nroute_state:n:"); if (p) rs = atoi(p + 15);
         p = strstr(st, "\nsource_supports_rg:n:"); if (p) rg = atoi(p + 22);
-        *nav = sess && rs >= 1 && rs != 2 && rg != 0;
+        int raw_nav = sess && rs >= 1 && rs != 2 && rg != 0;
         p = strstr(st, "\nslot_0_type:n:"); if (p) side = turn_side(atoi(p + 15));
         lanes = strstr(st, "\nlane_active:b:true") || strstr(st, "\nlane_active:n:1");
         p = strstr(st, "\nsource_name:s:");
         if (p) { p += 15; int i = 0; while (p[i] && p[i] != '\n' && i < appcap - 1) { app[i] = p[i]; i++; } app[i] = 0; }
         p = strstr(st, "\nslot_0_road:s:");
-        if (p && g_fresh == 0 && *nav) {
+        if (p && g_fresh == 0 && raw_nav) {
             char r[96]; int i = 0; p += 15;
             while (p[i] && p[i] != '\n' && i < (int)sizeof r - 1) { r[i] = p[i]; i++; } r[i] = 0;
             if (strcmp(r, g_last_road)) {
@@ -99,7 +312,41 @@ static int pick_va(char *app, int appcap, int *nav) {
                 snprintf(g_last_road, sizeof g_last_road, "%s", r);
             }
         }
+        g_nav_state_valid = 1;
+        if (raw_nav) {
+            g_nav_stable = 1;
+            g_nav_off_since_ms = 0ULL;
+            g_last_side = side;
+            g_last_lanes = lanes;
+        } else if (g_nav_stable) {
+            uint64_t now_ms = mono_ms();
+            if (now_ms == 0ULL) now_ms = 1ULL;
+            if (g_nav_off_since_ms == 0ULL) g_nav_off_since_ms = now_ms;
+            if (now_ms >= g_nav_off_since_ms && (now_ms - g_nav_off_since_ms) >= 2000ULL) {
+                g_nav_stable = 0;
+                g_nav_off_since_ms = 0ULL;
+                g_last_side = 0;
+                g_last_lanes = 0;
+            } else {
+                side = g_last_side;
+                lanes = g_last_lanes;
+            }
+        }
+    } else if (g_nav_state_valid && g_nav_stable) {
+        uint64_t now_ms = mono_ms();
+        if (now_ms == 0ULL) now_ms = 1ULL;
+        if (g_nav_off_since_ms == 0ULL) g_nav_off_since_ms = now_ms;
+        if (now_ms >= g_nav_off_since_ms && (now_ms - g_nav_off_since_ms) >= 2000ULL) {
+            g_nav_stable = 0;
+            g_nav_off_since_ms = 0ULL;
+            g_last_side = 0;
+            g_last_lanes = 0;
+        } else {
+            side = g_last_side;
+            lanes = g_last_lanes;
+        }
     }
+    *nav = g_nav_stable;
     if (!*nav) {
         if (g_fresh != -1) logs("guidance ended");
         g_fresh = -1; g_last_road[0] = 0;
@@ -178,8 +425,11 @@ static void write_det_state(char mode_ch) {
     if (fd >= 0) { char b[2] = { mode_ch, '\n' }; write(fd, b, 2); close(fd); cur_mode = mode_ch; }
 }
 static float read_speed_kmh(void) {
-    char b[1024];
-    if (read_file("/tmp/dash.state", b, sizeof b) <= 0) return -1.0f;
+    char b[TOUAREG_DASH_LINE_CAP];
+    if (!g_state_shm || !touareg_shm_read_dash(g_state_shm, b, sizeof b, NULL, NULL)) {
+        if (read_file("/tmp/dash.state", b, (int)sizeof b) <= 0) return -1.0f;
+    }
+    if (strncmp(b, "spd=", 4) == 0) return (float)atof(b + 4);
     char *p = strstr(b, " spd=");
     return p ? (float)atof(p + 5) : -1.0f;
 }
@@ -258,22 +508,11 @@ static void write_cp_active(int on) {
 }
 
 static void set_child_nvwsi_env(void) {
-    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
-     * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait(2000) + displaymanager 消费端 glFinish() 双向封闭同步）。
-     * 仅显式建 v23_nvwsi_fifo 时才开启实验性严格 FIFO。 */
-    int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
-                   access("/tmp/v23_no_fifo", F_OK) == 0 ||
-                   access("/mnt/app/eso/bin/apps/cluster/v23_no_nvwsi_fifo", F_OK) == 0 ||
-                   access("/tmp/v23_no_nvwsi_fifo", F_OK) == 0);
-    int force_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
-                      access("/tmp/v23_nvwsi_fifo", F_OK) == 0);
-    if (force_fifo && !no_fifo) {
-        setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
-    } else {
-        unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
-    }
+    /* 焊死原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so 在 nbufs>2 遇乱序归还会永久阻塞渲染；
+     * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait + displaymanager 消费端同步保障）。 */
+    unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
     /* 防复发自愈：若从裸 SSH 会话手动启动 clusterd 未继承 Persist/install.sh 的 LD_LIBRARY_PATH，
-     * 自动补齐 /mnt/app/armle/usr/lib 等路径，杜绝子进程 cl_render 找不到 libz.so.2 退出触发误熔断。 */
+     * 自动补齐系统图形与多媒体库搜索路径，避免子进程 cl_render 缺库异常退出触发误熔断。 */
     {
         const char *ldp = getenv("LD_LIBRARY_PATH");
         if (!ldp || !strstr(ldp, "/mnt/app/armle/usr/lib")) {
@@ -286,6 +525,8 @@ static void set_child_nvwsi_env(void) {
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     signal(SIGHUP, SIG_IGN);
+    state_shm_init();
+    int udp_fd = udp_bridge_open();
     shm_head_t *s = NULL;
     pid_t child = 0;
     uint32_t last_total = 0, last_hb = 0; int stall = 0, stall_logged = 0;
@@ -300,17 +541,13 @@ int main(int argc, char **argv) {
      * window created later. So the list is now set only after the renderer reports its window
      * (/tmp/cl_render_ready = its pid); a renderer that never reports within 12 s is restarted. */
     int new_stream = 1, stage = 0, zoomed = 0, idr_retried = 0;
-    int fast_crash_cnt = 0, v23_fail_cnt = 0, safe_logged = 0, gles_child = 0, v23_child = 0;
+    int fast_crash_cnt = 0, v23_fail_cnt = 0, safe_logged = 0, idle_child = 0, v23_child = 0;
     clusterd_wd_t wd;
     memset(&wd, 0, sizeof wd);
     time_t shown_t = 0;
     const char *did = getenv("CL_DISPID");
     if (!did || !*did) { setenv("CL_DISPID", "58", 1); did = "58"; }
-    /* v23.8: 默认投屏激活期 Display 4 合成器对齐 rate30 (30Hz=33.3ms/帧)：
-     *   - 与 iPhone CarPlay 仪表地图流 (28~30fps) 1:1 同步、较 v23.6 rate10 仍丝滑 3 倍；
-     *   - 配合 v23 30fps 4 缓冲 (133.3ms 安全环深) 与原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0，
-     *     彻底覆盖主屏 10208 整分唤醒 WFD_COMMIT_ENTIRE_DEVICE 的 70~100ms 阻塞窗，消除 P2869 1 帧整屏黑闪 (#14)；
-     *   - 建 v23_rate60 可实验开启 rate60，建 v23_rate10 可切回 rate10；断开回退 back_seq 仍恢复原厂 rate10。 */
+    /* Display 4 合成器刷新率：默认 rate30（30Hz），保留 v23_rate60 / v23_rate10 开关用于实车对照。 */
     const char *disp_rate = "rate30";
     if (access("/mnt/app/eso/bin/apps/cluster/v23_rate60", F_OK) == 0 ||
         access("/tmp/v23_rate60", F_OK) == 0) {
@@ -319,18 +556,12 @@ int main(int argc, char **argv) {
                access("/tmp/v23_rate10", F_OK) == 0) {
         disp_rate = "rate10";
     }
-    /* 实车冷启动验证（2026-11-29）：开机早期发出 vis0（setMapViewerClusterInvisible）会把尚未完成初始化的原车仪表地图
-     * 状态机卡死在 vis=false, inst=1、阻断 win-33 挂入 displaymanager，导致仪表盘地图整块黑屏，且对 #14 闪屏无改善。
-     * 因此默认绝不发送 vis0（保持稳定原厂行为 hold58,33;rate30;st）；仅显式建 v23_force_vis0 时才用于定向调试。 */
-    int force_vis0 = (access("/mnt/app/eso/bin/apps/cluster/v23_force_vis0", F_OK) == 0 ||
-                      access("/tmp/v23_force_vis0", F_OK) == 0) &&
-                     (access("/mnt/app/eso/bin/apps/cluster/v23_keep_vis1", F_OK) != 0 &&
-                      access("/tmp/v23_keep_vis1", F_OK) != 0);
     char show_seq[64];
-    snprintf(show_seq, sizeof show_seq, force_vis0 ? "hold%s,33;vis0;%s;st" : "hold%s,33;%s;st", did, disp_rate);
+    snprintf(show_seq, sizeof show_seq, "hold%s,33;%s;st", did, disp_rate);
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-    logm("clusterd v24.3.3 start", getpid());
+    logm("clusterd " TOUAREG_VERSION " start", getpid());
     for (;;) {
+        udp_bridge_drain(udp_fd);
         int safe_mode = (access("/mnt/app/eso/bin/apps/cluster/safe_mode", F_OK) == 0 ||
                          access("/tmp/vw_cluster_safe_mode", F_OK) == 0 ||
                          access("/tmp/cl_render_fused", F_OK) == 0);
@@ -339,10 +570,10 @@ int main(int argc, char **argv) {
             if (!safe_logged) { logs("safe_mode / render fuse active -> yielding cluster back to stock map [33]"); safe_logged = 1; }
             if (child > 0) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                waitpid(child, NULL, 0); child = 0; gles_child = 0; v23_child = 0; new_stream = 1;
+                waitpid(child, NULL, 0); child = 0; idle_child = 0; v23_child = 0; new_stream = 1;
                 rebind(back_seq);
             }
-            usleep(1000000);
+            udp_bridge_wait(udp_fd, 1000);
             continue;
         }
         if (safe_logged) { safe_logged = 0; fast_crash_cnt = 0; v23_fail_cnt = 0; logs("safe_mode cleared -> clusterd resuming"); }
@@ -376,8 +607,10 @@ int main(int argc, char **argv) {
             active = 0;
             if (!stall_logged) { logm("shm stall timeout (s*2)", stall); stall_logged = 1; }
         }
-        /* 必须在 shm stall timeout 判定之后再计算 want_gles60，确保 dio_manager 崩溃停流时可立即平滑拉起 v23_idle（Issue #32） */
-        int want_gles60 = (!active && access("/mnt/app/eso/bin/apps/cluster/gles60_mode", F_OK) == 0);
+        /* 无流待机仪表仅保留 v23_idle 路径（必须在 shm stall timeout 判定之后计算，确保崩溃停流可立即切待机；
+         * 使用独立 v23_idle 标志，不再依赖 v25.0 已退役并自动清理的 gles60_mode） */
+        int want_v23_idle = (!active && want_v23 &&
+                             access("/mnt/app/eso/bin/apps/cluster/v23_idle", F_OK) == 0);
         write_cp_active(active ? 1 : 0);
         if (child > 0) {
             int wst = 0;
@@ -385,9 +618,8 @@ int main(int argc, char **argv) {
                 time_t alive = mono_sec() - started;
                 logm("renderer exited", child);
                 child = 0;
-                int was_gles = gles_child;
                 int was_v23 = v23_child;
-                gles_child = 0;
+                idle_child = 0;
                 v23_child = 0;
                 /* v23 第 2 层熔断：信号硬崩溃（SIGSEGV/SIGABRT 等）立即退回经典 v22 通道；
                  * 冷启动阶段的非零退出（如 EGL/Screen 尚未就绪）允许自动重试 1 次，连续 2 次失败再写入 /tmp/v23_fallback_v22。 */
@@ -395,7 +627,7 @@ int main(int argc, char **argv) {
                     if (WIFSIGNALED(wst) || ++v23_fail_cnt >= 2) {
                         int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         if (ffd >= 0) { const char *msg = "v23 rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
-                        logs("LAYER-2 FUSE: v23 renderer exited abnormally -> auto fallback to v22.1 classic renderer");
+                        logs("LAYER-2 FUSE: v23 renderer exited abnormally -> auto fallback to v22 classic renderer");
                     } else {
                         logs("v23 renderer exited during cold start (1/2), retrying once before v22 fallback");
                     }
@@ -416,7 +648,6 @@ int main(int argc, char **argv) {
                     fast_crash_cnt = 0;
                     v23_fail_cnt = 0;
                 }
-                (void)was_gles;
             } else if (mono_sec() - started >= 60 && (fast_crash_cnt > 0 || v23_fail_cnt > 0)) {
                 fast_crash_cnt = 0;
                 v23_fail_cnt = 0;
@@ -424,13 +655,14 @@ int main(int argc, char **argv) {
         }
         if (active) {
             inactive = 0;
-            if (child > 0 && gles_child) {
+            if (child > 0 && idle_child) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                waitpid(child, NULL, 0); child = 0; gles_child = 0; v23_child = 0; new_stream = 1;
+                waitpid(child, NULL, 0); child = 0; idle_child = 0; v23_child = 0; new_stream = 1;
             }
             if (child <= 0) {
                 child = fork();
                 if (child == 0) {
+                    if (udp_fd >= 0) close(udp_fd);
                     set_child_nvwsi_env();
                     if (want_v23) {
                         char *vargv[32];
@@ -446,9 +678,9 @@ int main(int argc, char **argv) {
                     }
                     _exit(127);
                 }
-                started = mono_sec(); stage = 0; idr_retried = 0; gles_child = 0; v23_child = want_v23;
-                if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; }
-                logm(want_v23 ? "v23 60fps renderer started" : "renderer started", child);
+                started = mono_sec(); stage = 0; idr_retried = 0; idle_child = 0; v23_child = want_v23;
+                if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; g_nav_state_valid = 0; g_nav_stable = 0; g_last_side = 0; g_last_lanes = 0; g_nav_off_since_ms = 0ULL; }
+                logm(want_v23 ? "v23 renderer started" : "renderer started", child);
             } else if (stage == 0 && mono_sec() - started >= 2) {
                 /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
                  * once its decoder listens (a cold start took 2.4 s to get there, so this 2 s request was missed) */
@@ -477,7 +709,7 @@ int main(int argc, char **argv) {
                         if (++v23_fail_cnt >= 2) {
                             int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                             if (ffd >= 0) { const char *msg = "v23 init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
-                            logs("LAYER-2 FUSE: v23 window ready timeout (20s x2) -> auto fallback to v22.1 classic renderer");
+                            logs("LAYER-2 FUSE: v23 window ready timeout (20s x2) -> auto fallback to v22 classic renderer");
                         } else {
                             logs("v23 window ready timeout (20s, 1/2), retrying once before v22 fallback");
                         }
@@ -520,54 +752,52 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-        } else if (want_gles60) {
+        } else if (want_v23_idle) {
             inactive = 0;
-            if (child > 0 && !gles_child) {
+            if (child > 0 && !idle_child) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                 waitpid(child, NULL, 0); child = 0; v23_child = 0; new_stream = 1;
             }
             if (child <= 0) {
                 child = fork();
                 if (child == 0) {
+                    if (udp_fd >= 0) close(udp_fd);
                     set_child_nvwsi_env();
-                    char *gargv[] = { argv[1], (char *)(want_v23 ? "capture=v23_idle" : "capture=gles60"), (char *)"xres=1920", (char *)"yres=639", NULL };
+                    char *gargv[] = { argv[1], (char *)"capture=v23_idle", (char *)"xres=1920", (char *)"yres=639", NULL };
                     execv(argv[1], gargv);
                     _exit(127);
                 }
-                started = mono_sec(); stage = 0; gles_child = 1; v23_child = want_v23;
-                logm(want_v23 ? "v23 idle 60fps renderer started" : "gles60 standalone renderer started", child);
+                started = mono_sec(); stage = 0; idle_child = 1; v23_child = 1;
+                logm("v23 idle renderer started", child);
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
                     if (strcmp(did, "33") != 0) rebind(show_seq);
                     stage = 2; shown_t = mono_sec();
-                    if (v23_child) v23_fail_cnt = 0;
-                    logm("gles60 window ready", child);
-                } else if (mono_sec() - started >= (time_t)(v23_child ? 20 : 8)) {
+                    v23_fail_cnt = 0;
+                    logm("v23 idle window ready", child);
+                } else if (mono_sec() - started >= 20) {
                     kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                     waitpid(child, NULL, 0);
-                    if (v23_child) {
-                        if (++v23_fail_cnt >= 2) {
-                            int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                            if (ffd >= 0) { const char *msg = "v23_idle init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
-                            logs("LAYER-2 FUSE: v23_idle window ready timeout (20s x2) -> auto fallback to gles60 classic renderer");
-                        } else {
-                            logs("v23_idle window ready timeout (20s, 1/2), retrying once before gles60 fallback");
-                        }
+                    if (++v23_fail_cnt >= 2) {
+                        int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                        if (ffd >= 0) { const char *msg = "v23_idle init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                        logs("LAYER-2 FUSE: v23_idle window ready timeout (20s x2) -> yielding to stock map [33]");
+                        rebind(back_seq);
                     } else {
-                        logm("gles60 window not ready after 8 s, restarting", child);
+                        logs("v23_idle window ready timeout (20s, 1/2), retrying once");
                     }
-                    child = 0; gles_child = 0; v23_child = 0;
+                    child = 0; idle_child = 0; v23_child = 0;
                 }
             }
         } else if (child > 0 && ++inactive >= 6) {   /* ~3 s without stream: release window 33 */
             kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
-            waitpid(child, NULL, 0); logm("renderer stopped", child); child = 0; gles_child = 0; v23_child = 0;
+            waitpid(child, NULL, 0); logm("renderer stopped", child); child = 0; idle_child = 0; v23_child = 0;
             new_stream = 1;
             usleep(500000);
             rebind(back_seq);                 /* back to native map 33, same steps as the VIEW key */
             logm("rebind requested", 0);
         }
-        usleep(500000);
+        udp_bridge_wait(udp_fd, 500);
     }
 }

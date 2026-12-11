@@ -24,7 +24,7 @@ if grep -q "$PR" $SI; then
         -e "s#\"LD_PRELOAD=$PR\"##" $SI > /tmp/si_cl_un.json
     if [ "$(grep -c "$PR" /tmp/si_cl_un.json)" = "0" ] && same_lines /tmp/si_cl_un.json $SI; then
         mount -uw /mnt/system
-        cp -v /tmp/si_cl_un.json $SI
+        cp -v /tmp/si_cl_un.json $SI.new && mv -f $SI.new $SI
         sync
         echo "smartphone_integrator.json restored"
     else
@@ -49,7 +49,7 @@ if [ -n "$VP" ]; then
         rm -f $REV_OUT
         $VP revert $VH $P $REV_OUT
         if [ "$(vh_state $REV_OUT)" = "stock" ]; then
-            cp -v $REV_OUT $VH
+            cp -v $REV_OUT $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH
             sync
             echo "viewhandler.zip CarLife now: $(vh_state $VH)"
         else
@@ -71,7 +71,7 @@ if grep -q "Layout.CarLife.Canvas_Dimension.width=1673" $INFO; then
     if grep -q "Layout.CarLife.Canvas_Dimension.width=1152" /tmp/info_cl_stock.txt \
        && grep -q "Layout.CarLife.Canvas_Dimension.height=592" /tmp/info_cl_stock.txt \
        && same_lines /tmp/info_cl_stock.txt $INFO; then
-        cp -v /tmp/info_cl_stock.txt $INFO
+        cp -v /tmp/info_cl_stock.txt $INFO.new && chmod 644 $INFO.new && mv -f $INFO.new $INFO
         sync
         echo "info.txt CarLife restored in place:"; grep CarLife $INFO
     else

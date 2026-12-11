@@ -1,37 +1,25 @@
 package vwpopup;
 
+import de.vw.mib.coreapi.asl.SystemEventSender;
 import java.io.File;
 import java.io.FileWriter;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import org.osgi.framework.BundleActivator;
 import org.osgi.framework.BundleContext;
 
 /**
- * VW MH2p HMI 弹窗过滤插件（Bundle ID 98），由可选模块或 8080 控制台按开关文件独立启用：
- * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_sim_dataonly
- *     屏蔽连接 CarPlay（及欧版/解锁后的 Android Auto；中规改款前原厂不含 AA）时的「SIM 卡仅用于数据连接。」弹窗
- *     (ASLPhoneSystemEventConstants.PHONE_SIM_DATAONLY，P2878 上为 1410020)
- * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_bt_auth
- *     屏蔽蓝牙 OBEX 认证触发的「输入用户名」弹窗 (Busrlo / BLUETOOTH_UID_SPELLER_REQ__LatinOnly)
- *     (ASLPhoneBluetoothSystemEventConstants.BLUETOOTH_CONNECT_AUTH_REQUIRED，P2878 上为 132)
- * - /mnt/app/eso/hmi/lsd/config/popup_filter/no_online_main_user
- *     屏蔽车机连手机热点通外网时触发的「欢迎使用众行家 / 已注册主用户」弹窗
- *     (ASLOnlineSystemEventConstants.ONLINE_NOTIFY_MAIN_USER，P2878 上为 1310038)
+ * VW MH2p HMI 弹窗过滤插件（Bundle ID 98）安全过渡壳。
  *
- * 原理：
- * 1. 启动时从当前车机 lsd.jxe 动态解析上述事件编号（不硬编码固件版本偏移）。
- * 2. 通过单一 Proxy 包装 de.vw.mib.event.internal.ServiceManager.systemEventSender
- *    （单方法公开接口 de.vw.mib.coreapi.asl.SystemEventSender.fireSystemEvent(int)），
- *    仅丢弃已启用的目标弹窗事件，其余所有 HMI 系统事件原样透传。
- * 3. 纯 Java 1.4 / J2ME Foundation Profile 1.1 (class version 48)，零原厂编译依赖。
- *
- * 调试：日志位于 /tmp/vw_popup_filter.log；创建 /tmp/vw_popup_filter_off 可临时全部放行。
+ * 1. 当检测到 Bundle 97（VWClusterNav_v6.jar）已安装时，立即记录
+ *    "VWPopupFilter: delegated to Bundle 97" 并直接返回（0 线程、0 Proxy、零开销，绝不影响 Lateload）；
+ * 2. 当未安装 Bundle 97（纯弹窗过滤独立装机车友）时，使用静态直调适配器（DirectSender implements SystemEventSender）
+ *    过滤三类弹窗（no_sim_dataonly / no_bt_auth / no_online_main_user），零 Proxy 装箱开销；
+ * 3. 纯 Java 1.4 / J2ME Foundation Profile 1.1（class version 48.0）。
  */
-public final class Activator implements BundleActivator, Runnable, InvocationHandler {
+public final class Activator implements BundleActivator, Runnable {
+    private static final String B97_JAR = "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
+    private static final String ALT_B97_JAR = "/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
+
     private static final String LOG_PATH = "/tmp/vw_popup_filter.log";
     private static final long LOG_MAX = 65536L;
     private static final String BYPASS_FLAG = "/tmp/vw_popup_filter_off";
@@ -55,7 +43,6 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
 
     private static final String SM_CLASS = "de.vw.mib.event.internal.ServiceManager";
     private static final String SM_FIELD = "systemEventSender";
-    private static final String SENDER_IFACE = "de.vw.mib.coreapi.asl.SystemEventSender";
 
     private volatile boolean stop;
     private volatile boolean bypassed;
@@ -67,20 +54,62 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
     private volatile int evOnlineMainUser = -1;
     private volatile Field senderField;
     private volatile Object origSender;
-    private volatile Object proxySender;
+    private volatile Object wrappedSender;
+    private Thread worker;
     private int droppedSim;
     private int droppedBtAuth;
     private int droppedOnlineMainUser;
 
+    /** 静态直调适配器（仅在独立装机分支加载），彻底消灭高频 fireSystemEvent(int) 的 Proxy 装箱开销。 */
+    private final class DirectSender implements SystemEventSender {
+        final SystemEventSender orig;
+
+        DirectSender(SystemEventSender orig) {
+            this.orig = orig;
+        }
+
+        public void fireSystemEvent(int eventId) {
+            if (!bypassed) {
+                if (blockSim && evSim >= 0 && eventId == evSim) {
+                    onDropped(0, eventId);
+                    return;
+                }
+                if (blockBtAuth && evBtAuth >= 0 && eventId == evBtAuth) {
+                    onDropped(1, eventId);
+                    return;
+                }
+                if (blockOnlineMainUser && evOnlineMainUser >= 0 && eventId == evOnlineMainUser) {
+                    onDropped(2, eventId);
+                    return;
+                }
+            }
+            SystemEventSender target = orig;
+            if (target != null) {
+                target.fireSystemEvent(eventId);
+            }
+        }
+
+        public String toString() {
+            return "VWPopupFilter[" + orig + "]";
+        }
+    }
+
     public void start(BundleContext ctx) throws Exception {
         try {
-            if (new File(SAFE_MODE_APP).exists() || new File(SAFE_MODE_TMP).exists()) {
-                log("VWPopupFilter v1.2: safe_mode active, bypassing hook");
+            // 若 Bundle 97（VWClusterNav_v6.jar）已安装，三弹窗过滤已由其统一托管，直接静默让位
+            if (new File(B97_JAR).exists() || new File(ALT_B97_JAR).exists()) {
+                log("VWPopupFilter: delegated to Bundle 97");
                 return;
             }
-            log("VWPopupFilter v1.2 Activator.start");
+            if (new File(SAFE_MODE_APP).exists() || new File(SAFE_MODE_TMP).exists()) {
+                log("VWPopupFilter " + BuildInfo.VERSION + ": safe_mode active, bypassing hook");
+                return;
+            }
+            log("VWPopupFilter " + BuildInfo.VERSION + " standalone Activator.start");
+            stop = false;
             Thread t = new Thread(this, "vw-popup-filter");
             t.setDaemon(true);
+            worker = t;
             t.start();
         } catch (Throwable t) {
             log("start error: " + t);
@@ -89,16 +118,19 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
 
     public void stop(BundleContext ctx) throws Exception {
         stop = true;
+        Thread t = worker;
+        if (t != null) t.interrupt();
+        worker = null;
         try {
             Field f = senderField;
             Object orig = origSender;
-            Object p = proxySender;
-            if (f != null && orig != null && p != null && f.get(null) == p) {
+            Object w = wrappedSender;
+            if (f != null && orig != null && w != null && f.get(null) == w) {
                 f.set(null, orig);
                 log("stop: restored original systemEventSender");
             }
-        } catch (Throwable t) {
-            log("stop error: " + t);
+        } catch (Throwable ex) {
+            log("stop error: " + ex);
         }
     }
 
@@ -128,21 +160,24 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
                 f = smCls.getDeclaredField(SM_FIELD);
                 f.setAccessible(true);
             }
-            Class iface = Class.forName(SENDER_IFACE);
             senderField = f;
 
             int waitCount = 0;
             while (!stop) {
                 refreshFlags();
-                boolean attached = ensureHooked(f, iface);
-                if (attached) {
-                    Thread.sleep(5000L);
-                } else {
-                    waitCount++;
-                    if (waitCount == 1 || waitCount == 20 || waitCount == 120) {
-                        log("waiting for systemEventSender (attempt " + waitCount + ")");
+                boolean attached = ensureHooked(f);
+                try {
+                    if (attached) {
+                        Thread.sleep(5000L);
+                    } else {
+                        waitCount++;
+                        if (waitCount == 1 || waitCount == 20 || waitCount == 120) {
+                            log("waiting for systemEventSender (attempt " + waitCount + ")");
+                        }
+                        Thread.sleep(waitCount <= 120 ? 500L : 5000L);
                     }
-                    Thread.sleep(waitCount <= 120 ? 500L : 5000L);
+                } catch (InterruptedException ie) {
+                    if (stop) break;
                 }
             }
         } catch (Throwable t) {
@@ -171,35 +206,21 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
         }
     }
 
-    private boolean ensureHooked(Field f, Class iface) {
+    private boolean ensureHooked(Field f) {
         try {
             Object cur = f.get(null);
-            if (cur == null) {
-                return false;
-            }
-            if (cur == proxySender) {
-                return true;
-            }
-            if (!iface.isInstance(cur)) {
+            if (cur == null) return false;
+            if (cur == wrappedSender || (cur instanceof DirectSender)) return true;
+            if (!(cur instanceof SystemEventSender)) {
                 log("unexpected systemEventSender type: " + cur.getClass().getName());
                 return false;
             }
-            if (Proxy.isProxyClass(cur.getClass())) {
-                InvocationHandler h = Proxy.getInvocationHandler(cur);
-                if (h instanceof Activator) {
-                    proxySender = cur;
-                    return true;
-                }
-            }
-            ClassLoader cl = iface.getClassLoader();
-            if (cl == null) cl = Thread.currentThread().getContextClassLoader();
-            if (cl == null) cl = ClassLoader.getSystemClassLoader();
-
-            origSender = cur;
-            Object p = Proxy.newProxyInstance(cl, new Class[] { iface }, this);
-            proxySender = p;
-            f.set(null, p);
-            log("hook installed around " + cur.getClass().getName());
+            SystemEventSender orig = (SystemEventSender) cur;
+            DirectSender wrap = new DirectSender(orig);
+            origSender = orig;
+            wrappedSender = wrap;
+            f.set(null, wrap);
+            log("direct adapter installed around " + cur.getClass().getName());
             return true;
         } catch (Throwable t) {
             log("ensureHooked error: " + t);
@@ -207,61 +228,21 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
         }
     }
 
-    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        String name = method.getName();
-        if ("equals".equals(name)) {
-            return (args != null && args.length == 1 && proxy == args[0]) ? Boolean.TRUE : Boolean.FALSE;
+    synchronized void onDropped(int kind, int id) {
+        int cnt;
+        String name;
+        if (kind == 0) {
+            cnt = ++droppedSim;
+            name = "PHONE_SIM_DATAONLY";
+        } else if (kind == 1) {
+            cnt = ++droppedBtAuth;
+            name = "BLUETOOTH_CONNECT_AUTH_REQUIRED";
+        } else {
+            cnt = ++droppedOnlineMainUser;
+            name = "ONLINE_NOTIFY_MAIN_USER";
         }
-        if ("hashCode".equals(name)) {
-            return new Integer(System.identityHashCode(proxy));
-        }
-        if ("toString".equals(name)) {
-            return "VWPopupFilter[" + origSender + "]";
-        }
-        if (!bypassed && "fireSystemEvent".equals(name) && args != null && args.length == 1 && args[0] instanceof Integer) {
-            int id = ((Integer) args[0]).intValue();
-            if (blockSim && evSim >= 0 && id == evSim) {
-                onDroppedSim(id);
-                return null;
-            }
-            if (blockBtAuth && evBtAuth >= 0 && id == evBtAuth) {
-                onDroppedBtAuth(id);
-                return null;
-            }
-            if (blockOnlineMainUser && evOnlineMainUser >= 0 && id == evOnlineMainUser) {
-                onDroppedOnlineMainUser(id);
-                return null;
-            }
-        }
-        Object target = origSender;
-        if (target == null) {
-            return null;
-        }
-        try {
-            return method.invoke(target, args);
-        } catch (InvocationTargetException ite) {
-            throw ite.getTargetException();
-        }
-    }
-
-    private synchronized void onDroppedSim(int id) {
-        droppedSim++;
-        if (droppedSim <= 20 || (droppedSim % 50) == 0) {
-            log("dropped PHONE_SIM_DATAONLY (" + id + ") #" + droppedSim);
-        }
-    }
-
-    private synchronized void onDroppedBtAuth(int id) {
-        droppedBtAuth++;
-        if (droppedBtAuth <= 20 || (droppedBtAuth % 50) == 0) {
-            log("dropped BLUETOOTH_CONNECT_AUTH_REQUIRED (" + id + ") #" + droppedBtAuth);
-        }
-    }
-
-    private synchronized void onDroppedOnlineMainUser(int id) {
-        droppedOnlineMainUser++;
-        if (droppedOnlineMainUser <= 20 || (droppedOnlineMainUser % 50) == 0) {
-            log("dropped ONLINE_NOTIFY_MAIN_USER (" + id + ") #" + droppedOnlineMainUser);
+        if (cnt <= 20 || (cnt % 50) == 0) {
+            log("dropped " + name + " (" + id + ") #" + cnt);
         }
     }
 
@@ -278,10 +259,7 @@ public final class Activator implements BundleActivator, Runnable, InvocationHan
             // ignore
         } finally {
             if (w != null) {
-                try {
-                    w.close();
-                } catch (Throwable t) {
-                }
+                try { w.close(); } catch (Throwable ig) {}
             }
         }
     }

@@ -85,31 +85,6 @@ static void carpos_prepare(const unsigned char *px, int stride) {
     }
 }
 
-static void carpos_find(const unsigned char *px, int stride, int *ox, int *oy, double *oscore) {
-    carpos_prepare(px, stride);
-    /* per template: every 2nd position, then the 5x5 around its best; keep the best of all */
-    int bx = 0, by = 0; double best = -2;
-    for (int k = 0; k < CARPOS_NT; k++) {
-        int kx = 0, ky = 0; double kb = -2;
-        for (int y = 0; y + CARPOS_TH <= CARPOS_H; y += 2)
-            for (int x = 0; x + CARPOS_TW <= CARPOS_W; x += 2) {
-                double s = carpos_ncc(k, x, y);
-                if (s > kb) { kb = s; kx = x; ky = y; }
-            }
-        int cx = kx, cy = ky;
-        for (int y = cy - 2; y <= cy + 2; y++)
-            for (int x = cx - 2; x <= cx + 2; x++) {
-                if (x < 0 || y < 0 || x + CARPOS_TW > CARPOS_W || y + CARPOS_TH > CARPOS_H) continue;
-                double s = carpos_ncc(k, x, y);
-                if (s > kb) { kb = s; kx = x; ky = y; }
-            }
-        if (kb > best) { best = kb; bx = kx; by = ky; }
-    }
-    *ox = CARPOS_X0 + bx * 2 + CARPOS_TW;      /* centre: (bx + TW/2) * 2 */
-    *oy = CARPOS_Y0 + by * 2 + CARPOS_TH;
-    *oscore = best;
-}
-
 /* v19.5: AMap puts the car at the centre of the band or 213 px (106.5 at half size) left or right of it, nowhere else.
  * Instead of one global best match against a fixed threshold (failed on views the templates did not cover, such as
  * the lane-level view), score each of the three spots (best template, x within +-20 half-size px, any y) and take

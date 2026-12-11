@@ -47,6 +47,8 @@ public final class Bridge implements Runnable {
     private long lastTripDist = -2;
     private int lastTripMin = -2;
     private String lastPos = null;
+    private long lastUsbOffCheckMs = 0L;
+    private boolean cachedUsbOff = false;
     private static final int MAX_LANES = 8;
 
     static synchronized void startThread() {
@@ -54,7 +56,7 @@ public final class Bridge implements Runnable {
             return;
         }
         stop = false;
-        thread = new Thread(new Bridge(), "VWClusterNav");
+        thread = new Thread(new Bridge(), "vwcn-bridge");
         thread.setDaemon(true);
         try {
             thread.setPriority(4);
@@ -92,7 +94,7 @@ public final class Bridge implements Runnable {
             try {
                 loopOnce();
             } catch (Throwable t) {
-                long now = System.currentTimeMillis();
+                long now = MonoTick.nowMs();
                 if (now - lastErrLog > 10000L) {
                     lastErrLog = now;
                     Log.log("loop error: " + t);
@@ -117,12 +119,19 @@ public final class Bridge implements Runnable {
         if (new File(OFF_FLAG).exists()) {
             return true;
         }
-        for (int i = 0; i < USB_OFF.length; i++) {
-            if (new File(USB_OFF[i]).exists()) {
-                return true;
+        long now = MonoTick.nowMs();
+        if (lastUsbOffCheckMs == 0L || (now - lastUsbOffCheckMs) >= 5000L) {
+            lastUsbOffCheckMs = now;
+            boolean found = false;
+            for (int i = 0; i < USB_OFF.length; i++) {
+                if (new File(USB_OFF[i]).exists()) {
+                    found = true;
+                    break;
+                }
             }
+            cachedUsbOff = found;
         }
-        return false;
+        return cachedUsbOff;
     }
 
     private void loopOnce() throws Exception {
@@ -282,7 +291,7 @@ public final class Bridge implements Runnable {
             sign = street;   // HUD layout test: also send the road name as the sign-post text
         }
 
-        long now = System.currentTimeMillis();
+        long now = MonoTick.nowMs();
         boolean beat = now - lastHeartbeat >= HEARTBEAT_MS;
         if (!active) {
             activate();
@@ -314,7 +323,7 @@ public final class Bridge implements Runnable {
         try {
             pushLanes(beat, laneActive, laneCount, lanePos, laneDir, laneStatus, laneAngles);
         } catch (Throwable t) {
-            long now2 = System.currentTimeMillis();
+            long now2 = MonoTick.nowMs();
             if (now2 - lastErrLog > 10000L) {
                 lastErrLog = now2;
                 Log.log("lanes error: " + t);
@@ -323,7 +332,7 @@ public final class Bridge implements Runnable {
         try {
             pushTrip(beat, distRem, timeRem);
         } catch (Throwable t) {
-            long now2 = System.currentTimeMillis();
+            long now2 = MonoTick.nowMs();
             if (now2 - lastErrLog > 10000L) {
                 lastErrLog = now2;
                 Log.log("trip error: " + t);
@@ -332,7 +341,7 @@ public final class Bridge implements Runnable {
         try {
             pushPosition(beat, curRoad);
         } catch (Throwable t) {
-            long now2 = System.currentTimeMillis();
+            long now2 = MonoTick.nowMs();
             if (now2 - lastErrLog > 10000L) {
                 lastErrLog = now2;
                 Log.log("position error: " + t);

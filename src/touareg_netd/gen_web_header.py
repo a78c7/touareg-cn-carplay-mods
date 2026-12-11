@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
-"""Generate embedded C byte array header web_ui_data.h from web_ui.html."""
+"""从仓根 VERSION 自动注入版本号并由 web_ui.html 生成嵌入式 C 字节数组头 web_ui_data.h。"""
 import pathlib
 
-src = pathlib.Path(__file__).parent / "web_ui.html"
-dst = pathlib.Path(__file__).parent / "web_ui_data.h"
-data = src.read_bytes()
+here = pathlib.Path(__file__).resolve().parent
+ver_file = here.parents[1] / "VERSION"
+version = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "v25.0"
+if not version:
+    version = "v25.0"
+
+src = here / "web_ui.html"
+dst = here / "web_ui_data.h"
+html = src.read_text(encoding="utf-8").replace("__TOUAREG_VERSION__", version)
+data = html.encode("utf-8")
 
 lines = [
-    "/* Generated from web_ui.html by gen_web_header.py; do not edit by hand. */",
+    f"/* Generated from web_ui.html ({version}) by gen_web_header.py; do not edit by hand. */",
     "#ifndef WEB_UI_DATA_H",
     "#define WEB_UI_DATA_H",
     "#include <stddef.h>",
@@ -20,4 +27,4 @@ lines.append("};")
 lines.append(f"static const size_t WEB_UI_HTML_LEN = {len(data)};")
 lines.append("#endif")
 dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
-print(f"Generated {dst} ({len(data)} bytes)")
+print(f"Generated {dst} ({len(data)} bytes, version={version})")

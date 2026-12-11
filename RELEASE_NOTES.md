@@ -1,5 +1,51 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.0
+
+### 车主速览
+
+- **车机底层大瘦身，内存更省、运行更稳**：清理了 4,000+ 行与途锐无关的保时捷/历史冗余代码，打通车机本机直连零拷贝内存通道（省下约 30 MB 内存与频繁临时文件读写），并根治左信息框瞬闪、高德留湖泊/浅色城区白闪穿透、高速 1 秒误缩放跳屏与中控切屏高载掉帧；老车主直接升级保留原有 `cl.conf` / `dash.conf` / `web.pin` 与全部个人开关，完全不用重配。
+- **开机自动关闭自动启停（默认关闭，按需开启）**：在「改装设置」或手机 `8080` 控制台勾选即可在冷启动车机就绪后静默关闭一次自动启停，绝不与车主手动重开打架；无启停车型自动隐藏跳过。
+- **原厂 360 影像低速转向自动联动（默认关闭，按需开启）**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360 俯视影像，内置 1.2 秒闪烁防抖、堵车驻车超时保护与手动关屏冷却，退出平滑回 CarPlay 不黑屏；无 360 车型自动隐藏跳过。
+- **越野罗盘新增真航向角（第 52 项遥测）**：仪表左右框与自定义皮肤新增实时真航向角（`0°～359°`），配合已有俯仰/侧倾/海拔组成完整越野罗盘；无空悬车型自动优雅降级不显示误导倾角。
+- **黑胶唱片音乐皮肤收进「改装设置」可选装**：默认仍保持经典全屏导航 + 原版左右信息框；喜欢音乐仪表的车主可一键选装内置黑胶音乐皮肤（已根治播放/暂停毛玻璃亮度闪烁；受车机媒体同步机制限制，歌词约有 **0.5 秒延迟**）。
+- **升级建议**：已装 `v22.1+` 和 `8080` 无线控制台的老用户，直接上传 **`touareg-ota-v25.0.tar`** 并点「软重启车机」即可无缝升级；首次安装或需要新版桌面「改装设置」与 U 盘脚本加固的车主，下载 **`touareg-cn-carplay-mods-v25.0.zip`** 解压到 U 盘使用。
+
+<details>
+<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
+
+> **第一性原理架构大瘦身（累计清理 12,400+ 行死代码与重复冗余，叠加全部新能力与单测门禁后全仓仍净减 2,700+ 行，车机内存省约 ~30 MB）+ `lo0` UDP + 无锁 Seqlock SHM 零落盘状态总线 + 3 项实车实锤原厂便利能力（开机静默关启停 / 低速转向 360 联动 / 越野罗盘真航向角）+ 可选装零闪烁黑胶音乐皮肤 + 全链路安全与编译/ABI/J9 门禁硬化**：本版以实车底层探测证据（`pfctl -sr` 实锤 `pass quick on lo0 all`、`DSICarEco.setEAStartStop(false)`、`blinkingState` 400ms 脉冲实测、`Dump5_lsd.jxe` 字节码实锤 `ASLCarFactory.getParkingApi().getParkingActivationService().triggerParking(boolean)`、`DSIPositionInformation.directionAngle` 真航向角）为锚，自底向上完成 C 渲染器、守护进程、Java HMI、无线控制台、桌面配置器与 U 盘脚本的全栈重构；老用户 `v24.x` 升级 100% 无损保留现有配置与个人开关（且绝不触碰 HMI 99 号槽位），同时继续保留 `8080` 内 `v23_rate10` / `v23_fps20` 对照开关供白闪排查使用。
+
+- **C 渲染引擎与核心进程第一性原理大瘦身（`src/cl_render/` + `src/clusterd/` + `src/cluster-probe/` + `src/vhpatch/` + `src/carlife/`）**：
+  - **彻底切除历史死代码与冗余占用**：删除 `gles60.c`、重复 `vhpatch_carlife.c` / `carlife_shm.h` / 重复 `aeabi_shim.h`（统一抽至 `src/common/aeabi_shim.h`）；从 `cluster.c`（4,537 → 2,303 行）彻底切除保时捷 `canim` 开机动画、`<zlib.h>`/`libz.so.2` 依赖、4.9 MB `canim_buf`、Android Auto `cpvc_shm`/`display`/`shmem`、僵尸 `mixer`/`scr_siblings`/`NvMedia2D` 占位与历史 `test`/`idle_logo`；从 `v23_gles.c` 切除已证实必闪的 5 槽 EGLImage 零拷贝与 ROI 状态机；从 `cl_probe.c` 切除 8 MB `g_gop` 死缓冲；将 `vhpatch` 合并为统一多 Profile（`--profile=carplay|carlife` + `argv[0]` 自动识别，均强制类/常量 `tag` 防跨视图误匹配）。
+  - **实车法医级 4 项闪屏与抗抖动根治（`v23_white_streak.h` + `v23_gles.c` + `dash.c` + `navbox.c` + `clusterd.c` + `cl_wired_rg.c` + `carlife_probe.c` + `Bridge.java`）**：① 修复左信息框跨线程单调时钟下溢误隐身并补齐 `dash_tex[2][3]` / `nav_tex[3]` 3 槽乒乓纹理池；② 新增同坐标逐像素底图纯白蒸发判据 `v23_detect_white_evap()`（`cur_pw248>=75% && jump>=18% && evap>=60% && nw_drop>=60%`，不受 `is_crisp_day_map` 与 `prev_nbright>=35` 限制，保留 650ms 超时放行护栏），经实车全部真白闪 + 留蓝湖半清空实拍原图 100% 拦截验证；③ `clusterd.c` 与 `navbox.c` / `v23_gles.c` 统一校验 `/tmp/cluster_cp.state` 完整性标记 `current_slot:` 并加 2s / 1000ms 单调时钟退出防抖，同时去除 `cl_wired_rg.c` / `carlife_probe.c` / `clusterd.c` 写 `/tmp` 时的先 `O_TRUNC` 清零（改原地单次 `write()` + `ftruncate()`），根治高速 1 秒误切 `va 1→0` 与右侧导航卡瞬灭；④ 依据实车 `slog` 线程优先级分布（原厂音视频/屏幕/UI 全在 `[11~21]`），恢复 `cl_render` 解码与 GL 线程为默认 `[10]`（后台 `carpos` / 封面 / 字库留 `[8]`）并将 `1920×639` VIC `screen_blit` 后置到 `skip_copy`/高载冷却判断之后，同步将 `Bridge.java` 4 路 `/fs/usb*` 应急探测节流至 `5s`。
+  - **纯 C 经典模式 + QuickJS 持久化 `bus` 零分配 + `mmap` 字体**：`v23_gles.c` 新增纯 C `v23_render_classic_c()`，未装自定义皮肤时彻底免建常驻 QuickJS 沙箱并按需延迟初始化/释放 `v23_media` 解码线程；自定义皮肤模式下复用持久化 `bus_obj` + `JSAtom` 缓存 + `prev_bus` 差分，稳态每帧堆分配归零；`navbox.c` 改为 `mmap(PROT_READ, MAP_SHARED)` 只读映射 16 MB 中文字库；修复 `carpos` 锁保护、`cl_wired.c` 竞态与 `IT_TIRES` 右侧胎压读取缺陷，所有核心 C 模块去除 `-w` 并在 `-Wall -Wextra -Werror` 下 0 告警通过。
+  - **`lo0` UDP (`127.0.0.1:47201`) + 无锁 Seqlock SHM (`/touareg_dash_shm`)**：新增 `src/common/touareg_state_shm.h`，`VWClusterNav` 经 `lo0` 推送 `D`(遥测)/`M`(媒体)/`K`(按键) UDP 报文给 `clusterd`，`clusterd` 零锁写入 Seqlock SHM 并节流单次 `write()` 镜像至 `/tmp/{dash,media}.state`（兼容外部诊断读取），`cl_render` / `touareg_netd` 优先无锁读 SHM 并保留文件回退；消除每 150ms 全量 `open+write+close` 临时文件开销。
+- **Java HMI 重构与 3 项实车实锤原厂便利新能力（`src/hud-java/` + `src/popup-filter-java/`）**：
+  - **Bundle 97 整合弹窗屏蔽 + 4 线程收敛 + 零 J9 字节码漂移**：`PopupFilter`（`DirectSender implements SystemEventSender`，零动态代理装箱）合并入 Bundle 97（保留 `VWPopupFilter.jar` 供单独装机使用，检测到 `VWClusterNav_v6.jar` 在位即 0 线程让权）；收敛全包为 4 条守护线程，全面切换单调时钟 `MonoTick`，删除 148 行反射生成器改用极简手写编译桩 + 新增 `tools/check_j9_jar.py` 在编译期与 CI 强验 `major=48.0` 及 J2ME Foundation Profile 1.1 API 白名单；删除 `KeyProbe` 死代码、精简 `Mapper`（8,352 组穷举等价验证）、修复 `Rebind` 空指针与 `SiriShort` 9 秒锁死/监听器泄漏。
+  - **开机自动关闭自动启停（`AutoStartStop.java`）**：订阅 `DSICarEco`（`ATTR_EAVIEWOPTIONS` + `ATTR_EASTARTSTOP`），探测硬件支持后经 `ssok=1` 上报给 `8080`；开启 `auto_ss_off` 且冷启就绪后延时 1.5s 仅静默调用 `setEAStartStop(false)` 一次（最多 1 次重试，设 `doneThisBoot` 锁），车主手动重开绝不再干预。
+  - **越野罗盘真航向角与非空悬降级（`ExtraDSI.java` + `Dash.java` + `dash.c`）**：接入实车实锤 `DSIPositionInformation.directionAngle`（`0°～359°`，同步输出第 52 项遥测 `heading`/`航向` 及 `bus.heading`、`bus.ready.heading`），订阅 `ATTR_TADVIEWOPTIONS` 输出 `incok`/`bus.ready.incline`，无空悬车型俯仰/侧倾自动降级不显示假 `0°`。
+  - **原厂 360 低速转向联动（`TurnAssist360.java`）**：缓存 400ms 实车 `blinkingState` 脉冲并设 **1.2s 去抖保持窗**（≥2 脉冲或持续 ≥600ms 触发，屏蔽高速 3 闪 `highwayBlinkingState` 与双闪后 2s 锁）；仅限前进挡（`D/S/M/E/B`）且车速 `≤ 15 km/h` 生效，挂倒挡主动放弃控制权不误关倒车影像，原地静止超 15s 自动收起并锁定当前红灯停滞周期（直到灭灯或车辆重新起步解除），手动关屏后锁定当前周期并进入 15s 冷却，单次结束冷却 2.5s；主控路径直调实车字节码实锤的 `DSICarParkingSystem.setPDCPLASystemState`（纯 VPS 车型自动回退 `setVPSSystemState`），并基于真实泊车硬件态（`pdcActive / vpsActive / disp0Has17`）设置关闭卡死超 3s 兜底与会话级熔断，不以退出后常驻 Display 0 `[16]` 误触发熔断。
+- **无线控制台、黑胶选装皮肤、桌面配置器与 U 盘脚本加固（`src/touareg_netd/` + `tools/configurator/` + `tools/preview/` + `USB/`）**：
+  - **`touareg_netd` 瘦身与安全硬化**：切除 12 个已完结 Discussion #19 `wpa_ctrl` 诊断探测（含 1.8s 阻塞抓包），保留核心零杀进程热注入与 `our_managed` 保护；新增 Fail-Safe 行车锁（车速信号未知时对 OTA 上传/回滚/软重启要求显式确认 `X-Confirm-Parked: 1`）、客户端 `O_NONBLOCK` 防慢连接拖死、`/var/run/touareg_app.lock` 跨进程 `flock`、`CLOCK_MONOTONIC` 计时、无偏随机 PIN 与 `auto_ss_off`/`turn_360_on` 硬件能力门控开关；自动清理 13 项退役开关（含 `gles60_mode`）。
+  - **公开版黑胶音乐皮肤选装化（`tools/preview/vinyl_music_theme.js`）**：保持默认经典全屏导航不变，在桌面「改装设置」新增「可选装：黑胶音乐皮肤」开关，固定 `blurOpt` 与 `coverSpin.alpha = 1.0` 彻底根治播放/暂停毛玻璃亮度闪烁，并在界面与说明中显式提示「约 0.5 秒歌词延迟」。
+  - **桌面配置器瘦身与 U 盘脚本原子化**：删除配置器内嵌的 ~2,850 行重复预览文件，统一读取发布包 `v23皮肤模板/`；全仓统一单一版本真相源 `VERSION`；删除 2 个空 `Post/` 目录（每次 U 盘刷机省 ~40s）；全套 `USB/**/*.sh` 升级原子 `.new -> mv` 写入、`VW_HUD_2` 仅安全退役自有 Bundle 98 绝不触碰 99 号槽位、`VW_WiFi_Dev` 独立隔离无线 `sshd`（不误杀有线 `172.16.250.248:2012` SSH）并快照还原 `pf` 防火墙规则。
+- **全套测试、QNX ABI 与 J9 字节码自动化门禁（`tests/` + `tools/check_{qnx_abi,j9_jar}.py` + `.github/workflows/`）**：
+  - 新增 `test_vhpatch`（ASan+UBSan，验证双 Profile 独立安装/共存/无损回滚与 `tag` 保护）、多线程 Seqlock SHM 5,000 次并发无损压测、黑胶皮肤 0 闪烁与持久化 `bus` 回归测试、`bundles.properties` 99 号槽位保护沙盒测试；新增 `check_qnx_abi.py` 与 `check_j9_jar.py` 并统一 CI 与本地 `tests/pre_release_check.sh` 唯一门禁。
+- **车机核心产物校验和与验证（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`、`clusterd` `libsocket`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 14 场景商改沙盒全量门禁）**：
+  - `cl_render`（`1,514,060 B`）：`284abff1c0878ec6aa406cfef8ec6cc5c4e652033d4ed90f6cd0fdaa84e37e45`
+  - `touareg_netd`（`186,300 B`）：`16e67e635d31e39fbb3d5ab9029f6012372050ce4b9d9da716b385955ab0f5b2`
+  - `clusterd`（`26,364 B`）：`29f14796b71f2573457dcdb57be392f41ef7cc36c1cdd2569551a1f2f3d4e708`
+  - `cl_probe.so`（`50,984 B`）：`877386a8f07ed93b05d9d1873341f86ee0384fe7b1bfc24d83082cb2e6eb04f1`
+  - `vhpatch`（`63,048 B`）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `vhpatch_carlife`（`63,048 B`，与 `vhpatch` 同源码自动按 `argv[0]` 切 Profile）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `carlife_probe.so`（`29,992 B`）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
+  - `VWClusterNav_v6.jar`（`113,500 B`）：`ddeecd5afb7b4a084db6bfecdb16aa1e34e7753e2e4eb078608edba0a5b4d210`
+  - `VWPopupFilter.jar`（`5,626 B`）：`e75314ba94f9fc7d4a6ba0568f9e27f0361c4700ce95bcaa5186c419518ddaf6`
+  - 发布压缩包（`touareg-cn-carplay-mods-v25.0.zip`、`touareg-ota-v25.0.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
+
+</details>
+
 ## v24.3.3
 
 ### 车主速览
@@ -135,41 +181,6 @@
 
 </details>
 
-## v24.3
-
-### 车主速览
-
-- **桌面「改装设置」全新改版，所见即所得**：顶部常驻实时 12 寸途锐模拟仪表盘，直接点左/右框编辑 51 项车辆数据、氛围灯主色和车标高度，不用再上下翻页找预览图。
-- **8080 无线控制台免填热点直接保存**：顺应 CarPlay 零干扰架构，装机时只需设个管理口令即可保存，不用先填手机热点。
-- **全套界面升级清爽明亮风**：手机 `8080` 控制台与浏览器 1:1 皮肤模拟器默认切为浅色明亮风格，并支持手机端一键切夜间；发布包补齐音乐封面歌词示例皮肤。
-- **升级建议**：老用户上传 **`touareg-ota-v24.3.tar`** 升级手机控制台；电脑端新版「改装设置」请下载本版 `zip` 解压到 U 盘使用。
-
-<details>
-<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
-
-> **桌面「改装设置」全新交互重构（顶部常驻 12 寸途锐模拟仪表盘、免翻页所见即所得）+ 车机 `8080` 无线控制台与 1:1 模拟器全系明亮浅色风格统一 + 无线控制台免填热点零门槛保存 + 全套文档与零隐私效果图翻新**：本次升级重点优化普通车主的装机与调表体验——打开 U 盘「改装设置」即可在顶部看到实时联动的途锐 12 寸全液晶仪表模拟屏（支持日/夜地图、导航/巡航、ACC 避让切换，点击左右框直接编辑，无需反复翻页找预览图）；`8080` 手机控制台（支持一键切换夜间）与浏览器 1:1 试驾模拟器同步升级为统一明亮风格；修复勾选「手机无线控制台」时仍强制填热点的历史校验（现支持 0 热点保存、直接走无线 CarPlay `10.174.189.1:8080`），并补齐发布包内 `v23皮肤模板/apple_music_demo.js`。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.3.tar` 并点「软重启车机」即可体验全新明亮版手机控制台；如需体验新版电脑端「改装设置」，直接下载本版 `zip` 包解压到 U 盘即可。
-
-- **桌面「改装设置」交互与视觉全面升级（`tools/configurator/`）**：
-  - **顶部常驻实时途锐 12 寸模拟仪表盘**：支持日/夜地图、导航中/巡航、ACC 巡航遮挡避让实时预览，直接点击模拟屏左框/右框切换编辑侧，勾选项、氛围灯主色、车标上移高度、大字导航卡与 `W-HUD` 徽章改动毫秒级所见即所得，彻底告别旧版要往下翻三四页才能看预览的割裂感；
-  - **清晰 4 标签分区 + 底部常驻保存栏**：收拢为「① 选装功能 / ② 仪表盘与皮肤 / ③ 无线控制台 / ④ U 盘工具」，2 列核心与扩展功能卡片一目了然，底部固定栏实时汇总待刷项并一键「保存到 U 盘」；
-  - **无线控制台免填热点零门槛保存（`wifi.go` + `wifi_test.go`）**：对齐 `v24.2` CarPlay 零干扰架构，安装 `VW_WiFi_Dev` 时仅需填写 6～16 位管理口令即可保存（热点列表默认留空可选，仅在需要电脑 SSH 调试时按需填写）；
-  - **发布包模板补齐（`tools/make_release.sh`）**：正式 `zip` 包的 `v23皮肤模板/` 目录同步附带 `apple_music_demo.js` 音乐封面歌词范例。
-- **全系界面统一明亮浅色风格 + 手机端排版加固（`src/touareg_netd/web_ui.html` + `tools/preview/index.html`）**：
-  - **`touareg_netd v24.3` 手机 `8080` 控制台**：默认切换为清爽明亮浅色界面并与桌面端风格对齐，顶栏新增 `🌙 夜间 / ☀ 日间` 一键切换（本地记忆）；修复窄屏手机下 `Wi-Fi/SSH` 标签换行、行驶中红色只读徽章挤压顶栏按钮与 SSH 命令断词问题；
-  - **1:1 浏览器试驾模拟器（`tools/preview/index.html` & `web/v23_preview.html`）**：外围操作台同步升级为明亮清爽风格，保留中间 1920×639 车机黑底屏幕区。
-- **仓库门面与版本记录精简整理**：
-  - 更新 `docs/img/configurator.png` 与 `docs/img/wireless_console.png` 为 100% 模拟零隐私 2x 高清界面图；
-  - 精简 `README.md` / `README.en.md` / `README.de.md` 并同步 `v24.2+` CarPlay 零干扰直连说明；将 `v23.6` 及更早历史更新日志归档至 [`docs/CHANGELOG_ARCHIVE.md`](docs/CHANGELOG_ARCHIVE.md)。
-- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
-  - `touareg_netd`（`165,748 B`，更新明亮界面与 `v24.3`）：`117cc7568d0152fd085c71dbc0c01baa01cb24b1ac783b756a632817a9b15339`
-  - `cl_probe.so`（`56,940 B`，与 `v24.2` 一致）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
-  - `cl_render`（`1,522,308 B`，与 `v24.2` 一致）：`0830f71e579cc054be702f227c4701377f274525e418ade5a4f7403f7b8eb6e0`
-  - `clusterd`（`28,532 B`，与 `v24.2` 一致）：`bc70fbd5881aec2ddcbed5df9bd3e2df88156e60575379a0c6069436b9335174`
-  - `VWClusterNav_v6.jar`（`85,194 B`，与 `v24.2` 一致）：`d2d3b7f72c6fbb23f456475ce3999563cc223202cd3638e611f83d64d327aa39`
-  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.2` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
-
-</details>
-
 ## 历史版本归档
 
-`v24.2` 及更早（`v18` ～ `v24.2`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](docs/CHANGELOG_ARCHIVE.md)**。
+`v24.3` 及更早（`v18` ～ `v24.3`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](docs/CHANGELOG_ARCHIVE.md)**。

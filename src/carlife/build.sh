@@ -28,7 +28,8 @@ L="$QNX_TARGET/armle-v7/lib"
 UL="$QNX_TARGET/armle-v7/usr/lib"
 RES_INC="$(clang -print-resource-dir)/include"
 
-CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -nostdinc -I. -isystem $RES_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"
+V="$(tr -d '\r\n' < "$(dirname "$0")/../../VERSION" 2>/dev/null || echo v25.0)"
+CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -DTOUAREG_VERSION=\"$V\" -nostdinc -I. -I../common -isystem $RES_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"
 EXE_START="--dynamic-linker=/usr/lib/ldqnx.so.2 $L/crt1.o $L/crti.o $L/crtbegin.o"
 EXE_END="$L/crtend.o $L/crtn.o"
 
@@ -47,7 +48,7 @@ if [ -n "${ZLIB_SRC:-}" ]; then
     for f in adler32 crc32 deflate inflate inffast inftrees trees zutil; do
         clang $CF -w -I"$ZLIB_SRC" -c "$ZLIB_SRC/$f.c" -o "$OUT_DIR/z_$f.o"
     done
-    clang $CF -I"$ZLIB_SRC" -c vhpatch_carlife.c -o "$OUT_DIR/vhpatch_carlife.o"
+    clang $CF -I"$ZLIB_SRC" -c ../vhpatch/vhpatch.c -o "$OUT_DIR/vhpatch_carlife.o"
     arm-linux-gnueabi-ld --hash-style=both -o "$OUT_DIR/vhpatch_carlife" \
         $EXE_START -L"$L" -L"$UL" "$OUT_DIR/vhpatch_carlife.o" "$OUT_DIR"/z_*.o -lc $EXE_END
     arm-linux-gnueabi-strip "$OUT_DIR/vhpatch_carlife"

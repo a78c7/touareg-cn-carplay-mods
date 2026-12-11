@@ -31,6 +31,20 @@ rm -f "$MOD_PATH/test.txt"
 [[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
 [[ ! -f "$B" ]] && { echo "abort: $B not found"; exit 0; }
 
+# v25.0: 若车机已安装整合弹窗过滤的 Bundle 97 (VWClusterNav_v6.jar)，仅写开关标志即可，免注册冗余 Bundle 98
+if [ -f "$JD/VWClusterNav_v6.jar" ] && grep -q '^Bundle\.Name\.97[ 	]*=[ 	]*VWClusterNav' "$B"; then
+    mount -uw /mnt/app
+    mkdir -p "$FDIR"
+    chmod 755 "$FDIR"
+    : > "$FDIR/$FLAG_NAME"
+    chmod 644 "$FDIR/$FLAG_NAME"
+    sync
+    echo "Bundle 97 (VWClusterNav) already provides popup filter -> enabled $FLAG_NAME only (skipped bundle 98)"
+    ls -la "$FDIR"
+    echo "=== VW_NoBtAuthPopup install done ==="
+    exit 0
+fi
+
 if [ "$(grep -c '^Bundle\.Startup\.Lateload[ 	]*=' "$B")" != "1" ]; then
     echo "abort: expected 1 Bundle.Startup.Lateload line in $B"
     exit 0

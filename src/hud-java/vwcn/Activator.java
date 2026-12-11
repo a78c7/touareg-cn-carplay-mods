@@ -4,6 +4,15 @@ import java.io.File;
 import org.osgi.framework.BundleActivator;
 import org.osgi.framework.BundleContext;
 
+/**
+ * Bundle 97（VWClusterNav_v6.jar）OSGi 入口激活器。
+ *
+ * v25.0 单 Bundle 收敛为 4 条清晰守护线程：
+ *   1. vwcn-io     (MonoTick):      100ms 单调时钟 + 异步日志落盘 + UDP/SHM 遥测与媒体推送 + 按键/360 状态机
+ *   2. vwcn-rebind (Rebind):        Display 4 切屏与 R 挡/360 保护守卫 + 共享 Display 0/4 监听器
+ *   3. vwcn-bridge (Bridge):        CarPlay 导航 HUD/BAP 300ms 桥接
+ *   4. vwcn-svc    (ServiceWorker): PopupFilter / RGGate / Dash / MediaBridge / SiriShort / AutoStartStop / TurnAssist360 统一守护与异步工作线程
+ */
 public class Activator implements BundleActivator {
     private static boolean isSafeMode() {
         return new File("/mnt/app/eso/bin/apps/cluster/safe_mode").exists()
@@ -12,56 +21,34 @@ public class Activator implements BundleActivator {
 
     public void start(BundleContext ctx) throws Exception {
         if (isSafeMode()) {
-            Log.log("VWClusterNav v24.3.3: safe_mode active, bypassing all HMI hooks");
+            Log.log("VWClusterNav " + BuildInfo.VERSION + ": safe_mode active, bypassing all HMI hooks");
+            Log.flushNow();
             return;
         }
-        Log.log("VWClusterNav v24.3.3 Activator.start called");
+        Log.log("VWClusterNav " + BuildInfo.VERSION + " Activator.start called");
         try {
+            MonoTick.start();
             Bridge.startThread();
-            Log.log("bridge thread started");
-            RGGate.start();
-            Log.log("rggate thread started");
             Rebind.start(ctx);
+            ServiceWorker.start();
+            Log.log("VWClusterNav " + BuildInfo.VERSION + " started (4 daemon threads: vwcn-io, vwcn-bridge, vwcn-rebind, vwcn-svc)");
         } catch (Throwable t) {
             Log.log("Activator.start error: " + t);
-        }
-        try {
-            Dash.start();
-            Log.log("dash thread started");
-        } catch (Throwable t) {
-            Log.log("dash start error: " + t);
-        }
-        try {
-            KeyProbe.start();
-            Log.log("keyprobe thread started");
-        } catch (Throwable t) {
-            Log.log("keyprobe start error: " + t);
-        }
-        try {
-            SiriShort.start();
-            Log.log("siri short-press thread started");
-        } catch (Throwable t) {
-            Log.log("siri short-press start error: " + t);
-        }
-        try {
-            MediaBridge.start();
-            Log.log("mediabridge thread started");
-        } catch (Throwable t) {
-            Log.log("mediabridge start error: " + t);
+            Log.flushNow();
         }
     }
 
     public void stop(BundleContext ctx) throws Exception {
         try {
-            RGGate.stop = true;
-            Dash.stop = true;
-            Rebind.stop = true;
-            KeyProbe.stop = true;
-            SiriShort.stop = true;
-            MediaBridge.stop = true;
+            Log.log("VWClusterNav " + BuildInfo.VERSION + " Activator.stop called");
             Bridge.stopThread();
+            Rebind.stopThread();
+            ServiceWorker.stopThread();
+            MonoTick.stopThread();
+            Log.flushNow();
         } catch (Throwable t) {
             Log.log("Activator.stop error: " + t);
+            Log.flushNow();
         }
     }
 }

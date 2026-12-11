@@ -78,22 +78,43 @@ elif [ "$HAD_CLUSTER" = "0" ] || [[ -f $MOD_PATH/switch_on ]]; then
 else
     echo "ok_gesture: preserving existing head-unit setting"
 fi
-# v23.0 60fps AI custom theme engine (opt-in via configurator; absent -> stay on battle-tested v22.1 path)
+# v25.0 OEM convenience flags (all default OFF; preserve existing head-unit settings when USB omits explicit markers)
+if [[ -f $MOD_PATH/auto_ss_off ]]; then
+    : > $D/auto_ss_off && chmod 644 $D/auto_ss_off
+    echo "auto_ss_off: enabled (auto-disable start/stop once at boot)"
+elif [[ -f $MOD_PATH/auto_ss_on ]]; then
+    rm -f $D/auto_ss_off
+    echo "auto_ss_off: disabled"
+elif [ "$HAD_CLUSTER" = "0" ]; then
+    rm -f $D/auto_ss_off
+fi
+if [[ -f $MOD_PATH/turn_360_on ]]; then
+    : > $D/turn_360_on && chmod 644 $D/turn_360_on
+    echo "turn_360_on: enabled (low-speed turn-signal 360 camera)"
+elif [[ -f $MOD_PATH/turn_360_off ]]; then
+    rm -f $D/turn_360_on
+    echo "turn_360_on: disabled"
+elif [ "$HAD_CLUSTER" = "0" ]; then
+    rm -f $D/turn_360_on
+fi
+# v23/v25 custom theme engine & optional black-vinyl music skin (opt-in; default OFF keeps classic fullscreen nav + dash boxes)
 # Auto-enables v23_mode if a non-empty themes_user/my_theme.js is deployed without an explicit v23_off marker.
 if [[ -f $MOD_PATH/themes_user/my_theme.js ]]; then
     mkdir -p $D/themes_user
-    cp -v $MOD_PATH/themes_user/my_theme.js $D/themes_user/my_theme.js && chmod 644 $D/themes_user/my_theme.js
+    cp -v $MOD_PATH/themes_user/my_theme.js $D/themes_user/my_theme.js.new && chmod 644 $D/themes_user/my_theme.js.new && mv -f $D/themes_user/my_theme.js.new $D/themes_user/my_theme.js
 fi
 if [[ -f $MOD_PATH/v23_mode ]]; then
     : > $D/v23_mode && chmod 644 $D/v23_mode
-    echo "v23_mode: enabled (v23.0 opt-in, 3-layer fuse active)"
+    echo "v23_mode: enabled (3-layer fuse active)"
 elif [[ -s $MOD_PATH/themes_user/my_theme.js && ! -f $MOD_PATH/v23_off ]]; then
     : > $D/v23_mode && chmod 644 $D/v23_mode
     echo "v23_mode: auto-enabled (custom themes_user/my_theme.js present, 3-layer fuse active)"
-else
+elif [[ -f $MOD_PATH/v23_off ]] || [ "$HAD_CLUSTER" = "0" ]; then
     rm -f $D/v23_mode
+else
+    echo "v23_mode: preserving existing head-unit setting"
 fi
-rm -f $D/disable $D/safe_mode $D/triple_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading $D/v23_always_clear $D/v23_gl_finish $D/v23_no_gl_finish $D/v23_map_rgba32 $D/v23_force_zerocopy $D/v23_no_zerocopy $D/v23_map_roi $D/v23_nvwsi_fifo $D/v23_no_nvwsi_fifo $D/v23_no_fifo $D/v23_force_vis0 $D/v23_keep_vis1
+rm -f $D/disable $D/safe_mode $D/triple_off $D/gles60_mode $D/ka_off $D/tire_ref.state /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/v23_fallback_v22 /tmp/v23_theme_loading $D/v23_always_clear $D/v23_gl_finish $D/v23_no_gl_finish $D/v23_map_rgba32 $D/v23_force_zerocopy $D/v23_no_zerocopy $D/v23_map_roi $D/v23_nvwsi_fifo $D/v23_no_nvwsi_fifo $D/v23_no_fifo $D/v23_force_vis0 $D/v23_keep_vis1
 # v22.0: record zero-wear crash baselines for 3-crash safe-mode fuse
 ls /mnt/crashlogs/core/dio_manager*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/dio_base_cores
 ls /mnt/crashlogs/core/cl_render*.core.gz /mnt/crashlogs/core/clusterd*.core.gz 2>/dev/null | awk 'END{print NR+0}' > $D/render_base_cores
@@ -107,7 +128,8 @@ else
     if [ "$(grep -c "LD_PRELOAD=$DIO:$PR\"" /tmp/si_new.json)" != "1" ]; then echo "abort: json edit check failed (json not changed)"; exit 0; fi
     if ! same_lines /tmp/si_new.json $SI; then echo "abort: line count changed (json not changed)"; exit 0; fi
     mount -uw /mnt/system
-    cp -v /tmp/si_new.json $SI
+    cp -v /tmp/si_new.json $SI.new && mv -f $SI.new $SI
+    rm -f /tmp/si_new.json
     echo "patched:"; grep LD_PRELOAD $SI
 fi
 

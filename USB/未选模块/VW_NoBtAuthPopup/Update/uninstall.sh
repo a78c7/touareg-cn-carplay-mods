@@ -31,6 +31,22 @@ if [ "$(grep -c '^Bundle\.Startup\.Lateload[ 	]*=' "$B")" != "1" ]; then
     exit 0
 fi
 
+OWN_98=$(awk -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" '
+{
+    line = $0; sub(/\r$/, "", line)
+    if (line == ("Bundle.Name." bid " = " bname) || line == ("Bundle.Name." bid " = VWNoSimPopup")) n = 1
+    if (line == ("Bundle.Activator." bid " = " bact) || line == ("Bundle.Activator." bid " = vwnosim.Activator")) a = 1
+}
+END { print (n == 1 && a == 1) ? 1 : 0 }
+' "$B")
+if [ "$OWN_98" != "1" ]; then
+    echo "bundle $BID is not registered to $BNAME (already merged into bundle 97 or third-party); leaving $B untouched"
+    rm -fv "$JD/VWPopupFilter.jar" "$JD/VWNoSimPopup.jar" "$JD/VWNoSimPopup_"*.jar
+    sync
+    echo "=== VW_NoBtAuthPopup uninstall done ==="
+    exit 0
+fi
+
 OTHER_CNT=$(awk -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" '
 /^Bundle\./ {
     line = $0; sub(/\r$/, "", line)

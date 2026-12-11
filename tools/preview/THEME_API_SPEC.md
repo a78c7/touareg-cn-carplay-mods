@@ -1,4 +1,4 @@
-# 途锐 MH2p v23 纯文本 `.js` 仪表皮肤规范（API 冻结版 · v24.3.3）
+# 途锐 MH2p v23 纯文本 `.js` 仪表皮肤规范（API 冻结版 · v25.0）
 
 > [!IMPORTANT]
 > **API 冻结与渲染边界说明**
@@ -64,7 +64,7 @@ function render(ctx, bus, state) {
 
 - 动力：`bus.rpm` (0..7000，按车型动力而异：2.0T/3.0T 最大功率上限 6400–6500 rpm，eHybrid 2.0T 为 6000 rpm), `bus.rpmRaw` (10Hz 原始转速), `bus.rpmPeak` (峰值滞留), `bus.power` (kW), `bus.torque` (Nm), `bus.pedal` (0..100%), `bus.brake` (bar)
 - 速度与挡位：`bus.speed` (表显车速 km/h), `bus.speedRaw` (10Hz 原始表显车速), `bus.realSpeed` (真实无虚高车速 km/h), `bus.realSpeedRaw` (10Hz 原始真实车速), `bus.gear` (如 `"D4"`, `"S1"`, `"M6"`, `"E4"`, `"B2"`, `"P"`, `"R"`, `"N"`, `"-"`), `bus.gearNum` (0..10), `bus.steer` (° 左负右正), `bus.yaw` (横摆角速度 °/s)
-- 车身动态与轮速：`bus.g` (带符号合 G), `bus.glong` (纵向 g), `bus.glat` (横向 g), `bus.pitch` (俯仰 °), `bus.roll` (侧倾 °), `bus.alt` (海拔 m), `bus.wfl` / `bus.wfr` / `bus.wrl` / `bus.wrr` (四轮独立轮速 km/h)
+- 车身动态与轮速：`bus.g` (带符号合 G), `bus.glong` (纵向 g), `bus.glat` (横向 g), `bus.pitch` (俯仰 °), `bus.roll` (侧倾 °), `bus.alt` (海拔 m), `bus.heading` (第 52 项：原车 GNSS 实时真航向角 0..359°，无空悬车型倾角缺省时可优雅替补), `bus.wfl` / `bus.wfr` / `bus.wrl` / `bus.wrr` (四轮独立轮速 km/h)
 - 温度与油量：`bus.oil` (°C), `bus.gearbox` (°C), `bus.coolant` (°C), `bus.cabin` (车内空调实测温度 °C), `bus.outside` (°C), `bus.cons` (L/100km), `bus.fuel` (L 或 %), `bus.range` (km)
 - 四轮胎压：`bus.tpfl`, `bus.tpfr`, `bus.tprl`, `bus.tprr` (bar), `bus.tires` (前后均值串，如 `"2.4·2.3"`，未就绪为 `"--·--"`)
 - 性能极值：`bus.t100` (最近/实时 0-100 秒), `bus.t100Running` (boolean 是否正在冲刺计时), `bus.pmax`, `bus.tqmax`, `bus.gmax`
@@ -78,7 +78,7 @@ function render(ctx, bus, state) {
 
 ### 3.3 系统、冷车就绪与用户配置
 - `bus.sys`: `{ mapLive, night, acc, time, dt, fps, mapFps, width: 1920, height: 639 }`
-- `bus.ready`: `{ power, torque, oil, gearbox, tires, alt, t100, cabin, wheels }`（车机端强制保证所有数值字段永远为有限数字、绝不传 `null`/`NaN`；部分车型出厂网关不上报功率/扭矩时 `power`/`torque` 自动置 `false`，皮肤可据此自动切换显示其他真数据）
+- `bus.ready`: `{ power, torque, oil, gearbox, tires, alt, t100, cabin, wheels, heading, incline }`（车机端强制保证所有数值字段永远为有限数字、绝不传 `null`/`NaN`；部分车型出厂网关不上报功率/扭矩时 `power`/`torque` 自动置 `false`，无空悬车型不上报俯仰/侧倾时 `incline` 为 `false`，未定位时 `heading` 为 `false`，皮肤可据此自动切换显示其他真数据）
 - `bus.conf`: **仅导出 8 个字段** `{ show, r_show, bars, alpha, nav_box, tank_l, nav_side, accent }`：
   - `show` / `r_show` (boolean 左/右信息框开关), `bars` (boolean 进度条开关), `alpha` (0..255 背景不透明度), `nav_box` (`0`=关 / `1`=导航时显示 / `2`=常驻), `tank_l` (油箱容积 L，0 表示按百分比), `nav_side` (`"left"|"right"`), `accent` (氛围灯主题色 `#RRGGBB`，默认 `"#22d3ee"`)。
   - **严禁访问 `bus.conf.items`、`bus.conf.r_items`、`bus.conf.smooth`**（车机端不导出这三个字段，访问 `bus.conf.items.map(...)` 等会直接触发 `TypeError` 崩溃）。

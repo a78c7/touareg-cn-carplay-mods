@@ -408,11 +408,24 @@ static void publish_snapshot_locked(void) {
         sb_appendf(&sb, "lane_active:b:false\n");
     }
 
-    /* QNX /tmp does not support rename(); truncate & write in one write() call */
-    int fd = open(g_state_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    /* QNX /tmp (/dev/shmem) 不支持 rename()；严禁先 O_TRUNC 清零制造空文件撕裂窗，
+     * 改为原地从偏移 0 循环写满全部字节后再 ftruncate() 裁齐长度（遇短写/失败绝不误截断）。 */
+    int fd = open(g_state_path, O_WRONLY | O_CREAT, 0666);
     if (fd >= 0) {
         fchmod(fd, 0666);
-        if (write(fd, sb.buf, sb.len) < 0) {}
+        size_t off = 0;
+        while (off < sb.len) {
+            ssize_t wn = write(fd, sb.buf + off, sb.len - off);
+            if (wn < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (wn == 0) break;
+            off += (size_t)wn;
+        }
+        if (off == sb.len) {
+            if (ftruncate(fd, (off_t)sb.len) < 0) {}
+        }
         close(fd);
     } else {
         w_rg_log("state open %s failed errno=%d", g_state_path, errno);

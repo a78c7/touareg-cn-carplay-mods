@@ -52,14 +52,16 @@ func randomPin6() string {
 	for i := range out {
 		for {
 			_, _ = rand.Read(b[:])
-			if b[0] < 250 { // 无偏拒绝采样（250 = 25 * 10）
+			if i == 0 {
+				if b[0] < 252 { // 首位 1~9 无偏拒绝采样（252 = 28 * 9，消除 0->8 偏差）
+					out[0] = '1' + (b[0] % 9)
+					break
+				}
+			} else if b[0] < 250 { // 后 5 位 0~9 无偏拒绝采样（250 = 25 * 10）
 				out[i] = '0' + (b[0] % 10)
 				break
 			}
 		}
-	}
-	if out[0] == '0' {
-		out[0] = '8'
 	}
 	return string(out)
 }
@@ -333,9 +335,15 @@ func saveKeyToDesktop(privPEM, pubLine, pin string) string {
 	pubPath := filepath.Join(outDir, "touareg_ed25519.pub")
 	guidePath := filepath.Join(outDir, "无线连接说明.txt")
 
-	_ = os.WriteFile(privPath, []byte(privPEM), 0o600)
-	_ = os.WriteFile(pubPath, []byte(pubLine), 0o644)
-	_ = os.WriteFile(guidePath, []byte(buildWifiGuide(outDir, pin)), 0o644)
+	if err := os.WriteFile(privPath, []byte(privPEM), 0o600); err != nil {
+		return ""
+	}
+	if err := os.WriteFile(pubPath, []byte(pubLine), 0o644); err != nil {
+		return ""
+	}
+	if err := os.WriteFile(guidePath, []byte(buildWifiGuide(outDir, pin)), 0o644); err != nil {
+		return ""
+	}
 	return outDir
 }
 
@@ -455,7 +463,9 @@ func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
 		if err := writeFileSync(hkPath, []byte(hPriv), 0o600); err != nil {
 			return logs, out, err
 		}
-		_ = writeFileSync(hkPubPath, []byte(hPub), 0o644)
+		if err := writeFileSync(hkPubPath, []byte(hPub), 0o644); err != nil {
+			return logs, out, err
+		}
 	}
 
 	if !isFile(akPath) || w.RegenKey {

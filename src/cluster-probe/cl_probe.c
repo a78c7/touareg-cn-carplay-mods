@@ -170,6 +170,10 @@ typedef int (*fn_cc_decrypt_all_64x64_t)(
     const void *, size_t, void *, const uint8_t *);
 static fn_cc_decrypt_all_64x64_t p_cc_decrypt_all;
 static int g_safe_mode;
+#ifndef TOUAREG_VERSION
+#define TOUAREG_VERSION "v25.0"
+#endif
+
 static void init_once(void) {
     struct stat st;
     g_safe_mode = (stat("/mnt/app/eso/bin/apps/cluster/safe_mode", &st) == 0 ||
@@ -183,8 +187,8 @@ static void init_once(void) {
     p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
     p_cc_decrypt_all = (fn_cc_decrypt_all_64x64_t)dlsym(RTLD_DEFAULT, "chacha20_poly1305_decrypt_all_64x64");
     if (g_alt) shm_init_early = 1;
-    plog("cl_alt v24.3.3 loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
-         getpid(), getuid(), g_log, g_alt, g_safe_mode, p_cc_decrypt_all != NULL);
+    plog("cl_alt %s loaded pid=%d uid=%d log=%d alt=%d safe=%d hw_aead=%d",
+         TOUAREG_VERSION, getpid(), getuid(), g_log, g_alt, g_safe_mode, p_cc_decrypt_all != NULL);
 }
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 #define INIT() pthread_once(&g_once, init_once)
@@ -311,7 +315,7 @@ static void session_clear_and_drain(int max_wait_ms) {
 }
 
 typedef int (*fn_sendcmd_t)(void *, void *, void *, void *);
-static void cmd_done(int status, void *resp, void *ctx) { plog("cmd '%s' completion status=%d", (const char *)ctx, status); }
+static void cmd_done(int status, void *resp, void *ctx) { (void)resp; plog("cmd '%s' completion status=%d", (const char *)ctx, status); }
 static int send_cmd_ex(const char *type, const char *url, const char *ik1, int64_t iv1, const char *ik2, int64_t iv2, int adj_empty) {
     static fn_sendcmd_t sc; if (!sc) sc = (fn_sendcmd_t)dlsym(RTLD_DEFAULT, "AirPlayReceiverSessionSendCommand");
     if (!sc || cf_ready <= 0) return -1;
@@ -519,15 +523,6 @@ static void shm_init(void) {
     __sync_synchronize();
     g_shm->ext_magic = CLUSTER_SHM_EXT_MAGIC;
     plog("shm: ready %s (wp=%u total=%u ext_v2=1)", SHM_NAME, g_shm->write_pos, g_shm->total_bytes);
-}
-#define GOP_MAX (8u << 20)
-static uint8_t *g_gop; static uint32_t g_gopn; static int g_gop_valid;
-static void gop_reset(void) { g_gopn = 0; g_gop_valid = 1; }
-static void gop_add(const uint8_t *d, uint32_t n) {
-    if (!g_gop_valid) return;
-    if (!g_gop) g_gop = malloc(GOP_MAX);
-    if (!g_gop || g_gopn + n > GOP_MAX) { g_gop_valid = 0; return; }
-    memcpy(g_gop + g_gopn, d, n); g_gopn += n;
 }
 static void shm_write(const uint8_t *d, uint32_t n) {
     if (!g_shm || !n || n >= SHM_RING) return;
@@ -750,7 +745,6 @@ static void *rx_thread(void *arg) {
                     size_t out_len = w - psn;
                     if (isidr) {
                         idr++; st_idr = idr;
-                        gop_reset();
                         if (psn) {
                             memcpy(ab, ps, psn);
                             out_ptr = ab;
@@ -759,7 +753,6 @@ static void *rx_thread(void *arg) {
                         if (idr <= 5 || idr % 20 == 0) plog("rx: IDR #%lu at frame %lu", idr, frames);
                     }
                     shm_write(out_ptr, (uint32_t)out_len);
-                    gop_add(out_ptr, (uint32_t)out_len);
                     long long shm_dt = mono_ms() - shm_t0;
                     if (shm_dt >= 25) plog("rx: slow shm_write %lldms (frame=%lu bytes=%u)", shm_dt, frames, (unsigned)out_len);
                 }
@@ -855,12 +848,6 @@ static void *rx_thread(void *arg) {
                     else if (!strcmp(w, "siri")) {
                         send_siri_tap();
                     }
-                    else if (!strcmp(w, "replay")) {
-                        if (g_gop_valid && g_gopn) {
-                            uint32_t off = 0; while (off < g_gopn) { uint32_t c = g_gopn - off > 65536 ? 65536 : g_gopn - off; shm_write(g_gop + off, c); off += c; }
-                            plog("rx: replayed GOP %u bytes", g_gopn);
-                        } else plog("rx: replay unavailable (valid=%d n=%u)", g_gop_valid, g_gopn);
-                    }
                     long long cmd_dt = mono_ms() - cmd_t0;
                     if (cmd_dt >= 250) plog("cmd file: %s took %lldms", w, cmd_dt);
                 }
@@ -877,12 +864,22 @@ static void *rx_thread(void *arg) {
     close(fd);
 out:
     free(body); free(pt); free(ab);
+    /* 先在锁内摘除 g_lsock 再 close，杜绝与 rx_stop() 中的 shutdown(g_lsock) 竞态 */
+    pthread_mutex_lock(&g_rx_lk);
+    if (g_lsock == ls) g_lsock = -1;
+    g_rx_running = 0;
+    pthread_mutex_unlock(&g_rx_lk);
     close(ls);
-    pthread_mutex_lock(&g_rx_lk); g_rx_running = 0; if (g_lsock == ls) g_lsock = -1; pthread_mutex_unlock(&g_rx_lk);
     return NULL;
 }
 static void rx_stop(const char *why) {
-    if (g_rx_running) { plog("rx: stop (%s)", why); g_rx_stop = 1; }
+    pthread_mutex_lock(&g_rx_lk);
+    int running = g_rx_running;
+    int ls = g_lsock;
+    if (running) g_rx_stop = 1;
+    if (ls >= 0) shutdown(ls, SHUT_RDWR);
+    pthread_mutex_unlock(&g_rx_lk);
+    if (running) plog("rx: stop (%s)", why);
 }
 static int rx_start(void) {
     rx_stop("restart");
@@ -903,11 +900,20 @@ static int rx_start(void) {
     socklen_t l = sizeof a; getsockname(s, (struct sockaddr *)&a, &l);
     if (listen(s, 2) < 0) { plog("rx: listen errno=%d", errno); close(s); return -1; }
     g_port = ntohs(a.sin6_port);
+    pthread_mutex_lock(&g_rx_lk);
     g_rx_stop = 0; g_rx_running = 1; g_lsock = s;
+    pthread_mutex_unlock(&g_rx_lk);
     pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     int prc = pthread_create(&th, &at, rx_thread, (void *)(long)s);
     pthread_attr_destroy(&at);
-    if (prc != 0) { g_rx_running = 0; close(s); return -1; }
+    if (prc != 0) {
+        pthread_mutex_lock(&g_rx_lk);
+        g_rx_running = 0;
+        if (g_lsock == s) g_lsock = -1;
+        pthread_mutex_unlock(&g_rx_lk);
+        close(s);
+        return -1;
+    }
     return g_port;
 }
 
@@ -1137,7 +1143,7 @@ EXPORT int AirPlayReceiverSessionTearDown(void *session, void *req, void *c, voi
  * 防止熄火/重启间隙后台 detached 线程访问正在销毁的 libairplay / CFLite 状态产 dio_manager core */
 __attribute__((destructor)) static void cl_probe_dtor(void) {
     g_shutting_down = 1;
-    g_rx_stop = 1;
+    rx_stop("dtor");
     session_clear_and_drain(300);
     for (int i = 0; i < 40 && g_rx_running; i++) usleep(10000);
     if (g_shm) g_shm->flags = 0u;

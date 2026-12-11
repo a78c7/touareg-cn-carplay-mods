@@ -44,9 +44,8 @@ if [ "$(grep -c '"enable5GHzCountryAdaption":false' /tmp/si_5gfix.json)" != "1" 
 fi
 
 mount -uw /mnt/system
-cp -v /tmp/si_5gfix.json "$J"
+cp -v /tmp/si_5gfix.json "$J.new" && mv -f "$J.new" "$J"
 sync
-mount -ur /mnt/system 2>/dev/null || true
 rm -f /tmp/si_5gfix.json
 echo "patched line:"
 grep "enable5GHzCountryAdaption" "$J"

@@ -180,7 +180,7 @@ typedef struct {
     double power, torque, pedal, brake, steer, yaw;
     double g, glong, glat;
     double oil, gearbox, coolant, outside, cabin, cons, fuel, range;
-    double pitch, roll, alt;
+    double pitch, roll, alt, heading;
     double tpfl, tpfr, tprl, tprr;
     double wfl, wfr, wrl, wrr;
     double t100, pmax, tqmax, gmax;
@@ -190,6 +190,7 @@ typedef struct {
 
     /* 传感器/网关就绪标志 */
     int ready_power, ready_torque, ready_oil, ready_gearbox, ready_tires, ready_alt, ready_t100, ready_cabin, ready_wheels;
+    int ready_heading, ready_incline;
 
     /* 导航状态 */
     int    nav_live, nav_dist_m, nav_rem_min;
@@ -236,6 +237,38 @@ typedef struct {
     const v23_draw_ops_t *ops;
 } v23_guard_t;
 
+/* 持久化 bus 属性预缓存 JSAtom 表（初始化期创建一次，稳态零字符串哈希与零对象堆分配） */
+typedef enum {
+    V23_AT_rpm = 0, V23_AT_rpmRaw, V23_AT_rpmPeak,
+    V23_AT_speed, V23_AT_speedRaw, V23_AT_realSpeed, V23_AT_realSpeedRaw,
+    V23_AT_power, V23_AT_torque, V23_AT_pedal, V23_AT_brake, V23_AT_steer, V23_AT_yaw,
+    V23_AT_gear, V23_AT_gearNum, V23_AT_g, V23_AT_glong, V23_AT_glat,
+    V23_AT_oil, V23_AT_gearbox, V23_AT_coolant, V23_AT_outside, V23_AT_cabin,
+    V23_AT_cons, V23_AT_fuel, V23_AT_range,
+    V23_AT_pitch, V23_AT_roll, V23_AT_alt, V23_AT_heading,
+    V23_AT_tpfl, V23_AT_tpfr, V23_AT_tprl, V23_AT_tprr,
+    V23_AT_wfl, V23_AT_wfr, V23_AT_wrl, V23_AT_wrr,
+    V23_AT_tires, V23_AT_t100, V23_AT_t100Running, V23_AT_pmax, V23_AT_tqmax, V23_AT_gmax,
+    V23_AT_trip, V23_AT_tripdist, V23_AT_tripspeed, V23_AT_triptime,
+    V23_AT_refuel, V23_AT_refueldist, V23_AT_refuelspeed, V23_AT_refueltime,
+    V23_AT_total, V23_AT_totaldist, V23_AT_totalspeed, V23_AT_totaltime, V23_AT_tripkm,
+    V23_AT_ready, V23_AT_cond, V23_AT_nav, V23_AT_sys, V23_AT_conf, V23_AT_media,
+    V23_AT_wheels, V23_AT_incline,
+    V23_AT_flags, V23_AT_kickdown, V23_AT_coasting, V23_AT_braking,
+    V23_AT_esp, V23_AT_eds, V23_AT_hdc, V23_AT_brakeHot, V23_AT_coolantWarn, V23_AT_gearboxWarn,
+    V23_AT_live, V23_AT_distM, V23_AT_remDistKm, V23_AT_remMin,
+    V23_AT_eta, V23_AT_road, V23_AT_nextRoad, V23_AT_action, V23_AT_turnType, V23_AT_lanes,
+    V23_AT_mapLive, V23_AT_night, V23_AT_acc, V23_AT_time, V23_AT_dt,
+    V23_AT_fps, V23_AT_mapFps, V23_AT_width, V23_AT_height,
+    V23_AT_show, V23_AT_r_show, V23_AT_bars, V23_AT_alpha,
+    V23_AT_nav_box, V23_AT_tank_l, V23_AT_nav_side, V23_AT_accent,
+    V23_AT_active, V23_AT_playing, V23_AT_hasCover, V23_AT_coverSeq,
+    V23_AT_posMs, V23_AT_durMs, V23_AT_source, V23_AT_app,
+    V23_AT_title, V23_AT_artist, V23_AT_album,
+    V23_AT_render,
+    V23_AT_COUNT
+} v23_atom_id_t;
+
 typedef struct {
     JSRuntime *rt;
     JSContext *ctx;
@@ -243,6 +276,18 @@ typedef struct {
     JSValue    draw_ctx;
     JSValue    theme_state;
     JSValue    entries;
+    /* 持久化 bus 主对象、6 个子对象与空 lanes 数组，消除稳态每帧 130+ 次堆分配 */
+    JSValue    bus_obj;
+    JSValue    bus_ready;
+    JSValue    bus_cond;
+    JSValue    bus_nav;
+    JSValue    bus_sys;
+    JSValue    bus_conf;
+    JSValue    bus_media;
+    JSValue    bus_nav_lanes;
+    JSAtom     atoms[V23_AT_COUNT];
+    v23_bus_t  prev_bus;
+    int        prev_bus_valid;
     int        entry_count;
     int        active_idx;
     v23_theme_meta_t metas[V23_MAX_THEMES_PER_FILE];
@@ -250,13 +295,14 @@ typedef struct {
     double     last_compile_ms;
 } v23_sandbox_t;
 
-/* 内置唯一默认皮肤（100% 沿用老用户 dash.conf 51 项勾选、氛围灯主题色与大字导航卡） */
+#ifndef V23_NO_DEFAULT_CLASSIC_JS
+/* 内置经典皮肤参考定义（主机单测复用；实车默认经典版已由 v23_gles.c 纯 C 零 JS 渲染替代） */
 static const char V23_DEFAULT_CLASSIC_JS[] =
     "const THEME = {\n"
     "  id: 'default_classic',\n"
     "  name: '内置默认经典版',\n"
     "  author: 'touareg-cn-carplay-mods',\n"
-    "  version: '24.3.3',\n"
+    "  version: '25.0',\n"
     "  shader: ''\n"
     "};\n"
     "function render(ctx, bus) {\n"
@@ -286,6 +332,7 @@ static const char V23_DEFAULT_CLASSIC_JS[] =
     "    ctx.drawDashBox(1620, 200, 295, 'right');\n"
     "  }\n"
     "}\n";
+#endif
 
 /* ---- 时间、数学与冷车数据安全清洗 ---- */
 static inline uint64_t v23_now_us(void) {
@@ -1209,142 +1256,213 @@ static JSValue v23_build_draw_ctx(JSContext *ctx) {
     return obj;
 }
 
-static JSValue v23_marshal_bus(JSContext *ctx, const v23_bus_t *in) {
-    JSValue b = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, b, "rpm",         JS_NewFloat64(ctx, in->rpm));
-    JS_SetPropertyStr(ctx, b, "rpmRaw",      JS_NewFloat64(ctx, in->rpm_raw));
-    JS_SetPropertyStr(ctx, b, "rpmPeak",     JS_NewFloat64(ctx, in->rpm_peak));
-    JS_SetPropertyStr(ctx, b, "speed",       JS_NewFloat64(ctx, in->speed));
-    JS_SetPropertyStr(ctx, b, "speedRaw",    JS_NewFloat64(ctx, in->speed_raw));
-    JS_SetPropertyStr(ctx, b, "realSpeed",   JS_NewFloat64(ctx, in->real_speed));
-    JS_SetPropertyStr(ctx, b, "realSpeedRaw",JS_NewFloat64(ctx, in->real_speed_raw));
-    JS_SetPropertyStr(ctx, b, "power",       JS_NewFloat64(ctx, in->power));
-    JS_SetPropertyStr(ctx, b, "torque",      JS_NewFloat64(ctx, in->torque));
-    JS_SetPropertyStr(ctx, b, "pedal",       JS_NewFloat64(ctx, in->pedal));
-    JS_SetPropertyStr(ctx, b, "brake",       JS_NewFloat64(ctx, in->brake));
-    JS_SetPropertyStr(ctx, b, "steer",       JS_NewFloat64(ctx, in->steer));
-    JS_SetPropertyStr(ctx, b, "yaw",         JS_NewFloat64(ctx, in->yaw));
-    JS_SetPropertyStr(ctx, b, "gear",        JS_NewString(ctx, in->gear[0] ? in->gear : "-"));
-    JS_SetPropertyStr(ctx, b, "gearNum",     JS_NewInt32(ctx, in->gear_num));
-    JS_SetPropertyStr(ctx, b, "g",           JS_NewFloat64(ctx, in->g));
-    JS_SetPropertyStr(ctx, b, "glong",       JS_NewFloat64(ctx, in->glong));
-    JS_SetPropertyStr(ctx, b, "glat",        JS_NewFloat64(ctx, in->glat));
-    JS_SetPropertyStr(ctx, b, "oil",         JS_NewFloat64(ctx, in->oil));
-    JS_SetPropertyStr(ctx, b, "gearbox",     JS_NewFloat64(ctx, in->gearbox));
-    JS_SetPropertyStr(ctx, b, "coolant",     JS_NewFloat64(ctx, in->coolant));
-    JS_SetPropertyStr(ctx, b, "outside",     JS_NewFloat64(ctx, in->outside));
-    JS_SetPropertyStr(ctx, b, "cabin",       JS_NewFloat64(ctx, in->cabin));
-    JS_SetPropertyStr(ctx, b, "cons",        JS_NewFloat64(ctx, in->cons));
-    JS_SetPropertyStr(ctx, b, "fuel",        JS_NewFloat64(ctx, in->fuel));
-    JS_SetPropertyStr(ctx, b, "range",       JS_NewFloat64(ctx, in->range));
-    JS_SetPropertyStr(ctx, b, "pitch",       JS_NewFloat64(ctx, in->pitch));
-    JS_SetPropertyStr(ctx, b, "roll",        JS_NewFloat64(ctx, in->roll));
-    JS_SetPropertyStr(ctx, b, "alt",         JS_NewFloat64(ctx, in->alt));
-    JS_SetPropertyStr(ctx, b, "tpfl",        JS_NewFloat64(ctx, in->tpfl));
-    JS_SetPropertyStr(ctx, b, "tpfr",        JS_NewFloat64(ctx, in->tpfr));
-    JS_SetPropertyStr(ctx, b, "tprl",        JS_NewFloat64(ctx, in->tprl));
-    JS_SetPropertyStr(ctx, b, "tprr",        JS_NewFloat64(ctx, in->tprr));
-    JS_SetPropertyStr(ctx, b, "wfl",         JS_NewFloat64(ctx, in->wfl));
-    JS_SetPropertyStr(ctx, b, "wfr",         JS_NewFloat64(ctx, in->wfr));
-    JS_SetPropertyStr(ctx, b, "wrl",         JS_NewFloat64(ctx, in->wrl));
-    JS_SetPropertyStr(ctx, b, "wrr",         JS_NewFloat64(ctx, in->wrr));
-    JS_SetPropertyStr(ctx, b, "tires",       JS_NewString(ctx, in->tires[0] ? in->tires : "--"));
-    JS_SetPropertyStr(ctx, b, "t100",        JS_NewFloat64(ctx, in->t100));
-    JS_SetPropertyStr(ctx, b, "t100Running", JS_NewBool(ctx, in->t100_running));
-    JS_SetPropertyStr(ctx, b, "pmax",        JS_NewFloat64(ctx, in->pmax));
-    JS_SetPropertyStr(ctx, b, "tqmax",       JS_NewFloat64(ctx, in->tqmax));
-    JS_SetPropertyStr(ctx, b, "gmax",        JS_NewFloat64(ctx, in->gmax));
-    JS_SetPropertyStr(ctx, b, "trip",        JS_NewFloat64(ctx, in->trip));
-    JS_SetPropertyStr(ctx, b, "tripdist",    JS_NewFloat64(ctx, in->tripdist));
-    JS_SetPropertyStr(ctx, b, "tripspeed",   JS_NewFloat64(ctx, in->tripspeed));
-    JS_SetPropertyStr(ctx, b, "triptime",    JS_NewString(ctx, in->triptime));
-    JS_SetPropertyStr(ctx, b, "refuel",      JS_NewFloat64(ctx, in->refuel));
-    JS_SetPropertyStr(ctx, b, "refueldist",  JS_NewFloat64(ctx, in->refueldist));
-    JS_SetPropertyStr(ctx, b, "refuelspeed", JS_NewFloat64(ctx, in->refuelspeed));
-    JS_SetPropertyStr(ctx, b, "refueltime",  JS_NewString(ctx, in->refueltime));
-    JS_SetPropertyStr(ctx, b, "total",       JS_NewFloat64(ctx, in->total));
-    JS_SetPropertyStr(ctx, b, "totaldist",   JS_NewFloat64(ctx, in->totaldist));
-    JS_SetPropertyStr(ctx, b, "totalspeed",  JS_NewFloat64(ctx, in->totalspeed));
-    JS_SetPropertyStr(ctx, b, "totaltime",   JS_NewString(ctx, in->totaltime));
-    JS_SetPropertyStr(ctx, b, "tripkm",      JS_NewFloat64(ctx, in->tripkm));
+static void v23_init_bus_objects(v23_sandbox_t *sb) {
+    static const char *const ATOM_NAMES[V23_AT_COUNT] = {
+        "rpm", "rpmRaw", "rpmPeak",
+        "speed", "speedRaw", "realSpeed", "realSpeedRaw",
+        "power", "torque", "pedal", "brake", "steer", "yaw",
+        "gear", "gearNum", "g", "glong", "glat",
+        "oil", "gearbox", "coolant", "outside", "cabin",
+        "cons", "fuel", "range",
+        "pitch", "roll", "alt", "heading",
+        "tpfl", "tpfr", "tprl", "tprr",
+        "wfl", "wfr", "wrl", "wrr",
+        "tires", "t100", "t100Running", "pmax", "tqmax", "gmax",
+        "trip", "tripdist", "tripspeed", "triptime",
+        "refuel", "refueldist", "refuelspeed", "refueltime",
+        "total", "totaldist", "totalspeed", "totaltime", "tripkm",
+        "ready", "cond", "nav", "sys", "conf", "media",
+        "wheels", "incline",
+        "flags", "kickdown", "coasting", "braking",
+        "esp", "eds", "hdc", "brakeHot", "coolantWarn", "gearboxWarn",
+        "live", "distM", "remDistKm", "remMin",
+        "eta", "road", "nextRoad", "action", "turnType", "lanes",
+        "mapLive", "night", "acc", "time", "dt",
+        "fps", "mapFps", "width", "height",
+        "show", "r_show", "bars", "alpha",
+        "nav_box", "tank_l", "nav_side", "accent",
+        "active", "playing", "hasCover", "coverSeq",
+        "posMs", "durMs", "source", "app",
+        "title", "artist", "album",
+        "render"
+    };
+    JSContext *ctx = sb->ctx;
+    for (int i = 0; i < V23_AT_COUNT; i++) {
+        sb->atoms[i] = JS_NewAtom(ctx, ATOM_NAMES[i]);
+    }
+    sb->bus_obj       = JS_NewObject(ctx);
+    sb->bus_ready     = JS_NewObject(ctx);
+    sb->bus_cond      = JS_NewObject(ctx);
+    sb->bus_nav       = JS_NewObject(ctx);
+    sb->bus_sys       = JS_NewObject(ctx);
+    sb->bus_conf      = JS_NewObject(ctx);
+    sb->bus_media     = JS_NewObject(ctx);
+    sb->bus_nav_lanes = JS_NewArray(ctx);
 
-    JSValue ready = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, ready, "power",   JS_NewBool(ctx, in->ready_power));
-    JS_SetPropertyStr(ctx, ready, "torque",  JS_NewBool(ctx, in->ready_torque));
-    JS_SetPropertyStr(ctx, ready, "oil",     JS_NewBool(ctx, in->ready_oil));
-    JS_SetPropertyStr(ctx, ready, "gearbox", JS_NewBool(ctx, in->ready_gearbox));
-    JS_SetPropertyStr(ctx, ready, "tires",   JS_NewBool(ctx, in->ready_tires));
-    JS_SetPropertyStr(ctx, ready, "alt",     JS_NewBool(ctx, in->ready_alt));
-    JS_SetPropertyStr(ctx, ready, "t100",    JS_NewBool(ctx, in->ready_t100));
-    JS_SetPropertyStr(ctx, ready, "cabin",   JS_NewBool(ctx, in->ready_cabin));
-    JS_SetPropertyStr(ctx, ready, "wheels",  JS_NewBool(ctx, in->ready_wheels));
-    JS_SetPropertyStr(ctx, b, "ready", ready);
+    JS_SetProperty(ctx, sb->bus_nav, sb->atoms[V23_AT_lanes], JS_DupValue(ctx, sb->bus_nav_lanes));
+    JS_SetProperty(ctx, sb->bus_sys, sb->atoms[V23_AT_width],  JS_NewInt32(ctx, V23_CANVAS_W));
+    JS_SetProperty(ctx, sb->bus_sys, sb->atoms[V23_AT_height], JS_NewInt32(ctx, V23_CANVAS_H));
+
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_ready], JS_DupValue(ctx, sb->bus_ready));
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_cond],  JS_DupValue(ctx, sb->bus_cond));
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_nav],   JS_DupValue(ctx, sb->bus_nav));
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_sys],   JS_DupValue(ctx, sb->bus_sys));
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_conf],  JS_DupValue(ctx, sb->bus_conf));
+    JS_SetProperty(ctx, sb->bus_obj, sb->atoms[V23_AT_media], JS_DupValue(ctx, sb->bus_media));
+    sb->prev_bus_valid = 0;
+}
+
+/* 原地刷新持久化 bus 对象与 6 个子对象，字符串仅在内容变化时分配 JSString */
+static void v23_update_bus(v23_sandbox_t *sb, const v23_bus_t *in) {
+    JSContext *ctx = sb->ctx;
+    const JSAtom *A = sb->atoms;
+    JSValue b = sb->bus_obj;
+
+    #define V23_SET_F64(obj, aid, val) JS_SetProperty(ctx, (obj), A[(aid)], JS_NewFloat64(ctx, (val)))
+    #define V23_SET_I32(obj, aid, val) JS_SetProperty(ctx, (obj), A[(aid)], JS_NewInt32(ctx, (val)))
+    #define V23_SET_BOOL(obj, aid, val) JS_SetProperty(ctx, (obj), A[(aid)], JS_NewBool(ctx, (val)))
+    #define V23_SET_STR(obj, aid, cur_s, prev_s, def_s) do { \
+        const char *ns_ = (cur_s)[0] ? (cur_s) : (def_s); \
+        const char *os_ = (prev_s)[0] ? (prev_s) : (def_s); \
+        if (!sb->prev_bus_valid || strcmp(ns_, os_) != 0) { \
+            JS_SetProperty(ctx, (obj), A[(aid)], JS_NewString(ctx, ns_)); \
+        } \
+    } while (0)
+
+    V23_SET_F64(b, V23_AT_rpm,          in->rpm);
+    V23_SET_F64(b, V23_AT_rpmRaw,       in->rpm_raw);
+    V23_SET_F64(b, V23_AT_rpmPeak,      in->rpm_peak);
+    V23_SET_F64(b, V23_AT_speed,        in->speed);
+    V23_SET_F64(b, V23_AT_speedRaw,     in->speed_raw);
+    V23_SET_F64(b, V23_AT_realSpeed,    in->real_speed);
+    V23_SET_F64(b, V23_AT_realSpeedRaw, in->real_speed_raw);
+    V23_SET_F64(b, V23_AT_power,        in->power);
+    V23_SET_F64(b, V23_AT_torque,       in->torque);
+    V23_SET_F64(b, V23_AT_pedal,        in->pedal);
+    V23_SET_F64(b, V23_AT_brake,        in->brake);
+    V23_SET_F64(b, V23_AT_steer,        in->steer);
+    V23_SET_F64(b, V23_AT_yaw,          in->yaw);
+    V23_SET_STR(b, V23_AT_gear,         in->gear, sb->prev_bus.gear, "-");
+    V23_SET_I32(b, V23_AT_gearNum,      in->gear_num);
+    V23_SET_F64(b, V23_AT_g,            in->g);
+    V23_SET_F64(b, V23_AT_glong,        in->glong);
+    V23_SET_F64(b, V23_AT_glat,         in->glat);
+    V23_SET_F64(b, V23_AT_oil,          in->oil);
+    V23_SET_F64(b, V23_AT_gearbox,      in->gearbox);
+    V23_SET_F64(b, V23_AT_coolant,      in->coolant);
+    V23_SET_F64(b, V23_AT_outside,      in->outside);
+    V23_SET_F64(b, V23_AT_cabin,        in->cabin);
+    V23_SET_F64(b, V23_AT_cons,         in->cons);
+    V23_SET_F64(b, V23_AT_fuel,         in->fuel);
+    V23_SET_F64(b, V23_AT_range,        in->range);
+    V23_SET_F64(b, V23_AT_pitch,        in->pitch);
+    V23_SET_F64(b, V23_AT_roll,         in->roll);
+    V23_SET_F64(b, V23_AT_alt,          in->alt);
+    V23_SET_F64(b, V23_AT_heading,      in->heading);
+    V23_SET_F64(b, V23_AT_tpfl,         in->tpfl);
+    V23_SET_F64(b, V23_AT_tpfr,         in->tpfr);
+    V23_SET_F64(b, V23_AT_tprl,         in->tprl);
+    V23_SET_F64(b, V23_AT_tprr,         in->tprr);
+    V23_SET_F64(b, V23_AT_wfl,          in->wfl);
+    V23_SET_F64(b, V23_AT_wfr,          in->wfr);
+    V23_SET_F64(b, V23_AT_wrl,          in->wrl);
+    V23_SET_F64(b, V23_AT_wrr,          in->wrr);
+    V23_SET_STR(b, V23_AT_tires,        in->tires, sb->prev_bus.tires, "--");
+    V23_SET_F64(b, V23_AT_t100,         in->t100);
+    V23_SET_BOOL(b, V23_AT_t100Running, in->t100_running);
+    V23_SET_F64(b, V23_AT_pmax,         in->pmax);
+    V23_SET_F64(b, V23_AT_tqmax,        in->tqmax);
+    V23_SET_F64(b, V23_AT_gmax,         in->gmax);
+    V23_SET_F64(b, V23_AT_trip,         in->trip);
+    V23_SET_F64(b, V23_AT_tripdist,     in->tripdist);
+    V23_SET_F64(b, V23_AT_tripspeed,    in->tripspeed);
+    V23_SET_STR(b, V23_AT_triptime,     in->triptime, sb->prev_bus.triptime, "");
+    V23_SET_F64(b, V23_AT_refuel,       in->refuel);
+    V23_SET_F64(b, V23_AT_refueldist,   in->refueldist);
+    V23_SET_F64(b, V23_AT_refuelspeed,  in->refuelspeed);
+    V23_SET_STR(b, V23_AT_refueltime,   in->refueltime, sb->prev_bus.refueltime, "");
+    V23_SET_F64(b, V23_AT_total,        in->total);
+    V23_SET_F64(b, V23_AT_totaldist,    in->totaldist);
+    V23_SET_F64(b, V23_AT_totalspeed,   in->totalspeed);
+    V23_SET_STR(b, V23_AT_totaltime,    in->totaltime, sb->prev_bus.totaltime, "");
+    V23_SET_F64(b, V23_AT_tripkm,       in->tripkm);
+
+    JSValue ready = sb->bus_ready;
+    V23_SET_BOOL(ready, V23_AT_power,   in->ready_power);
+    V23_SET_BOOL(ready, V23_AT_torque,  in->ready_torque);
+    V23_SET_BOOL(ready, V23_AT_oil,     in->ready_oil);
+    V23_SET_BOOL(ready, V23_AT_gearbox, in->ready_gearbox);
+    V23_SET_BOOL(ready, V23_AT_tires,   in->ready_tires);
+    V23_SET_BOOL(ready, V23_AT_alt,     in->ready_alt);
+    V23_SET_BOOL(ready, V23_AT_t100,    in->ready_t100);
+    V23_SET_BOOL(ready, V23_AT_cabin,   in->ready_cabin);
+    V23_SET_BOOL(ready, V23_AT_wheels,  in->ready_wheels);
+    V23_SET_BOOL(ready, V23_AT_heading, in->ready_heading);
+    V23_SET_BOOL(ready, V23_AT_incline, in->ready_incline);
 
     int cf = in->cond_flags > 0 ? in->cond_flags : 0;
-    JSValue cond = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, cond, "flags",       JS_NewInt32(ctx, cf));
-    JS_SetPropertyStr(ctx, cond, "kickdown",    JS_NewBool(ctx, (cf & (1 << 0)) != 0));
-    JS_SetPropertyStr(ctx, cond, "coasting",    JS_NewBool(ctx, (cf & (1 << 1)) != 0));
-    JS_SetPropertyStr(ctx, cond, "braking",     JS_NewBool(ctx, (cf & (1 << 2)) != 0));
-    JS_SetPropertyStr(ctx, cond, "esp",         JS_NewBool(ctx, (cf & (1 << 3)) != 0));
-    JS_SetPropertyStr(ctx, cond, "eds",         JS_NewBool(ctx, (cf & (1 << 4)) != 0));
-    JS_SetPropertyStr(ctx, cond, "hdc",         JS_NewBool(ctx, (cf & (1 << 5)) != 0));
-    JS_SetPropertyStr(ctx, cond, "brakeHot",    JS_NewBool(ctx, (cf & (1 << 6)) != 0));
-    JS_SetPropertyStr(ctx, cond, "coolantWarn", JS_NewBool(ctx, (cf & (1 << 7)) != 0));
-    JS_SetPropertyStr(ctx, cond, "gearboxWarn", JS_NewBool(ctx, (cf & (1 << 8)) != 0));
-    JS_SetPropertyStr(ctx, b, "cond", cond);
+    JSValue cond = sb->bus_cond;
+    V23_SET_I32(cond,  V23_AT_flags,       cf);
+    V23_SET_BOOL(cond, V23_AT_kickdown,    (cf & (1 << 0)) != 0);
+    V23_SET_BOOL(cond, V23_AT_coasting,    (cf & (1 << 1)) != 0);
+    V23_SET_BOOL(cond, V23_AT_braking,     (cf & (1 << 2)) != 0);
+    V23_SET_BOOL(cond, V23_AT_esp,         (cf & (1 << 3)) != 0);
+    V23_SET_BOOL(cond, V23_AT_eds,         (cf & (1 << 4)) != 0);
+    V23_SET_BOOL(cond, V23_AT_hdc,         (cf & (1 << 5)) != 0);
+    V23_SET_BOOL(cond, V23_AT_brakeHot,    (cf & (1 << 6)) != 0);
+    V23_SET_BOOL(cond, V23_AT_coolantWarn, (cf & (1 << 7)) != 0);
+    V23_SET_BOOL(cond, V23_AT_gearboxWarn, (cf & (1 << 8)) != 0);
 
-    JSValue nav = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, nav, "live",      JS_NewBool(ctx, in->nav_live));
-    JS_SetPropertyStr(ctx, nav, "distM",     JS_NewInt32(ctx, in->nav_dist_m));
-    JS_SetPropertyStr(ctx, nav, "remDistKm", JS_NewFloat64(ctx, in->nav_rem_dist_km));
-    JS_SetPropertyStr(ctx, nav, "remMin",    JS_NewInt32(ctx, in->nav_rem_min));
-    JS_SetPropertyStr(ctx, nav, "eta",       JS_NewString(ctx, in->nav_eta));
-    JS_SetPropertyStr(ctx, nav, "road",      JS_NewString(ctx, in->nav_road));
-    JS_SetPropertyStr(ctx, nav, "nextRoad",  JS_NewString(ctx, in->nav_next_road));
-    JS_SetPropertyStr(ctx, nav, "action",    JS_NewString(ctx, in->nav_action));
-    JS_SetPropertyStr(ctx, nav, "turnType",  JS_NewString(ctx, in->nav_turn_type[0] ? in->nav_turn_type : "straight"));
-    JS_SetPropertyStr(ctx, nav, "lanes",     JS_NewArray(ctx));
-    JS_SetPropertyStr(ctx, b, "nav", nav);
+    JSValue nav = sb->bus_nav;
+    V23_SET_BOOL(nav, V23_AT_live,      in->nav_live);
+    V23_SET_I32(nav,  V23_AT_distM,     in->nav_dist_m);
+    V23_SET_F64(nav,  V23_AT_remDistKm, in->nav_rem_dist_km);
+    V23_SET_I32(nav,  V23_AT_remMin,    in->nav_rem_min);
+    V23_SET_STR(nav,  V23_AT_eta,       in->nav_eta, sb->prev_bus.nav_eta, "");
+    V23_SET_STR(nav,  V23_AT_road,      in->nav_road, sb->prev_bus.nav_road, "");
+    V23_SET_STR(nav,  V23_AT_nextRoad,  in->nav_next_road, sb->prev_bus.nav_next_road, "");
+    V23_SET_STR(nav,  V23_AT_action,    in->nav_action, sb->prev_bus.nav_action, "");
+    V23_SET_STR(nav,  V23_AT_turnType,  in->nav_turn_type, sb->prev_bus.nav_turn_type, "straight");
 
-    JSValue sys = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, sys, "mapLive", JS_NewBool(ctx, in->sys_map_live));
-    JS_SetPropertyStr(ctx, sys, "night",   JS_NewBool(ctx, in->sys_night));
-    JS_SetPropertyStr(ctx, sys, "acc",     JS_NewBool(ctx, in->sys_acc));
-    JS_SetPropertyStr(ctx, sys, "time",    JS_NewFloat64(ctx, in->sys_time));
-    JS_SetPropertyStr(ctx, sys, "dt",      JS_NewFloat64(ctx, in->sys_dt));
-    JS_SetPropertyStr(ctx, sys, "fps",     JS_NewInt32(ctx, in->sys_fps));
-    JS_SetPropertyStr(ctx, sys, "mapFps",  JS_NewInt32(ctx, in->sys_map_fps));
-    JS_SetPropertyStr(ctx, sys, "width",   JS_NewInt32(ctx, V23_CANVAS_W));
-    JS_SetPropertyStr(ctx, sys, "height",  JS_NewInt32(ctx, V23_CANVAS_H));
-    JS_SetPropertyStr(ctx, b, "sys", sys);
+    JSValue sys = sb->bus_sys;
+    V23_SET_BOOL(sys, V23_AT_mapLive, in->sys_map_live);
+    V23_SET_BOOL(sys, V23_AT_night,   in->sys_night);
+    V23_SET_BOOL(sys, V23_AT_acc,     in->sys_acc);
+    V23_SET_F64(sys,  V23_AT_time,    in->sys_time);
+    V23_SET_F64(sys,  V23_AT_dt,      in->sys_dt);
+    V23_SET_I32(sys,  V23_AT_fps,     in->sys_fps);
+    V23_SET_I32(sys,  V23_AT_mapFps,  in->sys_map_fps);
 
-    JSValue conf = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, conf, "show",     JS_NewBool(ctx, in->conf_show));
-    JS_SetPropertyStr(ctx, conf, "r_show",   JS_NewBool(ctx, in->conf_r_show));
-    JS_SetPropertyStr(ctx, conf, "bars",     JS_NewBool(ctx, in->conf_bars));
-    JS_SetPropertyStr(ctx, conf, "alpha",    JS_NewInt32(ctx, in->conf_alpha));
-    JS_SetPropertyStr(ctx, conf, "nav_box",  JS_NewInt32(ctx, in->conf_nav_box));
-    JS_SetPropertyStr(ctx, conf, "tank_l",   JS_NewInt32(ctx, in->conf_tank_l));
-    JS_SetPropertyStr(ctx, conf, "nav_side", JS_NewString(ctx, in->conf_nav_side[0] ? in->conf_nav_side : "right"));
-    JS_SetPropertyStr(ctx, conf, "accent",   JS_NewString(ctx, in->conf_accent[0] ? in->conf_accent : "#22d3ee"));
-    JS_SetPropertyStr(ctx, b, "conf", conf);
+    JSValue conf = sb->bus_conf;
+    V23_SET_BOOL(conf, V23_AT_show,     in->conf_show);
+    V23_SET_BOOL(conf, V23_AT_r_show,   in->conf_r_show);
+    V23_SET_BOOL(conf, V23_AT_bars,     in->conf_bars);
+    V23_SET_I32(conf,  V23_AT_alpha,    in->conf_alpha);
+    V23_SET_I32(conf,  V23_AT_nav_box,  in->conf_nav_box);
+    V23_SET_I32(conf,  V23_AT_tank_l,   in->conf_tank_l);
+    V23_SET_STR(conf,  V23_AT_nav_side, in->conf_nav_side, sb->prev_bus.conf_nav_side, "right");
+    V23_SET_STR(conf,  V23_AT_accent,   in->conf_accent, sb->prev_bus.conf_accent, "#22d3ee");
 
-    JSValue media = JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx, media, "active",   JS_NewBool(ctx, in->media_active));
-    JS_SetPropertyStr(ctx, media, "playing",  JS_NewBool(ctx, in->media_playing));
-    JS_SetPropertyStr(ctx, media, "hasCover", JS_NewBool(ctx, in->media_has_cover));
-    JS_SetPropertyStr(ctx, media, "coverSeq", JS_NewInt32(ctx, in->media_cover_seq));
-    JS_SetPropertyStr(ctx, media, "posMs",    JS_NewFloat64(ctx, in->media_pos_ms));
-    JS_SetPropertyStr(ctx, media, "durMs",    JS_NewFloat64(ctx, in->media_dur_ms));
-    JS_SetPropertyStr(ctx, media, "source",   JS_NewString(ctx, in->media_source));
-    JS_SetPropertyStr(ctx, media, "app",      JS_NewString(ctx, in->media_app));
-    JS_SetPropertyStr(ctx, media, "title",    JS_NewString(ctx, in->media_title));
-    JS_SetPropertyStr(ctx, media, "artist",   JS_NewString(ctx, in->media_artist));
-    JS_SetPropertyStr(ctx, media, "album",    JS_NewString(ctx, in->media_album));
-    JS_SetPropertyStr(ctx, b, "media", media);
+    JSValue media = sb->bus_media;
+    V23_SET_BOOL(media, V23_AT_active,   in->media_active);
+    V23_SET_BOOL(media, V23_AT_playing,  in->media_playing);
+    V23_SET_BOOL(media, V23_AT_hasCover, in->media_has_cover);
+    V23_SET_I32(media,  V23_AT_coverSeq, in->media_cover_seq);
+    V23_SET_F64(media,  V23_AT_posMs,    in->media_pos_ms);
+    V23_SET_F64(media,  V23_AT_durMs,    in->media_dur_ms);
+    V23_SET_STR(media,  V23_AT_source,   in->media_source, sb->prev_bus.media_source, "");
+    V23_SET_STR(media,  V23_AT_app,      in->media_app, sb->prev_bus.media_app, "");
+    V23_SET_STR(media,  V23_AT_title,    in->media_title, sb->prev_bus.media_title, "");
+    V23_SET_STR(media,  V23_AT_artist,   in->media_artist, sb->prev_bus.media_artist, "");
+    V23_SET_STR(media,  V23_AT_album,    in->media_album, sb->prev_bus.media_album, "");
 
-    return b;
+    #undef V23_SET_F64
+    #undef V23_SET_I32
+    #undef V23_SET_BOOL
+    #undef V23_SET_STR
+
+    sb->prev_bus = *in;
+    sb->prev_bus_valid = 1;
 }
 
 static void v23_extract_js_error(JSContext *ctx, v23_guard_t *g, char *out, size_t cap) {
@@ -1419,11 +1537,23 @@ static int v23_sandbox_init(v23_sandbox_t *sb, const v23_draw_ops_t *ops) {
     sb->draw_ctx = v23_build_draw_ctx(sb->ctx);
     sb->theme_state = JS_NewObject(sb->ctx);
     sb->entries = JS_UNDEFINED;
+    v23_init_bus_objects(sb);
     return 0;
 }
 
 static void v23_sandbox_destroy(v23_sandbox_t *sb) {
     if (!sb->ctx) return;
+    JS_FreeValue(sb->ctx, sb->bus_nav_lanes);
+    JS_FreeValue(sb->ctx, sb->bus_media);
+    JS_FreeValue(sb->ctx, sb->bus_conf);
+    JS_FreeValue(sb->ctx, sb->bus_sys);
+    JS_FreeValue(sb->ctx, sb->bus_nav);
+    JS_FreeValue(sb->ctx, sb->bus_cond);
+    JS_FreeValue(sb->ctx, sb->bus_ready);
+    JS_FreeValue(sb->ctx, sb->bus_obj);
+    for (int i = 0; i < V23_AT_COUNT; i++) {
+        if (sb->atoms[i] != JS_ATOM_NULL) JS_FreeAtom(sb->ctx, sb->atoms[i]);
+    }
     JS_FreeValue(sb->ctx, sb->entries);
     JS_FreeValue(sb->ctx, sb->theme_state);
     JS_FreeValue(sb->ctx, sb->draw_ctx);
@@ -1523,9 +1653,9 @@ static int v23_sandbox_render_frame(v23_sandbox_t *sb, const v23_bus_t *bus_data
     int idx = sb->active_idx;
     if (idx < 0 || idx >= sb->entry_count) idx = 0;
     JSValue ent = JS_GetPropertyUint32(sb->ctx, sb->entries, (uint32_t)idx);
-    JSValue fn  = JS_GetPropertyStr(sb->ctx, ent, "render");
-    JSValue bus = v23_marshal_bus(sb->ctx, bus_data);
-    JSValue argv[3] = { sb->draw_ctx, bus, sb->theme_state };
+    JSValue fn  = JS_GetProperty(sb->ctx, ent, sb->atoms[V23_AT_render]);
+    v23_update_bus(sb, bus_data);
+    JSValue argv[3] = { sb->draw_ctx, sb->bus_obj, sb->theme_state };
 
     sb->guard.draw_calls = 0;
     sb->guard.phase = V23_PHASE_FRAME;
@@ -1550,7 +1680,6 @@ static int v23_sandbox_render_frame(v23_sandbox_t *sb, const v23_bus_t *bus_data
     sb->guard.last_wall_us = wall_elapsed;
     sb->guard.last_cpu_us = cpu_elapsed;
 
-    JS_FreeValue(sb->ctx, bus);
     JS_FreeValue(sb->ctx, fn);
     JS_FreeValue(sb->ctx, ent);
 

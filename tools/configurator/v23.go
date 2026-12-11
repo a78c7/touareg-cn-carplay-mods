@@ -5,6 +5,7 @@ package main
 //   - themes_user/my_theme.js  : optional single-file 1..8 skin JS bundle written once via USB flash
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ const v23MaxThemeBytes = 128 * 1024
 
 type v23State struct {
 	Enabled   bool   `json:"enabled"`
+	VinylSkin bool   `json:"vinylSkin"`
 	HasTheme  bool   `json:"hasTheme"`
 	ThemeSize int    `json:"themeSize"`
 	ThemeName string `json:"themeName"`
@@ -24,8 +26,28 @@ type v23State struct {
 
 type v23ApplyReq struct {
 	Enabled     bool   `json:"enabled"`
-	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear"
+	VinylSkin   bool   `json:"vinylSkin,omitempty"`
+	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear" | "vinyl"
 	ThemeCode   string `json:"themeCode,omitempty"`
+}
+
+func embeddedVinylTheme() ([]byte, error) {
+	b, err := web.ReadFile("web/vinyl_music_theme.js")
+	if err != nil || len(b) == 0 {
+		return nil, fmt.Errorf("内置黑胶音乐皮肤模板缺失：%v", err)
+	}
+	return b, nil
+}
+
+func isVinylMusicTheme(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	if tpl, err := embeddedVinylTheme(); err == nil && bytes.Equal(bytes.TrimSpace(b), bytes.TrimSpace(tpl)) {
+		return true
+	}
+	s := string(b)
+	return strings.Contains(s, `id: "vinyl_music"`) && strings.Contains(s, `author: "touareg-cn-carplay-mods"`)
 }
 
 var (
@@ -50,7 +72,9 @@ func (p pkg) readV23() v23State {
 		return st
 	}
 	tp := filepath.Join(dir, "themes_user", "my_theme.js")
+	var themeBytes []byte
 	if b, err := os.ReadFile(tp); err == nil && len(b) > 0 {
+		themeBytes = b
 		st.HasTheme = true
 		st.ThemeSize = len(b)
 		if m := reV23Name.FindSubmatch(b); len(m) >= 2 {
@@ -61,12 +85,20 @@ func (p pkg) readV23() v23State {
 	}
 	// 与车机 install.sh 保持一致：有 v23_mode，或存在非空自定义皮肤且未显式写 v23_off，均视作启用 v23
 	st.Enabled = isFile(filepath.Join(dir, "v23_mode")) || (st.HasTheme && !isFile(filepath.Join(dir, "v23_off")))
+	st.VinylSkin = st.Enabled && st.HasTheme && isVinylMusicTheme(themeBytes)
 	return st
 }
 
 func validateV23(r v23ApplyReq) error {
-	if r.ThemeAction != "" && r.ThemeAction != "keep" && r.ThemeAction != "set" && r.ThemeAction != "clear" {
+	if r.ThemeAction != "" && r.ThemeAction != "keep" && r.ThemeAction != "set" && r.ThemeAction != "clear" && r.ThemeAction != "vinyl" {
 		return fmt.Errorf("无效的 v23 皮肤操作：%s", r.ThemeAction)
+	}
+	if r.VinylSkin || r.ThemeAction == "vinyl" {
+		b, err := embeddedVinylTheme()
+		if err != nil {
+			return err
+		}
+		return validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: string(b)})
 	}
 	if r.ThemeAction != "set" {
 		return nil
@@ -95,7 +127,24 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 	var logs []string
 	userDir := filepath.Join(dir, "themes_user")
 	themePath := filepath.Join(userDir, "my_theme.js")
-	switch r.ThemeAction {
+	action := r.ThemeAction
+	if r.VinylSkin && action != "set" {
+		action = "vinyl"
+	}
+	switch action {
+	case "vinyl":
+		vb, err := embeddedVinylTheme()
+		if err != nil {
+			return logs, err
+		}
+		if err := os.MkdirAll(userDir, 0o755); err != nil {
+			return logs, err
+		}
+		if err := writeFileSync(themePath, vb, 0o644); err != nil {
+			return logs, err
+		}
+		r.Enabled = true
+		logs = append(logs, fmt.Sprintf("黑胶音乐皮肤（选装）：已写入公开版双主题 vinyl_music_theme.js（%.1f KB，含约 0.5 秒歌词延迟；方向盘双击 OK 键可在经典导航地图 ↔ 黑胶音乐间切换）", float64(len(vb))/1024.0))
 	case "set":
 		if err := os.MkdirAll(userDir, 0o755); err != nil {
 			return logs, err
@@ -111,7 +160,7 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 			}
 		}
 		_ = os.Remove(userDir)
-		logs = append(logs, "已清除 U 盘自定义皮肤（恢复使用内置默认 60fps 经典版）")
+		logs = append(logs, "已清除 U 盘自定义皮肤（保持经典全屏导航 + 原版左右信息框）")
 	}
 
 	flagPath := filepath.Join(dir, "v23_mode")
@@ -123,7 +172,7 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 		if isFile(offPath) {
 			_ = os.Remove(offPath)
 		}
-		logs = append(logs, "v23.0 60fps 皮肤引擎：已启用（可选，异常自动退回 v22.1 经典通道）")
+		logs = append(logs, "v23 皮肤引擎：已启用（30fps 双纹理稳态，异常自动退回经典通道）")
 	} else {
 		if isFile(flagPath) {
 			if err := os.Remove(flagPath); err != nil {
@@ -137,7 +186,7 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 		} else if isFile(offPath) {
 			_ = os.Remove(offPath)
 		}
-		logs = append(logs, "v23.0 60fps 皮肤引擎：关闭（默认稳跑 v22.1 经典通道）")
+		logs = append(logs, "v23 皮肤引擎：关闭（默认保持经典全屏导航 + 原版左右信息框）")
 	}
 	return logs, nil
 }

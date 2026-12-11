@@ -236,17 +236,9 @@ typedef struct {
     char   cover[256];
 } v23_media_state_parsed_t;
 
-/* 读取并解析 /tmp/media.state（4096B 栈缓冲防全中文超长元数据截断末尾 END=1；半写/截断无独立 END=1 行时返回 0 保持旧态） */
-static inline int v23_media_read_state_file(const char *path, v23_media_state_parsed_t *out) {
-    if (!path || !path[0] || !out) return 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    char buf[V23_MEDIA_STATE_BUF_SZ];
-    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
-    fclose(f);
-    buf[n] = '\0';
-    if (n <= 8u) return 0;
-
+/* 解析 media.state 文本缓冲（要求带独立 END=1 哨兵防半写撕裂）；供 SHM 与文件读端共用 */
+static inline int v23_media_parse_state_buf(char *buf, v23_media_state_parsed_t *out) {
+    if (!buf || !out) return 0;
     v23_media_state_parsed_t st;
     memset(&st, 0, sizeof(st));
     int seen_end = 0;
@@ -283,6 +275,19 @@ static inline int v23_media_read_state_file(const char *path, v23_media_state_pa
     return 1;
 }
 
+/* 读取并解析 /tmp/media.state（4096B 栈缓冲防全中文超长元数据截断末尾 END=1；半写/截断无独立 END=1 行时返回 0 保持旧态） */
+static inline int v23_media_read_state_file(const char *path, v23_media_state_parsed_t *out) {
+    if (!path || !path[0] || !out) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    char buf[V23_MEDIA_STATE_BUF_SZ];
+    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
+    fclose(f);
+    buf[n] = '\0';
+    if (n <= 8u) return 0;
+    return v23_media_parse_state_buf(buf, out);
+}
+
 #ifndef V23_MEDIA_RETRY_ONLY
 
 #define STBI_ONLY_JPEG
@@ -296,7 +301,20 @@ static inline int v23_media_read_state_file(const char *path, v23_media_state_pa
 #define STB_IMAGE_STATIC
 #define STBI_ASSERT(x) ((void)0)
 #define STB_IMAGE_IMPLEMENTATION
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#ifdef __clang__
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#endif
+#endif
 #include "stb_image.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #define V23_COVER_SZ         384
 #define V23_BLUR_W           128
@@ -413,7 +431,25 @@ static const char *v23_fs_mblur =
 static void *v23_media_worker_entry(void *arg);
 
 static void v23_media_init(v23_media_ctx_t *mc) {
+    /* 惰性初始化保留此前轻量轮询已缓存的 raw_* 元数据，避免首次 drawCover 丢失当前歌曲路径 */
+    v23_media_ctx_t saved = *mc;
     memset(mc, 0, sizeof(*mc));
+    mc->last_poll_ms  = saved.last_poll_ms;
+    mc->raw_active    = saved.raw_active;
+    mc->raw_playing   = saved.raw_playing;
+    mc->raw_cseq      = saved.raw_cseq;
+    mc->raw_seq       = saved.raw_seq;
+    mc->has_pos_stamp = saved.has_pos_stamp;
+    mc->raw_pos_ms    = saved.raw_pos_ms;
+    mc->raw_dur_ms    = saved.raw_dur_ms;
+    mc->pos_stamp_us  = saved.pos_stamp_us;
+    v23_media_copy_str(mc->raw_source, sizeof(mc->raw_source), saved.raw_source);
+    v23_media_copy_str(mc->raw_app,    sizeof(mc->raw_app),    saved.raw_app);
+    v23_media_copy_str(mc->raw_title,  sizeof(mc->raw_title),  saved.raw_title);
+    v23_media_copy_str(mc->raw_artist, sizeof(mc->raw_artist), saved.raw_artist);
+    v23_media_copy_str(mc->raw_album,  sizeof(mc->raw_album),  saved.raw_album);
+    v23_media_copy_str(mc->raw_cover,  sizeof(mc->raw_cover),  saved.raw_cover);
+
     pthread_mutex_init(&mc->wmx, NULL);
     pthread_cond_init(&mc->wcv, NULL);
     mc->stage_cov  = (uint8_t *)malloc((size_t)V23_COVER_SZ * (size_t)V23_COVER_SZ * 4u);
@@ -477,7 +513,6 @@ static void v23_media_init(v23_media_ctx_t *mc) {
     }
 
     mc->blur_fade = 1.0f;
-    mc->has_pos_stamp = 0;
     if (mc->stage_cov && mc->stage_blur) {
         pthread_attr_t pattr;
         pthread_attr_init(&pattr);
@@ -505,13 +540,21 @@ static void v23_media_destroy(v23_media_ctx_t *mc) {
     free(mc->stage_cov);  mc->stage_cov  = NULL;
     free(mc->stage_blur); mc->stage_blur = NULL;
     if (mc->prog_blur && v23gl.DeleteProgram) v23gl.DeleteProgram(mc->prog_blur);
+    mc->prog_blur = 0;
     if (v23gl.DeleteTextures) {
         if (mc->cover_tex) v23gl.DeleteTextures(1, &mc->cover_tex);
         if (mc->blur_tex) v23gl.DeleteTextures(1, &mc->blur_tex);
         if (mc->blur_prev_tex) v23gl.DeleteTextures(1, &mc->blur_prev_tex);
     }
+    mc->cover_tex = mc->blur_tex = mc->blur_prev_tex = 0;
+    mc->cover_valid = mc->blur_valid = mc->blur_has_prev = 0;
+    mc->allow_cover_decode = 0;
+    mc->loaded_cover_path[0] = '\0';
+    v23_cover_retry_reset(&mc->retry);
     for (int i = 0; i < V23_MTEXT_SLOTS; i++) {
         if (mc->tslot[i].tex && v23gl.DeleteTextures) v23gl.DeleteTextures(1, &mc->tslot[i].tex);
+        mc->tslot[i].tex = 0;
+        mc->tslot[i].valid = 0;
         free(mc->tslot[i].buf);
         mc->tslot[i].buf = NULL;
     }
@@ -853,6 +896,18 @@ static void v23_media_reload_cover(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
     pthread_mutex_unlock(&mc->wmx);
 }
 
+static void v23_media_ensure_init(v23_media_ctx_t *mc, GLuint *cur_tex0_ptr) {
+    if (!mc) return;
+    if (!mc->inited) {
+        v23_media_init(mc);
+        if (cur_tex0_ptr) *cur_tex0_ptr = 0;
+    }
+    if (!mc->allow_cover_decode) {
+        mc->allow_cover_decode = 1;
+        v23_media_reload_cover(mc, cur_tex0_ptr);
+    }
+}
+
 static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float dt, uint64_t now_us, GLuint *cur_tex0_ptr) {
     if (!mc || !bus) return;
     uint64_t now_ms = now_us / 1000ULL;
@@ -862,7 +917,15 @@ static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float
         mc->last_poll_ms = now_ms;
         did_poll = 1;
         v23_media_state_parsed_t st;
-        if (v23_media_read_state_file(V23_MEDIA_STATE_PATH, &st)) {
+        int got = 0;
+        if (g_dash_shm) {
+            char mbuf[TOUAREG_MEDIA_LINE_CAP];
+            if (touareg_shm_read_media(g_dash_shm, mbuf, sizeof(mbuf), NULL, NULL)) {
+                got = v23_media_parse_state_buf(mbuf, &st);
+            }
+        }
+        if (!got) got = v23_media_read_state_file(V23_MEDIA_STATE_PATH, &st);
+        if (got) {
             /* 仅在进度值真正变动或刚恢复播放时刷新插值锚点，避免歌词/封面触发 seq++ 时进度条往回回弹 */
             double new_pos = st.pos_ms >= 0.0 ? st.pos_ms : 0.0;
             int new_act = st.active ? 1 : 0;

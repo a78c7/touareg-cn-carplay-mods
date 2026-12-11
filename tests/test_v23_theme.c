@@ -26,6 +26,7 @@ typedef struct {
     int dash_left_n, dash_right_n, nav_left_n, nav_right_n;
     int sleep_ms_on_clear;
     float last_r, last_g, last_b, last_a;
+    float last_blur_darken, last_blur_vignette, last_cover_alpha;
     float cover_rots[16];
     int   cover_rot_n;
     char last_text[128];
@@ -68,12 +69,19 @@ static void m_nav(void *u, float x, float y, float w, float h, int a) {
     if (x < 500.0f) m->nav_left_n++; else m->nav_right_n++;
 }
 static void m_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgba_t c) { (void)x;(void)y;(void)sz;(void)c; mock_rec_t *m = (mock_rec_t *)u; m->arrow_n++; snprintf(m->last_arrow, sizeof(m->last_arrow), "%s", tp ? tp : ""); }
-static void m_cover_blur(void *u, const v23_cover_blur_opts_t *o) { (void)o; ((mock_rec_t *)u)->cover_blur_n++; }
+static void m_cover_blur(void *u, const v23_cover_blur_opts_t *o) {
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->cover_blur_n++;
+    if (o) { m->last_blur_darken = o->darken; m->last_blur_vignette = o->vignette; }
+}
 static void m_cover(void *u, float x, float y, float w, float h, const v23_cover_opts_t *o) {
     (void)x; (void)y; (void)w; (void)h;
     mock_rec_t *m = (mock_rec_t *)u;
     m->cover_n++;
-    if (o && m->cover_rot_n < 16) m->cover_rots[m->cover_rot_n++] = o->rotation_deg;
+    if (o) {
+        m->last_cover_alpha = o->alpha;
+        if (m->cover_rot_n < 16) m->cover_rots[m->cover_rot_n++] = o->rotation_deg;
+    }
 }
 static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) { (void)slot;(void)s;(void)x;(void)y;(void)o; ((mock_rec_t *)u)->media_text_n++; }
 
@@ -734,6 +742,103 @@ int main(void) {
         }
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
+    /* 15. v25.0: bus.heading / ready.heading / ready.incline + persistent bus + vinyl_music_theme.js zero play/pause blur flicker */
+    {
+        mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+        v23_draw_ops_t ops = make_ops(&rec);
+        v23_sandbox_t sb;
+        v23_sandbox_init(&sb, &ops);
+        const char *hdg_js =
+            "const THEME = { id:'hdg_test', name:'航向测试' };\n"
+            "function render(ctx, bus) {\n"
+            "  ctx.clear(0,0,0,1);\n"
+            "  ctx.text(Math.round(bus.heading) + '|' + (bus.ready.heading?1:0) + '|' + (bus.ready.incline?1:0), 100, 100);\n"
+            "}\n";
+        if (v23_sandbox_load_code(&sb, "hdg_test.js", hdg_js, strlen(hdg_js)) != 0) {
+            fprintf(stderr, "FAIL v25 heading load: %s\n", sb.last_err);
+            fails++;
+        } else {
+            v23_bus_t bus = make_bus(1, 0);
+            bus.heading = 284.0;
+            bus.ready_heading = 1;
+            bus.ready_incline = 0;
+            for (int f = 0; f < 30; f++) {
+                bus.heading = (double)((284 + f) % 360);
+                if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0) {
+                    fprintf(stderr, "FAIL v25 persistent bus frame %d: %s\n", f, sb.last_err);
+                    fails++;
+                    break;
+                }
+            }
+            if (strcmp(rec.last_text, "313|1|0") != 0) {
+                fprintf(stderr, "FAIL v25 heading bus mismatch: got '%s'\n", rec.last_text);
+                fails++;
+            }
+        }
+        v23_sandbox_destroy(&sb);
+
+        /* 验证公开版黑胶皮肤播放/暂停毛玻璃亮度恒定无闪烁 */
+        FILE *vf = fopen("tools/preview/vinyl_music_theme.js", "rb");
+        if (!vf) {
+            fprintf(stderr, "FAIL v25 missing tools/preview/vinyl_music_theme.js\n");
+            fails++;
+        } else {
+            fseek(vf, 0, SEEK_END);
+            long vsz = ftell(vf);
+            fseek(vf, 0, SEEK_SET);
+            char *vcode = (char *)malloc((size_t)vsz + 1u);
+            if (!vcode || fread(vcode, 1, (size_t)vsz, vf) != (size_t)vsz) {
+                fprintf(stderr, "FAIL v25 read vinyl_music_theme.js\n");
+                fails++;
+            } else {
+                vcode[vsz] = '\0';
+                memset(&rec, 0, sizeof(rec));
+                v23_sandbox_init(&sb, &ops);
+                if (v23_sandbox_load_code(&sb, "vinyl_music_theme.js", vcode, (size_t)vsz) != 0 || sb.entry_count != 2) {
+                    fprintf(stderr, "FAIL v25 vinyl load: cnt=%d err='%s'\n", sb.entry_count, sb.last_err);
+                    fails++;
+                } else {
+                    v23_bus_t bus = make_bus(1, 0);
+                    bus.media_active = 1;
+                    bus.media_has_cover = 1;
+                    bus.media_playing = 1;
+                    bus.media_pos_ms = 42000;
+                    bus.media_dur_ms = 210000;
+                    snprintf(bus.media_title, sizeof(bus.media_title), "晴天");
+                    snprintf(bus.media_artist, sizeof(bus.media_artist), "周杰伦");
+                    /* 切到主题 2 (vinyl_music) */
+                    sb.active_idx = 1;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0) {
+                        fprintf(stderr, "FAIL v25 vinyl playing render: %s\n", sb.last_err);
+                        fails++;
+                    }
+                    float play_darken = rec.last_blur_darken;
+                    float play_vig    = rec.last_blur_vignette;
+                    float play_calpha = rec.last_cover_alpha;
+
+                    bus.media_playing = 0;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0) {
+                        fprintf(stderr, "FAIL v25 vinyl paused render: %s\n", sb.last_err);
+                        fails++;
+                    }
+                    if (rec.cover_blur_n < 2 || rec.cover_n < 2 ||
+                        fabsf(rec.last_blur_darken - play_darken) > 1e-4f ||
+                        fabsf(rec.last_blur_vignette - play_vig) > 1e-4f ||
+                        fabsf(rec.last_cover_alpha - play_calpha) > 1e-4f) {
+                        fprintf(stderr, "FAIL v25 vinyl play/pause blur flicker: blur=%d cov=%d play(%.2f,%.2f,%.2f) vs pause(%.2f,%.2f,%.2f)\n",
+                                rec.cover_blur_n, rec.cover_n,
+                                play_darken, play_vig, play_calpha,
+                                rec.last_blur_darken, rec.last_blur_vignette, rec.last_cover_alpha);
+                        fails++;
+                    }
+                }
+                v23_sandbox_destroy(&sb);
+            }
+            free(vcode);
+            fclose(vf);
+        }
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + v25 heading/persistent-bus/vinyl-no-flicker)\n");
     return fails;
 }

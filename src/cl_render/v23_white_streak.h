@@ -52,6 +52,67 @@ static inline int v23_detect_white_streak_row(const uint8_t *cur, const uint8_t 
 }
 
 /*
+ * 同坐标逐像素「非白 -> 绝对纯白」底图蒸发检测（2026-12-11 实车 7 组真白闪 + 留蓝湖半清空穿透图实锤）：
+ * - 输入为 QNX RGBX8888 小端 [B, G, R, X] 探针缓冲（默认 160x64，中央有效地图视口 x=24..136, y=8..56，步长 2）；
+ * - 专门解决高德底图两类漏网闪白：
+ *   1) 分图层半清空（绿地蒸发为纯白 RGB>=248、蓝湖留 1 帧致边缘数不降反暴涨骗过 is_crisp_day_map）；
+ *   2) 白天浅色城区底图（经 Tegra VIC 限幅扩张后 prev_nbright 逼近/超过 35% 导致 white_streak 自关）。
+ * - 物理断层实测（7/7 真白闪 vs 114 km/h 正常行驶）：
+ *   真白闪 cur_pw248=81.8%~96.8%, evap=81.9%~96.8%, nw_drop=82.2%~97.0%；
+ *   正常高速滚动 cur_pw248=4.7%, evap=4.3%, nw_drop=3.0%（拉开约 20 倍断层）。
+ * - 阈值：prev 非白占比 >= 10%，且 cur_pw248 >= 75%、jump >= 18%、evap >= 60%、nw_drop >= 60%。
+ * 返回 1 表示命中底图蒸发白闪，0 表示正常帧。
+ */
+static inline int v23_detect_white_evap(const uint8_t *cur, const uint8_t *prev,
+                                        int w, int h,
+                                        int *out_evap_pct, int *out_nw_drop_pct) {
+    if (out_evap_pct) *out_evap_pct = 0;
+    if (out_nw_drop_pct) *out_nw_drop_pct = 0;
+    if (!cur || !prev || w < 16 || h < 8) return 0;
+
+    int x_start = (w >= 160) ? 24 : 0;
+    int x_end   = (w >= 160) ? (w - 24) : w;
+    int y_start = (h >= 32)  ? 8  : 0;
+    int y_end   = (h >= 32)  ? (h - 8) : h;
+
+    uint32_t total = 0, cur_w248 = 0, prev_w248 = 0;
+    uint32_t prev_nw = 0, cur_nw = 0, evap_cnt = 0;
+
+    for (int y = y_start; y < y_end; y += 2) {
+        const uint8_t *rc = cur  + (size_t)y * (size_t)w * 4u;
+        const uint8_t *rp = prev + (size_t)y * (size_t)w * 4u;
+        for (int x = x_start; x < x_end; x += 2) {
+            const uint8_t *pc = rc + (size_t)x * 4u;
+            const uint8_t *pp = rp + (size_t)x * 4u;
+            int cw = (pc[2] >= 248u && pc[1] >= 248u && pc[0] >= 248u);
+            int pw = (pp[2] >= 248u && pp[1] >= 248u && pp[0] >= 248u);
+            int pnw = (pp[2] < 240u || pp[1] < 240u || pp[0] < 240u);
+            int cnw = (pc[2] < 240u || pc[1] < 240u || pc[0] < 240u);
+            total++;
+            if (cw) cur_w248++;
+            if (pw) prev_w248++;
+            if (pnw) {
+                prev_nw++;
+                if (cw) evap_cnt++;
+            }
+            if (cnw) cur_nw++;
+        }
+    }
+    if (total == 0u || prev_nw * 10u < total) return 0;
+
+    int cur_pct  = (int)((cur_w248 * 100u) / total);
+    int prev_pct = (int)((prev_w248 * 100u) / total);
+    int jump_pct = cur_pct - prev_pct;
+    int evap_pct = (int)((evap_cnt * 100u) / prev_nw);
+    int nw_drop  = (prev_nw > cur_nw) ? (int)(((prev_nw - cur_nw) * 100u) / prev_nw) : 0;
+
+    if (out_evap_pct) *out_evap_pct = evap_pct;
+    if (out_nw_drop_pct) *out_nw_drop_pct = nw_drop;
+
+    return (cur_pct >= 75 && jump_pct >= 18 && evap_pct >= 60 && nw_drop >= 60) ? 1 : 0;
+}
+
+/*
  * 专辑封面 RGBA 缩放（零额外 libm 符号依赖）：
  * - 当 scw < dw || sch < dh（低清小图放大，如 HiCar 盒子 128x128 -> 384x384）时走双线性插值；
  * - 否则（降采样）走区域盒式平均，抗锯齿且无混叠。

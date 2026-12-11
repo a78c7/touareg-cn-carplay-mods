@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "cluster_h264_shm.h"
+#include "touareg_state_shm.h"
 #include "cl_conf_parse.h"
 #include "clusterd_wd.h"
 #include "cl_chacha.h"
@@ -208,194 +209,68 @@ static void test_cl_probe_production_nal_and_aead(void) {
     printf("  [PASS] cl_nal_pack.h + cl_chacha.h production: 32-bit wrap attacks, lensz=1/2/4 expansion & pt fallback\n");
 }
 
-/* ---------------- 3. v23 3 槽并发置换压力测试与状态机边界 ---------------- */
+/* ---------------- 3. v25.0 真实生产 touareg_state_shm.h 无锁 Seqlock 并发压力测试 ---------------- */
 
 typedef struct {
-    pthread_mutex_t mx;
-    int cpu_free;
-    int cpu_ready;
-    int cpu_front;
-    int has_fresh;
-    uint32_t buf[3];
-    volatile int stop;
-    int produced;
-    int consumed;
-} sim_3slot_t;
+    touareg_state_shm_t *shm;
+    volatile int done;
+} shm_stress_ctx_t;
 
-static void check_perm3(int a, int b, int c) {
-    assert(a >= 0 && a < 3 && b >= 0 && b < 3 && c >= 0 && c < 3);
-    assert(a != b && b != c && a != c);
-}
-
-static void *sim_producer(void *arg) {
-    sim_3slot_t *s = (sim_3slot_t *)arg;
+static void *shm_stress_writer(void *arg) {
+    shm_stress_ctx_t *ctx = (shm_stress_ctx_t *)arg;
+    char dline[128], mline[128];
     for (int i = 1; i <= 5000; i++) {
-        pthread_mutex_lock(&s->mx);
-        check_perm3(s->cpu_free, s->cpu_ready, s->cpu_front);
-        int cslot = s->cpu_free;
-        pthread_mutex_unlock(&s->mx);
-
-        s->buf[cslot] = (uint32_t)i;
-
-        pthread_mutex_lock(&s->mx);
-        check_perm3(s->cpu_free, s->cpu_ready, s->cpu_front);
-        int old_ready = s->cpu_ready;
-        s->cpu_ready = cslot;
-        s->cpu_free = old_ready;
-        s->has_fresh = 1;
-        s->produced++;
-        check_perm3(s->cpu_free, s->cpu_ready, s->cpu_front);
-        pthread_mutex_unlock(&s->mx);
+        int dn = snprintf(dline, sizeof(dline), "n=%d spd=%d.0 hdg=%d incok=1 ssok=1 p360ok=1",
+                          i, i % 180, (i * 7) % 360);
+        touareg_shm_write_dash(ctx->shm, dline, (size_t)dn, (uint64_t)(10000 + i));
+        int mn = snprintf(mline, sizeof(mline), "active=1\nplaying=1\ntitle=Track_%d\nEND=1\n", i);
+        touareg_shm_write_media(ctx->shm, mline, (size_t)mn, (uint64_t)(20000 + i));
     }
-    s->stop = 1;
+    ctx->done = 1;
     return NULL;
 }
 
-static void test_v23_state_machines(void) {
-    /* 3a. 3 槽 cpu_buf 多线程真实无竞争置换压力测试 */
-    sim_3slot_t s;
-    memset(&s, 0, sizeof(s));
-    pthread_mutex_init(&s.mx, NULL);
-    s.cpu_free = 0; s.cpu_ready = 1; s.cpu_front = 2;
-    pthread_t pt;
-    assert(pthread_create(&pt, NULL, sim_producer, &s) == 0);
-    uint32_t prev_val = 0u;
-    while (!s.stop || s.has_fresh) {
-        int slot = -1;
-        pthread_mutex_lock(&s.mx);
-        check_perm3(s.cpu_free, s.cpu_ready, s.cpu_front);
-        if (s.has_fresh) {
-            int old_front = s.cpu_front;
-            s.cpu_front = s.cpu_ready;
-            s.cpu_ready = old_front;
-            s.has_fresh = 0;
-            slot = s.cpu_front;
-            s.consumed++;
-            check_perm3(s.cpu_free, s.cpu_ready, s.cpu_front);
-        }
-        pthread_mutex_unlock(&s.mx);
-        if (slot >= 0) {
-            uint32_t v = s.buf[slot];
-            assert(v >= prev_val && v <= 5000u);
-            prev_val = v;
-        }
-    }
-    pthread_join(pt, NULL);
-    pthread_mutex_destroy(&s.mx);
-    assert(s.produced == 5000 && s.consumed > 0);
+static void test_touareg_state_shm_seqlock(void) {
+    touareg_state_shm_t *shm = (touareg_state_shm_t *)calloc(1, sizeof(*shm));
+    assert(shm != NULL);
+    /* 未初始化（magic=0）时读端必须安全返回 0 */
+    char buf[TOUAREG_DASH_LINE_CAP];
+    uint64_t ts = 0; uint32_t seq = 0;
+    assert(touareg_shm_read_dash(shm, buf, sizeof(buf), &ts, &seq) == 0);
+    assert(touareg_shm_read_media(shm, buf, sizeof(buf), &ts, &seq) == 0);
 
-    /* 3b. 3 槽私有纹理轮转 + force_full 不扣减 map_full_upload_rem */
-    {
-        const int V23_MAP_FB_BUFS = 3;
-        int fb_idx = 0, rem = V23_MAP_FB_BUFS;
-        int force_full = 1, do_full = 1;
-        if (!force_full && do_full && rem > 0) rem--;
-        fb_idx = (fb_idx + 1) % V23_MAP_FB_BUFS;
-        assert(rem == 3 && fb_idx == 1);
-        int seen[3] = { 0, 0, 0 };
-        for (int k = 0; k < 3; k++) {
-            force_full = 0; do_full = (rem > 0);
-            assert(do_full == 1);
-            if (!force_full && do_full && rem > 0) rem--;
-            fb_idx = (fb_idx + 1) % V23_MAP_FB_BUFS;
-            seen[fb_idx] = 1;
-        }
-        assert(rem == 0 && seen[0] && seen[1] && seen[2]);
-    }
+    touareg_shm_init(shm);
+    assert(shm->magic == TOUAREG_STATE_SHM_MAGIC && shm->version == TOUAREG_STATE_SHM_VER);
 
-    /* 3c. skip_swap 强清 + 紧边缘与负坐标覆盖 is_fullscreen_opaque */
-    {
-        int force_clear_next = 0, pending_clear = 0, win_w = 1920, win_h = 639;
-        float x = 0.5f, y = 0.0f, w = 1920.0f, h = 639.0f;
-        assert((!force_clear_next && x <= 0.0f && y <= 0.0f && (x + w) >= (float)win_w && (y + h) >= (float)win_h) == 0);
-        /* 负坐标平移 (-100, 0, 1920, 639) 右侧有 100px 未覆盖，绝不可跳过 glClear */
-        x = -100.0f;
-        assert((!force_clear_next && x <= 0.0f && y <= 0.0f && (x + w) >= (float)win_w && (y + h) >= (float)win_h) == 0);
-        force_clear_next = 1; pending_clear = 1; x = 0.0f;
-        int fs_opaque = (!force_clear_next && x <= 0.0f && y <= 0.0f && (x + w) >= (float)win_w && (y + h) >= (float)win_h);
-        if (fs_opaque) pending_clear = 0;
-        assert(fs_opaque == 0 && pending_clear == 1);
-    }
-
-    /* 3d. WHITE_SHIELD 拦截（含高德 99% 纯白瓦片重绘 tile_whiteout）不污染 count 且 20 帧/650ms 上限自动放行 */
-    {
-        uint32_t count = 16u;
-        uint8_t hold_frames = 0u;
-        uint16_t last_valid_edges = 153u;
-        uint8_t last_valid_blks = 6u;
-        uint8_t last_valid_nbright = 37u;
-        /* 正常白天高德帧 (glitch_0.ppm frame[0]: mean_l=232, nbright=37%, edges=153, blks=6/8) 绝不误触 */
-        {
-            int ml = 232, nb = 37, ed = 153, blks = 6;
-            int is_classic = (ml >= 202 && nb >= 94 && ed <= 24 && blks <= 2);
-            int is_tile = (ml >= 240 && nb >= 94 && ed <= 60 &&
-                           (uint32_t)ed * 3u <= (uint32_t)last_valid_edges &&
-                           nb >= (int)last_valid_nbright + 15);
-            assert(is_classic == 0 && is_tile == 0);
+    shm_stress_ctx_t ctx = { shm, 0 };
+    pthread_t wt;
+    assert(pthread_create(&wt, NULL, shm_stress_writer, &ctx) == 0);
+    uint32_t last_dseq = 0, last_mseq = 0;
+    int reads_ok = 0;
+    while (!ctx.done || reads_ok < 10) {
+        if (touareg_shm_read_dash(shm, buf, sizeof(buf), &ts, &seq)) {
+            assert((seq & 1u) == 0u && seq >= last_dseq);
+            int nval = 0, spd = 0, hdg = -1;
+            assert(sscanf(buf, "n=%d spd=%d.0 hdg=%d", &nval, &spd, &hdg) == 3);
+            assert(nval >= 1 && nval <= 5000 && spd == (nval % 180) && hdg == ((nval * 7) % 360));
+            assert(ts == (uint64_t)(10000 + nval));
+            last_dseq = seq;
+            reads_ok++;
         }
-        /* 高德纯白瓦片重载帧 (glitch_0.ppm frame[1]: mean_l=254, nbright=99%, edges=24, blks=5/8) 必须命中 tile_whiteout */
-        {
-            int ml = 254, nb = 99, ed = 24, blks = 5;
-            int is_classic = (ml >= 202 && nb >= 94 && ed <= 24 && blks <= 2);
-            int is_tile = (ml >= 240 && nb >= 94 && ed <= 60 &&
-                           (uint32_t)ed * 3u <= (uint32_t)last_valid_edges &&
-                           nb >= (int)last_valid_nbright + 15);
-            int had_valid = (last_valid_edges >= 45u && last_valid_blks >= 4u);
-            assert(had_valid == 1 && is_classic == 0 && is_tile == 1);
-            /* 驻车 4fps 连续 2 帧约 500ms 在 650ms 窗口内必须全部拦截且不污染 count */
-            for (int f = 0; f < 2; f++) {
-                uint64_t dt_ms = (uint64_t)f * 250ULL;
-                assert(hold_frames < 20u && dt_ms <= 650ULL);
-                hold_frames++;
-            }
-            assert(count == 16u && hold_frames == 2u);
-            /* 真实持久纯白界面持续到 >650ms 或满 20 帧必须自动放行 */
-            hold_frames = 0u;
-            for (int f = 0; f < 20; f++) {
-                assert(hold_frames < 20u && ((uint64_t)f * 33ULL) <= 650ULL);
-                hold_frames++;
-            }
-            assert(count == 16u && hold_frames == 20u);
-            assert(!(hold_frames < 20u));
-            count++;
-            assert(count == 17u);
+        if (touareg_shm_read_media(shm, buf, sizeof(buf), &ts, &seq)) {
+            assert((seq & 1u) == 0u && seq >= last_mseq);
+            assert(strstr(buf, "END=1\n") != NULL);
+            last_mseq = seq;
         }
+        if (ctx.done && last_dseq >= 10000u) break;
     }
-
-    /* 3e. Atlas 帧头水位（槽数 + 行高）与第二遍批次 2*px+16 保守预判 */
-    {
-        const int ATLAS_MAX = 512, ATLAS_SZ = 1024;
-        assert((25 >= (ATLAS_MAX * 3) / 4 || 780 >= (ATLAS_SZ * 3) / 4) == 1);
-        assert((384 >= (ATLAS_MAX * 3) / 4 || 300 >= (ATLAS_SZ * 3) / 4) == 1);
-        /* 最大粗体字号 px=180 且 cur_y=600, row_h=60 -> 600+60+360+16=1036 >= 1024，提前 flush batch */
-        assert((600 + 60 + 180 * 2 + 16 >= ATLAS_SZ) == 1);
-    }
-
-    /* 3f. 非零拷贝 3 槽池 14ms 节拍门槛：30fps VSync ±6ms 抖动下不漏接 20fps 推流（对比旧 28ms 必漏帧） */
-    {
-        /* 模拟上一帧在 39ms 才 swap 完、本帧提前在 66ms swap（dt=27ms），新帧已在 50ms 到达 */
-        uint64_t last_flip_us = 39000ULL;
-        uint64_t t_now = 66000ULL;
-        assert((t_now - last_flip_us) < 28000ULL);   /* 旧 28ms 门槛误拒本帧 */
-        assert((t_now - last_flip_us) >= 14000ULL);  /* 新 14ms 门槛正常接帧 */
-        /* 模拟连续 20 帧 (50ms/帧) 遇 30fps ±6ms 抖动 VSync，累计上传应全部接住 */
-        int uploaded_new = 0;
-        uint64_t lf = 0ULL;
-        for (int k = 1; k <= 20; k++) {
-            uint64_t frame_arrival = (uint64_t)k * 50000ULL;
-            /* 第 1 个 >= frame_arrival 的带抖动 33.3ms VSync 点 */
-            uint64_t vsync_idx = (frame_arrival + 33332ULL) / 33333ULL;
-            int64_t jitter = (vsync_idx & 1u) ? -6000LL : 6000LL;
-            uint64_t t_vsync = (uint64_t)((int64_t)(vsync_idx * 33333ULL) + jitter);
-            if (t_vsync < frame_arrival) t_vsync += 33333ULL;
-            if (lf == 0ULL || (t_vsync - lf) >= 14000ULL) {
-                uploaded_new++;
-                lf = t_vsync;
-            }
-        }
-        assert(uploaded_new == 20);
-    }
-    printf("  [PASS] v23 3-slot MT permutation, 3-buf pool, force_clear_next, WHITE_SHIELD, atlas guard & 14ms pacing\n");
+    pthread_join(wt, NULL);
+    assert(touareg_shm_read_dash(shm, buf, sizeof(buf), &ts, &seq) == 1);
+    assert(strstr(buf, "n=5000 ") != NULL && ts == 15000ULL);
+    assert(touareg_shm_read_media(shm, buf, sizeof(buf), &ts, &seq) == 1);
+    assert(strstr(buf, "title=Track_5000\nEND=1\n") != NULL && ts == 25000ULL);
+    free(shm);
+    printf("  [PASS] v25.0 touareg_state_shm.h lock-free Seqlock MT concurrent stress (5000 writes, 0 torn reads)\n");
 }
 
 /* ---------------- 4. Issue #14 v23 冷启动顺序门控与固化文件解锁状态机回归 ---------------- */
@@ -527,8 +402,80 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     free(prev);
     free(cur);
 
-    /* 3d) 核验 v23_gles.c 超时放行分支必须同步更新 last_valid_slot = cur_slot（防 #14 10 秒死循环）
-     * 且包含 is_crisp_day_map 清晰白天切换护栏 */
+    /* 3d) v23_detect_white_evap 同坐标原地变白蒸发判据回归（全清空、留蓝湖半清空、白天浅底城区、正常滚动不误报） */
+    {
+        uint8_t *ep = (uint8_t *)calloc((size_t)W * (size_t)H, 4u);
+        uint8_t *ec = (uint8_t *)calloc((size_t)W * (size_t)H, 4u);
+        assert(ep && ec);
+        int evap = 0, drop = 0;
+
+        /* 场景 A：绿地 (B=199,G=240,R=186) + 4 块蓝湖 (B=255,G=244,R=183) 正常图 -> 绿地全变纯白、蓝湖保留（复现实车 glitch_0） */
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                uint8_t *p = ep + ((size_t)y * (size_t)W + (size_t)x) * 4u;
+                uint8_t *c = ec + ((size_t)y * (size_t)W + (size_t)x) * 4u;
+                int is_lake = ((x >= 36 && x < 54 && y >= 14 && y < 34) ||
+                               (x >= 96 && x < 114 && y >= 22 && y < 44));
+                if (is_lake) {
+                    p[0] = 255; p[1] = 244; p[2] = 183; p[3] = 255;
+                    c[0] = 255; c[1] = 244; c[2] = 183; c[3] = 255;
+                } else {
+                    p[0] = 199; p[1] = 240; p[2] = 186; p[3] = 255;
+                    c[0] = 255; c[1] = 255; c[2] = 255; c[3] = 255;
+                }
+            }
+        }
+        assert(v23_detect_white_evap(ec, ep, W, H, &evap, &drop) == 1);
+        assert(evap >= 75 && drop >= 75);
+
+        /* 场景 B：白天浅底高白城区（prev 已有 55% 纯白、45% 道路建筑非白）突然清空至 95% 纯白 -> 必须拦截 */
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                uint8_t *p = ep + ((size_t)y * (size_t)W + (size_t)x) * 4u;
+                uint8_t *c = ec + ((size_t)y * (size_t)W + (size_t)x) * 4u;
+                int was_white = ((x + y) % 20 < 11); /* ~55% white */
+                if (was_white) {
+                    p[0] = 252; p[1] = 252; p[2] = 252; p[3] = 255;
+                } else {
+                    p[0] = 180; p[1] = 200; p[2] = 210; p[3] = 255;
+                }
+                /* 95% 纯白，留 5% 绿线车标 */
+                if (x >= 76 && x < 82) {
+                    c[0] = 80; c[1] = 190; c[2] = 60; c[3] = 255;
+                } else {
+                    c[0] = 255; c[1] = 255; c[2] = 255; c[3] = 255;
+                }
+            }
+        }
+        assert(v23_detect_white_evap(ec, ep, W, H, &evap, &drop) == 1);
+        assert(evap >= 80 && drop >= 80);
+
+        /* 场景 C：白天浅底城区正常滚动（55% -> 58% 纯白，略微平移）-> 绝不误报 */
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                uint8_t *c = ec + ((size_t)y * (size_t)W + (size_t)x) * 4u;
+                int now_white = ((x + y + 2) % 20 < 12); /* ~60% white */
+                if (now_white) {
+                    c[0] = 252; c[1] = 252; c[2] = 252; c[3] = 255;
+                } else {
+                    c[0] = 180; c[1] = 200; c[2] = 210; c[3] = 255;
+                }
+            }
+        }
+        assert(v23_detect_white_evap(ec, ep, W, H, &evap, &drop) == 0);
+
+        /* 场景 D：高德暖白底 #F5F3EE (B=238,G=243,R=245) 全屏切换 -> 因未达 248 绝不误报 */
+        for (int i = 0; i < W * H; i++) {
+            ep[i * 4 + 0] = 60;  ep[i * 4 + 1] = 70;  ep[i * 4 + 2] = 80;  ep[i * 4 + 3] = 255;
+            ec[i * 4 + 0] = 238; ec[i * 4 + 1] = 243; ec[i * 4 + 2] = 245; ec[i * 4 + 3] = 255;
+        }
+        assert(v23_detect_white_evap(ec, ep, W, H, &evap, &drop) == 0);
+
+        free(ep);
+        free(ec);
+    }
+
+    /* 3e) 核验 v23_gles.c / clusterd.c / navbox.c / cl_wired_rg.c / carlife_probe.c 五项架构防回退护栏 */
     {
         FILE *gf = fopen("src/cl_render/v23_gles.c", "rb");
         assert(gf != NULL);
@@ -541,14 +488,109 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
         assert(fread(gt, 1, (size_t)gsz, gf) == (size_t)gsz);
         gt[gsz] = '\0';
         fclose(gf);
-        const char *p_day = strstr(gt, "int is_crisp_day_map =");
-        const char *p_str = p_day ? strstr(p_day, "v23_detect_white_streak_row(") : NULL;
-        assert(p_day != NULL && p_str != NULL && p_day < p_str);
+        /* white_evap 严格不受 !is_crisp_day_map 豁免，且超时放行同步推进 last_valid_slot */
+        const char *p_evap_decl = strstr(gt, "int is_white_evap");
+        const char *p_evap_call = p_evap_decl ? strstr(p_evap_decl, "v23_detect_white_evap(") : NULL;
+        const char *p_evap_end  = p_evap_call ? strchr(p_evap_call, ';') : NULL;
+        assert(p_evap_decl != NULL && p_evap_call != NULL && p_evap_end != NULL);
+        {
+            size_t elen = (size_t)(p_evap_end - p_evap_decl);
+            char *ebuf = (char *)malloc(elen + 1u);
+            assert(ebuf != NULL);
+            memcpy(ebuf, p_evap_decl, elen);
+            ebuf[elen] = '\0';
+            assert(strstr(ebuf, "is_crisp_day_map") == NULL);
+            free(ebuf);
+        }
+        const char *p_day  = strstr(gt, "int is_crisp_day_map =");
+        const char *p_str  = p_day ? strstr(p_day, "v23_detect_white_streak_row(") : NULL;
+        assert(p_day != NULL && p_str != NULL);
         const char *p_rel = strstr(gt, "650ms 的真实浅白界面");
         const char *p_sl  = p_rel ? strstr(p_rel, "g_v23_probe.last_valid_slot") : NULL;
         const char *p_el  = p_rel ? strstr(p_rel, "} else {") : NULL;
         assert(p_rel != NULL && p_sl != NULL && p_el != NULL && p_sl < p_el);
+        /* 解码与 GL 线程恢复默认优先级 [10]，且 skip_copy 前置于 screen_blit 并返回 0 */
+        assert(strstr(gt, "v23_lower_thread_priority(") == NULL);
+        const char *p_ondec = strstr(gt, "v23_map_on_decoded_frame(");
+        const char *p_skip  = p_ondec ? strstr(p_ondec, "if (skip_copy) return 0;") : NULL;
+        const char *p_blit  = p_ondec ? strstr(p_ondec, "int rc = screen_blit(") : NULL;
+        assert(p_ondec != NULL && p_skip != NULL && p_blit != NULL && p_skip < p_blit);
         free(gt);
+    }
+    {
+        FILE *cf = fopen("src/clusterd/clusterd.c", "rb");
+        assert(cf != NULL);
+        fseek(cf, 0, SEEK_END);
+        long csz = ftell(cf);
+        assert(csz > 0 && csz < 256 * 1024);
+        fseek(cf, 0, SEEK_SET);
+        char *ct = (char *)malloc((size_t)csz + 1u);
+        assert(ct && fread(ct, 1, (size_t)csz, cf) == (size_t)csz);
+        ct[csz] = '\0';
+        fclose(cf);
+        const char *p_va = strstr(ct, "static int pick_va(");
+        assert(p_va && strstr(p_va, "char st[16384]") && strstr(p_va, "current_slot:") &&
+               strstr(p_va, "g_nav_off_since_ms") && strstr(p_va, "2000ULL"));
+        const char *p_ns = strstr(ct, "if (new_stream)");
+        assert(p_ns && strstr(p_ns, "g_nav_state_valid = 0") && strstr(p_ns, "g_nav_off_since_ms = 0ULL"));
+        const char *p_wt = strstr(ct, "static void write_tmp_file_once(");
+        const char *p_wt_end = p_wt ? strstr(p_wt, "static void state_shm_init") : NULL;
+        assert(p_wt && p_wt_end && strstr(p_wt, "ftruncate(") < p_wt_end &&
+               strstr(p_wt, "if (off == len)") < p_wt_end);
+        free(ct);
+    }
+    {
+        FILE *nf = fopen("src/cl_render/navbox.c", "rb");
+        assert(nf != NULL);
+        fseek(nf, 0, SEEK_END);
+        long nsz = ftell(nf);
+        assert(nsz > 0 && nsz < 256 * 1024);
+        fseek(nf, 0, SEEK_SET);
+        char *nt = (char *)malloc((size_t)nsz + 1u);
+        assert(nt && fread(nt, 1, (size_t)nsz, nf) == (size_t)nsz);
+        nt[nsz] = '\0';
+        fclose(nf);
+        assert(strstr(nt, "NAV_EXIT_DEBOUNCE_MS") && strstr(nt, "nav_mono_ms()"));
+        /* 非 live 态文件清零时必须统一清 g_nav_latest_valid，口令卡退出遇 rc==0 补绘导航卡 */
+        const char *p_rd = strstr(nt, "static int nav_read_state_shared(void)");
+        const char *p_pl = p_rd ? strstr(p_rd, "static int nav_poll(void)") : NULL;
+        assert(p_rd && p_pl && strstr(p_rd, "g_nav_latest_valid = 0;\n        g_nav_raw_len = -1;\n        return -1;") < p_pl);
+        assert(strstr(p_pl, "g_nav_latest_valid && g_nav_latest.live && g_nav_mode_cur != 2") != NULL);
+        free(nt);
+    }
+    {
+        /* cl_wired_rg.c 与 carlife_probe.c 写 /tmp/cluster_cp.state 严禁先 O_TRUNC，必须写满后 ftruncate */
+        const char *writers[2] = {
+            "src/cluster-probe/wired/cl_wired_rg.c",
+            "src/carlife/carlife_probe.c"
+        };
+        for (int wi = 0; wi < 2; wi++) {
+            FILE *wf = fopen(writers[wi], "rb");
+            assert(wf != NULL);
+            fseek(wf, 0, SEEK_END);
+            long wsz = ftell(wf);
+            assert(wsz > 0 && wsz < 256 * 1024);
+            fseek(wf, 0, SEEK_SET);
+            char *wt = (char *)malloc((size_t)wsz + 1u);
+            assert(wt && fread(wt, 1, (size_t)wsz, wf) == (size_t)wsz);
+            wt[wsz] = '\0';
+            fclose(wf);
+            const char *p_open = strstr(wt, wi == 0 ? "open(g_state_path," : "static void write_state_atomic(");
+            if (wi == 1 && p_open) p_open = strstr(p_open, "open(path,");
+            assert(p_open != NULL);
+            const char *p_close = strstr(p_open, "close(fd);");
+            assert(p_close != NULL);
+            size_t slen = (size_t)(p_close - p_open);
+            char *sbuf = (char *)malloc(slen + 1u);
+            assert(sbuf != NULL);
+            memcpy(sbuf, p_open, slen);
+            sbuf[slen] = '\0';
+            assert(strstr(sbuf, "O_TRUNC") == NULL);
+            assert(strstr(sbuf, "ftruncate(fd,") != NULL);
+            assert(strstr(sbuf, "errno == EINTR") != NULL);
+            free(sbuf);
+            free(wt);
+        }
     }
 
     /* 4) 低清封面 64x64 渐变图双线性放大到 384x384：零越界、平滑过渡、Alpha=255 */
@@ -595,8 +637,45 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     ct[csz] = '\0';
     fclose(cf);
     const char *p_stall = strstr(ct, "if (active && stall >= 20)");
-    const char *p_gles  = strstr(ct, "int want_gles60 = (!active");
-    assert(p_stall != NULL && p_gles != NULL && p_gles > p_stall);
+    const char *p_idle  = strstr(ct, "int want_v23_idle = (!active");
+    assert(p_stall != NULL && p_idle != NULL && p_idle > p_stall);
+    assert(strstr(ct, "cluster/gles60_mode") == NULL); /* P1-5: retired gles60_mode must not gate v23_idle */
+    assert(strstr(ct, "/mnt/app/eso/bin/apps/cluster/v23_idle") != NULL);
+    assert(strstr(ct, "TOUAREG_UDP_BRIDGE_PORT") != NULL);
+    assert(strstr(ct, "touareg_state_shm.h") != NULL);
+
+    /* P0-3 regression guard: dash_refresh_latest must be mutex-protected with generation counter & 5s ACC expiry */
+    {
+        FILE *df = fopen("src/cl_render/dash.c", "rb");
+        assert(df != NULL);
+        fseek(df, 0, SEEK_END);
+        long dsz = ftell(df);
+        fseek(df, 0, SEEK_SET);
+        char *dt = (char *)malloc((size_t)dsz + 1u);
+        assert(dt != NULL && fread(dt, 1, (size_t)dsz, df) == (size_t)dsz);
+        dt[dsz] = '\0';
+        fclose(df);
+        assert(strstr(dt, "g_dash_latest_mx") != NULL);
+        assert(strstr(dt, "g_dash_latest_gen") != NULL);
+        assert(strstr(dt, "g_dash_poll_gen") != NULL);
+        assert(strstr(dt, "dash_get_latest_snapshot") != NULL);
+        assert(strstr(dt, "dash_elapsed_ms") != NULL);
+        assert(strstr(dt, "dash_mono_ms") != NULL);
+        free(dt);
+        /* 3-slot ping-pong texture pool regression guard for dash_tex & nav_tex in v23_gles.c */
+        FILE *vf = fopen("src/cl_render/v23_gles.c", "rb");
+        assert(vf != NULL);
+        fseek(vf, 0, SEEK_END);
+        long vsz = ftell(vf);
+        fseek(vf, 0, SEEK_SET);
+        char *vt = (char *)malloc((size_t)vsz + 1u);
+        assert(vt != NULL && fread(vt, 1, (size_t)vsz, vf) == (size_t)vsz);
+        vt[vsz] = '\0';
+        fclose(vf);
+        assert(strstr(vt, "GLuint dash_tex[2][V23_MAP_FB_BUFS];") != NULL);
+        assert(strstr(vt, "GLuint nav_tex[V23_MAP_FB_BUFS];") != NULL);
+        free(vt);
+    }
 
     /* 5a. mono_sec 使用 CLOCK_MONOTONIC 且全文件禁止在计时/超时差值中使用 time(NULL) */
     const char *p_mono = strstr(ct, "static time_t mono_sec(void)");
@@ -631,8 +710,8 @@ static void test_white_streak_bilinear_and_clusterd_order(void) {
     assert(p_fst < p_mmap && p_szck < p_mmap);
 
     /* 5c. v23_idle 20s 超时分支必须计入 v23_fail_cnt 并落盘 /tmp/v23_fallback_v22 */
-    const char *p_idle_branch = strstr(ct, "} else if (want_gles60)");
-    const char *p_idle_to     = p_idle_branch ? strstr(p_idle_branch, "mono_sec() - started >= (time_t)(v23_child ? 20 : 8)") : NULL;
+    const char *p_idle_branch = strstr(ct, "} else if (want_v23_idle)");
+    const char *p_idle_to     = p_idle_branch ? strstr(p_idle_branch, "mono_sec() - started >= 20") : NULL;
     const char *p_idle_fail   = p_idle_to ? strstr(p_idle_to, "++v23_fail_cnt >= 2") : NULL;
     const char *p_idle_fb     = p_idle_fail ? strstr(p_idle_fail, "/tmp/v23_fallback_v22") : NULL;
     assert(p_idle_branch != NULL && p_idle_to != NULL && p_idle_fail != NULL && p_idle_fb != NULL);
@@ -1393,7 +1472,7 @@ int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
     test_cl_probe_production_nal_and_aead();
-    test_v23_state_machines();
+    test_touareg_state_shm_seqlock();
     test_v23_theme_watch_boot_and_unlock();
     test_white_streak_bilinear_and_clusterd_order();
     test_v23_media_cover_retry_fsm();

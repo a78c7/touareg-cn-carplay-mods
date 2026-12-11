@@ -130,6 +130,21 @@ func TestValidateWifiPinPolicy(t *testing.T) {
 	if len(rp) != 6 || rp[0] == '0' {
 		t.Fatalf("unexpected randomPin6: %q", rp)
 	}
+	// 验证 randomPin6 首位 1~9 均匀分布（无历史 0->8 的 20% 偏差）
+	var firstCnt [10]int
+	const samples = 1800
+	for i := 0; i < samples; i++ {
+		pin := randomPin6()
+		if len(pin) != 6 || pin[0] < '1' || pin[0] > '9' {
+			t.Fatalf("invalid randomPin6 sample: %q", pin)
+		}
+		firstCnt[pin[0]-'0']++
+	}
+	for d := 1; d <= 9; d++ {
+		if firstCnt[d] < 120 || firstCnt[d] > 290 {
+			t.Fatalf("randomPin6 first-digit %d count=%d looks biased (expected ~200 of %d)", d, firstCnt[d], samples)
+		}
+	}
 }
 
 func TestWifiUpdateScriptWithoutQnxTr(t *testing.T) {

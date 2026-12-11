@@ -147,8 +147,8 @@ static const ota_slot_t OTA_ALLOWLIST[] = {
 
 /* 已退役的历史 A/B 排查标志文件白名单（无 8080 UI 入口，仅在 OTA 落盘成功后自动清理防残留污染；
  * 绝不纳入仍在 8080 UI 使用或用户自主配置的现役开关，如 v23_rate10 / v23_fps20 /
- * v23_mode / gles60_mode / v23_rate60 / v23_no_white_shield / switch_off /
- * siri_short / zoom_flip / ka_off / disable / safe_mode） */
+ * v23_mode / v23_rate60 / v23_no_white_shield / switch_off / auto_ss_off / turn_360_on /
+ * siri_short / zoom_flip / disable / safe_mode） */
 static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
     "v23_always_clear",
     "v23_gl_finish",
@@ -162,6 +162,7 @@ static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
     "v23_no_fifo",
     "v23_force_vis0",
     "v23_keep_vis1",
+    "gles60_mode",
     NULL
 };
 
@@ -611,6 +612,27 @@ OTA_MAYBE_UNUSED static int ota_verify_tar_with_keys(const char *app_root, const
     return rc;
 }
 
+/* 判断该白名单槽位是否允许在本机覆盖更新：
+ *   1) 仅覆盖车机已安装的普通文件（不越权新增未装组件）；
+ *   2) 保护单装弹窗屏蔽（未装 VWClusterNav_v6.jar）的车主：v25.0 起弹窗屏蔽已并入 Bundle 97，
+ *      OTA 包内的 VWPopupFilter.jar 为过渡空壳；仅当车机已装 VWClusterNav_v6.jar 时才允许覆盖。 */
+static int ota_slot_eligible(const char *app_root, const ota_verified_meta_t *meta, int idx) {
+    if (!app_root || !meta || !meta->present[idx]) return 0;
+    char dst[512];
+    int dn = snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[idx].rel_dst);
+    if (dn <= 0 || (size_t)dn >= sizeof(dst)) return 0;
+    struct stat dst_st;
+    if (stat(dst, &dst_st) != 0 || !S_ISREG(dst_st.st_mode)) return 0;
+    if (strcmp(OTA_ALLOWLIST[idx].name, "VWPopupFilter.jar") == 0) {
+        char nav_dst[512];
+        int nn = snprintf(nav_dst, sizeof(nav_dst), "%s/eso/hmi/lsd/jars/VWClusterNav_v6.jar", app_root);
+        if (nn <= 0 || (size_t)nn >= sizeof(nav_dst)) return 0;
+        struct stat nav_st;
+        if (stat(nav_dst, &nav_st) != 0 || !S_ISREG(nav_st.st_mode)) return 0;
+    }
+    return 1;
+}
+
 /* 验签并原子安装多槽公钥签名保护的离线 OTA .tar 升级包：
  *   Pass 1/1.5/1.6：纯内存验签与逐文件 SHA-256 校验（失败 0 字节写 eMMC）；
  *   目标预检：至少匹配 1 个车机已安装组件，否则拒绝返回 -24（绝不清空旧备份或误写 ota_version）；
@@ -635,14 +657,10 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         return err;
     }
 
-    /* 目标存在性预检：若包内全部组件在车机均未安装，立即拒绝返回 -24，保护既有备份与 ota_version */
+    /* 目标存在性预检：若包内全部组件在车机均未安装（或仅含需受保护跳过的过渡空壳），立即拒绝返回 -24 */
     int match_count = 0;
     for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-        if (!meta->present[i]) continue;
-        char dst[512];
-        snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-        struct stat dst_st;
-        if (stat(dst, &dst_st) == 0 && S_ISREG(dst_st.st_mode)) match_count++;
+        if (ota_slot_eligible(app_root, meta, i)) match_count++;
     }
     if (match_count == 0) {
         snprintf(msg, msz, "升级包未匹配到车机已安装组件，未执行更新");
@@ -780,18 +798,15 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         }
 
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!meta->present[i]) continue;
+            if (!ota_slot_eligible(app_root, meta, i)) continue;
             char dst[512], bak[512];
             snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
             snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-            struct stat st;
-            if (stat(dst, &st) == 0 && S_ISREG(st.st_mode)) {
-                if (ota_copy_atomic(dst, bak, OTA_ALLOWLIST[i].mode) != 0) {
-                    snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件", OTA_ALLOWLIST[i].name);
-                    err = -19; break;
-                }
-                backed_up[i] = 1;
+            if (ota_copy_atomic(dst, bak, OTA_ALLOWLIST[i].mode) != 0) {
+                snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件", OTA_ALLOWLIST[i].name);
+                err = -19; break;
             }
+            backed_up[i] = 1;
         }
 
         if (!err) {

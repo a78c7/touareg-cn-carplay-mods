@@ -58,10 +58,10 @@ stock)
     if [ "$(vh_state $MOD_PATH/backup/viewhandler_cl.new.zip)" != "patched" ]; then
         echo "abort: patching failed, nothing touched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
     fi
-    cp $MOD_PATH/backup/viewhandler_cl.new.zip $VH
+    cp -v $MOD_PATH/backup/viewhandler_cl.new.zip $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH
     sync
     if [ "$(vh_state $VH)" != "patched" ]; then
-        echo "copy failed, restoring original"; cp -v $BK_VH $VH; sync; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
+        echo "copy failed, restoring original"; cp -v $BK_VH $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH; sync; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
     fi
     rm -f $MOD_PATH/backup/viewhandler_cl.new.zip
     echo "viewhandler.zip CarLife patched" ;;
@@ -81,7 +81,7 @@ elif grep -q "Layout.CarLife.Canvas_Dimension.width=1152" $INFO; then
     if grep -q "Layout.CarLife.Canvas_Dimension.width=1673" /tmp/info_cl_new.txt \
        && grep -q "Layout.CarLife.Canvas_Dimension.height=748" /tmp/info_cl_new.txt \
        && same_lines /tmp/info_cl_new.txt $INFO; then
-        cp -v /tmp/info_cl_new.txt $INFO
+        cp -v /tmp/info_cl_new.txt $INFO.new && chmod 644 $INFO.new && mv -f $INFO.new $INFO
         sync
         echo "new info.txt CarLife canvas:"; grep CarLife $INFO
     else
@@ -126,7 +126,7 @@ else
     ' $SI > /tmp/si_cl_new.json
     if [ "$(grep -c "LD_PRELOAD=$PR" /tmp/si_cl_new.json)" = "1" ] && same_lines /tmp/si_cl_new.json $SI; then
         mount -uw /mnt/system
-        cp -v /tmp/si_cl_new.json $SI
+        cp -v /tmp/si_cl_new.json $SI.new && mv -f $SI.new $SI
         sync
         echo "smartphone_integrator.json patched:"
         grep "carlife_probe.so" $SI

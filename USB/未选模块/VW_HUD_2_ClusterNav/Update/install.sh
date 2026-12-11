@@ -1,7 +1,7 @@
 #!/bin/ksh
 # VW Touareg CN P-series (MH2p_CN_VWG36_P*): CarPlay route guidance -> instrument cluster + HUD, step 2.
 # FREE & OPEN SOURCE: https://github.com/a78c7/touareg-cn-carplay-mods (PolyForm Noncommercial 1.0.0 - DO NOT SELL)
-# The jar keeps the file name VWClusterNav_v6.jar; content is v23.0 (also used by VW_HUD_3_CarPlayCluster).
+# The jar keeps the file name VWClusterNav_v6.jar; content is v25.0 (includes integrated PopupFilter, AutoStartStop, TurnAssist360 & ExtraDSI compass).
 echo "=== Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods (DO NOT SELL) ==="
 # Needs step 1 (VW_HUD_1_RouteGuidance: dio_cluster.so preloaded into dio_manager) already installed.
 # - copies VWClusterNav_v6.jar (Java 1.4 class files, version 48) to /mnt/app/eso/hmi/lsd/jars/, removes older versions
@@ -54,16 +54,29 @@ if [[ ! -e $MOD_PATH/backup/bundles.properties ]]; then
     cp -v $B $MOD_PATH/backup/bundles.properties
 fi
 
-# 2) build updated bundles.properties orthogonally (preserves any other custom bundle like 98 VWPopupFilter)
-OTHER_CNT=$(awk -v bid="$BID" '
+# 2) build updated bundles.properties orthogonally (preserves slot 99 and any third-party bundle;
+#    safely retires legacy bundle 98 ONLY if it is strictly our own VWPopupFilter / VWNoSimPopup, now merged into bundle 97)
+RETIRE_98=$(awk '
+{
+    line = $0; sub(/\r$/, "", line)
+    if (line == "Bundle.Name.98 = VWPopupFilter" || line == "Bundle.Name.98 = VWNoSimPopup") n98 = 1
+    if (line == "Bundle.Activator.98 = vwpopup.Activator" || line == "Bundle.Activator.98 = vwnosim.Activator") a98 = 1
+}
+END { print (n98 == 1 && a98 == 1) ? 1 : 0 }
+' "$B")
+
+OTHER_CNT=$(awk -v bid="$BID" -v r98="$RETIRE_98" '
 /^Bundle\./ {
-    if ($0 ~ ("^Bundle\\.(Name|Activator)\\." bid "[ \t]*=")) next
+    line = $0; sub(/\r$/, "", line)
+    if (line ~ ("^Bundle\\.(Name|Activator)\\." bid "[ \t]*=")) next
+    if (r98 == 1 && (line == "Bundle.Name.98 = VWPopupFilter" || line == "Bundle.Name.98 = VWNoSimPopup" ||
+        line == "Bundle.Activator.98 = vwpopup.Activator" || line == "Bundle.Activator.98 = vwnosim.Activator")) next
     c++
 }
 END { print c+0 }
 ' "$B")
 
-awk -v mode="add" -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" -v bcmt="$BCMT" '
+awk -v mode="add" -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" -v bcmt="$BCMT" -v r98="$RETIRE_98" '
 BEGIN { blanks = 0; skipped = 0 }
 /^Bundle\.Startup\.Lateload[ \t]*=/ {
     for (k = 0; k < blanks; k++) print ""
@@ -76,7 +89,7 @@ BEGIN { blanks = 0; skipped = 0 }
     n = split(rhs, a, ",")
     out = ""
     for (i = 1; i <= n; i++) {
-        if (a[i] != "" && a[i] != bid) {
+        if (a[i] != "" && a[i] != bid && !(r98 == 1 && a[i] == "98")) {
             out = (out == "" ? a[i] : out "," a[i])
         }
     }
@@ -86,7 +99,10 @@ BEGIN { blanks = 0; skipped = 0 }
 }
 {
     line = $0; sub(/\r$/, "", line)
-    if (index(line, "# " bname ":") == 1 || line == ("Bundle.Name." bid " = " bname) || line == ("Bundle.Activator." bid " = " bact)) {
+    if (index(line, "# " bname ":") == 1 || line == ("Bundle.Name." bid " = " bname) || line == ("Bundle.Activator." bid " = " bact) ||
+        (r98 == 1 && (index(line, "# VWPopupFilter:") == 1 || index(line, "# VWNoSimPopup:") == 1 ||
+         line == "Bundle.Name.98 = VWPopupFilter" || line == "Bundle.Name.98 = VWNoSimPopup" ||
+         line == "Bundle.Activator.98 = vwpopup.Activator" || line == "Bundle.Activator.98 = vwnosim.Activator"))) {
         if (skipped == 0 && blanks > 0) blanks--
         skipped = 1
         next
@@ -143,9 +159,13 @@ for old in $JD/VWClusterNav_*.jar; do [[ -f $old && "${old##*/}" != "$JAR" ]] &&
 cp -v $MOD_PATH/$JAR $JD/$JAR.new && chmod 644 $JD/$JAR.new && mv -f $JD/$JAR.new $JD/$JAR
 ls -l $JD
 
-# 2) install updated bundles.properties atomically
+# 2) install updated bundles.properties atomically BEFORE deleting retired legacy bundle 98 jar
 cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B
 rm -f /tmp/bp_new
+if [ "$RETIRE_98" = "1" ]; then
+    rm -fv $JD/VWPopupFilter.jar $JD/VWNoSimPopup.jar $JD/VWNoSimPopup_*.jar
+    echo "retired legacy bundle 98 (VWPopupFilter merged into bundle 97; popup_filter flags preserved)"
+fi
 # 3) record zero-wear J9 crash baseline for 3-crash safe-mode fuse & clean legacy pre-v19 Persist directory
 mkdir -p /mnt/app/eso/bin/apps/cluster
 ls /mnt/crashlogs/java/* 2>/dev/null | awk 'END{print NR+0}' > /mnt/app/eso/bin/apps/cluster/j9_base_crashes

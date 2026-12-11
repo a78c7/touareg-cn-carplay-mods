@@ -10,6 +10,7 @@
  * Build dependencies: libc + libsocket only.
  */
 #include "aeabi_shim.h"
+#include "touareg_state_shm.h"
 #include "web_ui_data.h"
 #include "ota_util.h"
 
@@ -29,7 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifndef __QNXNTO__
+#include <sys/file.h>
+#endif
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -48,6 +53,7 @@
 #define CLUSTER_DIR       "/mnt/app/eso/bin/apps/cluster"
 #define POPUP_FILTER_DIR  "/mnt/app/eso/hmi/lsd/config/popup_filter"
 #define POPUP_FILTER_JAR  "/mnt/app/eso/hmi/lsd/jars/VWPopupFilter.jar"
+#define CLUSTER_NAV_JAR   "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar"
 #define DASH_CONF_PATH    "/mnt/app/eso/bin/apps/cluster/dash.conf"
 #define CL_CONF_PATH      "/mnt/app/eso/bin/apps/cluster/cl.conf"
 #define WIFI_DIR          "/mnt/app/eso/bin/apps/wifi_dev"
@@ -55,6 +61,7 @@
 #define WEB_PIN_PATH      "/mnt/app/eso/bin/apps/wifi_dev/web.pin"
 #define SETUP_PIN_PATH    "/tmp/touareg_setup_pin"
 #define DASH_STATE_PATH   "/tmp/dash.state"
+#define APP_LOCK_PATH     "/var/run/touareg_app.lock"
 #define TEMP_DEV_ON_PATH    "/tmp/wifi_dev_temp_on"
 #define TEMP_DEV_OFF_PATH   "/tmp/wifi_dev_temp_off"
 #define TEMP_DEV_REM_PATH   "/tmp/wifi_dev_temp_remain"
@@ -62,12 +69,31 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v24.3.3"
+#define NETD_VERSION "v25.0"
 #endif
 
 static int g_dry_test = 0;
 static int g_conn_keepalive = 0;
 static uint32_t g_bcm0_ip = 0;
+
+static void advance_snprintf(size_t *l, size_t cap, int n) {
+    if (!l || cap == 0 || n <= 0 || *l >= cap) return;
+    if ((size_t)n >= cap - *l) *l = cap - 1;
+    else *l += (size_t)n;
+}
+
+static size_t clamp_snprintf(int n, size_t cap) {
+    if (n <= 0 || cap == 0) return 0;
+    return ((size_t)n >= cap) ? (cap - 1) : (size_t)n;
+}
+
+static uint64_t diag_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (uint64_t)time(NULL) * 1000ULL;
+}
 
 static void nlog(const char *fmt, ...) {
     va_list ap;
@@ -288,65 +314,17 @@ static int g_ps_clusterd = 0, g_ps_render = 0, g_ps_dio = 0, g_ps_wpa = 0, g_ps_
 /* 零杀进程 wpa_ctrl 热注入状态（复用原厂 wpa_supplicant 控制套接字，避免 kill 原厂进程引发 connectionmanager 重载 devnp-qwdi） */
 #define WPA_MAX_NETS 12
 static int     g_ctrl_ids[WPA_MAX_NETS];
-static uint8_t g_ctrl_ssid_raw[WPA_MAX_NETS][32];
-static size_t  g_ctrl_ssid_len[WPA_MAX_NETS];
 static int     g_ctrl_injected_cnt = 0;
 static int     g_ctrl_connected = 0;
 static int     g_ctrl_orig_ap_scan = -1;
 static int     g_ctrl_orig_filter_ssids = -1;
 static char    g_ctrl_orig_freq_list[128] = "";
-static char    g_ctrl_last_inject_info[512] = "";
-static char    g_ps_stock_wpa_cmd[192] = "";
-
-static void sanitize_wpa_cmdline(const char *src, char *dst, size_t dsz) {
-    if (!dst || dsz == 0) return;
-    dst[0] = '\0';
-    if (!src || !src[0]) return;
-    size_t pos = 0;
-    const char *p = src;
-    while (*p && pos + 2 < dsz) {
-        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-        if (!*p) break;
-        const char *tok = p;
-        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
-        size_t tlen = (size_t)(p - tok);
-        if (pos > 0 && pos + 2 < dsz) dst[pos++] = ' ';
-        /* 仅过滤潜在含密码/密钥的 token，其余命令行参数原样保留以便排障 */
-        int sensitive = 0;
-        for (size_t i = 0; i + 2 < tlen; i++) {
-            int c0 = tolower((unsigned char)tok[i]);
-            int c1 = tolower((unsigned char)tok[i + 1]);
-            int c2 = tolower((unsigned char)tok[i + 2]);
-            if ((c0 == 'p' && c1 == 's' && c2 == 'k') ||
-                (c0 == 'p' && c1 == 'a' && c2 == 's' && i + 3 < tlen && tolower((unsigned char)tok[i + 3]) == 's') ||
-                (c0 == 's' && c1 == 'e' && c2 == 'c' && i + 5 < tlen &&
-                 tolower((unsigned char)tok[i + 3]) == 'r' && tolower((unsigned char)tok[i + 4]) == 'e' &&
-                 tolower((unsigned char)tok[i + 5]) == 't')) {
-                sensitive = 1;
-                break;
-            }
-        }
-        if (sensitive) {
-            const char *red = "[REDACTED]";
-            size_t rl = strlen(red);
-            if (pos + rl >= dsz) rl = dsz - 1 - pos;
-            memcpy(dst + pos, red, rl);
-            pos += rl;
-        } else {
-            if (pos + tlen >= dsz) tlen = dsz - 1 - pos;
-            memcpy(dst + pos, tok, tlen);
-            pos += tlen;
-        }
-    }
-    dst[pos] = '\0';
-}
 
 static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio) {
     if (g_dry_test) {
         const char *tsw = getenv("NETD_TEST_STOCK_WPA");
         *out_clusterd = 1; *out_render = 1; *out_dio = 1;
         g_ps_wpa = 0; g_ps_stock_wpa = (tsw && tsw[0] == '1') ? 1 : 0; g_ps_sshd = 0;
-        g_ps_stock_wpa_cmd[0] = '\0';
         return;
     }
     struct timespec ts;
@@ -354,7 +332,6 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
     if (g_ps_cache_ts == 0 || now >= g_ps_cache_ts + 3) {
         g_ps_cache_ts = now;
         g_ps_clusterd = 0; g_ps_render = 0; g_ps_dio = 0; g_ps_wpa = 0; g_ps_stock_wpa = 0; g_ps_sshd = 0;
-        g_ps_stock_wpa_cmd[0] = '\0';
         if (system("pidin -F '%n %A' >/tmp/.netd_ps 2>/dev/null") == 0) {
             FILE *fp = fopen("/tmp/.netd_ps", "r");
             if (fp) {
@@ -365,10 +342,7 @@ static void refresh_proc_flags(int *out_clusterd, int *out_render, int *out_dio)
                     else if (strstr(line, "dio_manager")) g_ps_dio = 1;
                     else if (strstr(line, "wpa_supplicant")) {
                         if (strstr(line, "wifi_dev/wpa.conf")) g_ps_wpa = 1;
-                        else {
-                            g_ps_stock_wpa = 1;
-                            if (!g_ps_stock_wpa_cmd[0]) sanitize_wpa_cmdline(line, g_ps_stock_wpa_cmd, sizeof(g_ps_stock_wpa_cmd));
-                        }
+                        else g_ps_stock_wpa = 1;
                     }
                     else if (strstr(line, "sshd")) g_ps_sshd = 1;
                 }
@@ -455,7 +429,7 @@ static const char *get_sys_log_dir(void) {
 static size_t append_media_state_summary(char *dst, size_t cap) {
     FILE *fp = fopen(get_media_state_path(), "r");
     if (!fp) {
-        return (size_t)snprintf(dst, cap, "media_state: present=0\n");
+        return clamp_snprintf(snprintf(dst, cap, "media_state: present=0\n"), cap);
     }
     int active = 0, playing = 0, title_len = 0, cover_set = 0, cseq = 0, seq = 0;
     char source[33] = "-", app[33] = "-";
@@ -482,9 +456,9 @@ static size_t append_media_state_summary(char *dst, size_t cap) {
         }
     }
     fclose(fp);
-    return (size_t)snprintf(dst, cap,
+    return clamp_snprintf(snprintf(dst, cap,
         "media_state: present=1 active=%d playing=%d source=%s app=%s title_len=%d cover_set=%d cseq=%d seq=%d\n",
-        active, playing, source, app, title_len, cover_set, cseq, seq);
+        active, playing, source, app, title_len, cover_set, cseq, seq), cap);
 }
 
 static int dir_file_exists(const char *dir, const char *name) {
@@ -523,21 +497,90 @@ static int get_temp_dev_remain_sec(void) {
     return s_last_good_rem > 0 ? s_last_good_rem : 1;
 }
 
-static void read_dash_state(double *out_spd, double *out_odo) {
-    *out_spd = -1.0;
-    *out_odo = -1.0;
+typedef struct {
+    double spd;    /* 表显车速 km/h，无遥测=-1.0 */
+    double odo;    /* 总里程 km，无遥测=-1.0 */
+    double hdg;    /* 真航向角 0..359°，无遥测=-1.0 */
+    int    ssok;   /* 1=配备自动启停，0=未配备，-1=未上报 */
+    int    p360ok; /* 1=配备原厂 360 全景，0=未配备，-1=未上报 */
+    int    incok;  /* 1=配备空悬倾角传感器，0=未配备，-1=未上报 */
+} dash_tele_t;
+
+static const touareg_state_shm_t *g_dash_shm = NULL;
+static uint64_t g_dash_shm_last_try_ms = 0;
+
+/* 懒加载映射 Seqlock 共享内存 /touareg_dash_shm（2s 退避防旧版无 SHM 时频繁 syscall） */
+static const touareg_state_shm_t *get_dash_shm(void) {
+    if (g_dash_shm) return g_dash_shm;
+    uint64_t now_ms = diag_mono_ms();
+    if (g_dash_shm_last_try_ms != 0 && now_ms < g_dash_shm_last_try_ms + 2000ULL) return NULL;
+    g_dash_shm_last_try_ms = now_ms;
+    const char *shm_name = getenv("NETD_DASH_SHM_NAME");
+    if (!shm_name || !shm_name[0]) shm_name = TOUAREG_STATE_SHM_NAME;
+    int sfd = shm_open(shm_name, O_RDONLY, 0);
+    if (sfd < 0) return NULL;
+    struct stat sst;
+    if (fstat(sfd, &sst) != 0 || (size_t)sst.st_size < sizeof(touareg_state_shm_t)) {
+        close(sfd);
+        return NULL;
+    }
+    void *p = mmap(NULL, sizeof(touareg_state_shm_t), PROT_READ, MAP_SHARED, sfd, 0);
+    close(sfd);
+    if (p == MAP_FAILED) return NULL;
+    g_dash_shm = (const touareg_state_shm_t *)p;
+    return g_dash_shm;
+}
+
+/* 优先无锁读取 Seqlock SHM（以 mono_ms 判断新鲜度），未挂载/超时则自动回退 /tmp/dash.state（对称差值防无符号下溢）。
+ * 若测试注入了 NETD_DASH_STATE_PATH，则直读该文件以便单元测试精准控制。 */
+static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
+    if (!out || out_cap < 2u) return 0;
+    out[0] = '\0';
+    const char *env_path = getenv("NETD_DASH_STATE_PATH");
+    int has_env_path = (env_path && env_path[0]);
+
+    if (!has_env_path) {
+        const touareg_state_shm_t *shm = get_dash_shm();
+        uint64_t mono_ms = 0;
+        if (shm && touareg_shm_read_dash(shm, out, out_cap, &mono_ms, NULL)) {
+            uint64_t now_ms = diag_mono_ms();
+            uint64_t age_ms = (now_ms >= mono_ms) ? (now_ms - mono_ms) : (mono_ms - now_ms);
+            if (mono_ms > 0 && age_ms <= max_age_ms) {
+                char *nl = strpbrk(out, "\r\n");
+                if (nl) *nl = '\0';
+                if (out[0]) return 1;
+            }
+            out[0] = '\0';
+        }
+    }
+
+    const char *st_path = has_env_path ? env_path : DASH_STATE_PATH;
     struct stat st;
-    if (stat(DASH_STATE_PATH, &st) != 0) return;
+    if (stat(st_path, &st) != 0 || st.st_size <= 0) return 0;
     time_t now = time(NULL);
-    /* QNX 6.6 ARMv7 下 time_t 为 32 位无符号整型，须先比较大小避免无符号下溢导致行车锁失效 */
+    /* QNX 6.6 ARMv7 下 time_t 为 32 位无符号整型，须先比较大小做对称差值，避免无符号下溢 */
     time_t diff = (now >= st.st_mtime) ? (now - st.st_mtime) : (st.st_mtime - now);
-    if (diff > 5) return;
-    FILE *fp = fopen(DASH_STATE_PATH, "r");
-    if (!fp) return;
-    char buf[2048];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, fp);
+    time_t max_sec = (time_t)(max_age_ms / 1000ULL);
+    if (max_sec < 1) max_sec = 1;
+    if (diff > max_sec) return 0;
+    FILE *fp = fopen(st_path, "r");
+    if (!fp) return 0;
+    size_t n = fread(out, 1, out_cap - 1u, fp);
     fclose(fp);
-    buf[n] = '\0';
+    out[n] = '\0';
+    char *nl = strpbrk(out, "\r\n");
+    if (nl) *nl = '\0';
+    return out[0] != '\0' ? 1 : 0;
+}
+
+static void parse_dash_tele(const char *buf, dash_tele_t *t) {
+    t->spd = -1.0;
+    t->odo = -1.0;
+    t->hdg = -1.0;
+    t->ssok = -1;
+    t->p360ok = -1;
+    t->incok = -1;
+    if (!buf || !buf[0]) return;
     const char *s = buf;
     while (*s) {
         while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t') s++;
@@ -545,17 +588,42 @@ static void read_dash_state(double *out_spd, double *out_odo) {
         const char *eq = strchr(s, '=');
         if (!eq) break;
         size_t kl = (size_t)(eq - s);
-        double v = strtod(eq + 1, NULL);
-        if (kl == 3 && memcmp(s, "spd", 3) == 0) *out_spd = v;
-        else if (kl == 3 && memcmp(s, "odo", 3) == 0) *out_odo = v;
+        if (kl == 3 && memcmp(s, "spd", 3) == 0) t->spd = strtod(eq + 1, NULL);
+        else if (kl == 3 && memcmp(s, "odo", 3) == 0) t->odo = strtod(eq + 1, NULL);
+        else if (kl == 3 && memcmp(s, "hdg", 3) == 0) t->hdg = strtod(eq + 1, NULL);
+        else if (kl == 4 && memcmp(s, "ssok", 4) == 0) t->ssok = atoi(eq + 1) ? 1 : 0;
+        else if (kl == 6 && memcmp(s, "p360ok", 6) == 0) t->p360ok = atoi(eq + 1) ? 1 : 0;
+        else if (kl == 5 && memcmp(s, "incok", 5) == 0) t->incok = atoi(eq + 1) ? 1 : 0;
         while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
     }
 }
 
-static int is_driving_now(void) {
+static void read_dash_state_ext(dash_tele_t *t) {
+    char buf[2048];
+    if (read_dash_state_raw(buf, sizeof(buf), 5000ULL)) {
+        parse_dash_tele(buf, t);
+    } else {
+        parse_dash_tele(NULL, t);
+    }
+}
+
+static void read_dash_state(double *out_spd, double *out_odo) {
+    dash_tele_t t;
+    read_dash_state_ext(&t);
+    if (out_spd) *out_spd = t.spd;
+    if (out_odo) *out_odo = t.odo;
+}
+
+/* 返回：1=确认行驶中(spd>3.0)，0=确认停稳(0<=spd<=3.0)，-1=无车速信号/遥测超时 */
+static int driving_lock_state(void) {
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);
-    return (spd > 3.0);
+    if (spd < 0.0) return -1;
+    return (spd > 3.0) ? 1 : 0;
+}
+
+static int is_driving_now(void) {
+    return (driving_lock_state() > 0);
 }
 
 /* All shell invocations in touareg_netd use compile-time string literals only (no user input). */
@@ -563,14 +631,34 @@ static void run_const_cmd(const char *cmd) {
     if (system(cmd) != 0) {}
 }
 
+static int g_app_lock_fd = -1;
+static int g_app_rw_depth = 0;
+
+/* /mnt/app 读写挂载加 /var/run/touareg_app.lock 独占 flock，防多进程并发 remount 竞态 */
 static void mount_app_rw(void) {
-    if (!g_dry_test) run_const_cmd("mount -uw /mnt/app >/dev/null 2>&1");
+    if (g_dry_test) return;
+    if (g_app_rw_depth == 0) {
+        int lfd = open(APP_LOCK_PATH, O_RDWR | O_CREAT, 0600);
+        if (lfd >= 0) {
+            while (flock(lfd, LOCK_EX) < 0 && errno == EINTR) {}
+            g_app_lock_fd = lfd;
+        }
+        run_const_cmd("mount -uw /mnt/app >/dev/null 2>&1");
+    }
+    g_app_rw_depth++;
 }
 
 static void mount_app_ro(void) {
-    if (!g_dry_test) {
+    if (g_dry_test) return;
+    if (g_app_rw_depth > 0) g_app_rw_depth--;
+    if (g_app_rw_depth == 0) {
         sync();
         run_const_cmd("mount -ur /mnt/app >/dev/null 2>&1");
+        if (g_app_lock_fd >= 0) {
+            (void)flock(g_app_lock_fd, LOCK_UN);
+            close(g_app_lock_fd);
+            g_app_lock_fd = -1;
+        }
     }
 }
 
@@ -814,7 +902,7 @@ static int read_valid_pin_file(const char *pin_path, char *out, size_t osz) {
     return out[0] != '\0';
 }
 
-/* 生成无偏 6 位随机数字初始口令（首位非 0：100000~999999），优先读取 /dev/urandom */
+/* 生成完全无偏 6 位随机数字初始口令（首位 1~9、其余位 0~9），优先读取 /dev/urandom */
 static void gen_random_pin6(char out[7]) {
     unsigned char buf[64];
     int got = 0;
@@ -824,7 +912,11 @@ static void gen_random_pin6(char out[7]) {
             ssize_t r = read(ufd, buf, sizeof(buf));
             if (r <= 0) break;
             for (ssize_t i = 0; i < r && got < 6; i++) {
-                if (buf[i] < 250) {
+                if (got == 0) {
+                    /* 252 = 28 * 9：首位 1..9 严格均匀（消除 0->8 的 20% 偏差） */
+                    if (buf[i] < 252) out[got++] = (char)('1' + (buf[i] % 9));
+                } else if (buf[i] < 250) {
+                    /* 250 = 25 * 10：后 5 位 0..9 严格均匀 */
                     out[got++] = (char)('0' + (buf[i] % 10));
                 }
             }
@@ -837,10 +929,10 @@ static void gen_random_pin6(char out[7]) {
         uint32_t s = (uint32_t)ts.tv_nsec ^ (uint32_t)ts.tv_sec ^ ((uint32_t)getpid() << 16) ^ 0x9e3779b9u;
         while (got < 6) {
             s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-            out[got++] = (char)('0' + (s % 10u));
+            if (got == 0) out[got++] = (char)('1' + (s % 9u));
+            else out[got++] = (char)('0' + (s % 10u));
         }
     }
-    if (out[0] == '0') out[0] = '8';
     out[6] = '\0';
 }
 
@@ -1007,7 +1099,26 @@ typedef struct {
     double trip_base;
 } dash_cfg_t;
 
+static int        g_dash_cfg_valid = 0;
+static time_t     g_dash_cfg_mtime = 0;
+static off_t      g_dash_cfg_size  = 0;
+static ino_t      g_dash_cfg_ino   = 0;
+static dash_cfg_t g_dash_cfg_cache;
+
+static void invalidate_dash_conf_cache(void) {
+    g_dash_cfg_valid = 0;
+}
+
 static void parse_dash_conf(dash_cfg_t *c) {
+    struct stat st;
+    int has_st = (stat(DASH_CONF_PATH, &st) == 0);
+    if (has_st && g_dash_cfg_valid &&
+        st.st_mtime == g_dash_cfg_mtime &&
+        st.st_size == g_dash_cfg_size &&
+        st.st_ino == g_dash_cfg_ino) {
+        *c = g_dash_cfg_cache;
+        return;
+    }
     memset(c, 0, sizeof(*c));
     snprintf(c->items, sizeof(c->items), "%s", "power,torque,g,rpm,oil,gearbox");
     snprintf(c->nav_side, sizeof(c->nav_side), "%s", "right");
@@ -1017,7 +1128,10 @@ static void parse_dash_conf(dash_cfg_t *c) {
     c->nav_box = 1; c->nav_tz = 8;
     c->trip_base = 0.0;
     FILE *fp = fopen(DASH_CONF_PATH, "r");
-    if (!fp) return;
+    if (!fp) {
+        g_dash_cfg_valid = 0;
+        return;
+    }
     char line[512];
     while (fgets(line, sizeof(line), fp)) {
         char *p = line;
@@ -1051,6 +1165,13 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "trip_base") == 0) c->trip_base = strtod(v, NULL);
     }
     fclose(fp);
+    if (has_st) {
+        g_dash_cfg_cache = *c;
+        g_dash_cfg_mtime = st.st_mtime;
+        g_dash_cfg_size = st.st_size;
+        g_dash_cfg_ino = st.st_ino;
+        g_dash_cfg_valid = 1;
+    }
 }
 
 static void parse_cl_conf(int *wide_on, int *wide, int *view) {
@@ -1161,27 +1282,30 @@ static int save_dash_conf(const char *body) {
             }
             if (matched >= 0) {
                 if (!seen[matched]) {
-                    ol += (size_t)snprintf(out + ol, 65536 - ol, "%s=%s\n", keys[matched], vals[matched]);
+                    advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%s=%s\n", keys[matched], vals[matched]));
                     seen[matched] = 1;
                 }
             } else {
                 size_t ll = strlen(line);
-                memcpy(out + ol, line, ll);
-                ol += ll;
+                if (ol + ll < 65536) {
+                    memcpy(out + ol, line, ll);
+                    ol += ll;
+                }
             }
         }
         fclose(fp);
     }
     for (int i = 0; i < 17 && ol + 320 < 65536; i++) {
-        if (!seen[i]) ol += (size_t)snprintf(out + ol, 65536 - ol, "%s=%s\n", keys[i], vals[i]);
+        if (!seen[i]) advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%s=%s\n", keys[i], vals[i]));
     }
 
     mount_app_rw();
     int rc = atomic_write_file(DASH_CONF_PATH, out, ol, 0644);
     mount_app_ro();
     free(out);
-    if (rc == 0 && !g_dry_test) {
-        run_const_cmd("slay -f cl_render >/dev/null 2>&1");
+    if (rc == 0) {
+        invalidate_dash_conf_cache();
+        if (!g_dry_test) run_const_cmd("slay -f cl_render >/dev/null 2>&1");
     }
     return rc;
 }
@@ -1204,23 +1328,25 @@ static int save_cl_conf(const char *body) {
         while (*p == ' ' || *p == '\t') p++;
         if (strncmp(p, "wide=", 5) == 0 || strncmp(p, "#wide=", 6) == 0) {
             if (!seen_w) {
-                ol += (size_t)snprintf(out + ol, 65536 - ol, "%swide=%d\n", wide_on ? "" : "#", wide);
+                advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%swide=%d\n", wide_on ? "" : "#", wide));
                 seen_w = 1;
             }
         } else if (strncmp(p, "view=", 5) == 0 || strncmp(p, "#view=", 6) == 0) {
             if (!seen_v) {
-                ol += (size_t)snprintf(out + ol, 65536 - ol, "%sview=%d\n", wide_on ? "" : "#", view);
+                advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%sview=%d\n", wide_on ? "" : "#", view));
                 seen_v = 1;
             }
         } else {
             size_t ll = strlen(line);
-            memcpy(out + ol, line, ll);
-            ol += ll;
+            if (ol + ll < 65536) {
+                memcpy(out + ol, line, ll);
+                ol += ll;
+            }
         }
     }
     fclose(fp);
-    if (!seen_w) ol += (size_t)snprintf(out + ol, 65536 - ol, "%swide=%d\n", wide_on ? "" : "#", wide);
-    if (!seen_v) ol += (size_t)snprintf(out + ol, 65536 - ol, "%sview=%d\n", wide_on ? "" : "#", view);
+    if (!seen_w) advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%swide=%d\n", wide_on ? "" : "#", wide));
+    if (!seen_v) advance_snprintf(&ol, 65536, snprintf(out + ol, 65536 - ol, "%sview=%d\n", wide_on ? "" : "#", view));
 
     mount_app_rw();
     int rc = atomic_write_file(CL_CONF_PATH, out, ol, 0644);
@@ -1263,9 +1389,9 @@ static int append_wifi_conf(const char *body) {
         snprintf(bak, sizeof(bak), "%s.bak", WPA_CONF_PATH);
         (void)atomic_write_file(bak, out, ol, 0600);
     }
-    ol += (size_t)snprintf(out + ol, 32768 - ol,
+    advance_snprintf(&ol, 32768, snprintf(out + ol, 32768 - ol,
         "\nnetwork={\n    ssid=%s\n    scan_ssid=1\n    psk=\"%s\"\n    key_mgmt=WPA-PSK\n}\n",
-        hex1, psk);
+        hex1, psk));
 
     /* 若包含英文直单引号 '，自动补一条 iOS 弯撇号 ’ (\xe2\x80\x99) */
     if (strchr(ssid, '\'') != NULL) {
@@ -1281,9 +1407,9 @@ static int append_wifi_conf(const char *body) {
         curly[ci] = '\0';
         char hex2[400];
         bytes_to_hex(curly, ci, hex2);
-        ol += (size_t)snprintf(out + ol, 32768 - ol,
+        advance_snprintf(&ol, 32768, snprintf(out + ol, 32768 - ol,
             "network={\n    ssid=%s\n    scan_ssid=1\n    psk=\"%s\"\n    key_mgmt=WPA-PSK\n}\n",
-            hex2, psk);
+            hex2, psk));
     }
     int rc = atomic_write_file(WPA_CONF_PATH, out, ol, 0600);
     mount_app_ro();
@@ -1291,15 +1417,27 @@ static int append_wifi_conf(const char *body) {
     return rc;
 }
 
-/* ==================== HTTP Routing ==================== */
+/* ==================== HTTP Routing & Non-Blocking Bounded I/O ==================== */
 
-static int send_all(int fd, const void *buf, size_t len) {
-    const unsigned char *p = (const unsigned char *)buf;
+static void set_fd_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0 && !(fl & O_NONBLOCK)) {
+        (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
+}
+
+static int write_all_fd(int fd, const void *buf, size_t len, int *out_errno) {
+    const uint8_t *p = (const uint8_t *)buf;
     size_t off = 0;
     while (off < len) {
-        ssize_t w = send(fd, p + off, len - off, 0);
-        if (w <= 0) {
-            if (w < 0 && errno == EINTR) continue;
+        ssize_t w = write(fd, p + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            if (out_errno) *out_errno = errno;
+            return -1;
+        }
+        if (w == 0) {
+            if (out_errno) *out_errno = EIO;
             return -1;
         }
         off += (size_t)w;
@@ -1307,24 +1445,89 @@ static int send_all(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+/* 在单调时钟截止时间 deadline_ms 内非阻塞读取，防慢连接/Slowloris 冻死主循环 */
+static ssize_t recv_bounded(int fd, void *buf, size_t len, uint64_t deadline_ms) {
+    for (;;) {
+        ssize_t r = recv(fd, buf, len, 0);
+        if (r >= 0) return r;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return -1;
+        uint64_t now = diag_mono_ms();
+        if (now >= deadline_ms) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        uint64_t rem = deadline_ms - now;
+        int wait_ms = (rem > 250ULL) ? 250 : (int)rem;
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (pr > 0 && (pfd.revents & (POLLERR | POLLNVAL))) return -1;
+    }
+}
+
+static int send_all_bounded(int fd, const void *buf, size_t len, uint64_t timeout_ms) {
+    const unsigned char *p = (const unsigned char *)buf;
+    size_t off = 0;
+    uint64_t deadline_ms = diag_mono_ms() + timeout_ms;
+    while (off < len) {
+        ssize_t w = send(fd, p + off, len - off, 0);
+        if (w > 0) {
+            off += (size_t)w;
+            continue;
+        }
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            uint64_t now = diag_mono_ms();
+            if (now >= deadline_ms) return -1;
+            uint64_t rem = deadline_ms - now;
+            int wait_ms = (rem > 250ULL) ? 250 : (int)rem;
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, wait_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int send_all(int fd, const void *buf, size_t len) {
+    return send_all_bounded(fd, buf, len, 5000ULL);
+}
+
 static void send_resp(int fd, int code, const char *status, const char *ctype, const void *body, size_t blen) {
     char hdr[512];
-    int hl = snprintf(hdr, sizeof(hdr),
+    size_t hl = clamp_snprintf(snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %lu\r\n"
         "Cache-Control: no-store\r\n"
         "%s\r\n\r\n",
         code, status, ctype, (unsigned long)blen,
-        g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close");
-    if (hl > 0 && send_all(fd, hdr, (size_t)hl) == 0 && blen > 0) send_all(fd, body, blen);
+        g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close"),
+        sizeof(hdr));
+    if (hl > 0 && send_all(fd, hdr, hl) == 0 && blen > 0) send_all(fd, body, blen);
 }
 
 static void send_json(int fd, int code, int ok, const char *msg) {
     char esc[256], body[384];
     json_escape(msg, esc, sizeof(esc));
-    int n = snprintf(body, sizeof(body), "{\"ok\":%s,\"msg\":\"%s\"}", ok ? "true" : "false", esc);
-    send_resp(fd, code, code == 200 ? "OK" : "Error", "application/json; charset=utf-8", body, (size_t)n);
+    size_t n = clamp_snprintf(snprintf(body, sizeof(body), "{\"ok\":%s,\"msg\":\"%s\"}", ok ? "true" : "false", esc), sizeof(body));
+    send_resp(fd, code, code == 200 ? "OK" : "Error", "application/json; charset=utf-8", body, n);
 }
 
 static void send_need_pin(int fd) {
@@ -1382,9 +1585,7 @@ static int diag_buf_append_str(char *buf, size_t *l, size_t cap, const char *s) 
 }
 
 static void diag_advance_snprintf(size_t *l, size_t cap, int n) {
-    if (n <= 0 || *l >= cap) return;
-    if ((size_t)n >= cap - *l) *l = cap - 1;
-    else *l += (size_t)n;
+    advance_snprintf(l, cap, n);
 }
 
 /* 若超长单行截断落在 UTF-8 多字节字符中间，回退到完整字符边界 */
@@ -1723,14 +1924,6 @@ static int diag_slog_line_match(const char *line) {
     return 0;
 }
 
-static uint64_t diag_mono_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
-    }
-    return (uint64_t)time(NULL) * 1000ULL;
-}
-
 /* 脱敏采集 QNX sloginfo 关键尾段（仅匹配 screen/displaymanager/nvmap/WFD/dio_manager 等关键词），
  * 采用 execv + 非阻塞 pipe + poll 硬超时（默认 1500ms）+ 固定环形行缓冲（单块上限 12KB），
  * 非 QNX 或命令不可用时静默跳过，绝不阻塞 8080 控制台、绝不泄露隐私、绝不越界总缓冲 CAP。 */
@@ -1935,19 +2128,17 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d ka_off=%d zoom_flip=%d switch_off=%d siri_short=%d gles60_mode=%d v23_mode=%d v23_force_zerocopy=%d v23_always_clear=%d v23_rate10=%d v23_fps20=%d v23_gl_finish=%d v23_map_rgba32=%d no_online_main_user=%d\n",
+        "toggles: disable=%d zoom_flip=%d switch_off=%d siri_short=%d v23_mode=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d no_online_main_user=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
-        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "ka_off"),
-        dir_file_exists(cl_dir, "zoom_flip"), dir_file_exists(cl_dir, "switch_off"),
-        dir_file_exists(cl_dir, "siri_short"), dir_file_exists(cl_dir, "gles60_mode"),
-        dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_force_zerocopy"),
-        dir_file_exists(cl_dir, "v23_always_clear"), dir_file_exists(cl_dir, "v23_rate10"),
-        dir_file_exists(cl_dir, "v23_fps20"),
-        dir_file_exists(cl_dir, "v23_gl_finish"), dir_file_exists(cl_dir, "v23_map_rgba32"),
+        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "zoom_flip"),
+        dir_file_exists(cl_dir, "switch_off"), dir_file_exists(cl_dir, "siri_short"),
+        dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_rate10"),
+        dir_file_exists(cl_dir, "v23_fps20"), dir_file_exists(cl_dir, "auto_ss_off"),
+        dir_file_exists(cl_dir, "turn_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user")));
     if (l + 256 < CAP) {
         l += append_media_state_summary(buf + l, CAP - l);
@@ -2001,15 +2192,15 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     }
 
     char hdr[512];
-    int hl = snprintf(hdr, sizeof(hdr),
+    size_t hl = clamp_snprintf(snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: text/plain; charset=utf-8\r\n"
         "Content-Disposition: attachment; filename=\"touareg_diag_sanitized.txt\"\r\n"
         "Content-Length: %lu\r\n"
         "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
-        (unsigned long)l);
-    if (hl > 0 && send_all(fd, hdr, (size_t)hl) == 0 && l > 0) send_all(fd, buf, l);
+        (unsigned long)l), sizeof(hdr));
+    if (hl > 0 && send_all_bounded(fd, hdr, hl, 5000ULL) == 0 && l > 0) send_all_bounded(fd, buf, l, 15000ULL);
     free(buf);
 }
 
@@ -2021,10 +2212,11 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
     read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), NETD_VERSION);
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
-    double spd = -1.0, odo = -1.0;
-    read_dash_state(&spd, &odo);
+    dash_tele_t tele;
+    read_dash_state_ext(&tele);
     int has_cl = g_dry_test ? 1 : (file_exists(DASH_CONF_PATH) ? 1 : 0);
-    int has_pf = g_dry_test ? 1 : (file_exists(POPUP_FILTER_JAR) ? 1 : 0);
+    /* v25.0 起弹窗屏蔽并入 Bundle 97（VWClusterNav_v6.jar），同时兼容独立 VWPopupFilter.jar */
+    int has_pf = g_dry_test ? 1 : ((file_exists(POPUP_FILTER_JAR) || file_exists(CLUSTER_NAV_JAR)) ? 1 : 0);
     int ssh_on = g_dry_test ? 1 : (file_exists(WIFI_DIR "/no_ssh") ? 0 : 1);
     dash_cfg_t dc;
     parse_dash_conf(&dc);
@@ -2047,11 +2239,11 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
 
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
-    l += (size_t)snprintf(j + l, 32768 - l,
+    advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l,
         "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
-        "\"speed\":%.1f,\"odo\":%.1f,"
+        "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
         "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"ssh_enabled\":%d,"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d},"
@@ -2060,11 +2252,12 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"ka_off\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"gles60_mode\":%d,\"v23_mode\":%d,\"v23_force_zerocopy\":%d,\"v23_always_clear\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"v23_gl_finish\":%d,\"v23_map_rgba32\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
-        spd, odo, has_cl, has_pf, ssh_on,
+        tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
+        has_cl, has_pf, ssh_on,
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
         dir_file_exists(cl_dir, "safe_mode"),
@@ -2080,20 +2273,16 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dc.nav_box, dc.nav_side, dc.nav_tz,
         wide_on, wide, view,
         dir_file_exists(cl_dir, "disable"),
-        dir_file_exists(cl_dir, "ka_off"),
         dir_file_exists(cl_dir, "zoom_flip"),
         dir_file_exists(cl_dir, "switch_off"),
         dir_file_exists(cl_dir, "siri_short"),
-        dir_file_exists(cl_dir, "gles60_mode"),
         dir_file_exists(cl_dir, "v23_mode"),
-        dir_file_exists(cl_dir, "v23_force_zerocopy"),
-        dir_file_exists(cl_dir, "v23_always_clear"),
         dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
-        dir_file_exists(cl_dir, "v23_gl_finish"),
-        dir_file_exists(cl_dir, "v23_map_rgba32"),
+        dir_file_exists(cl_dir, "auto_ss_off"),
+        dir_file_exists(cl_dir, "turn_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user"),
-        dir_file_exists(cl_dir, "safe_mode"));
+        dir_file_exists(cl_dir, "safe_mode")));
 
     /* 扫描 U 盘 drive_logs CSV 文件 */
     int first = 1;
@@ -2111,8 +2300,8 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
             if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
             char enm[256];
             json_escape(de->d_name, enm, sizeof(enm));
-            l += (size_t)snprintf(j + l, 32768 - l, "%s{\"name\":\"%s\",\"size\":%lu}",
-                first ? "" : ",", enm, (unsigned long)st.st_size);
+            advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l, "%s{\"name\":\"%s\",\"size\":%lu}",
+                first ? "" : ",", enm, (unsigned long)st.st_size));
             first = 0;
             cnt++;
         }
@@ -2120,53 +2309,38 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         if (!first) break;
     }
 
-    l += (size_t)snprintf(j + l, 32768 - l, "],\"sys_logs\":[");
+    advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l, "],\"sys_logs\":["));
     first = 1;
     for (int i = 0; SYS_LOG_ALLOW[i] && l + 256 < 32700; i++) {
         char full[256];
         snprintf(full, sizeof(full), "/tmp/%s", SYS_LOG_ALLOW[i]);
         struct stat st;
         if (stat(full, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
-            l += (size_t)snprintf(j + l, 32768 - l, "%s{\"name\":\"%s\",\"size\":%lu}",
-                first ? "" : ",", SYS_LOG_ALLOW[i], (unsigned long)st.st_size);
+            advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l, "%s{\"name\":\"%s\",\"size\":%lu}",
+                first ? "" : ",", SYS_LOG_ALLOW[i], (unsigned long)st.st_size));
             first = 0;
         }
     }
-    l += (size_t)snprintf(j + l, 32768 - l, "]}");
+    advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l, "]}"));
     send_resp(fd, 200, "OK", "application/json; charset=utf-8", j, l);
     free(j);
 }
 
 static void handle_live(int fd) {
-    const char *st_path = getenv("NETD_DASH_STATE_PATH");
-    if (!st_path || !st_path[0]) st_path = DASH_STATE_PATH;
     char raw[2048], esc[2400], body[2800];
     raw[0] = '\0';
-    int live = 0;
-    struct stat st;
-    if (stat(st_path, &st) == 0 && st.st_size > 0) {
-        time_t now = time(NULL);
-        if (now <= 0 || st.st_mtime <= 0 || (now - st.st_mtime) < 15) {
-            FILE *fp = fopen(st_path, "r");
-            if (fp) {
-                if (fgets(raw, sizeof(raw), fp)) {
-                    char *nl = strpbrk(raw, "\r\n");
-                    if (nl) *nl = '\0';
-                    if (raw[0]) live = 1;
-                }
-                fclose(fp);
-            }
-        }
-    }
+    int live = read_dash_state_raw(raw, sizeof(raw), 15000ULL);
+    dash_tele_t tele;
+    parse_dash_tele(live ? raw : NULL, &tele);
     dash_cfg_t dc;
     parse_dash_conf(&dc);
     json_escape(raw, esc, sizeof(esc));
-    int n = snprintf(body, sizeof(body),
-        "{\"ok\":true,\"live\":%s,\"accent\":\"%s\",\"tank_l\":%d,\"lat_flip\":%d,\"raw\":\"%s\"}",
-        live ? "true" : "false", dc.accent, dc.tank_l, dc.lat_flip, esc);
-    if (n < 0) n = 0;
-    if ((size_t)n >= sizeof(body)) n = (int)sizeof(body) - 1;
-    send_resp(fd, 200, "OK", "application/json; charset=utf-8", body, (size_t)n);
+    size_t n = clamp_snprintf(snprintf(body, sizeof(body),
+        "{\"ok\":true,\"live\":%s,\"accent\":\"%s\",\"tank_l\":%d,\"lat_flip\":%d,"
+        "\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,\"raw\":\"%s\"}",
+        live ? "true" : "false", dc.accent, dc.tank_l, dc.lat_flip,
+        tele.hdg, tele.ssok, tele.p360ok, tele.incok, esc), sizeof(body));
+    send_resp(fd, 200, "OK", "application/json; charset=utf-8", body, n);
 }
 
 static int valid_filename(const char *s) {
@@ -2219,38 +2393,46 @@ static void handle_download(int fd, const char *query) {
 
     size_t remain = (size_t)st.st_size;
     char hdr[512];
-    int hl = snprintf(hdr, sizeof(hdr),
+    size_t hl = clamp_snprintf(snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: application/octet-stream\r\n"
         "Content-Disposition: attachment; filename=\"%s\"\r\n"
         "Content-Length: %lu\r\n"
         "Connection: close\r\n\r\n",
-        name, (unsigned long)remain);
-    if (send_all(fd, hdr, (size_t)hl) == 0) {
+        name, (unsigned long)remain), sizeof(hdr));
+    if (hl > 0 && send_all_bounded(fd, hdr, hl, 5000ULL) == 0) {
         char buf[16384];
         while (remain > 0) {
             size_t chunk = remain < sizeof(buf) ? remain : sizeof(buf);
             ssize_t r = read(ffd, buf, chunk);
             if (r <= 0) break;
-            if (send_all(fd, buf, (size_t)r) != 0) break;
+            if (send_all_bounded(fd, buf, (size_t)r, 15000ULL) != 0) break;
             remain -= (size_t)r;
         }
     }
     close(ffd);
 }
 
+static int has_confirm_parked(const char *req, const char *hdr_end, const char *form_or_query) {
+    char hv[16];
+    header_get(req, hdr_end, "X-Confirm-Parked", hv, sizeof(hv));
+    if (strcmp(hv, "1") == 0) return 1;
+    if (form_or_query && form_or_query[0]) {
+        char fv[16];
+        if (form_get(form_or_query, "confirm_parked", fv, sizeof(fv)) && strcmp(fv, "1") == 0) return 1;
+    }
+    return 0;
+}
+
 static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int allow_ka) {
-    struct timeval tv;
-    tv.tv_sec = 5; tv.tv_usec = 0;
-    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    tv.tv_sec = 30; tv.tv_usec = 0;
-    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    set_fd_nonblock(cfd);
 
     char req[8192];
     size_t got = 0;
     char *hdr_end = NULL;
+    uint64_t hdr_deadline = diag_mono_ms() + 3000ULL;
     while (got + 1 < sizeof(req)) {
-        ssize_t r = recv(cfd, req + got, sizeof(req) - 1 - got, 0);
+        ssize_t r = recv_bounded(cfd, req + got, sizeof(req) - 1 - got, hdr_deadline);
         if (r <= 0) break;
         got += (size_t)r;
         req[got] = '\0';
@@ -2292,12 +2474,13 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0)) {
         if (method[0] == 'H') {
             char hdr[320];
-            int hl = snprintf(hdr, sizeof(hdr),
+            size_t hl = clamp_snprintf(snprintf(hdr, sizeof(hdr),
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                 "Content-Length: %lu\r\nCache-Control: no-store\r\n%s\r\n\r\n",
                 (unsigned long)WEB_UI_HTML_LEN,
-                g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close");
-            send_all(cfd, hdr, (size_t)hl);
+                g_conn_keepalive ? "Connection: keep-alive\r\nKeep-Alive: timeout=25, max=200" : "Connection: close"),
+                sizeof(hdr));
+            if (hl > 0) send_all(cfd, hdr, hl);
         } else {
             send_resp(cfd, 200, "OK", "text/html; charset=utf-8", WEB_UI_HTML, WEB_UI_HTML_LEN);
         }
@@ -2334,7 +2517,12 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         char xrw[64];
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
         if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
-        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return 0; }
+        int dlock = driving_lock_state();
+        if (dlock > 0) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return 0; }
+        if (dlock < 0 && !has_confirm_parked(req, hdr_end, query)) {
+            send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1）后再升级");
+            return 0;
+        }
         if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return 0; }
         const char *app_root = get_app_root();
         const char *tmp_tar = get_ota_tmp_tar_path();
@@ -2357,13 +2545,12 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
             if (io_ok) written += pre;
         }
-        struct timeval tv_up = { 20, 0 };
-        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv_up, sizeof(tv_up));
+        uint64_t up_deadline = diag_mono_ms() + 30000ULL;
         uint8_t sbuf[16384];
         while (io_ok && written < clen) {
             size_t want = clen - written;
             if (want > sizeof(sbuf)) want = sizeof(sbuf);
-            ssize_t r = recv(cfd, sbuf, want, 0);
+            ssize_t r = recv_bounded(cfd, sbuf, want, up_deadline);
             if (r <= 0) { io_ok = 0; break; }
             size_t off = 0;
             while (off < (size_t)r) {
@@ -2431,10 +2618,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 memcpy(live_buf, req + hdr_len, pre);
                 got_body = pre;
             }
-            struct timeval tv_th = { 10, 0 };
-            setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv_th, sizeof(tv_th));
+            uint64_t th_deadline = diag_mono_ms() + 10000ULL;
             while (io_ok && got_body < clen) {
-                ssize_t r = recv(cfd, live_buf + got_body, clen - got_body, 0);
+                ssize_t r = recv_bounded(cfd, live_buf + got_body, clen - got_body, th_deadline);
                 if (r <= 0) { io_ok = 0; io_errno = errno; break; }
                 got_body += (size_t)r;
             }
@@ -2461,10 +2647,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 return 0;
             }
             size_t written = 0;
-            while (written < clen) {
-                ssize_t w = write(tfd, live_buf + written, clen - written);
-                if (w <= 0) { io_ok = 0; io_errno = errno; break; }
-                written += (size_t)w;
+            if (write_all_fd(tfd, live_buf, clen, &io_errno) != 0) {
+                io_ok = 0;
+            } else {
+                written = clen;
             }
             close(tfd);
             free(live_buf);
@@ -2484,7 +2670,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             if (sfd >= 0) {
                 char sb[32];
                 int sl = snprintf(sb, sizeof(sb), "%lu\n", s_theme_live_seq);
-                if (sl > 0 && write(sfd, sb, (size_t)sl) < 0) {}
+                if (sl > 0) (void)write_all_fd(sfd, sb, (size_t)sl, NULL);
                 close(sfd);
             }
             nlog("theme live ok: bytes=%lu seq=%lu", (unsigned long)clen, s_theme_live_seq);
@@ -2522,18 +2708,17 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         int io_ok = 1;
         int io_errno = 0;
         if (pre > 0) {
-            if (write(tfd, req + hdr_len, pre) != (ssize_t)pre) { io_ok = 0; io_errno = errno; }
+            if (write_all_fd(tfd, req + hdr_len, pre, &io_errno) != 0) io_ok = 0;
             else written += pre;
         }
-        struct timeval tv_th = { 10, 0 };
-        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv_th, sizeof(tv_th));
+        uint64_t th_deadline = diag_mono_ms() + 10000ULL;
         uint8_t sbuf[8192];
         while (io_ok && written < clen) {
             size_t want = clen - written;
             if (want > sizeof(sbuf)) want = sizeof(sbuf);
-            ssize_t r = recv(cfd, sbuf, want, 0);
+            ssize_t r = recv_bounded(cfd, sbuf, want, th_deadline);
             if (r <= 0) { io_ok = 0; io_errno = errno; break; }
-            if (write(tfd, sbuf, (size_t)r) != r) { io_ok = 0; io_errno = errno; break; }
+            if (write_all_fd(tfd, sbuf, (size_t)r, &io_errno) != 0) { io_ok = 0; break; }
             written += (size_t)r;
         }
         if (io_ok && written == clen) fsync(tfd);
@@ -2578,13 +2763,19 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
     }
 
     if (clen > 4096 || hdr_len + clen >= sizeof(req)) { g_conn_keepalive = 0; send_json(cfd, 413, 0, "请求过大"); return 0; }
+    uint64_t body_deadline = diag_mono_ms() + 3000ULL;
     while (got < hdr_len + clen && got + 1 < sizeof(req)) {
         size_t rem_body = hdr_len + clen - got;
         size_t rem_buf = sizeof(req) - 1 - got;
         size_t want = rem_body < rem_buf ? rem_body : rem_buf;
-        ssize_t r = recv(cfd, req + got, want, 0);
+        ssize_t r = recv_bounded(cfd, req + got, want, body_deadline);
         if (r <= 0) { g_conn_keepalive = 0; break; }
         got += (size_t)r;
+    }
+    if (got < hdr_len + clen) {
+        g_conn_keepalive = 0;
+        send_json(cfd, 400, 0, "请求体接收中断");
+        return 0;
     }
     req[got] = '\0';
     const char *body = req + hdr_len;
@@ -2637,16 +2828,15 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             form_get(body, "name", name, sizeof(name));
             form_get(body, "val", val, sizeof(val));
             int is_popup = (strcmp(name, "no_online_main_user") == 0);
-            int is_flash_ab = (strcmp(name, "v23_always_clear") == 0 ||
-                               strcmp(name, "v23_rate10") == 0 ||
-                               strcmp(name, "v23_fps20") == 0 ||
-                               strcmp(name, "v23_gl_finish") == 0 ||
-                               strcmp(name, "v23_map_rgba32") == 0);
-            if (!is_popup && !is_flash_ab &&
-                strcmp(name, "disable") != 0 && strcmp(name, "ka_off") != 0 &&
+            int is_flash_ab = (strcmp(name, "v23_rate10") == 0 ||
+                               strcmp(name, "v23_fps20") == 0);
+            int is_assist = (strcmp(name, "auto_ss_off") == 0 ||
+                             strcmp(name, "turn_360_on") == 0);
+            if (!is_popup && !is_flash_ab && !is_assist &&
+                strcmp(name, "disable") != 0 &&
                 strcmp(name, "zoom_flip") != 0 && strcmp(name, "switch_off") != 0 &&
-                strcmp(name, "siri_short") != 0 && strcmp(name, "gles60_mode") != 0 &&
-                strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_force_zerocopy") != 0 &&
+                strcmp(name, "siri_short") != 0 &&
+                strcmp(name, "v23_mode") != 0 &&
                 strcmp(name, "safe_mode") != 0) {
                 send_json(cfd, 400, 0, "不支持的开关");
                 return g_conn_keepalive;
@@ -2670,14 +2860,14 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 ok = (unlink(path) == 0 || errno == ENOENT);
             }
             mount_app_ro();
-            if (ok && (strcmp(name, "v23_mode") == 0 ||
-                       strcmp(name, "v23_force_zerocopy") == 0) && !g_dry_test) {
+            if (ok && strcmp(name, "v23_mode") == 0 && !g_dry_test) {
                 unlink("/tmp/v23_fallback_v22");
                 unlink("/tmp/v23_theme_loading");
                 run_const_cmd("slay -f cl_render >/dev/null 2>&1");
             }
             const char *ok_msg = is_flash_ab ? "开关已更新，请点「软重启车机」生效" :
-                                 (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" : "开关已更新");
+                                 (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" :
+                                 (is_assist ? "开关已更新（下次冷启或约 5 秒内生效，无对应硬件自动跳过）" : "开关已更新"));
             send_json(cfd, ok ? 200 : 500, ok, ok ? ok_msg : "开关写入失败");
         } else if (strcmp(target, "/api/theme/select") == 0) {
             static unsigned int s_theme_sel_seq = 0;
@@ -2697,7 +2887,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 if (sn > 0 && (size_t)sn < sizeof(saved_path)) unlink(saved_path);
                 mount_app_ro();
                 nlog("theme reset ok: reverted to builtin");
-                send_json(cfd, 200, 1, "已清除自定义皮肤，切回内置默认 60fps 经典版");
+                send_json(cfd, 200, 1, "已清除自定义皮肤，切回内置默认经典版");
             } else {
                 int fd_sel = open("/tmp/v23_theme_select", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                 if (fd_sel >= 0) {
@@ -2722,6 +2912,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
         } else if (strcmp(target, "/api/ota/rollback") == 0) {
             g_conn_keepalive = 0;
+            if (driving_lock_state() < 0 && !has_confirm_parked(req, hdr_end, body)) {
+                send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1 或 confirm_parked=1）后再回滚");
+                return 0;
+            }
             const char *app_root = get_app_root();
             char msg[256];
             mount_app_rw();
@@ -2827,6 +3021,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
             } else if (strcmp(act, "reboot_hu") == 0) {
+                if (driving_lock_state() < 0 && !has_confirm_parked(req, hdr_end, body)) {
+                    send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1 或 confirm_parked=1）后再软重启车机");
+                    return g_conn_keepalive;
+                }
                 g_conn_keepalive = 0;
                 send_json(cfd, 200, 1, "正在软重启车机...");
                 if (!g_dry_test) {
@@ -3026,32 +3224,6 @@ static size_t wpa_decode_conf_ssid(const char *val, uint8_t *out, size_t cap) {
     return 0;
 }
 
-/* 将 wpa_supplicant SCAN_RESULTS 中经 printf_encode 转义的 SSID 列还原为原始字节 */
-static size_t wpa_decode_scan_ssid(const char *val, size_t vlen, uint8_t *out, size_t cap) {
-    if (!val || !out || cap == 0) return 0;
-    size_t n = 0;
-    for (size_t i = 0; i < vlen && n < cap; i++) {
-        if (val[i] == '\\' && i + 1 < vlen) {
-            char e = val[i + 1];
-            if (e == 'x' && i + 3 < vlen) {
-                int hi = wpa_hex_nibble((unsigned char)val[i + 2]);
-                int lo = wpa_hex_nibble((unsigned char)val[i + 3]);
-                if (hi >= 0 && lo >= 0) {
-                    out[n++] = (uint8_t)((hi << 4) | lo);
-                    i += 3;
-                    continue;
-                }
-            } else if (e == '\\' || e == '"') { out[n++] = (uint8_t)e; i++; continue; }
-            else if (e == 't') { out[n++] = '\t'; i++; continue; }
-            else if (e == 'r') { out[n++] = '\r'; i++; continue; }
-            else if (e == 'n') { out[n++] = '\n'; i++; continue; }
-            else if (e == 'e') { out[n++] = 0x1b; i++; continue; }
-        }
-        out[n++] = (uint8_t)val[i];
-    }
-    return n;
-}
-
 static void wpa_trim_reply_token(const char *rep, char *out, size_t osz) {
     if (!out || osz == 0) return;
     out[0] = '\0';
@@ -3066,414 +3238,9 @@ static void wpa_trim_reply_token(const char *rep, char *out, size_t osz) {
     out[n] = '\0';
 }
 
-/* 零隐私解析 LIST_NETWORKS：仅提取 network id 与 flags 状态标记，绝不输出 SSID/BSSID */
-static void wpa_format_list_networks(const char *raw, const int *our_ids, int our_cnt,
-                                     char *out, size_t osz, int *our_present, int *our_disabled) {
-    if (our_present) *our_present = 0;
-    if (our_disabled) *our_disabled = 0;
-    if (out && osz > 0) out[0] = '\0';
-    if (!raw || !raw[0]) {
-        if (out && osz > 0) snprintf(out, osz, "empty");
-        return;
-    }
-    size_t pos = 0;
-    const char *p = raw;
-    int shown = 0;
-    while (*p) {
-        const char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        while (len > 0 && p[len - 1] == '\r') len--;
-        if (len > 0 && p[0] >= '0' && p[0] <= '9') {
-            int nid = atoi(p);
-            int is_ours = 0;
-            for (int i = 0; i < our_cnt; i++) {
-                if (our_ids[i] == nid) { is_ours = 1; break; }
-            }
-            /* 找到第 3 个制表符后的第 4 列 flags（跳过 col2=ssid 与 col3=bssid） */
-            const char *flags_p = NULL;
-            size_t flags_l = 0;
-            int tabs = 0;
-            for (size_t i = 0; i < len; i++) {
-                if (p[i] == '\t') {
-                    tabs++;
-                    if (tabs == 3) {
-                        flags_p = p + i + 1;
-                        flags_l = len - (i + 1);
-                        break;
-                    }
-                }
-            }
-            char flg[40];
-            if (flags_p && flags_l > 0) {
-                size_t cp = flags_l < sizeof(flg) - 1 ? flags_l : sizeof(flg) - 1;
-                memcpy(flg, flags_p, cp);
-                flg[cp] = '\0';
-            } else {
-                snprintf(flg, sizeof(flg), "[ENABLED]");
-            }
-            if (is_ours) {
-                if (our_present) (*our_present)++;
-                if (our_disabled && strstr(flg, "DISABLED") != NULL) (*our_disabled)++;
-            }
-            if (out && pos + 20 < osz) {
-                int wn = snprintf(out + pos, osz - pos, "%s%d%s:%s",
-                                  shown > 0 ? " " : "", nid, is_ours ? "*" : "", flg);
-                if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
-                shown++;
-            }
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    if (shown == 0 && out && osz > 0) snprintf(out, osz, "none");
-}
-
-typedef struct {
-    int  total;
-    int  n_2g;
-    int  n_5g;
-    int  target_hit;
-    int  hit_nid;
-    int  hit_freq;
-    int  hit_rssi;
-    char hit_flags[64];
-} wpa_scan_diag_t;
-
-/* 零隐私解析 SCAN_RESULTS：仅统计 2.4G/5G 频段数与目标热点是否被扫到（绝不输出任何 SSID 或 BSSID） */
-static void wpa_analyze_scan_results(const char *raw, const int *our_ids,
-                                     const uint8_t (*our_ssids)[32], const size_t *our_lens, int our_cnt,
-                                     wpa_scan_diag_t *diag) {
-    if (!diag) return;
-    memset(diag, 0, sizeof(*diag));
-    diag->hit_nid = -1;
-    diag->hit_rssi = -999;
-    if (!raw || !raw[0]) return;
-
-    const char *p = raw;
-    while (*p) {
-        const char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        while (len > 0 && p[len - 1] == '\r') len--;
-        /* 跳过表头行（bssid / frequency / ...） */
-        if (len > 0 && strncmp(p, "bssid", 5) != 0) {
-            const char *c1 = NULL, *c2 = NULL, *c3 = NULL, *c4 = NULL;
-            int tabs = 0;
-            for (size_t i = 0; i < len; i++) {
-                if (p[i] == '\t') {
-                    tabs++;
-                    if (tabs == 1) c1 = p + i + 1;
-                    else if (tabs == 2) c2 = p + i + 1;
-                    else if (tabs == 3) c3 = p + i + 1;
-                    else if (tabs == 4) { c4 = p + i + 1; break; }
-                }
-            }
-            if (c1 && c2 && c3) {
-                int freq = atoi(c1);
-                int rssi = atoi(c2);
-                diag->total++;
-                if (freq >= 2400 && freq < 2500) diag->n_2g++;
-                else if (freq >= 5000 && freq < 6000) diag->n_5g++;
-
-                if (c4 && our_cnt > 0 && our_ids && our_ssids && our_lens) {
-                    size_t slen_raw = (size_t)((p + len) - c4);
-                    uint8_t dec[32];
-                    size_t dlen = wpa_decode_scan_ssid(c4, slen_raw, dec, sizeof(dec));
-                    if (dlen > 0) {
-                        for (int k = 0; k < our_cnt; k++) {
-                            if (our_lens[k] == dlen && memcmp(our_ssids[k], dec, dlen) == 0) {
-                                if (!diag->target_hit || rssi > diag->hit_rssi) {
-                                    diag->target_hit = 1;
-                                    diag->hit_nid = our_ids[k];
-                                    diag->hit_freq = freq;
-                                    diag->hit_rssi = rssi;
-                                    size_t flen = (size_t)((c4 - 1) - c3);
-                                    if (flen >= sizeof(diag->hit_flags)) flen = sizeof(diag->hit_flags) - 1;
-                                    memcpy(diag->hit_flags, c3, flen);
-                                    diag->hit_flags[flen] = '\0';
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-}
-
 static void write_tmp_text_inplace(const char *path, const char *txt) {
     if (!path || !txt) return;
     (void)write_tmp_file_inplace(path, txt, strlen(txt), 0644);
-}
-
-/* 从原厂 wpa_supplicant 命令行提取 -c<path> 或 -c <path> 配置文件路径 */
-static int wpa_extract_conf_path(const char *cmdline, char *out, size_t osz) {
-    if (!out || osz == 0) return -1;
-    out[0] = '\0';
-    if (!cmdline || !cmdline[0]) return -1;
-    const char *p = cmdline;
-    while (*p) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        const char *tok = p;
-        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
-        size_t tlen = (size_t)(p - tok);
-        if (tlen >= 2 && tok[0] == '-' && tok[1] == 'c') {
-            const char *path = NULL;
-            size_t plen = 0;
-            if (tlen > 2) {
-                path = tok + 2;
-                plen = tlen - 2;
-            } else {
-                while (*p == ' ' || *p == '\t') p++;
-                path = p;
-                while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
-                plen = (size_t)(p - path);
-            }
-            if (path && plen > 0 && path[0] == '/') {
-                size_t cp = plen < (osz - 1) ? plen : (osz - 1);
-                memcpy(out, path, cp);
-                out[cp] = '\0';
-                return 0;
-            }
-        }
-    }
-    return -1;
-}
-
-static int wpa_key_is_sensitive(const char *k) {
-    if (!k || !k[0]) return 1;
-    static const char *const bad[] = {
-        "psk", "pass", "wep", "ssid", "bssid", "pin", "key", "cert",
-        "secret", "identity", "sae", "ca_", "client_", "private_", "pac_", "pwd"
-    };
-    char low[64];
-    size_t i = 0;
-    for (; k[i] && i + 1 < sizeof(low); i++) {
-        unsigned char c = (unsigned char)k[i];
-        low[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
-    }
-    low[i] = '\0';
-    for (size_t j = 0; j < sizeof(bad) / sizeof(bad[0]); j++) {
-        if (strstr(low, bad[j]) != NULL) return 1;
-    }
-    return 0;
-}
-
-/* 零隐私读取原厂 wpa_supplicant.conf：只输出 network={} 外部的非敏感全局参数并统计内置网络数 */
-static int wpa_summarize_stock_conf(const char *conf_path, char *out, size_t osz, int *stock_nets_out) {
-    if (stock_nets_out) *stock_nets_out = 0;
-    if (out && osz > 0) out[0] = '\0';
-    if (!conf_path || !conf_path[0]) return -1;
-    FILE *fp = fopen(conf_path, "r");
-    if (!fp) {
-        if (out && osz > 0) snprintf(out, osz, "unreadable(errno=%d)", errno);
-        return -1;
-    }
-    char line[256];
-    int depth = 0, nets = 0, shown = 0;
-    size_t pos = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        char *end = p + strlen(p);
-        while (end > p && (end[-1] == '\r' || end[-1] == '\n' || end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
-        if (!*p || *p == '#') continue;
-        if (depth == 0) {
-            if (strncmp(p, "network", 7) == 0 && strchr(p, '{') != NULL) {
-                nets++;
-                depth = 1;
-                if (strchr(p, '}') != NULL) depth = 0;
-                continue;
-            }
-            if (strchr(p, '{') != NULL) {
-                depth++;
-                if (strchr(p, '}') != NULL) depth--;
-                continue;
-            }
-            char *eq = strchr(p, '=');
-            if (eq) {
-                *eq = '\0';
-                char *k = p, *v = eq + 1;
-                char *ke = eq - 1;
-                while (ke >= k && (*ke == ' ' || *ke == '\t')) *ke-- = '\0';
-                while (*v == ' ' || *v == '\t') v++;
-                if (out && pos + 8 < osz) {
-                    int wn = 0;
-                    if (wpa_key_is_sensitive(k)) {
-                        wn = snprintf(out + pos, osz - pos, "%s%s=[REDACTED]", shown ? "; " : "", k);
-                    } else {
-                        wn = snprintf(out + pos, osz - pos, "%s%s=%s", shown ? "; " : "", k, v);
-                    }
-                    if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
-                    shown++;
-                }
-            }
-        } else {
-            for (const char *q = p; *q; q++) {
-                if (*q == '{') depth++;
-                else if (*q == '}' && depth > 0) depth--;
-            }
-        }
-    }
-    fclose(fp);
-    if (stock_nets_out) *stock_nets_out = nets;
-    if (shown == 0 && out && osz > 0) snprintf(out, osz, "none");
-    return 0;
-}
-
-static int wpa_is_mac_at(const char *s) {
-    for (int i = 0; i < 17; i++) {
-        if ((i % 3) == 2) {
-            if (s[i] != ':') return 0;
-        } else {
-            if (wpa_hex_nibble((unsigned char)s[i]) < 0) return 0;
-        }
-    }
-    return 1;
-}
-
-/* 零隐私脱敏 wpa_supplicant 实时 CTRL-EVENT 行：保留事件名/频段/reason/status_code，打码全部 MAC/SSID/引号值 */
-static void wpa_sanitize_event_line(const char *in, char *out, size_t osz) {
-    if (!out || osz == 0) return;
-    out[0] = '\0';
-    if (!in || !in[0]) return;
-    const char *p = in;
-    if (p[0] == '<' && p[1] >= '0' && p[1] <= '9' && p[2] == '>') p += 3;
-    while (*p == ' ' || *p == '\t') p++;
-    size_t pos = 0;
-    while (*p && *p != '\r' && *p != '\n' && pos + 1 < osz) {
-        if (wpa_is_mac_at(p)) {
-            int wn = snprintf(out + pos, osz - pos, "[MAC]");
-            if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
-            p += 17;
-            continue;
-        }
-        if (*p == '\'' || *p == '"') {
-            char q = *p++;
-            while (*p && *p != q && *p != '\r' && *p != '\n') p++;
-            if (*p == q) p++;
-            int wn = snprintf(out + pos, osz - pos, "%c[REDACTED]%c", q, q);
-            if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
-            continue;
-        }
-        if ((strncasecmp(p, "ssid=", 5) == 0 || strncasecmp(p, "psk=", 4) == 0 || strncasecmp(p, "key=", 4) == 0) &&
-            (p == in || p[-1] == ' ' || p[-1] == '(' || p[-1] == '\t' || p[-1] == '>')) {
-            const char *eq = strchr(p, '=');
-            size_t klen = (size_t)(eq - p) + 1;
-            int wn = snprintf(out + pos, osz - pos, "%.*s[REDACTED]", (int)klen, p);
-            if (wn > 0) pos += ((size_t)wn < osz - pos) ? (size_t)wn : (osz - pos - 1);
-            p = eq + 1;
-            while (*p && *p != ' ' && *p != '\t' && *p != ')' && *p != '\r' && *p != '\n') p++;
-            continue;
-        }
-        unsigned char c = (unsigned char)*p++;
-        if (c >= 0x20 && c < 0x7f) out[pos++] = (char)c;
-    }
-    while (pos > 0 && out[pos - 1] == ' ') pos--;
-    out[pos] = '\0';
-}
-
-/* 临时 ATTACH 原厂控制套接字捕获 SELECT_NETWORK + REASSOCIATE 后的真实 CTRL-EVENT（最长 ~1.8s，零隐私脱敏） */
-static int wpa_ctrl_capture_select_events(const char *srv_path, const char *cli_dir, int nid,
-                                          char *ev_out, size_t ev_sz,
-                                          char *sel_r, size_t sel_sz,
-                                          char *ra_r, size_t ra_sz) {
-    static unsigned int s_ev_seq = 0;
-    if (ev_out && ev_sz > 0) ev_out[0] = '\0';
-    if (sel_r && sel_sz > 0) snprintf(sel_r, sel_sz, "ERR");
-    if (ra_r && ra_sz > 0) snprintf(ra_r, ra_sz, "ERR");
-    if (!srv_path || !srv_path[0] || !cli_dir || !cli_dir[0] || nid < 0) return -1;
-
-    int mfd = -1, attached = 0;
-    char mon_path[104];
-    mon_path[0] = '\0';
-    struct sockaddr_un local_addr, dst_addr;
-    if (strlen(srv_path) < sizeof(dst_addr.sun_path)) {
-        s_ev_seq++;
-        int cn = snprintf(mon_path, sizeof(mon_path), "%s/wpa_ctrl_ev_%d_%u", cli_dir, (int)getpid(), s_ev_seq);
-        if (cn > 0 && (size_t)cn < sizeof(mon_path) && (size_t)cn < sizeof(local_addr.sun_path)) {
-            mfd = socket(AF_UNIX, SOCK_DGRAM, 0);
-            if (mfd >= 0) {
-                memset(&local_addr, 0, sizeof(local_addr));
-                local_addr.sun_family = AF_UNIX;
-                strncpy(local_addr.sun_path, mon_path, sizeof(local_addr.sun_path) - 1);
-                unlink(mon_path);
-                if (bind(mfd, (struct sockaddr *)&local_addr, (socklen_t)sizeof(local_addr)) == 0) {
-                    (void)chmod(mon_path, 0666);
-                    memset(&dst_addr, 0, sizeof(dst_addr));
-                    dst_addr.sun_family = AF_UNIX;
-                    strncpy(dst_addr.sun_path, srv_path, sizeof(dst_addr.sun_path) - 1);
-                    if (sendto(mfd, "ATTACH", 6, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr)) == 6) {
-                        struct pollfd pfd;
-                        pfd.fd = mfd; pfd.events = POLLIN;
-                        if (poll(&pfd, 1, 350) > 0 && (pfd.revents & POLLIN)) {
-                            char arep[64];
-                            ssize_t an = recv(mfd, arep, sizeof(arep) - 1, 0);
-                            if (an > 0) {
-                                arep[an] = '\0';
-                                if (strncmp(arep, "OK", 2) == 0) attached = 1;
-                            }
-                        }
-                    }
-                } else {
-                    close(mfd);
-                    mfd = -1;
-                }
-            }
-        }
-    }
-
-    char cmd[64], rep[64];
-    (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "AP_SCAN 1", rep, sizeof(rep));
-    snprintf(cmd, sizeof(cmd), "SELECT_NETWORK %d", nid);
-    if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0 && sel_r && sel_sz > 0) {
-        wpa_trim_reply_token(rep, sel_r, sel_sz);
-    }
-    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "REASSOCIATE", rep, sizeof(rep)) == 0 && ra_r && ra_sz > 0) {
-        wpa_trim_reply_token(rep, ra_r, ra_sz);
-    }
-
-    int ev_cnt = 0;
-    size_t epos = 0;
-    if (attached && mfd >= 0) {
-        for (int step = 0; step < 12 && ev_cnt < 6; step++) {
-            struct pollfd pfd;
-            pfd.fd = mfd; pfd.events = POLLIN;
-            int pr = poll(&pfd, 1, 150);
-            if (pr <= 0) continue;
-            if (pfd.revents & POLLIN) {
-                char raw[512], san[160];
-                ssize_t rn = recv(mfd, raw, sizeof(raw) - 1, 0);
-                if (rn <= 0) continue;
-                raw[rn] = '\0';
-                wpa_sanitize_event_line(raw, san, sizeof(san));
-                if (san[0] && ev_out && epos + 8 < ev_sz) {
-                    int wn = snprintf(ev_out + epos, ev_sz - epos, "%s%s", ev_cnt ? " | " : "", san);
-                    if (wn > 0) epos += ((size_t)wn < ev_sz - epos) ? (size_t)wn : (ev_sz - epos - 1);
-                    ev_cnt++;
-                    if (strstr(san, "CTRL-EVENT-CONNECTED") != NULL) break;
-                }
-            }
-        }
-        if (sendto(mfd, "DETACH", 6, 0, (struct sockaddr *)&dst_addr, (socklen_t)sizeof(dst_addr)) == 6) {
-            struct pollfd dpfd;
-            dpfd.fd = mfd; dpfd.events = POLLIN;
-            if (poll(&dpfd, 1, 150) > 0 && (dpfd.revents & POLLIN)) {
-                char drep[64];
-                (void)recv(mfd, drep, sizeof(drep) - 1, 0);
-            }
-        }
-    } else if (ev_out && ev_sz > 0) {
-        snprintf(ev_out, ev_sz, "attach_failed");
-    }
-
-    if (mfd >= 0) close(mfd);
-    if (mon_path[0]) unlink(mon_path);
-    if (attached && ev_cnt == 0 && ev_out && ev_sz > 0) snprintf(ev_out, ev_sz, "none(1.8s)");
-    return ev_cnt;
 }
 
 static void wpa_ctrl_cleanup(const char *srv_path, const char *cli_dir, const char *ids_path, const char *state_path) {
@@ -3530,7 +3297,6 @@ static void wpa_ctrl_cleanup(const char *srv_path, const char *cli_dir, const ch
     g_ctrl_orig_ap_scan = -1;
     g_ctrl_orig_filter_ssids = -1;
     g_ctrl_orig_freq_list[0] = '\0';
-    g_ctrl_last_inject_info[0] = '\0';
     if (ids_path && ids_path[0]) unlink(ids_path);
     if (state_path && state_path[0]) unlink(state_path);
 }
@@ -3550,7 +3316,7 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
     int saved_orig_fssid = g_ctrl_orig_filter_ssids;
     char saved_orig_flist[128];
     snprintf(saved_orig_flist, sizeof(saved_orig_flist), "%s", g_ctrl_orig_freq_list);
-    g_ctrl_orig_ap_scan = -1; /* re-inject 期间暂不把原厂全局参数来回切回原值 */
+    g_ctrl_orig_ap_scan = -1;
     g_ctrl_orig_filter_ssids = -1;
     g_ctrl_orig_freq_list[0] = '\0';
     if (g_ctrl_injected_cnt > 0 || (ids_path && ids_path[0] && file_exists(ids_path))) {
@@ -3560,44 +3326,34 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
     g_ctrl_orig_filter_ssids = saved_orig_fssid;
     snprintf(g_ctrl_orig_freq_list, sizeof(g_ctrl_orig_freq_list), "%s", saved_orig_flist);
 
-    /* 查询原厂运行时全局限制（ap_scan/country/filter_ssids/freq_list/pmf），并安全解除扫描与频段限制 */
-    char ap_before[24] = "ERR", country_s[24] = "ERR", ap_set[24] = "ERR";
-    char fssid_s[24] = "ERR", flist_s[64] = "ERR", pmf_s[24] = "ERR";
+    /* 安全记录并临时解除原厂 ap_scan / filter_ssids / freq_list 限制（清理时无损还原） */
+    char tok[64];
     if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET ap_scan", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, ap_before, sizeof(ap_before));
+        wpa_trim_reply_token(rep, tok, sizeof(tok));
         if (g_ctrl_orig_ap_scan < 0 &&
-            (strcmp(ap_before, "0") == 0 || strcmp(ap_before, "1") == 0 || strcmp(ap_before, "2") == 0)) {
-            g_ctrl_orig_ap_scan = ap_before[0] - '0';
+            (strcmp(tok, "0") == 0 || strcmp(tok, "1") == 0 || strcmp(tok, "2") == 0)) {
+            g_ctrl_orig_ap_scan = tok[0] - '0';
         }
     }
-    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET country", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, country_s, sizeof(country_s));
-    }
     if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET filter_ssids", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, fssid_s, sizeof(fssid_s));
-        if (strcmp(fssid_s, "1") == 0) {
+        wpa_trim_reply_token(rep, tok, sizeof(tok));
+        if (strcmp(tok, "1") == 0) {
             if (g_ctrl_orig_filter_ssids < 0) g_ctrl_orig_filter_ssids = 1;
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SET filter_ssids 0", rep, sizeof(rep));
         }
     }
     if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET freq_list", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, flist_s, sizeof(flist_s));
-        if (flist_s[0] >= '0' && flist_s[0] <= '9') {
+        wpa_trim_reply_token(rep, tok, sizeof(tok));
+        if (tok[0] >= '0' && tok[0] <= '9') {
             if (!g_ctrl_orig_freq_list[0]) {
-                snprintf(g_ctrl_orig_freq_list, sizeof(g_ctrl_orig_freq_list), "%s", flist_s);
+                snprintf(g_ctrl_orig_freq_list, sizeof(g_ctrl_orig_freq_list), "%s", tok);
             }
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SET freq_list ", rep, sizeof(rep));
         }
     }
-    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "GET pmf", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, pmf_s, sizeof(pmf_s));
-    }
-    if (wpa_ctrl_cmd_path(srv_path, cli_dir, "AP_SCAN 1", rep, sizeof(rep)) == 0) {
-        wpa_trim_reply_token(rep, ap_set, sizeof(ap_set));
-    }
+    (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "AP_SCAN 1", rep, sizeof(rep));
 
-    int added = 0, ssid_ok_cnt = 0, ssid_fix_cnt = 0, ssid_bad_cnt = 0;
-    char wpa2_meta[64] = "";
+    int added = 0;
     char id_log[160];
     size_t il = 0;
     id_log[0] = '\0';
@@ -3617,7 +3373,7 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
         snprintf(cmd, sizeof(cmd), "SET_NETWORK %d ssid %s", nid, nets[i].ssid);
         if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
 
-        /* 核验 GET_NETWORK ssid 字节长度，防止 wpa_supplicant-2.5-wapi 把十六进制 SSID 当成纯字面量 */
+        /* 核验 GET_NETWORK ssid，防止 wpa_supplicant-2.5-wapi 把十六进制 SSID 当成纯字面量 */
         if (ok && want_len > 0) {
             snprintf(cmd, sizeof(cmd), "GET_NETWORK %d ssid", nid);
             if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0 && strncmp(rep, "FAIL", 4) != 0) {
@@ -3625,9 +3381,7 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
                 wpa_trim_reply_token(rep, got_tok, sizeof(got_tok));
                 uint8_t got_ssid[32];
                 size_t got_len = wpa_decode_conf_ssid(got_tok, got_ssid, sizeof(got_ssid));
-                if (got_len == want_len && memcmp(got_ssid, want_ssid, want_len) == 0) {
-                    ssid_ok_cnt++;
-                } else {
+                if (!(got_len == want_len && memcmp(got_ssid, want_ssid, want_len) == 0)) {
                     int ascii_safe = 1;
                     for (size_t k = 0; k < want_len; k++) {
                         if (want_ssid[k] < 0x20 || want_ssid[k] >= 0x7f || want_ssid[k] == '"' || want_ssid[k] == '\\') {
@@ -3635,15 +3389,10 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
                             break;
                         }
                     }
-                    int fixed = 0;
                     if (ascii_safe) {
                         snprintf(cmd, sizeof(cmd), "SET_NETWORK %d ssid \"%.*s\"", nid, (int)want_len, (const char *)want_ssid);
-                        if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0 && strncmp(rep, "OK", 2) == 0) {
-                            fixed = 1;
-                            ssid_fix_cnt++;
-                        }
+                        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
                     }
-                    if (!fixed) ssid_bad_cnt++;
                 }
             }
         }
@@ -3651,7 +3400,6 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
         if (ok) {
             snprintf(cmd, sizeof(cmd), "SET_NETWORK %d scan_ssid %d", nid, nets[i].scan_ssid ? 1 : 0);
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
-
             snprintf(cmd, sizeof(cmd), "SET_NETWORK %d key_mgmt %s", nid, nets[i].key_mgmt);
             if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
         }
@@ -3659,20 +3407,16 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
             snprintf(cmd, sizeof(cmd), "SET_NETWORK %d psk %s", nid, nets[i].psk);
             if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) != 0 || strncmp(rep, "OK", 2) != 0) ok = 0;
             if (ok) {
-                char r_pr[16] = "ERR", r_pw[16] = "ERR", r_pmf[16] = "ERR";
                 snprintf(cmd, sizeof(cmd), "SET_NETWORK %d proto RSN WPA", nid);
-                if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_pr, sizeof(r_pr));
+                (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
                 snprintf(cmd, sizeof(cmd), "SET_NETWORK %d pairwise CCMP TKIP", nid);
-                if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_pw, sizeof(r_pw));
+                (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
                 snprintf(cmd, sizeof(cmd), "SET_NETWORK %d group CCMP TKIP", nid);
                 (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
                 snprintf(cmd, sizeof(cmd), "SET_NETWORK %d auth_alg OPEN", nid);
                 (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
                 snprintf(cmd, sizeof(cmd), "SET_NETWORK %d ieee80211w 0", nid);
-                if (wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_pmf, sizeof(r_pmf));
-                if (!wpa2_meta[0]) {
-                    snprintf(wpa2_meta, sizeof(wpa2_meta), "proto=%s pw=%s pmf0=%s", r_pr, r_pw, r_pmf);
-                }
+                (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
             }
         }
         if (ok) {
@@ -3684,29 +3428,17 @@ static int wpa_ctrl_inject_from_file(const char *srv_path, const char *cli_dir,
             (void)wpa_ctrl_cmd_path(srv_path, cli_dir, cmd, rep, sizeof(rep));
             continue;
         }
-        g_ctrl_ids[added] = nid;
-        memcpy(g_ctrl_ssid_raw[added], want_ssid, want_len);
-        g_ctrl_ssid_len[added] = want_len;
-        added++;
-        if (il + 12 < sizeof(id_log)) {
-            il += (size_t)snprintf(id_log + il, sizeof(id_log) - il, "%d\n", nid);
-        }
+        g_ctrl_ids[added++] = nid;
+        advance_snprintf(&il, sizeof(id_log), snprintf(id_log + il, sizeof(id_log) - il, "%d\n", nid));
     }
 
     g_ctrl_injected_cnt = added;
     if (added > 0) {
-        char rec_r[24] = "ERR", reassoc_r[24] = "ERR", scan_r[24] = "ERR";
         if (ids_path && ids_path[0]) write_tmp_text_inplace(ids_path, id_log);
         (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN_INTERVAL 5", rep, sizeof(rep));
-        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "RECONNECT", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, rec_r, sizeof(rec_r));
-        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "REASSOCIATE", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, reassoc_r, sizeof(reassoc_r));
-        if (wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, scan_r, sizeof(scan_r));
-        snprintf(g_ctrl_last_inject_info, sizeof(g_ctrl_last_inject_info),
-                 "ap_scan=%s->1(%s) country=%s fssid=%s flist=%s pmf=%s ssid_chk=%d/%d/%d %s rec=%s reassoc=%s scan=%s",
-                 ap_before, ap_set, country_s, fssid_s, flist_s, pmf_s,
-                 ssid_ok_cnt, ssid_fix_cnt, ssid_bad_cnt,
-                 wpa2_meta[0] ? wpa2_meta : "open",
-                 rec_r, reassoc_r, scan_r);
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "RECONNECT", rep, sizeof(rep));
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "REASSOCIATE", rep, sizeof(rep));
+        (void)wpa_ctrl_cmd_path(srv_path, cli_dir, "SCAN", rep, sizeof(rep));
     }
     return added;
 }
@@ -3829,20 +3561,17 @@ static int wpa_set_scan_interval(const char *ifname, int sec) {
     return -1;
 }
 
-/* 每 3s 驱动 bcm2 零杀进程 wpa_ctrl 状态机（复用原厂 wpa_supplicant 控制通道 + 零隐私诊断 + 同步连通态给 Persist 触发 DHCP） */
-static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, int *cur_scan_iv) {
-    static char   s_last_state[32] = "";
-    static time_t s_conf_mt = 0;
-    static time_t s_last_try = 0;
-    static time_t s_inject_ts = 0;
-    static time_t s_last_diag = 0;
-    static time_t s_last_select = 0;
-    static int    s_selected_nid = -1;
-    static int    s_inject_tries = 0;
-    static int    s_reinject_tries = 0;
-    static int    s_no_sock_logged = 0;
-    static int    s_cmd_logged = 0;
-    static int    s_ev_captures = 0;
+/* 每 3s 驱动 bcm2 零杀进程 wpa_ctrl 状态机（纯非阻塞热注入 + 状态轮询 + auto_bcm2 退避扫描） */
+static void bcm2_ctrl_tick(uint64_t now, uint32_t cur_ip2, uint64_t unassoc_since, int *cur_scan_iv) {
+    static char     s_last_state[32] = "";
+    static time_t   s_conf_mt = 0;
+    static uint64_t s_last_try = 0;
+    static int      s_inject_tries = 0;
+    static int      s_reinject_tries = 0;
+    static int      s_no_sock_logged = 0;
+    static int      s_prev_want_temp = 0;
+    static int      s_prev_has_sock = 0;
+    static uint32_t s_prev_ip2 = 0;
 
     if (g_dry_test) return;
 
@@ -3864,15 +3593,12 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
         s_last_state[0] = '\0';
         s_conf_mt = 0;
         s_last_try = 0;
-        s_inject_ts = 0;
-        s_last_diag = 0;
-        s_last_select = 0;
-        s_selected_nid = -1;
         s_inject_tries = 0;
         s_reinject_tries = 0;
         s_no_sock_logged = 0;
-        s_cmd_logged = 0;
-        s_ev_captures = 0;
+        s_prev_want_temp = 0;
+        s_prev_has_sock = has_sock;
+        s_prev_ip2 = cur_ip2;
         return;
     }
 
@@ -3885,47 +3611,41 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
             unlink(WPA_CTRL_STATE_PATH);
             g_ctrl_connected = 0;
         }
+        s_prev_want_temp = want_temp;
+        s_prev_has_sock = 0;
+        s_prev_ip2 = cur_ip2;
         return;
     }
     s_no_sock_logged = 0;
 
-    /* 实时刷新一次进程快照，确保准确区分原厂 wpa_supplicant 与我方受管进程 */
-    g_ps_cache_ts = 0;
+    /* 仅在边沿切换（刚激活临时模式 / 控制套接字刚出现 / bcm2 IP 变更）时失效进程缓存，根治 pidin 缓存击穿 */
+    if (want_temp != s_prev_want_temp || has_sock != s_prev_has_sock || cur_ip2 != s_prev_ip2) {
+        g_ps_cache_ts = 0;
+        s_prev_want_temp = want_temp;
+        s_prev_has_sock = has_sock;
+        s_prev_ip2 = cur_ip2;
+    }
     int p1 = 0, p2 = 0, p3 = 0;
     refresh_proc_flags(&p1, &p2, &p3);
 
     struct stat wst;
     time_t conf_mt = (stat(WPA_CONF_PATH, &wst) == 0 && wst.st_size > 0) ? wst.st_mtime : 0;
 
-    /* 仅在原厂 wpa_supplicant 占槽且未启动我方受管进程时走零杀进程控制通道注入 */
+    /* 仅在原厂 wpa_supplicant 占槽且未启动我方受管进程时走零杀进程控制通道热注入 */
     if (!g_ps_wpa && g_ps_stock_wpa && conf_mt != 0) {
-        if (!s_cmd_logged && g_ps_stock_wpa_cmd[0]) {
-            nlog("wpa_ctrl: stock cmd=[%s]", g_ps_stock_wpa_cmd);
-            char sc_path[128], sc_sum[256];
-            int sc_nets = 0;
-            if (wpa_extract_conf_path(g_ps_stock_wpa_cmd, sc_path, sizeof(sc_path)) == 0) {
-                (void)wpa_summarize_stock_conf(sc_path, sc_sum, sizeof(sc_sum), &sc_nets);
-                nlog("wpa_ctrl: stock conf=[%s] globals=[%s] stock_nets=%d", sc_path, sc_sum, sc_nets);
-            }
-            s_cmd_logged = 1;
-        }
         if (conf_mt != s_conf_mt) {
             s_inject_tries = 0;
             s_reinject_tries = 0;
         }
         if ((g_ctrl_injected_cnt == 0 || conf_mt != s_conf_mt) &&
-            s_inject_tries < 5 && (s_last_try == 0 || now >= s_last_try + 10)) {
+            s_inject_tries < 5 && (s_last_try == 0 || now >= s_last_try + 10ULL)) {
             s_last_try = now;
             s_inject_tries++;
             int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
             if (added > 0) {
                 s_conf_mt = conf_mt;
-                s_inject_ts = now;
-                s_last_diag = 0;
-                s_selected_nid = -1;
                 *cur_scan_iv = 5;
-                nlog("wpa_ctrl: injected %d hotspot network(s) into stock wpa via %s (%s)",
-                     added, ctrl_sock, g_ctrl_last_inject_info);
+                nlog("wpa_ctrl: injected %d hotspot network(s) into stock wpa via %s", added, ctrl_sock);
             } else {
                 nlog("wpa_ctrl: inject attempt #%d failed (rc=%d, sock=%s)", s_inject_tries, added, ctrl_sock);
             }
@@ -3936,8 +3656,7 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
     char wstate[32];
     int st_rc = wpa_ctrl_poll_status(ctrl_sock, "/var/run", wstate, sizeof(wstate));
     if (st_rc >= 0) {
-        int state_changed = (strcmp(wstate, s_last_state) != 0);
-        if (state_changed) {
+        if (strcmp(wstate, s_last_state) != 0) {
             nlog("bcm2 wpa_state: %s -> %s (mode=%s)",
                  s_last_state[0] ? s_last_state : "INIT",
                  wstate[0] ? wstate : "UNKNOWN",
@@ -3957,108 +3676,19 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
                 unlink(WPA_CTRL_STATE_PATH);
                 g_ctrl_connected = 0;
             }
-            /* 零隐私深度诊断与自动拉起：首次扫完 ~6s、掉进 DISCONNECTED/INACTIVE、或每 24s 未连上时采样一次 */
-            if (!g_ps_wpa && g_ps_stock_wpa && g_ctrl_injected_cnt > 0) {
-                int in_fail_st = (strcmp(wstate, "INACTIVE") == 0 || strcmp(wstate, "DISCONNECTED") == 0);
-                int want_diag = 0;
-                if (s_last_diag == 0 && s_inject_ts > 0 && now >= s_inject_ts + 6) want_diag = 1;
-                else if (state_changed && in_fail_st && (s_last_diag == 0 || now >= s_last_diag + 6)) want_diag = 1;
-                else if (s_last_diag > 0 && now >= s_last_diag + 24) want_diag = 1;
-
-                if (want_diag) {
-                    s_last_diag = now;
-                    char ap_now[24] = "ERR", rep_ln[1024], ln_fmt[192];
-                    if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "GET ap_scan", rep_ln, sizeof(rep_ln)) == 0) {
-                        wpa_trim_reply_token(rep_ln, ap_now, sizeof(ap_now));
-                    }
-                    int our_pres = 0, our_dis = 0;
-                    if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "LIST_NETWORKS", rep_ln, sizeof(rep_ln)) == 0) {
-                        wpa_format_list_networks(rep_ln, g_ctrl_ids, g_ctrl_injected_cnt,
-                                                 ln_fmt, sizeof(ln_fmt), &our_pres, &our_dis);
-                    } else {
-                        snprintf(ln_fmt, sizeof(ln_fmt), "ERR");
-                    }
-                    static char scan_raw[8192];
-                    wpa_scan_diag_t sdiag;
-                    memset(&sdiag, 0, sizeof(sdiag));
-                    int scan_ok = (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "SCAN_RESULTS", scan_raw, sizeof(scan_raw)) == 0);
-                    if (scan_ok) {
-                        wpa_analyze_scan_results(scan_raw, g_ctrl_ids,
-                                                 (const uint8_t (*)[32])g_ctrl_ssid_raw,
-                                                 g_ctrl_ssid_len, g_ctrl_injected_cnt, &sdiag);
-                    }
-                    if (sdiag.target_hit) {
-                        nlog("wpa_diag: st=%s ap_scan=%s(orig=%d) nets=[%s] scan=%d(2.4G=%d 5G=%d) hit=1(net#%d freq=%d rssi=%d %s)",
-                             wstate, ap_now, g_ctrl_orig_ap_scan, ln_fmt,
-                             scan_ok ? sdiag.total : -1, sdiag.n_2g, sdiag.n_5g,
-                             sdiag.hit_nid, sdiag.hit_freq, sdiag.hit_rssi, sdiag.hit_flags);
-                    } else {
-                        nlog("wpa_diag: st=%s ap_scan=%s(orig=%d) nets=[%s] scan=%d(2.4G=%d 5G=%d) hit=0",
-                             wstate, ap_now, g_ctrl_orig_ap_scan, ln_fmt,
-                             scan_ok ? sdiag.total : -1, sdiag.n_2g, sdiag.n_5g);
-                    }
-
-                    /* 若扫到了目标热点且当前不在握手阶段，显式 AP_SCAN 1 + SELECT_NETWORK + REASSOCIATE 强制拉起 */
-                    int in_assoc = (strcmp(wstate, "ASSOCIATING") == 0 || strcmp(wstate, "ASSOCIATED") == 0 ||
-                                    strcmp(wstate, "4WAY_HANDSHAKE") == 0 || strcmp(wstate, "GROUP_HANDSHAKE") == 0);
-                    if (our_pres == 0 && s_reinject_tries < 3 && (s_last_try == 0 || now >= s_last_try + 12)) {
-                        s_reinject_tries++;
-                        s_last_try = now;
-                        nlog("wpa_ctrl: injected networks vanished from stock wpa -> re-injecting (#%d)", s_reinject_tries);
-                        int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
-                        if (added > 0) { s_inject_ts = now; *cur_scan_iv = 5; }
-                    } else if (!in_assoc && sdiag.target_hit && sdiag.hit_nid >= 0 &&
-                               (s_selected_nid != sdiag.hit_nid || now >= s_last_select + 18)) {
-                        char r_sel[24] = "ERR", r_ra[24] = "ERR";
-                        if (s_ev_captures < 2) {
-                            char ev_buf[512];
-                            s_ev_captures++;
-                            (void)wpa_ctrl_capture_select_events(ctrl_sock, "/var/run", sdiag.hit_nid,
-                                                                 ev_buf, sizeof(ev_buf),
-                                                                 r_sel, sizeof(r_sel),
-                                                                 r_ra, sizeof(r_ra));
-                            nlog("wpa_ctrl: target net#%d visible (freq=%d) -> SELECT(%s) REASSOC(%s) events=[%s]",
-                                 sdiag.hit_nid, sdiag.hit_freq, r_sel, r_ra, ev_buf);
-                        } else {
-                            char cmd[64], rep[64];
-                            (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "AP_SCAN 1", rep, sizeof(rep));
-                            snprintf(cmd, sizeof(cmd), "SELECT_NETWORK %d", sdiag.hit_nid);
-                            if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", cmd, rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_sel, sizeof(r_sel));
-                            if (wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "REASSOCIATE", rep, sizeof(rep)) == 0) wpa_trim_reply_token(rep, r_ra, sizeof(r_ra));
-                            nlog("wpa_ctrl: target net#%d visible (freq=%d) -> SELECT(%s) REASSOC(%s)",
-                                 sdiag.hit_nid, sdiag.hit_freq, r_sel, r_ra);
-                        }
-                        s_selected_nid = sdiag.hit_nid;
-                        s_last_select = now;
-                    } else if (!in_assoc && (our_dis > 0 || strcmp(ap_now, "1") != 0 || strcmp(wstate, "INACTIVE") == 0)) {
-                        /* 若此前 SELECT_NETWORK 仅锁单网或被原厂置回 DISABLED/ap_scan!=1，恢复全注入网络并重扫 */
-                        char rep[64];
-                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "AP_SCAN 1", rep, sizeof(rep));
-                        for (int i = 0; i < g_ctrl_injected_cnt; i++) {
-                            char cmd[64];
-                            snprintf(cmd, sizeof(cmd), "ENABLE_NETWORK %d", g_ctrl_ids[i]);
-                            (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", cmd, rep, sizeof(rep));
-                        }
-                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "RECONNECT", rep, sizeof(rep));
-                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "REASSOCIATE", rep, sizeof(rep));
-                        (void)wpa_ctrl_cmd_path(ctrl_sock, "/var/run", "SCAN", rep, sizeof(rep));
-                        s_selected_nid = -1;
-                        nlog("wpa_ctrl: nudged stock wpa (ap_scan=%s our_dis=%d st=%s) -> AP_SCAN 1 + ENABLE_ALL + REASSOC",
-                             ap_now, our_dis, wstate);
-                    }
-                } else if (strcmp(wstate, "INACTIVE") == 0 && s_reinject_tries < 3 &&
-                           (s_last_try == 0 || now >= s_last_try + 15)) {
-                    s_reinject_tries++;
-                    s_last_try = now;
-                    nlog("wpa_ctrl: stock wpa entered INACTIVE -> re-injecting (#%d)", s_reinject_tries);
-                    int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
-                    if (added > 0) { s_inject_ts = now; *cur_scan_iv = 5; }
-                }
+            if (!g_ps_wpa && g_ps_stock_wpa && g_ctrl_injected_cnt > 0 &&
+                strcmp(wstate, "INACTIVE") == 0 && s_reinject_tries < 3 &&
+                (s_last_try == 0 || now >= s_last_try + 15ULL)) {
+                s_reinject_tries++;
+                s_last_try = now;
+                nlog("wpa_ctrl: stock wpa entered INACTIVE -> re-injecting (#%d)", s_reinject_tries);
+                int added = wpa_ctrl_inject_from_file(ctrl_sock, "/var/run", WPA_CONF_PATH, WPA_CTRL_IDS_PATH);
+                if (added > 0) *cur_scan_iv = 5;
             }
         }
     }
 
-    /* 未获取 IP 时维护扫描间隔：临时模式锁定 5s 快扫；仅 auto_bcm2 常驻模式在空闲 45s 后节流 */
+    /* 未获取 IP 时维护扫描间隔：临时模式锁定 5s 快扫；仅 auto_bcm2 常驻模式在空闲 45s 后退避节流 */
     if (cur_ip2 == 0) {
         if (td_rem > 0) {
             if (*cur_scan_iv != 5 && wpa_set_scan_interval(IFACE_HOTSPOT, 5) == 0) {
@@ -4066,12 +3696,12 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
                 nlog("bcm2 temp_dev active (%ds left): lock wpa SCAN_INTERVAL=5s", td_rem);
             }
         } else if (auto_b2) {
-            time_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0;
+            uint64_t idle_s = (now >= unassoc_since) ? (now - unassoc_since) : 0ULL;
             double spd = -1.0, odo = -1.0;
             read_dash_state(&spd, &odo);
             int cp_busy = is_carplay_streaming();
             int want_iv = 5;
-            if (idle_s >= 45) {
+            if (idle_s >= 45ULL) {
                 want_iv = (cp_busy || spd >= 5.0) ? 180 : 20;
             }
             if (want_iv != *cur_scan_iv && wpa_set_scan_interval(IFACE_HOTSPOT, want_iv) == 0) {
@@ -4091,9 +3721,9 @@ static void bcm2_ctrl_tick(time_t now, uint32_t cur_ip2, time_t unassoc_since, i
 typedef struct {
     int      fd;
     uint32_t peer_ip;
-    time_t   last_active;
+    uint64_t last_active; /* CLOCK_MONOTONIC 秒，免疫 GNSS 校时跳变 */
     int      req_count;
-    int      iface_tag; /* 0 = primary (bcm0), 2 = hotspot (bcm2) */
+    int      iface_tag;   /* 0 = primary (bcm0), 2 = hotspot (bcm2) */
 } http_slot_t;
 
 static void close_http_slots_by_iface(http_slot_t *slots, int iface_tag) {
@@ -4105,7 +3735,7 @@ static void close_http_slots_by_iface(http_slot_t *slots, int iface_tag) {
     }
 }
 
-static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, time_t now) {
+static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, uint64_t now) {
     struct sockaddr_in peer;
     socklen_t plen = sizeof(peer);
     int cfd = accept(lfd, (struct sockaddr *)&peer, &plen);
@@ -4113,6 +3743,7 @@ static void accept_into_pool(int lfd, int iface_tag, http_slot_t *slots, time_t 
 
     int one = 1;
     (void)setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    set_fd_nonblock(cfd);
 
     int pick = -1;
     for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
@@ -4162,16 +3793,16 @@ int main(void) {
 
     uint32_t cur_ip0 = 0, cur_ip2 = 0;
     int http0_fd = -1, http2_fd = -1, mdns_fd = -1;
-    time_t last_check = 0, last_ann = 0;
-    time_t unassoc_since = time(NULL);
+    uint64_t last_check = 0, last_ann = 0;
+    uint64_t unassoc_since = monotonic_sec();
     int cur_scan_iv = 5;
 
     http_slot_t clients[MAX_HTTP_CLIENTS];
     for (int i = 0; i < MAX_HTTP_CLIENTS; i++) clients[i].fd = -1;
 
     while (!g_stop) {
-        time_t now = time(NULL);
-        if (now - last_check >= 3) {
+        uint64_t now = monotonic_sec();
+        if (last_check == 0 || now >= last_check + 3ULL) {
             last_check = now;
 
             /* 1) 主监听接口（默认 bcm0 = 10.174.189.1，走无线 CarPlay 原生零干扰链路） */
@@ -4238,7 +3869,7 @@ int main(void) {
             if (mdns_fd >= 0 && cur_ip0 == 0 && cur_ip2 == 0) {
                 close(mdns_fd);
                 mdns_fd = -1;
-            } else if (mdns_fd >= 0 && now - last_ann >= 60) {
+            } else if (mdns_fd >= 0 && now >= last_ann + 60ULL) {
                 if (cur_ip0 != 0) send_mdns_reply(mdns_fd, cur_ip0, 0, NULL);
                 if (cur_ip2 != 0) send_mdns_reply(mdns_fd, cur_ip2, 0, NULL);
                 last_ann = now;
@@ -4246,7 +3877,7 @@ int main(void) {
 
             /* 清理空闲超过 25s 的 HTTP Keep-Alive 连接 */
             for (int i = 0; i < MAX_HTTP_CLIENTS; i++) {
-                if (clients[i].fd >= 0 && now >= clients[i].last_active + HTTP_KA_IDLE_SEC) {
+                if (clients[i].fd >= 0 && now >= clients[i].last_active + (uint64_t)HTTP_KA_IDLE_SEC) {
                     close(clients[i].fd);
                     clients[i].fd = -1;
                 }
@@ -4272,7 +3903,7 @@ int main(void) {
         int r = poll(pfds, (nfds_t)nfds, 1000);
         if (r <= 0) continue;
 
-        time_t ev_now = time(NULL);
+        uint64_t ev_now = monotonic_sec();
         if (idx_mdns >= 0 && (pfds[idx_mdns].revents & POLLIN)) {
             handle_mdns_pkt(mdns_fd, cur_ip0, cur_ip2);
         }
@@ -4289,7 +3920,7 @@ int main(void) {
             if (rev & POLLIN) {
                 int keep = handle_http_one_req(clients[si].fd, cur_ip2, clients[si].peer_ip, 1);
                 clients[si].req_count++;
-                clients[si].last_active = time(NULL);
+                clients[si].last_active = monotonic_sec();
                 if (!keep || clients[si].req_count >= HTTP_KA_MAX_REQS) {
                     close(clients[si].fd);
                     clients[si].fd = -1;

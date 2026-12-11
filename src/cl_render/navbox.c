@@ -11,13 +11,17 @@
  * - 转向箭头与车道指引采用抗锯齿 SDF 矢量绘制，按图层合并覆盖度，无重叠接缝。
  * - 纯可移植 C，无 QNX 系统依赖，可在主机直接编译生成预览图测试。
  */
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 /* ---- 纯 C 数学与字符串辅助（避免引入 QNX 6.5/6.6 libm 私有符号如 _FSin / __assert） ---- */
 static inline int nav_ifloor(double x) { int i = (int)x; return (x < (double)i) ? (i - 1) : i; }
@@ -99,7 +103,21 @@ static const char *nav_memchr(const char *s, int c, size_t n) {
 #define STBTT_cos(x)    ((double)nav_cosf((float)(x)))
 #define STBTT_acos(x)   (0.0)
 #define STBTT_fabs(x)   nav_fabs(x)
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wimplicit-fallthrough"
+#ifdef __clang__
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#endif
+#endif
 #include "stb_truetype.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 #define NAV_STATE_PATH     "/tmp/cluster_cp.state"
 #define NAV_OFF_FLAG       "/tmp/navbox_off"
@@ -174,7 +192,19 @@ static int      g_nav_alpha = 200;
 static int      g_nav_active = 0;         /* 当前是否应显示导航框（含消抖） */
 static int      g_nav_mode_cur = 0;       /* 0=未画, 1=待机巡航卡, 2=实时导航卡 */
 static char     g_nav_idle_road[256];     /* 待机卡上次绘制的当前路名（用于脏检查） */
-static int      g_nav_not_live = 0;       /* 连续非导航计数（消抖防闪烁） */
+static uint64_t g_nav_not_live_since_ms = 0ULL; /* 连续非导航/撕裂读起始单调时间戳（>=1000ms 防抖） */
+#define NAV_EXIT_DEBOUNCE_MS 1000ULL
+
+static uint64_t nav_mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        uint64_t ms = (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
+        return ms > 0ULL ? ms : 1ULL;
+    }
+    static uint64_t fallback_ms = 0ULL;
+    fallback_ms += 33ULL;
+    return fallback_ms;
+}
 static char     g_nav_raw_prev[8192];
 static int      g_nav_raw_len = -1;
 static int      g_nav_dirty = 0;          /* 像素缓冲已重绘，需同步到 pixmap */
@@ -182,6 +212,8 @@ static int      g_nav_dirty = 0;          /* 像素缓冲已重绘，需同步�
 /* ---- 字体与 LRU 字形缓存 ---- */
 typedef struct {
     unsigned char *buf;
+    size_t         buf_sz;
+    int            is_mmap;
     stbtt_fontinfo info;
     int            loaded;
 } nav_font_slot_t;
@@ -276,22 +308,48 @@ static void nav_draw_hline(int x0, int x1, int y, int r, int g, int b, int a) {
 /* ---- TTF 字体加载与 UTF-8 渲染 ---- */
 static int nav_load_font_file(nav_font_slot_t *slot, const char *path) {
     if (!path || !path[0]) return 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
-    long sz = ftell(f);
-    if (sz <= 64 || sz > 32 * 1024 * 1024L) { fclose(f); return 0; }
-    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
-    unsigned char *buf = (unsigned char *)malloc((size_t)sz);
-    if (!buf) { fclose(f); return 0; }
-    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return 0; }
-    fclose(f);
+    unsigned char *buf = NULL;
+    size_t sz = 0;
+    int is_mmap = 0;
+
+    /* 优先只读 mmap 按需分页映射大字库（省 ~16 MB 匿名堆内存），失败自动回退 malloc + fread */
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size > 64 && st.st_size <= 32 * 1024 * 1024L) {
+            sz = (size_t)st.st_size;
+            void *mp = mmap(NULL, sz, PROT_READ, MAP_SHARED, fd, 0);
+            if (mp != MAP_FAILED) {
+                buf = (unsigned char *)mp;
+                is_mmap = 1;
+            }
+        }
+        close(fd);
+    }
+
+    if (!buf) {
+        FILE *f = fopen(path, "rb");
+        if (!f) return 0;
+        if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+        long fsz = ftell(f);
+        if (fsz <= 64 || fsz > 32 * 1024 * 1024L) { fclose(f); return 0; }
+        if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+        sz = (size_t)fsz;
+        buf = (unsigned char *)malloc(sz);
+        if (!buf) { fclose(f); return 0; }
+        if (fread(buf, 1, sz, f) != sz) { free(buf); fclose(f); return 0; }
+        fclose(f);
+    }
+
     int off = stbtt_GetFontOffsetForIndex(buf, 0);
     if (off < 0 || !stbtt_InitFont(&slot->info, buf, off)) {
-        free(buf);
+        if (is_mmap) munmap(buf, sz);
+        else free(buf);
         return 0;
     }
     slot->buf = buf;
+    slot->buf_sz = sz;
+    slot->is_mmap = is_mmap;
     slot->loaded = 1;
     return 1;
 }
@@ -1817,6 +1875,59 @@ static void nav_render_setup_pin(const char *pin) {
     nav_draw_text_clip(tip, tip_x, 250 + nav_font_ascent(h2_px, 0), inner_w, h2_px, 1, 0, 195, 206, 220, 235);
 }
 
+/* 共享最新一次 /tmp/cluster_cp.state 解析快照，供 nav_poll() 与 v23_gles.c 单次读盘复用 */
+static nav_state_t g_nav_latest;
+static int         g_nav_latest_valid = 0;
+
+/* 返回：1=有新完整快照且 g_nav_latest 已更新，0=原文未变或处于 1000ms 退出防抖期（g_nav_latest 仍有效），-1=文件持续缺失或半写超 1000ms */
+static int nav_read_state_shared(void) {
+    uint64_t now_ms = nav_mono_ms();
+    FILE *f = fopen(NAV_STATE_PATH, "r");
+    char buf[8192];
+    size_t n = 0;
+    if (f) {
+        n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+    }
+    buf[n] = '\0';
+
+    /* 必须读到完整快照（含 current_slot 且以换行结束），防 dio_cluster.so O_TRUNC 写空撕裂读 */
+    if (!f || n == 0 || buf[n - 1] != '\n' || strstr(buf, "current_slot:") == NULL) {
+        if (g_nav_latest_valid && g_nav_latest.live) {
+            if (g_nav_not_live_since_ms == 0ULL) g_nav_not_live_since_ms = now_ms;
+            if (now_ms >= g_nav_not_live_since_ms &&
+                (now_ms - g_nav_not_live_since_ms) < NAV_EXIT_DEBOUNCE_MS) {
+                return 0;
+            }
+        }
+        g_nav_not_live_since_ms = 0ULL;
+        g_nav_latest_valid = 0;
+        g_nav_raw_len = -1;
+        return -1;
+    }
+    if ((int)n == g_nav_raw_len && memcmp(buf, g_nav_raw_prev, n) == 0 && g_nav_latest_valid) {
+        if (g_nav_latest.live) g_nav_not_live_since_ms = 0ULL;
+        return 0;
+    }
+
+    nav_state_t parsed;
+    nav_parse_state(buf, &parsed);
+    if (!parsed.live && g_nav_latest_valid && g_nav_latest.live) {
+        if (g_nav_not_live_since_ms == 0ULL) g_nav_not_live_since_ms = now_ms;
+        if (now_ms >= g_nav_not_live_since_ms &&
+            (now_ms - g_nav_not_live_since_ms) < NAV_EXIT_DEBOUNCE_MS) {
+            /* 处于 1000ms 防抖期内：绝不提前覆写 g_nav_latest.live=0，避免 v23_gles.c 同帧闪灭导航卡 */
+            return 0;
+        }
+    }
+    g_nav_not_live_since_ms = 0ULL;
+    g_nav_latest = parsed;
+    g_nav_latest_valid = 1;
+    g_nav_raw_len = (int)n;
+    memcpy(g_nav_raw_prev, buf, n + 1);
+    return 1;
+}
+
 /* 轮询 /tmp/touareg_setup_pin 与 /tmp/cluster_cp.state；返回 1 表示显示状态或内容发生变化 */
 static int nav_poll(void) {
     g_nav_dirty = 0;
@@ -1843,10 +1954,10 @@ static int nav_poll(void) {
     }
     if (g_nav_mode_cur == 3) {
         g_nav_setup_pin[0] = '\0';
+        g_nav_active = 0;
         g_nav_mode_cur = 0;
         g_nav_raw_len = -1;
         if (!g_nav_conf.enabled) {
-            g_nav_active = 0;
             return 1;
         }
     }
@@ -1863,47 +1974,29 @@ static int nav_poll(void) {
         return 0;
     }
 
-    FILE *f = fopen(NAV_STATE_PATH, "r");
-    if (!f) {
-        if (g_nav_mode_cur == 2) {
-            if (++g_nav_not_live < 5) return 0;
-            g_nav_raw_len = -1;
-        }
+    int rc = nav_read_state_shared();
+    if (rc < 0) {
+        g_nav_latest_valid = 0;
+        g_nav_raw_len = -1;
         return nav_enter_idle("");
     }
-    char buf[8192];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-
-    /* 必须读到完整快照（含 current_slot 且以换行结束），防撕裂读 */
-    if (n == 0 || buf[n - 1] != '\n' || strstr(buf, "current_slot:") == NULL) {
-        if (g_nav_mode_cur == 2) {
-            if (++g_nav_not_live < 5) return 0;
-            g_nav_raw_len = -1;
+    if (rc == 0) {
+        if (g_nav_latest_valid && g_nav_latest.live && g_nav_mode_cur != 2) {
+            nav_render(&g_nav_latest);
+            g_nav_active = 1;
+            g_nav_mode_cur = 2;
+            g_nav_dirty = 1;
+            return 1;
         }
-        return nav_enter_idle("");
-    }
-
-    if ((int)n == g_nav_raw_len && memcmp(buf, g_nav_raw_prev, n) == 0) {
-        if (g_nav_mode_cur == 2) g_nav_not_live = 0;
         if (g_nav_conf.enabled >= 2 && !g_nav_active) return nav_enter_idle(g_nav_idle_road);
         return 0;
     }
 
-    nav_state_t st;
-    nav_parse_state(buf, &st);
-    if (!st.live) {
-        if (g_nav_mode_cur == 2 && ++g_nav_not_live < 5) return 0;
-        g_nav_raw_len = (int)n;
-        memcpy(g_nav_raw_prev, buf, n + 1);
-        return nav_enter_idle(st.cur_road);
+    if (!g_nav_latest.live) {
+        return nav_enter_idle(g_nav_latest.cur_road);
     }
 
-    g_nav_not_live = 0;
-    g_nav_raw_len = (int)n;
-    memcpy(g_nav_raw_prev, buf, n + 1);
-    nav_render(&st);
+    nav_render(&g_nav_latest);
     g_nav_active = 1;
     g_nav_mode_cur = 2;
     g_nav_dirty = 1;

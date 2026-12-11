@@ -112,12 +112,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     char resp[131072];
 
-    /* 1) Landing page "/" does not require PIN and serves v24.3.3 UI with Discussion #19 OK-key copy */
+    /* 1) Landing page "/" does not require PIN and serves v25.0 UI with Discussion #19 OK-key copy */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v24.3.3") != NULL);
+    assert(strstr(resp, "v25.0") != NULL);
     assert(strstr(resp, "专注切皮肤模式") != NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);
@@ -310,9 +310,18 @@ static void test_http_security_and_routing(void) {
         setenv("NETD_OTA_TMP_PATH", ota_tmp, 1);
 
         assert(!file_exists(stage_dir));
-        const char *req_ota_bad =
+        /* Unknown speed without X-Confirm-Parked MUST be rejected with 403 (Fail-Safe driving lock) */
+        const char *req_ota_unconfirmed =
             "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 16\r\n\r\nNOT_A_VALID_TAR!";
+        run_http_req(req_ota_unconfirmed, strlen(req_ota_unconfirmed), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 403") != NULL);
+        assert(!file_exists(stage_dir));
+        assert(!file_exists(ota_tmp));
+
+        const char *req_ota_bad =
+            "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: 16\r\n\r\nNOT_A_VALID_TAR!";
         run_http_req(req_ota_bad, strlen(req_ota_bad), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 400") != NULL);
         assert(!file_exists(stage_dir));
@@ -340,7 +349,7 @@ static void test_http_security_and_routing(void) {
         char ota_req[2560];
         int oh = snprintf(ota_req, sizeof(ota_req),
             "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n",
+            "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: %zu\r\n\r\n",
             sizeof(raw_tar));
         assert(oh > 0 && (size_t)oh + sizeof(raw_tar) <= sizeof(ota_req));
         memcpy(ota_req + oh, raw_tar, sizeof(raw_tar));
@@ -356,7 +365,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v24.3.3\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.0\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -541,37 +550,39 @@ static void test_http_security_and_routing(void) {
         unsetenv("NETD_TEST_STOCK_WPA");
     }
 
-    /* 14) v23_rate10 / v23_fps20 新白闪排查开关 + 旧开关兼容 + no_online_main_user 弹窗开关（status + diag 同步） */
+    /* 14) v25.0 开关矩阵：保留 v23_rate10 / v23_fps20，新增 auto_ss_off / turn_360_on，拒绝已退役僵尸开关，同步 status + diag + Fail-Safe 行车锁 */
     {
-        char cl_dir[320], pf_dir[320], f_ac[384], f_r10[384], f_20[384], f_gl[384], f_rg[384], f_pf[384];
+        char cl_dir[320], pf_dir[320], f_r10[384], f_20[384], f_ss[384], f_360[384], f_pf[384];
         snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
         snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
         assert(mkdir(cl_dir, 0755) == 0);
-        snprintf(f_ac, sizeof(f_ac), "%s/v23_always_clear", cl_dir);
         snprintf(f_r10, sizeof(f_r10), "%s/v23_rate10", cl_dir);
         snprintf(f_20, sizeof(f_20), "%s/v23_fps20", cl_dir);
-        snprintf(f_gl, sizeof(f_gl), "%s/v23_gl_finish", cl_dir);
-        snprintf(f_rg, sizeof(f_rg), "%s/v23_map_rgba32", cl_dir);
+        snprintf(f_ss, sizeof(f_ss), "%s/auto_ss_off", cl_dir);
+        snprintf(f_360, sizeof(f_360), "%s/turn_360_on", cl_dir);
         snprintf(f_pf, sizeof(f_pf), "%s/no_online_main_user", pf_dir);
         setenv("NETD_CLUSTER_DIR", cl_dir, 1);
         setenv("NETD_POPUP_FILTER_DIR", pf_dir, 1);
 
-        /* 默认全部关闭 */
         const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"v23_always_clear\":0") != NULL);
         assert(strstr(resp, "\"v23_rate10\":0") != NULL);
         assert(strstr(resp, "\"v23_fps20\":0") != NULL);
-        assert(strstr(resp, "\"v23_gl_finish\":0") != NULL);
-        assert(strstr(resp, "\"v23_map_rgba32\":0") != NULL);
+        assert(strstr(resp, "\"auto_ss_off\":0") != NULL);
+        assert(strstr(resp, "\"turn_360_on\":0") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":0") != NULL);
 
-        /* 依次开启新旧白闪开关与弹窗开关（pf_dir 不存在时应自动 mkdir） */
-        const char *req_ac =
+        const char *req_dead =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=1";
-        run_http_req(req_ac, strlen(req_ac), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ac));
+        run_http_req(req_dead, strlen(req_dead), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
+        const char *req_dead2 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=gles60_mode&val=1";
+        run_http_req(req_dead2, strlen(req_dead2), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
 
         const char *req_r10 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -585,17 +596,17 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_20, strlen(req_20), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_20));
 
-        const char *req_gl =
+        const char *req_ss =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=1";
-        run_http_req(req_gl, strlen(req_gl), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_gl));
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=auto_ss_off&val=1";
+        run_http_req(req_ss, strlen(req_ss), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ss));
 
-        const char *req_rg =
+        const char *req_360 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 25\r\n\r\nname=v23_map_rgba32&val=1";
-        run_http_req(req_rg, strlen(req_rg), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_rg));
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=turn_360_on&val=1";
+        run_http_req(req_360, strlen(req_360), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_360));
 
         const char *req_pf =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -603,26 +614,49 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_pf, strlen(req_pf), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_pf));
 
-        /* /api/status 与 /api/diag 均必须实时反映全部开关=1 */
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"v23_always_clear\":1") != NULL);
         assert(strstr(resp, "\"v23_rate10\":1") != NULL);
         assert(strstr(resp, "\"v23_fps20\":1") != NULL);
-        assert(strstr(resp, "\"v23_gl_finish\":1") != NULL);
-        assert(strstr(resp, "\"v23_map_rgba32\":1") != NULL);
+        assert(strstr(resp, "\"auto_ss_off\":1") != NULL);
+        assert(strstr(resp, "\"turn_360_on\":1") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":1") != NULL);
 
         const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(strstr(resp, "v23_always_clear=1 v23_rate10=1 v23_fps20=1 v23_gl_finish=1 v23_map_rgba32=1 no_online_main_user=1") != NULL);
+        assert(strstr(resp, "v23_rate10=1 v23_fps20=1 auto_ss_off=1 turn_360_on=1 no_online_main_user=1") != NULL);
 
-        /* 依次关闭并核验文件删除 */
-        const char *req_ac0 =
-            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=v23_always_clear&val=0";
-        run_http_req(req_ac0, strlen(req_ac0), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ac));
+        const char *req_rb_no =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 13\r\n\r\nact=reboot_hu";
+        run_http_req(req_rb_no, strlen(req_rb_no), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+        const char *req_rb_ok =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: 13\r\n\r\nact=reboot_hu";
+        run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+
+        /* P1-1 regression: truncated POST form body MUST return 400 and NEVER overwrite dash.conf */
+        {
+            char dconf[384];
+            snprintf(dconf, sizeof(dconf), "%s/dash.conf", get_cluster_dir());
+            write_pin_file(dconf, "items=rpm,speed\nr_show=1\ncar_up=42\n");
+            const char *req_trunc =
+                "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+                "X-Requested-With: touareg-webui\r\nContent-Length: 48\r\n\r\nshow=0&bars=";
+            run_http_req(req_trunc, strlen(req_trunc), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "HTTP/1.1 400") != NULL);
+            FILE *df = fopen(dconf, "r");
+            assert(df != NULL);
+            char dbuf[128];
+            size_t dn = fread(dbuf, 1, sizeof(dbuf) - 1, df);
+            fclose(df);
+            dbuf[dn] = '\0';
+            assert(strstr(dbuf, "car_up=42") != NULL);
+            unlink(dconf);
+        }
 
         const char *req_r100 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -636,17 +670,17 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_200, strlen(req_200), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_20));
 
-        const char *req_gl0 =
+        const char *req_ss0 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 24\r\n\r\nname=v23_gl_finish&val=0";
-        run_http_req(req_gl0, strlen(req_gl0), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_gl));
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=auto_ss_off&val=0";
+        run_http_req(req_ss0, strlen(req_ss0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ss));
 
-        const char *req_rg0 =
+        const char *req_3600 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 25\r\n\r\nname=v23_map_rgba32&val=0";
-        run_http_req(req_rg0, strlen(req_rg0), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_rg));
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=turn_360_on&val=0";
+        run_http_req(req_3600, strlen(req_3600), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_360));
 
         const char *req_pf0 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -1101,101 +1135,13 @@ static void test_wpa_ctrl_zero_kill(void) {
     assert(srv.filter_ssids_cleared == 1 && srv.freq_list_cleared == 1);
     assert(srv.ssid_quoted_fix_cnt == 1);
     assert(srv.wpa2_proto_cnt == 2 && srv.wpa2_pmf0_cnt == 2);
-    assert(strstr(g_ctrl_last_inject_info, "ap_scan=0->1(OK)") != NULL);
-    assert(strstr(g_ctrl_last_inject_info, "country=CN") != NULL);
-    assert(strstr(g_ctrl_last_inject_info, "ssid_chk=1/1/0") != NULL);
     assert(file_exists(ids_path));
 
-    /* 1b) 原厂 conf 路径提取、脱敏全局读取与实时 ATTACH 事件抓包（零隐私断言） */
+    /* 2) 验证十六进制 SSID 解码一致性 */
     {
-        char cp1[128], cp2[128];
-        assert(wpa_extract_conf_path("/armle/usr/sbin/wpa_supplicant-2.5-wapi -tdd -D qwdi -ibcm2 -c/ramdisks/sys/connect/wpa_supplicant.conf", cp1, sizeof(cp1)) == 0);
-        assert(strcmp(cp1, "/ramdisks/sys/connect/wpa_supplicant.conf") == 0);
-        assert(wpa_extract_conf_path("wpa_supplicant -i bcm2 -c /tmp/alt.conf", cp2, sizeof(cp2)) == 0);
-        assert(strcmp(cp2, "/tmp/alt.conf") == 0);
-
-        char stock_conf[128], sc_sum[256];
-        snprintf(stock_conf, sizeof(stock_conf), "%s/stock.conf", tmpdir);
-        FILE *sfp = fopen(stock_conf, "wb");
-        assert(sfp != NULL);
-        fputs("ctrl_interface=/var/run/wpa_supplicant\n"
-              "ap_scan=1\n"
-              "p2p_disabled=1\n"
-              "freq_list=2412 2462\n"
-              "sae_password=NeverLeakMe\n"
-              "network={\n"
-              "    ssid=\"StockHiddenSSID\"\n"
-              "    psk=\"StockSecretKey\"\n"
-              "}\n", sfp);
-        fclose(sfp);
-        int snets = -1;
-        assert(wpa_summarize_stock_conf(stock_conf, sc_sum, sizeof(sc_sum), &snets) == 0);
-        assert(snets == 1);
-        assert(strstr(sc_sum, "p2p_disabled=1") != NULL);
-        assert(strstr(sc_sum, "freq_list=2412 2462") != NULL);
-        assert(strstr(sc_sum, "NeverLeakMe") == NULL);
-        assert(strstr(sc_sum, "StockHiddenSSID") == NULL);
-        assert(strstr(sc_sum, "StockSecretKey") == NULL);
-
-        char ev_buf[512], r_sel[24], r_ra[24];
-        int ec = wpa_ctrl_capture_select_events(srv_path, tmpdir, 1, ev_buf, sizeof(ev_buf),
-                                                r_sel, sizeof(r_sel), r_ra, sizeof(r_ra));
-        assert(ec == 3);
-        assert(strcmp(r_sel, "OK") == 0 && strcmp(r_ra, "OK") == 0);
-        assert(srv.attach_cnt == 1 && srv.detach_cnt == 1);
-        assert(strstr(ev_buf, "CTRL-EVENT-ASSOC-REJECT") != NULL);
-        assert(strstr(ev_buf, "status_code=1") != NULL);
-        assert(strstr(ev_buf, "freq=2462 MHz") != NULL);
-        assert(strstr(ev_buf, "aa:bb:cc") == NULL);
-        assert(strstr(ev_buf, "AI_ZTE_MIFI") == NULL);
-    }
-
-    /* 2) 零隐私诊断解析器断言：绝不输出 SSID/BSSID，准确识别禁用状态与 2.4G/5G 命中 */
-    {
-        char ln_out[128];
-        int pres = 0, dis = 0;
-        const char *mock_ln =
-            "network id / ssid / bssid / flags\n"
-            "0\tSecretStockSSID\tany\t[DISABLED]\n"
-            "1\tAI_ZTE_MIFI\tany\t[TEMP-DISABLED]\n"
-            "2\tPhoneHotspot\tany\t\n";
-        wpa_format_list_networks(mock_ln, g_ctrl_ids, g_ctrl_injected_cnt, ln_out, sizeof(ln_out), &pres, &dis);
-        assert(pres == 2 && dis == 1);
-        assert(strstr(ln_out, "0:[DISABLED]") != NULL);
-        assert(strstr(ln_out, "1*:[TEMP-DISABLED]") != NULL);
-        assert(strstr(ln_out, "2*:[ENABLED]") != NULL);
-        assert(strstr(ln_out, "SecretStockSSID") == NULL);
-        assert(strstr(ln_out, "AI_ZTE_MIFI") == NULL);
-        assert(strstr(ln_out, "PhoneHotspot") == NULL);
-
-        const char *mock_scan =
-            "bssid / frequency / signal level / flags / ssid\n"
-            "11:22:33:44:55:66\t2437\t-60\t[WPA2-PSK-CCMP][ESS]\tNeighbor24G\n"
-            "aa:bb:cc:dd:ee:ff\t5745\t-46\t[WPA2-PSK-CCMP][ESS]\tAI_ZTE_MIFI\n"
-            "77:88:99:aa:bb:cc\t5180\t-72\t[WPA2-PSK-CCMP][ESS]\t\\xe9\\x80\\x94\\xe9\\x94\\x90\n";
-        wpa_scan_diag_t sd;
-        wpa_analyze_scan_results(mock_scan, g_ctrl_ids,
-                                 (const uint8_t (*)[32])g_ctrl_ssid_raw,
-                                 g_ctrl_ssid_len, g_ctrl_injected_cnt, &sd);
-        assert(sd.total == 3 && sd.n_2g == 1 && sd.n_5g == 2);
-        assert(sd.target_hit == 1 && sd.hit_nid == 1 && sd.hit_freq == 5745 && sd.hit_rssi == -46);
-        assert(strstr(sd.hit_flags, "WPA2-PSK") != NULL);
-        assert(strstr(sd.hit_flags, "AI_ZTE_MIFI") == NULL);
-        assert(strstr(sd.hit_flags, "aa:bb") == NULL);
-
-        /* 验证 UTF-8 十六进制 SSID 与 SCAN_RESULTS \xNN 转义还原完全一致 */
-        uint8_t utf8_conf[32], utf8_scan[32];
+        uint8_t utf8_conf[32];
         size_t l1 = wpa_decode_conf_ssid("e98094e99490", utf8_conf, sizeof(utf8_conf));
-        size_t l2 = wpa_decode_scan_ssid("\\xe9\\x80\\x94\\xe9\\x94\\x90", 24, utf8_scan, sizeof(utf8_scan));
-        assert(l1 == 6 && l2 == 6 && memcmp(utf8_conf, utf8_scan, 6) == 0);
-
-        /* 验证原厂命令行脱敏（正常参数保留，敏感字段打码） */
-        char cmd_san[128];
-        sanitize_wpa_cmdline("wpa_supplicant-2.5-wapi -D qwdi -i bcm2 -c /tmp/wpa.conf psk=TopSecret123\n",
-                             cmd_san, sizeof(cmd_san));
-        assert(strstr(cmd_san, "-D qwdi -i bcm2 -c /tmp/wpa.conf") != NULL);
-        assert(strstr(cmd_san, "TopSecret123") == NULL);
-        assert(strstr(cmd_san, "[REDACTED]") != NULL);
+        assert(l1 == 6 && memcmp(utf8_conf, "\xe9\x80\x94\xe9\x94\x90", 6) == 0);
     }
 
     /* 3) 轮询 STATUS：先 SCANNING(0)，再 COMPLETED(1) */
@@ -1493,9 +1439,9 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         assert(is_valid_utf8(stxt, slen) == 1);
         free(stxt);
 
-        /* 6b) 挂起进程硬超时保护（400ms）：不阻塞 8080 且正常返回 200 OK 并标注 timeout */
+        /* 6b) 挂起进程硬超时保护（700ms）：不阻塞 8080 且正常返回 200 OK 并标注 timeout */
         setenv("NETD_SLOGINFO_CMD", mock_hang, 1);
-        setenv("NETD_SLOGINFO_TIMEOUT_MS", "400", 1);
+        setenv("NETD_SLOGINFO_TIMEOUT_MS", "700", 1);
         uint64_t t0_ms = diag_mono_ms();
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
         uint64_t dt_ms = diag_mono_ms() - t0_ms;

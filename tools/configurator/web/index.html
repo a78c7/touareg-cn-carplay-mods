@@ -446,11 +446,11 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <button class="btn" type="button" data-preset="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
                 <button class="btn" type="button" data-preset="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
                 <button class="btn" type="button" data-preset="tripdist,tripspeed,cons,trip,refueldist,tripkm">行程统计 6 项</button>
-                <button class="btn" type="button" data-preset="tires,pitch,roll,alt,oil">胎压越野 5 项</button>
+                <button class="btn" type="button" data-preset="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
                 <button class="btn" type="button" data-preset="t100,pmax,tqmax,gmax,power">性能极值</button>
                 <button class="btn" type="button" data-preset="">清空</button>
               </div>
-              <p class="hint" style="margin-bottom:8px">支持 51 项实车真数据；若个别车型出厂不上报功率/扭矩，实车自动替补为真实车速/油门/车内温，不留死 0 格。</p>
+              <p class="hint" style="margin-bottom:8px">支持 52 项实车真数据；无空悬车型俯仰/侧倾自动优雅替补为航向/海拔，不上报功率/扭矩自动替补为真实车速/油门/车内温，不留死 0 格。</p>
               <div id="cat"></div>
             </div>
           </div>
@@ -483,45 +483,66 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
               <p class="hint" style="margin-top:6px">已内置于仪表地图模块（无需另装独立模块）；未装自定义皮肤或跑经典通道时，默认模式自动 0 延迟双击 OK 切原车地图。</p>
             </div>
 
+            <div class="subcard">
+              <h3><span>原车便利增强</span><span class="pill" style="font-size:11px">默认关闭 · 无硬件自动跳过</span></h3>
+              <div style="display:flex;flex-direction:column;gap:10px">
+                <div>
+                  <label class="switch"><input type="checkbox" id="autoss"> <span>开机自动关闭自动启停（auto_ss_off）</span></label>
+                  <p class="hint" style="margin-top:3px">冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过，不影响原车按键。</p>
+                </div>
+                <div style="border-top:1px solid var(--line);padding-top:10px">
+                  <label class="switch"><input type="checkbox" id="turn360"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
+                  <p class="hint" style="margin-top:3px">低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过。</p>
+                </div>
+              </div>
+            </div>
+
             <div class="subcard" style="border-color:var(--acc-bd);background:#fbfdff">
               <h3>
-                <span>✨ 自定义仪表皮肤引擎（可选 · U 盘直写）</span>
-                <span class="pill ok" style="font-size:11px">三层防黑屏保险丝</span>
+                <span>🎵 黑胶音乐皮肤选装 &amp; 自定义皮肤</span>
+                <span class="pill ok" style="font-size:11px">默认关闭 · 三层防黑屏保险丝</span>
               </h3>
               <label class="switch" style="margin-bottom:6px">
-                <input type="checkbox" id="v23mode">
-                <span>启用自定义皮肤引擎（含内置零闪屏默认经典 + 支持 CarPlay 音乐封面/歌词）</span>
+                <input type="checkbox" id="vinylskin">
+                <span>选装黑胶音乐皮肤（双主题：经典导航地图 + 旋转黑胶唱片）</span>
               </label>
-              <p class="hint" id="v23status" style="margin-bottom:10px"></p>
-              <div class="row" style="gap:7px">
-                <a class="btn acc" href="/v23-preview.html" target="_blank" rel="noopener">🏎️ 打开浏览器皮肤预览沙盒</a>
-                <a class="btn" href="/my_theme.js" download="my_theme.js">📄 下载皮肤模板 my_theme.js</a>
-                <button class="btn" type="button" id="v23pick">📂 导入 my_theme.js</button>
-                <input type="file" id="v23file" accept=".js,.txt" style="display:none">
-                <button class="btn" type="button" id="v23clear">恢复默认皮肤</button>
+              <div class="msg warn" style="margin:6px 0 8px;padding:8px 10px;font-size:12px">
+                <b>选装提示（默认关闭）</b>：不勾选则保持经典全屏导航 + 原版左右信息框。勾选后自动写入公开版 <code>vinyl_music_theme.js</code> 并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「经典导航地图 ↔ 黑胶音乐」间切换。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒歌词延迟。</b>
               </div>
-              <details>
-                <summary>查看三层自动保险丝与方向盘切皮肤手势</summary>
-                <div class="msg ok" style="margin:8px 0 0;font-size:12px">
-                  • <b>第 1 层（防坏皮肤）</b>：语法错/死循环 → 当帧 0 黑屏自动退回内置经典皮肤；<br>
-                  • <b>第 2 层（防渲染异常）</b>：引擎异常 → 守护进程自动秒切回稳态经典通道；<br>
-                  • <b>第 3 层（防极端崩溃）</b>：连续崩溃 3 次 → 自动熔断回大众原车地图；<br>
-                  • <b>方向盘 OK 键手势</b>：默认智能切换（有皮肤双击 <code>OK</code> 切皮肤、三击切原车；无皮肤 0 延迟双击切原车）；选「专注切皮肤模式」则 0 延迟双击切皮肤并禁用 OK 切原车。
+              <p class="hint" id="v23status" style="margin-bottom:8px"></p>
+              <details id="v23GeekDetails">
+                <summary>进阶（极客）：导入自定义 .js 皮肤 / 预览沙盒 / 三层保险丝</summary>
+                <div style="margin-top:10px">
+                  <label class="switch" style="margin-bottom:8px">
+                    <input type="checkbox" id="v23mode">
+                    <span>单独启用自定义皮肤引擎（v23_mode，30fps 双纹理稳态）</span>
+                  </label>
+                  <div class="row" style="gap:7px">
+                    <a class="btn acc" href="/v23-preview.html" target="_blank" rel="noopener">🏎️ 打开 U 盘皮肤预览沙盒</a>
+                    <a class="btn" href="/my_theme.js" download="my_theme.js">📄 下载皮肤模板 my_theme.js</a>
+                    <button class="btn" type="button" id="v23pick">📂 导入自定义 .js</button>
+                    <input type="file" id="v23file" accept=".js,.txt" style="display:none">
+                    <button class="btn" type="button" id="v23clear">恢复默认皮肤</button>
+                  </div>
+                  <div class="msg ok" style="margin:10px 0 0;font-size:12px">
+                    • <b>第 1 层（防坏皮肤）</b>：语法错/死循环 → 当帧 0 黑屏自动退回内置经典皮肤；<br>
+                    • <b>第 2 层（防渲染异常）</b>：引擎异常 → 守护进程自动秒切回稳态经典通道；<br>
+                    • <b>第 3 层（防极端崩溃）</b>：连续崩溃 3 次 → 自动熔断回大众原车地图；<br>
+                    • <b>方向盘 OK 键手势</b>：默认智能切换（有皮肤双击 <code>OK</code> 切皮肤、三击切原车；无皮肤 0 延迟双击切原车）；选「专注切皮肤模式」则 0 延迟双击切皮肤并禁用 OK 切原车。
+                  </div>
                 </div>
               </details>
             </div>
 
             <div class="subcard">
               <details id="carpos" open style="margin-top:0">
-                <summary>位置、透明度、油箱与车标上移微调（拖动实时看上方模拟屏）</summary>
+                <summary>透明度、油箱与车标上移微调（黄金坐标区已自动锁定 5 / 200）</summary>
                 <div class="adv">
                   <label>背景不透明度 <span id="alphav"></span><input type="range" id="alpha" min="0" max="255"></label>
                   <label>地图上移 <span id="carupv"></span> 行<input type="range" id="carup" min="0" max="90" step="5"></label>
                   <label>开 ACC 再上移 <span id="accupv"></span> 行<input type="range" id="accup" min="0" max="90" step="5"></label>
-                  <label>高德车标居中<select id="amapturn"><option value="3">看画面自动居中（推荐）</option><option value="0">关</option><option value="2">按路口补偿（自动）</option><option value="1">按路口补偿</option></select></label>
+                  <label class="cb"><input type="checkbox" id="amapturn" checked> 高德车标自动居中（推荐）</label>
                   <label>油箱容积（升，燃油 90 / 插混 76 / 欧规 75）<input type="number" id="tank" min="0" max="200"></label>
-                  <label>左边距 x（像素）<input type="number" id="x" min="0" max="1500"></label>
-                  <label>上边距 y（默认 200）<input type="number" id="y" min="0" max="600"></label>
                   <label>到达时间时区（北京 8）<input type="number" id="navtz" min="-12" max="14"></label>
                   <label class="cb"><input type="checkbox" id="latflip"> 横向 G 正负号反过来</label>
                 </div>
@@ -559,27 +580,34 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
         </div>
 
         <div class="subcard">
-          <h3>
-            <span>② 备用手机热点（选填 · 仅电脑 SSH 调试时需要，最多 5 个）</span>
-            <label style="font-size:12.5px;color:var(--sub);cursor:pointer;font-weight:500"><input type="checkbox" id="wshowpw"> 显示密码</label>
-          </h3>
-          <p class="hint" style="margin-bottom:8px">不打算用电脑 SSH 调试可直接留空跳过（日后随时可在 8080 网页补充）。iPhone 热点请开「最大兼容性」，安卓选 WPA2（密码 8～63 位）。</p>
-          <div class="wgrid">
-            <input class="winput" id="wssid0" placeholder="热点 1 名称（选填，如 My_iPhone_Hotspot）">
-            <input class="winput wpw" type="password" id="wpsk0" placeholder="热点 1 密码（8～63 位）">
-            <input class="winput" id="wssid1" placeholder="热点 2 名称（选填）">
-            <input class="winput wpw" type="password" id="wpsk1" placeholder="热点 2 密码（选填）">
-            <input class="winput" id="wssid2" placeholder="热点 3 名称（选填）">
-            <input class="winput wpw" type="password" id="wpsk2" placeholder="热点 3 密码（选填）">
-            <input class="winput" id="wssid3" placeholder="热点 4 名称（选填）">
-            <input class="winput wpw" type="password" id="wpsk3" placeholder="热点 4 密码（选填）">
-            <input class="winput" id="wssid4" placeholder="热点 5 名称（选填）">
-            <input class="winput wpw" type="password" id="wpsk4" placeholder="热点 5 密码（选填）">
-          </div>
-          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
-            <label class="switch"><input type="checkbox" id="wautobcm2"> <span>开机自动连手机热点（旧版常开模式，需至少填 1 个热点）</span></label>
-            <p class="hint" style="margin-top:6px">适合插物理 SIM 卡激活商务电话、或使用有线 CarPlay 习惯用手机热点进 8080 的车主（绕过原厂 SIM 卡互斥）。无线 CarPlay 车主保持关闭即可，零干扰。</p>
-          </div>
+          <details id="wifiHotspotDetails" style="margin-top:0">
+            <summary style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span>② 备用手机热点（默认折叠 · 仅电脑 SSH 调试或 SIM 卡常开模式需要，最多 5 个）</span>
+              <span class="hint" id="wifiHotspotCnt">点击展开</span>
+            </summary>
+            <div style="margin-top:10px">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <p class="hint">不打算用电脑 SSH 调试可直接跳过（日后随时可在 8080 网页补充）。iPhone 热点请开「最大兼容性」，安卓选 WPA2（密码 8～63 位）。</p>
+                <label style="font-size:12.5px;color:var(--sub);cursor:pointer;font-weight:500"><input type="checkbox" id="wshowpw"> 显示密码</label>
+              </div>
+              <div class="wgrid">
+                <input class="winput" id="wssid0" placeholder="热点 1 名称（选填，如 My_iPhone_Hotspot）">
+                <input class="winput wpw" type="password" id="wpsk0" placeholder="热点 1 密码（8～63 位）">
+                <input class="winput" id="wssid1" placeholder="热点 2 名称（选填）">
+                <input class="winput wpw" type="password" id="wpsk1" placeholder="热点 2 密码（选填）">
+                <input class="winput" id="wssid2" placeholder="热点 3 名称（选填）">
+                <input class="winput wpw" type="password" id="wpsk2" placeholder="热点 3 密码（选填）">
+                <input class="winput" id="wssid3" placeholder="热点 4 名称（选填）">
+                <input class="winput wpw" type="password" id="wpsk3" placeholder="热点 4 密码（选填）">
+                <input class="winput" id="wssid4" placeholder="热点 5 名称（选填）">
+                <input class="winput wpw" type="password" id="wpsk4" placeholder="热点 5 密码（选填）">
+              </div>
+              <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)">
+                <label class="switch"><input type="checkbox" id="wautobcm2"> <span>开机自动连手机热点（旧版常开模式，需至少填 1 个热点）</span></label>
+                <p class="hint" style="margin-top:6px">适合插物理 SIM 卡激活商务电话、或使用有线 CarPlay 习惯用手机热点进 8080 的车主（绕过原厂 SIM 卡互斥）。无线 CarPlay 车主保持关闭即可，零干扰。</p>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="subcard">
@@ -660,7 +688,7 @@ const T = new URLSearchParams(location.search).get('t') || '';
 const $ = id => document.getElementById(id);
 let S = null, sel = {}, dash = null, notes = {}, side = 'l', activeTab = 'feats';
 let simNight = false, simNav = true, simAcc = false;
-let v23Cfg = {enabled: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
+let v23Cfg = {enabled: false, vinylSkin: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
 const CORE_IDS = ['fullscreen','carplay','hud','cluster','wifi'];
 const curItems = () => side === 'l' ? dash.items : dash.r_items;
 const setCurItems = v => { if (side === 'l') dash.items = v; else dash.r_items = v; };
@@ -884,8 +912,11 @@ function renderCockpitMeta(){
   addB('cluster', '仪表地图');
   addB('wifi', '8080 控制台');
   if (clusterOn) b.push(`<span class="fbadge on">${dash.ok_switch === false ? 'OK: 专注切皮肤' : 'OK: 智能切换'}</span>`);
+  if (clusterOn && dash.auto_ss_off) b.push('<span class="fbadge on">✓ 开机自动关启停</span>');
+  if (clusterOn && dash.turn_360_on) b.push('<span class="fbadge on">✓ 转向联动360</span>');
   if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ 全屏 CarLife</span>');
-  if (clusterOn && v23Cfg.enabled) b.push(`<span class="fbadge on">✨ 皮肤引擎${v23Cfg.themeName ? ' · ' + esc(v23Cfg.themeName) : ''}</span>`);
+  if (clusterOn && v23Cfg.vinylSkin) b.push('<span class="fbadge on">🎵 黑胶音乐皮肤</span>');
+  else if (clusterOn && v23Cfg.enabled) b.push(`<span class="fbadge on">✨ 皮肤引擎${v23Cfg.themeName ? ' · ' + esc(v23Cfg.themeName) : ''}</span>`);
   $('featBadges').innerHTML = b.join('');
 }
 
@@ -925,15 +956,17 @@ function renderDash(){
   pvBox($('pv2'), dash.r_show, dash.r_items, 'r');
   renderCockpitMeta();
 
-  $('x').value = dash.x; $('y').value = dash.y; $('alpha').value = dash.alpha; $('alphav').textContent = dash.alpha;
+  $('alpha').value = dash.alpha; $('alphav').textContent = dash.alpha;
   $('tank').value = dash.tank_l; $('latflip').checked = !!dash.lat_flip;
+  $('autoss').checked = !!dash.auto_ss_off;
+  $('turn360').checked = !!dash.turn_360_on;
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
   $('okmode').value = dash.ok_switch === false ? 'focus' : 'smart';
   $('carup').value = dash.car_up; $('carupv').textContent = dash.car_up;
   $('accup').value = dash.acc_up; $('accupv').textContent = dash.acc_up;
-  $('amapturn').value = String(dash.amap_turn == null ? 3 : dash.amap_turn);
+  $('amapturn').checked = Number(dash.amap_turn == null ? 3 : dash.amap_turn) !== 0;
 }
 
 function collectWifi(){
@@ -961,6 +994,8 @@ function renderWifi(){
   const showKeyBox = $('wssh').checked && S.wifi && S.wifi.hasKeys;
   $('wsshkeybox').classList.toggle('hidden', !showKeyBox);
   if (showKeyBox) $('wkeyfp').textContent = 'U 盘已有公钥（' + (S.wifi.pubKeyFP || '已配置') + '）';
+  const wnow = collectWifi();
+  $('wifiHotspotCnt').textContent = wnow.networks.length ? `已填 ${wnow.networks.length} 个热点` : '点击展开（选填）';
   $('tabWifiCnt').textContent = on ? ($('wssh').checked ? '8080+SSH' : ($('wautobcm2').checked ? '常开热点' : 'CarPlay直连')) : '未选';
 }
 
@@ -979,7 +1014,14 @@ function renderSummary(){
     const lOk = !dash.show || dash.items.length > 0;
     const rOk = !dash.r_show || dash.r_items.length > 0;
     if (!lOk || !rOk) parts.push(`<span style="color:var(--bad)"><b>请为已开启的边框至少选 1 个指标</b></span>`);
-    else parts.push(`左框 ${dash.show ? dash.items.length + ' 项' : '关'} · OK 键${dash.ok_switch === false ? '专注切皮肤' : '智能切换'} · 皮肤引擎${v23Cfg.enabled ? '开' : '关'}`);
+    else {
+      const extras = [];
+      if (dash.auto_ss_off) extras.push('自动关启停');
+      if (dash.turn_360_on) extras.push('转向360');
+      if (v23Cfg.vinylSkin) extras.push('黑胶音乐皮肤');
+      else if (v23Cfg.enabled) extras.push('自定义皮肤');
+      parts.push(`左框 ${dash.show ? dash.items.length + ' 项' : '关'} · OK 键${dash.ok_switch === false ? '专注切皮肤' : '智能切换'}${extras.length ? ' · ' + extras.join('+') : ''}`);
+    }
   }
   const werr = wifiInvalidMsg();
   if (sel.wifi === 'install') {
@@ -1010,12 +1052,16 @@ $('torecord').onclick = () => usbMode('record');
 $('toflash').onclick = () => usbMode('flash');
 
 function renderV23(){
+  $('vinylskin').checked = !!v23Cfg.vinylSkin;
   $('v23mode').checked = !!v23Cfg.enabled;
-  let txt = v23Cfg.enabled ? '已勾选启用皮肤引擎' : '未启用（使用经典稳态通道）';
-  if (v23Cfg.themeAction === 'set') txt += ` · 待写入：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeCode.length/1024).toFixed(1)} KB)`;
-  else if (v23Cfg.themeAction === 'clear') txt += ' · 保存后清除自定义皮肤';
-  else if (v23Cfg.hasTheme) txt += ` · U 盘已有皮肤：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeSize/1024).toFixed(1)} KB)`;
-  else txt += ' · 默认内置经典零闪屏皮肤';
+  let txt = v23Cfg.vinylSkin
+    ? '已选装公开版黑胶音乐皮肤（双主题：经典导航地图 + 黑胶唱片音乐，含约 0.5 秒歌词延迟）'
+    : (v23Cfg.enabled ? '已启用自定义皮肤引擎（30fps 稳态）' : '未启用（默认保持经典全屏导航 + 原版左右信息框）');
+  if (!v23Cfg.vinylSkin) {
+    if (v23Cfg.themeAction === 'set') txt += ` · 待写入：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeCode.length/1024).toFixed(1)} KB)`;
+    else if (v23Cfg.themeAction === 'clear') txt += ' · 保存后清除自定义皮肤';
+    else if (v23Cfg.hasTheme) txt += ` · U 盘已有皮肤：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeSize/1024).toFixed(1)} KB)`;
+  }
   $('v23status').textContent = txt;
 }
 function renderAll(){ renderFeats(); renderDash(); renderV23(); renderWifi(); renderSummary(); renderUsb(); }
@@ -1074,8 +1120,10 @@ const num = (id, key, lo, hi) => $(id).addEventListener('input', e => {
     pvBox($('pv2'), dash.r_show, dash.r_items, 'r');
   }
 });
-num('x', 'x', 0, 1500); num('y', 'y', 0, 600); num('alpha', 'alpha', 0, 255); num('tank', 'tank_l', 0, 200); num('navtz', 'nav_tz', -12, 14);
+num('alpha', 'alpha', 0, 255); num('tank', 'tank_l', 0, 200); num('navtz', 'nav_tz', -12, 14);
 $('latflip').addEventListener('change', e => { dash.lat_flip = e.target.checked ? 1 : 0; });
+$('autoss').addEventListener('change', e => { dash.auto_ss_off = e.target.checked; renderCockpitMeta(); renderSummary(); });
+$('turn360').addEventListener('change', e => { dash.turn_360_on = e.target.checked; renderCockpitMeta(); renderSummary(); });
 $('navmode').addEventListener('change', e => {
   const v = e.target.value;
   dash.nav_box = v === 'off' ? 0 : (v.endsWith('_always') ? 2 : 1);
@@ -1089,8 +1137,29 @@ $('okmode').addEventListener('change', e => {
 });
 $('carup').addEventListener('input', e => { dash.car_up = +e.target.value; $('carupv').textContent = dash.car_up; applyCockpitMapTheme(); });
 $('accup').addEventListener('input', e => { dash.acc_up = +e.target.value; $('accupv').textContent = dash.acc_up; applyCockpitMapTheme(); });
-$('amapturn').addEventListener('change', e => { dash.amap_turn = +e.target.value; });
-$('v23mode').addEventListener('change', e => { v23Cfg.enabled = e.target.checked; renderV23(); renderCockpitMeta(); renderSummary(); });
+$('amapturn').addEventListener('change', e => { dash.amap_turn = e.target.checked ? 3 : 0; });
+$('vinylskin').addEventListener('change', e => {
+  if (e.target.checked) {
+    v23Cfg.vinylSkin = true;
+    v23Cfg.enabled = true;
+    v23Cfg.themeAction = 'vinyl';
+    v23Cfg.themeCode = '';
+    v23Cfg.themeName = '经典导航地图';
+  } else {
+    v23Cfg.vinylSkin = false;
+    v23Cfg.enabled = false;
+    v23Cfg.themeAction = 'clear';
+    v23Cfg.themeCode = '';
+    v23Cfg.hasTheme = false;
+    v23Cfg.themeName = '';
+  }
+  renderV23(); renderCockpitMeta(); renderSummary();
+});
+$('v23mode').addEventListener('change', e => {
+  v23Cfg.enabled = e.target.checked;
+  if (!e.target.checked) v23Cfg.vinylSkin = false;
+  renderV23(); renderCockpitMeta(); renderSummary();
+});
 $('v23pick').addEventListener('click', () => { $('v23file').click(); });
 $('v23file').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0];
@@ -1101,16 +1170,17 @@ $('v23file').addEventListener('change', async e => {
     e.target.value = '';
     return;
   }
+  v23Cfg.vinylSkin = false;
   v23Cfg.themeAction = 'set';
   v23Cfg.themeCode = txt;
-  const m = txt.match(/\bname\s*:\s*["']([^"']{1,50})["']/);
+  const m = txt.match(/(?:^|[\s,{])["']?name["']?\s*:\s*["']([^"']{1,60})["']/);
   v23Cfg.themeName = (m && m[1]) ? m[1] : f.name;
   v23Cfg.enabled = true;
   e.target.value = '';
   renderV23(); renderCockpitMeta(); renderSummary();
 });
 $('v23clear').addEventListener('click', () => {
-  v23Cfg.themeAction = 'clear'; v23Cfg.themeCode = ''; v23Cfg.hasTheme = false; v23Cfg.themeName = '';
+  v23Cfg.vinylSkin = false; v23Cfg.themeAction = 'clear'; v23Cfg.themeCode = ''; v23Cfg.hasTheme = false; v23Cfg.themeName = '';
   renderV23(); renderCockpitMeta(); renderSummary();
 });
 ['wssid0','wpsk0','wssid1','wpsk1','wssid2','wpsk2','wssid3','wpsk3','wssid4','wpsk4','wpin'].forEach(id => $(id).addEventListener('input', () => { renderWifi(); renderSummary(); }));
@@ -1142,8 +1212,8 @@ $('save').addEventListener('click', async () => {
   try {
     const r = await api('/api/apply', {
       features: sel,
-      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: dash.x, y: dash.y, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: dash.amap_turn, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false},
-      v23: {enabled: !!v23Cfg.enabled, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
+      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on},
+      v23: {enabled: !!v23Cfg.enabled, vinylSkin: !!v23Cfg.vinylSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });
     if (!r.ok) {
@@ -1168,7 +1238,7 @@ $('save').addEventListener('click', async () => {
       <div class="row" style="margin-top:12px">${ejectBtn}<button class="btn" type="button" id="quit">完成并退出程序</button></div>`;
     $('resmodal').classList.remove('hidden');
     S = await api('/api/state'); if ($('wregen')) $('wregen').checked = false;
-    if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
+    if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
     renderStatus(); renderAll();
   } catch (err) {
     $('resmodal-title').textContent = '保存出错';
@@ -1210,12 +1280,18 @@ document.addEventListener('click', async e => {
   if (sel.siri === 'install' && sel.hud !== 'install') sel.hud = 'install';
   if (sel.hud === 'uninstall') { sel.cluster = 'uninstall'; sel.siri = 'uninstall'; }
   dash = JSON.parse(JSON.stringify(S.dash));
-  if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
+  if (S.v23) {
+    v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
+    if (v23Cfg.enabled && !v23Cfg.vinylSkin) $('v23GeekDetails').open = true;
+  }
   if (S.wifi) {
     $('wpin').value = S.wifi.pin || '';
     $('wautobcm2').checked = !!S.wifi.autoBcm2;
     $('wssh').checked = !!S.wifi.enableSSH;
     (S.wifi.networks || []).slice(0, 5).forEach((n, i) => { $('wssid' + i).value = n.ssid || ''; $('wpsk' + i).value = n.psk || ''; });
+    if ((S.wifi.networks && S.wifi.networks.length > 0) || S.wifi.autoBcm2) {
+      $('wifiHotspotDetails').open = true;
+    }
   }
   renderStatus();
   renderAll();

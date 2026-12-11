@@ -10,7 +10,7 @@ PR=$D/cl_probe.so
 if grep -q ":$PR" $SI; then
     sed -e "s#:$PR##" $SI > /tmp/si_new.json
     if [ "$(grep -c "$PR" /tmp/si_new.json)" = "0" ] && same_lines /tmp/si_new.json $SI; then
-        mount -uw /mnt/system; cp -v /tmp/si_new.json $SI; echo "json: cl_probe.so removed"
+        mount -uw /mnt/system; cp -v /tmp/si_new.json $SI.new && mv -f $SI.new $SI; rm -f /tmp/si_new.json; echo "json: cl_probe.so removed"
     else
         echo "json edit check failed, json not changed"
     fi
@@ -18,11 +18,11 @@ else
     echo "json: cl_probe.so not present"
 fi
 mount -uw /mnt/app
-rm -fv $D/cl_probe.so $D/cl_render $D/clusterd $D/disable $D/switch_off $D/triple_off $D/ka_off $D/zoom_flip $D/v23_mode $D/gles60_mode $D/tire_ref.state $D/cl.conf $D/cl.conf.default $D/cl.sh $D/dash.conf /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/theme_live.js /tmp/theme_status.json /tmp/v23_fallback_v22 /tmp/v23_theme_loading
+rm -fv $D/cl_probe.so $D/cl_render $D/clusterd $D/disable $D/switch_off $D/triple_off $D/ka_off $D/zoom_flip $D/v23_mode $D/gles60_mode $D/auto_ss_off $D/turn_360_on $D/tire_ref.state $D/cl.conf $D/cl.conf.default $D/cl.sh $D/dash.conf /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/theme_live.js /tmp/theme_status.json /tmp/v23_fallback_v22 /tmp/v23_theme_loading /dev/shmem/touareg_dash_shm
 rm -rf $D/bak_v14 $D/bak_v15 $D/bak_pre_v21 $D/v15 $D/dm $D/themes_user
 rmdir $D 2>/dev/null
 [[ ! -e "/mnt/ota" ]] && mount -t qnx6 /dev/mnanda0t177.16 /mnt/ota 2>/dev/null
 mount -uw /mnt/ota 2>/dev/null || true
-rm -rf /mnt/ota/modkit/Mods/VW_CarPlayCluster 2>/dev/null
+rm -rf /mnt/ota/modkit/Mods/VW_CarPlayCluster /mnt/ota/modkit/Mods/VW_HUD_3_CarPlayCluster 2>/dev/null
 sync
 echo "done"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/deploy_eth.sh — 免 U 盘直连车机一键部署 v23.4（Ed25519 签名 OTA + 首次随机 PIN + 安全熔断 + 10Hz 阻尼平滑/GLES2 60fps）
+# tools/deploy_eth.sh — 免 U 盘直连车机一键部署（版本号自动读取仓根 VERSION；无损保留车机现有配置，绝不触碰 99 槽位）
 #
 # 支持两种连接方式：
 #   1) 默认有线网卡（D-Link DUB-E100）：自动拉起 sudo axbridge (172.16.250.248:2012)
@@ -12,6 +12,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+VER="$(tr -d '\r\n' < "$REPO_DIR/VERSION" 2>/dev/null || echo v25.0)"
 USB_DIR="$REPO_DIR/USB"
 find_mod() {
     if [ -e "$USB_DIR/Mods/$1" ]; then
@@ -160,7 +161,7 @@ while [ $i -lt 6 ]; do
         tail -n 4 /tmp/cl_render_dbg
     fi
     i=$((i + 1))
-    [ $i -lt 6 ] && sleep 3
+    if [ $i -lt 6 ]; then sleep 3; fi
 done
 EOF
 }
@@ -215,7 +216,7 @@ for bf in cl_probe.so clusterd cl_render dash.conf; do
 done
 EOF
 
-echo ">>> [2/4] 上传 v23.4 全量组件（VWClusterNav_v6.jar / cl_probe.so / clusterd / cl_render / dash.conf / Persist）..."
+echo ">>> [2/4] 上传 ${VER} 全量组件（VWClusterNav_v6.jar / cl_probe.so / clusterd / cl_render / dash.conf / Persist）..."
 if [ "$NO_REBOOT" = "0" ]; then
     push_hu "$JAR_SRC" "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar.new"
     push_hu "$PER_SRC" "${PER_DST}.new"
@@ -227,7 +228,7 @@ push_hu "$TMP_CONF" "/mnt/app/eso/bin/apps/cluster/dash.conf.new"
 
 HAS_NETD="$(run_hu '[ -f /mnt/app/eso/bin/apps/wifi_dev/touareg_netd ] && echo 1 || echo 0')"
 if [ "$HAS_NETD" = "1" ]; then
-    echo "    检测到车机已装 VW_WiFi_Dev，同步升级 touareg_netd v23.4..."
+    echo "    检测到车机已装 VW_WiFi_Dev，同步升级 touareg_netd ${VER}..."
     push_hu "$NETD_SRC" "/mnt/app/eso/bin/apps/wifi_dev/touareg_netd.new"
 fi
 HAS_POP="$(run_hu '[ -f /mnt/app/eso/hmi/lsd/jars/VWPopupFilter.jar ] && echo 1 || echo 0')"
@@ -256,7 +257,7 @@ if [ "$HAS_WPER" = "1" ] && [ "$NO_REBOOT" = "0" ] && [ -f "$WPER_SRC" ]; then
 fi
 
 echo ">>> [3/4] 严格校验字节长度并执行原子替换..."
-run_hu "NO_REBOOT=$NO_REBOOT RESET_CONF=$RESET_CONF HAS_NETD=$HAS_NETD HAS_POP=$HAS_POP POP_SZ=$POP_SZ HAS_PER3=$HAS_PER3 PER3_SZ=$PER3_SZ PER3_DST='$PER3_DST' HAS_WPER=$HAS_WPER WPER_SZ=$WPER_SZ WPER_DST='$WPER_DST' JAR_SZ=$JAR_SZ PRB_SZ=$PRB_SZ CLD_SZ=$CLD_SZ CLR_SZ=$CLR_SZ PER_SZ=$PER_SZ CONF_SZ=$CONF_SZ NETD_SZ=$NETD_SZ PER_DST='$PER_DST' /bin/ksh -s" <<'EOF'
+run_hu "VER='$VER' NO_REBOOT=$NO_REBOOT RESET_CONF=$RESET_CONF HAS_NETD=$HAS_NETD HAS_POP=$HAS_POP POP_SZ=$POP_SZ HAS_PER3=$HAS_PER3 PER3_SZ=$PER3_SZ PER3_DST='$PER3_DST' HAS_WPER=$HAS_WPER WPER_SZ=$WPER_SZ WPER_DST='$WPER_DST' JAR_SZ=$JAR_SZ PRB_SZ=$PRB_SZ CLD_SZ=$CLD_SZ CLR_SZ=$CLR_SZ PER_SZ=$PER_SZ CONF_SZ=$CONF_SZ NETD_SZ=$NETD_SZ PER_DST='$PER_DST' /bin/ksh -s" <<'EOF'
 set -e
 chk_sz() {
     f="$1"
@@ -304,7 +305,7 @@ if [ "$HAS_NETD" = "1" ]; then
     W=/mnt/app/eso/bin/apps/wifi_dev/touareg_netd
     chk_sz "$W.new" "$NETD_SZ"
     chmod 755 "$W.new" && mv -f "$W.new" "$W"
-    echo "v23.4" > /mnt/app/eso/bin/apps/wifi_dev/ota_version
+    echo "$VER" > /mnt/app/eso/bin/apps/wifi_dev/ota_version
 fi
 if [ "$HAS_POP" = "1" ] && [ "$NO_REBOOT" = "0" ]; then
     PJ=/mnt/app/eso/hmi/lsd/jars/VWPopupFilter.jar

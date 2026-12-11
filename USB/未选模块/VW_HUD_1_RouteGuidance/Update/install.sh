@@ -222,8 +222,7 @@ fi
 # 1) .so
 mount -uw /mnt/app
 mkdir -p $SO_DIR
-cp -v $MOD_PATH/dio_cluster.so $SO
-chmod 755 $SO
+cp -v $MOD_PATH/dio_cluster.so $SO.new && chmod 755 $SO.new && mv -f $SO.new $SO
 ls -l $SO
 
 # 2) json: edit only the first "envs" line after the "carplay" key
@@ -239,7 +238,8 @@ else
     if [ "$(grep -c "$MARK" /tmp/si_new.json)" != "1" ]; then echo "abort: edit check failed"; exit 0; fi
     if ! same_lines /tmp/si_new.json $J; then echo "abort: line count changed"; exit 0; fi
     mount -uw /mnt/system
-    cp -v /tmp/si_new.json $J
+    cp -v /tmp/si_new.json $J.new && mv -f $J.new $J
+    rm -f /tmp/si_new.json
     sync
     echo "patched line:"; sed -n "${EL}p" $J
 fi

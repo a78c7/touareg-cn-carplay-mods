@@ -38,10 +38,10 @@ stock)
     rm -f $MOD_PATH/backup/viewhandler.new.zip
     $VP apply $VH $P $MOD_PATH/backup/viewhandler.new.zip
     if [ "$(vh_state $MOD_PATH/backup/viewhandler.new.zip)" != "patched" ]; then echo "abort: patching failed, nothing touched"; vh_cleanup; exit 0; fi
-    cp $MOD_PATH/backup/viewhandler.new.zip $VH
+    cp -v $MOD_PATH/backup/viewhandler.new.zip $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH
     sync
     if [ "$(vh_state $VH)" != "patched" ]; then
-        echo "copy failed, restoring original"; cp -v $BK_VH $VH; sync; vh_cleanup; exit 0
+        echo "copy failed, restoring original"; cp -v $BK_VH $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH; sync; vh_cleanup; exit 0
     fi
     rm -f $MOD_PATH/backup/viewhandler.new.zip
     echo "viewhandler.zip patched" ;;
@@ -59,7 +59,7 @@ elif grep -q "Carplay.Canvas_Dimension.width=1152" $INFO; then
     sed -e 's/^Layout.Carplay.Canvas_Dimension.width=1152/Layout.Carplay.Canvas_Dimension.width=1673/' \
         -e 's/^Layout.Carplay.Canvas_Dimension.height=592/Layout.Carplay.Canvas_Dimension.height=748/' $INFO > /tmp/info_new.txt
     if grep -q "width=1673" /tmp/info_new.txt && grep -q "height=748" /tmp/info_new.txt && same_lines /tmp/info_new.txt $INFO; then
-        cp -v /tmp/info_new.txt $INFO; sync
+        cp -v /tmp/info_new.txt $INFO.new && chmod 644 $INFO.new && mv -f $INFO.new $INFO; rm -f /tmp/info_new.txt; sync
         echo "new info.txt CarPlay canvas:"; grep Carplay $INFO
     else
         echo "info.txt edit check failed, not touched"

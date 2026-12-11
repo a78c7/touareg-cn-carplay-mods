@@ -75,7 +75,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			Accent:   "#d926ef",
 			Items:    []string{"realspeed", "rpm", "yaw", "cabin", "cond"},
 			RShow:    true,
-			RItems:   []string{"tires", "wfl", "wfr", "wrl", "wrr", "pitch", "roll", "alt"},
+			RItems:   []string{"tires", "wfl", "wfr", "wrl", "wrr", "pitch", "roll", "alt", "heading"},
 			X:        5,
 			Y:        200,
 			Alpha:    200,
@@ -88,7 +88,19 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			NavSide:  "right",
 			NavTz:    8,
 			OkSwitch: true,
+			AutoSSOff: false,
+			Turn360On: false,
 		},
+	}
+
+	if len(catalogue) != 52 {
+		t.Fatalf("expected 52 telemetry items in catalogue (including heading), got %d", len(catalogue))
+	}
+	if _, ok := lookupItem("heading"); !ok {
+		t.Fatalf("expected heading to exist in catalogue")
+	}
+	if k, ok := lookupItem("航向"); !ok || k != "heading" {
+		t.Fatalf("expected label 航向 to resolve to heading, got %q ok=%v", k, ok)
 	}
 
 	if _, _, err := p.apply(req); err != nil {
@@ -101,19 +113,54 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	if isFile(filepath.Join(clUpd, "switch_off")) || !isFile(filepath.Join(clUpd, "switch_on")) {
 		t.Fatalf("expected switch_off absent and switch_on present for smart OK mode")
 	}
+	if isFile(filepath.Join(clUpd, "auto_ss_off")) || !isFile(filepath.Join(clUpd, "auto_ss_on")) {
+		t.Fatalf("expected auto_ss_off absent and auto_ss_on present by default")
+	}
+	if isFile(filepath.Join(clUpd, "turn_360_on")) || !isFile(filepath.Join(clUpd, "turn_360_off")) {
+		t.Fatalf("expected turn_360_on absent and turn_360_off present by default")
+	}
 
 	got, found := p.readDash()
 	if !found {
 		t.Fatalf("expected dash.conf to be found")
 	}
-	if !got.Bars || !got.Smooth || !got.OkSwitch || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
+	if !got.Bars || !got.Smooth || !got.OkSwitch || got.AutoSSOff || got.Turn360On || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
 		t.Fatalf("unexpected dash fields: %+v", got)
 	}
 	if strings.Join(got.Items, ",") != "realspeed,rpm,yaw,cabin,cond" {
 		t.Fatalf("unexpected left items: %v", got.Items)
 	}
-	if strings.Join(got.RItems, ",") != "tires,wfl,wfr,wrl,wrr,pitch,roll,alt" {
+	if strings.Join(got.RItems, ",") != "tires,wfl,wfr,wrl,wrr,pitch,roll,alt,heading" {
 		t.Fatalf("unexpected right items: %v", got.RItems)
+	}
+
+	// 开启两项原车便利增强（auto_ss_off / turn_360_on）并验证显式 on/off 互斥落盘与读取往返
+	req.Dash.AutoSSOff = true
+	req.Dash.Turn360On = true
+	if _, _, err := p.apply(req); err != nil {
+		t.Fatalf("apply assist flags failed: %v", err)
+	}
+	if !isFile(filepath.Join(clUpd, "auto_ss_off")) || isFile(filepath.Join(clUpd, "auto_ss_on")) {
+		t.Fatalf("expected auto_ss_off present and auto_ss_on absent when AutoSSOff=true")
+	}
+	if !isFile(filepath.Join(clUpd, "turn_360_on")) || isFile(filepath.Join(clUpd, "turn_360_off")) {
+		t.Fatalf("expected turn_360_on present and turn_360_off absent when Turn360On=true")
+	}
+	if gotAssist, _ := p.readDash(); !gotAssist.AutoSSOff || !gotAssist.Turn360On {
+		t.Fatalf("expected AutoSSOff=true Turn360On=true, got %+v", gotAssist)
+	}
+
+	// 再次关闭原车便利增强，确认切回显式关闭标志（auto_ss_on / turn_360_off）
+	req.Dash.AutoSSOff = false
+	req.Dash.Turn360On = false
+	if _, _, err := p.apply(req); err != nil {
+		t.Fatalf("disable assist flags failed: %v", err)
+	}
+	if isFile(filepath.Join(clUpd, "auto_ss_off")) || !isFile(filepath.Join(clUpd, "auto_ss_on")) {
+		t.Fatalf("expected auto_ss_off removed and auto_ss_on restored")
+	}
+	if isFile(filepath.Join(clUpd, "turn_360_on")) || !isFile(filepath.Join(clUpd, "turn_360_off")) {
+		t.Fatalf("expected turn_360_on removed and turn_360_off restored")
 	}
 
 	// 关闭运动条、平滑动画并切换 OK 键为「专注切皮肤模式」（写入 switch_off、删 switch_on）
@@ -190,6 +237,10 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	}
 	if !st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
 		t.Fatalf("expected OkSwitch=true (smart switch default), Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
+	}
+	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.V23.VinylSkin || st.V23.Enabled {
+		t.Fatalf("expected AutoSSOff/Turn360On/VinylSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v VinylSkin=%v V23=%v",
+			st.Dash.AutoSSOff, st.Dash.Turn360On, st.V23.VinylSkin, st.V23.Enabled)
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)

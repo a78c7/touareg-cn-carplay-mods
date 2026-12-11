@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-//go:embed web/index.html web/v23_preview.html web/my_theme.js
+//go:embed web/index.html web/vinyl_music_theme.js
 var web embed.FS
 
 var version = "dev"
@@ -158,16 +158,29 @@ func main() {
 		w.Write(b)
 	})
 	mux.HandleFunc("/v23-preview.html", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := web.ReadFile("web/v23_preview.html")
+		pPath := filepath.Join(root, "v23皮肤模板", "preview.html")
+		b, err := os.ReadFile(pPath)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>未找到皮肤预览沙盒</title><style>body{margin:0;background:#f4f6fa;color:#0f172a;font:14px/1.7 -apple-system,PingFang SC,sans-serif;padding:40px 20px}.box{max-width:560px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:22px 24px;box-shadow:0 4px 16px rgba(15,23,42,.06)}h2{margin:0 0 10px;font-size:18px}code{background:#f1f5f9;padding:2px 6px;border-radius:6px;color:#1d4ed8}</style></head><body><div class="box"><h2>未找到 U 盘根目录的皮肤预览沙盒</h2><p>请确认已将完整改装包里的 <code>v23皮肤模板</code> 文件夹复制到当前 U 盘根目录（<code>%s</code>），然后刷新本页或直接双击打开 <code>v23皮肤模板/preview.html</code>。</p></div></body></html>`, root)
+			return
+		}
 		w.Write(b)
 	})
 	mux.HandleFunc("/my_theme.js", func(w http.ResponseWriter, r *http.Request) {
-		b, _ := web.ReadFile("web/my_theme.js")
+		tPath := filepath.Join(root, "v23皮肤模板", "my_theme.js")
+		b, err := os.ReadFile(tPath)
+		w.Header().Set("Cache-Control", "no-store")
+		if err != nil {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprintf(w, "未在 U 盘根目录找到 v23皮肤模板/my_theme.js，请确认已完整复制改装包内的「v23皮肤模板」文件夹到 U 盘根目录（%s）。\n", root)
+			return
+		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="my_theme.js"`)
-		w.Header().Set("Cache-Control", "no-store")
 		w.Write(b)
 	})
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request)) {

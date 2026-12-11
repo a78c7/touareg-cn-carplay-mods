@@ -17,14 +17,22 @@
  * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
+#include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "dash_font.h"
+#include "touareg_state_shm.h"
 
 #define DASH_NAN(x) ((x) != (x))
+static inline float dash_nanf(void) { union { uint32_t u; float f; } v = { 0x7fc00000u }; return v.f; }
 static int dash_round(double d) { return d < 0 ? -(int)(-d + 0.5) : (int)(d + 0.5); }
 
 #define DASH_MAX_ROWS 10
@@ -68,6 +76,7 @@ enum { IT_POWER, IT_TORQUE, IT_G, IT_GLONG, IT_GLAT, IT_RPM, IT_SPEED, IT_PEDAL,
        IT_PITCH, IT_ROLL, IT_ALT,                     /* v21: offroad pitch/roll angles, GNSS altitude */
        IT_REALSPEED, IT_YAW, IT_CABIN,                /* v23.5: unscaled speed, yaw rate, cabin temp */
        IT_WFL, IT_WFR, IT_WRL, IT_WRR, IT_COND,       /* v23.5: 4-wheel speeds & chassis status/warnings */
+       IT_HEADING,                                    /* v25.0: offroad compass true heading (0..359°) */
        IT_N };
 typedef struct { const char *key; const char *label; const char *unit; const char *sample; } dash_item;
 
@@ -123,6 +132,7 @@ static const dash_item g_items[IT_N] = {
     { "wrl",          "左后轮速",       "km/h",    "888.8" },
     { "wrr",          "右后轮速",       "km/h",    "888.8" },
     { "cond",         "底盘工况",       NULL,      "HOT!" },
+    { "heading",      "航向",           "°",       "359" },
 };
 static int g_rows[DASH_MAX_ROWS] = { IT_POWER, IT_TORQUE, IT_G, IT_RPM, IT_OIL, IT_GEARBOX };
 static int g_nrows = 6;
@@ -138,16 +148,15 @@ typedef struct {
     int   tq, gm, gc, gbt, oil, cool, cu, tank, rpm, ped, str, out, rng, acc;
     int   avgu[3], btime[3];
     int   tpst, alt;
-    float tpfl, tpfr, tprl, tprr, pitch, roll;
+    float tpfl, tpfr, tprl, tprr, pitch, roll, hdg;
     float rspd, yaw, cab, wfl, wfr, wrl, wrr;
-    int   cf, pok, tqok;
+    int   cf, pok, tqok, incok, ssok, p360ok;
 } dash_vals_t;
 
 /* ---- layout (computed once in dash_layout) ---- */
 static const dash_glyph *L_val, *L_lab, *L_unit;
 static int L_nval, L_nlab, L_nunit, L_row_h, L_base_off, L_pad_y, L_fidx;
 static int g_dash_w = 295, g_dash_h = 100, L_lab_x, L_val_r, L_unit_x;
-static int L_sz;
 
 static char      g_dash_line[2048];
 static int       g_dash_have;
@@ -155,6 +164,17 @@ static uint64_t  g_dash_last_new_ms;
 static long      g_dash_last_n = -1;
 static uint32_t  g_dash_pxbuf[2][DASH_MAX_W * DASH_MAX_H];
 static uint32_t *g_dash_px = g_dash_pxbuf[0];
+
+/* Seqlock 共享内存只读映射与跨线程/跨模块共享的最新一拍遥测快照（持 g_dash_latest_mx 防 Data Race，
+ * 配合单调版本号 g_dash_latest_gen 彻底解耦“刷新”与“消费”，杜绝 read_acc_flag/v23_update_telemetry 偷吃） */
+static pthread_mutex_t            g_dash_latest_mx = PTHREAD_MUTEX_INITIALIZER;
+static const touareg_state_shm_t *g_dash_shm = NULL;
+static uint64_t                   g_dash_shm_try_ms = 0;
+static dash_vals_t                g_dash_latest;
+static int                        g_dash_latest_valid = 0;
+static uint64_t                   g_dash_latest_poll_ms = 0;
+static uint64_t                   g_dash_latest_gen = 0;
+static uint64_t                   g_dash_poll_gen = 0;
 
 typedef struct {
     dash_conf_t conf; int rows[DASH_MAX_ROWS], nrows;
@@ -395,7 +415,7 @@ static void dash_layout(void) {
         if (need <= target || !autosz || sz == 3) break;
         sz++;
     }
-    L_row_h = ROW_H[szh]; L_pad_y = PAD_Y[szh]; L_base_off = BASE[sz]; L_sz = szh;
+    L_row_h = ROW_H[szh]; L_pad_y = PAD_Y[szh]; L_base_off = BASE[sz];
     /* When <= 4 rows, stretch row height up to 73px so bars and huge digits breathe naturally inside 308px */
     if (szh == 0 && g_nrows > 0 && g_nrows <= 4) {
         int rh = (g_dash_conf.max_h - L_pad_y * 2) / g_nrows;
@@ -412,16 +432,16 @@ static void dash_layout(void) {
 }
 
 static void dash_parse(const char *line, dash_vals_t *o) {
-    float nanv = 0.0f / 0.0f;
+    float nanv = dash_nanf();
     o->n = -1;
     o->p = o->gx = o->gy = o->cv = o->spd = o->brk = nanv;
     o->tq = o->gm = o->gc = o->gbt = o->oil = o->cool = o->cu = o->tank = o->rpm = o->ped = o->str = o->out = o->rng = o->acc = -999;
     for (int m = 0; m < 3; m++) { o->avg[m] = o->dist[m] = o->bspd[m] = nanv; o->avgu[m] = o->btime[m] = -999; }
     o->t1 = o->t1r = o->pmx = o->gmx = nanv; o->tqx = -999; o->odo = nanv;
     o->alt = -999; o->tpst = 0;
-    o->tpfl = o->tpfr = o->tprl = o->tprr = o->pitch = o->roll = nanv;
+    o->tpfl = o->tpfr = o->tprl = o->tprr = o->pitch = o->roll = o->hdg = nanv;
     o->rspd = o->yaw = o->cab = o->wfl = o->wfr = o->wrl = o->wrr = nanv;
-    o->cf = -999; o->pok = -1; o->tqok = -1;
+    o->cf = -999; o->pok = -1; o->tqok = -1; o->incok = -1; o->ssok = -1; o->p360ok = -1;
     static const char *BK[3][5] = { { "ca", "au", "td", "ts", "tt" }, { "cr", "cru", "rd", "rs", "rt" },
                                     { "cl", "clu", "ld", "ls", "lt" } };
     const char *s = line;
@@ -468,6 +488,7 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         else if (!strcmp(key, "tpst"))  o->tpst = di;
         else if (!strcmp(key, "pitch")) o->pitch = (float)d;
         else if (!strcmp(key, "roll"))  o->roll = (float)d;
+        else if (!strcmp(key, "hdg"))   o->hdg = (float)d;
         else if (!strcmp(key, "alt"))   o->alt = di;
         else if (!strcmp(key, "rspd"))  o->rspd = (float)d;
         else if (!strcmp(key, "yaw"))   o->yaw = (float)d;
@@ -479,6 +500,9 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         else if (!strcmp(key, "cf"))    o->cf = di;
         else if (!strcmp(key, "pok"))   o->pok = di;
         else if (!strcmp(key, "tqok"))  o->tqok = di;
+        else if (!strcmp(key, "incok")) o->incok = di;
+        else if (!strcmp(key, "ssok"))  o->ssok = di;
+        else if (!strcmp(key, "p360ok")) o->p360ok = di;
         else {
             for (int m = 0; m < 3; m++) {
                 if      (!strcmp(key, BK[m][0])) o->avg[m] = (float)d;
@@ -769,7 +793,7 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
         break;
     }
     case IT_TIRES: case IT_TPFL: case IT_TPFR: case IT_TPRL: case IT_TPRR: {
-        float p = 0.0f / 0.0f;
+        float p = dash_nanf();
         int warn = 0;
         if (it == IT_TPFL)      { p = v->tpfl; warn = v->tpst & 1; }
         else if (it == IT_TPFR) { p = v->tpfr; warn = v->tpst & 2; }
@@ -777,9 +801,14 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
         else if (it == IT_TPRR) { p = v->tprr; warn = v->tpst & 8; }
         else {
             warn = v->tpst;
-            if (!DASH_NAN(v->tpfl) && !DASH_NAN(v->tprl)) p = 0.5f * (v->tpfl + v->tprl);
-            else if (!DASH_NAN(v->tpfl)) p = v->tpfl;
-            else p = v->tprl;
+            /* 修复漏判右前/右后胎压：四轮取有效前后轴均值，任一侧有效即可正确出条 */
+            float f = (!DASH_NAN(v->tpfl) && !DASH_NAN(v->tpfr)) ? 0.5f * (v->tpfl + v->tpfr)
+                      : (!DASH_NAN(v->tpfl) ? v->tpfl : v->tpfr);
+            float r = (!DASH_NAN(v->tprl) && !DASH_NAN(v->tprr)) ? 0.5f * (v->tprl + v->tprr)
+                      : (!DASH_NAN(v->tprl) ? v->tprl : v->tprr);
+            if (!DASH_NAN(f) && !DASH_NAN(r)) p = 0.5f * (f + r);
+            else if (!DASH_NAN(f)) p = f;
+            else p = r;
         }
         int ok = !DASH_NAN(p);
         int low = warn || (ok && p < 1.95f);
@@ -820,11 +849,6 @@ static void dash_draw_value(const char *s, int x_right, int base_y, int c) {
         dash_blit_mask(gl, x, base_y - gl->base, c);
         x += gl->adv;
     }
-}
-
-static void dash_draw_str(const dash_glyph *set, int n, const char *key, int x, int base_y, int c) {
-    const dash_glyph *gl = dash_find(set, n, key);
-    if (gl) dash_blit_mask(gl, x, base_y - gl->base, c);
 }
 
 static const char *dash_gear(int gm, int gc, char *buf) {
@@ -898,7 +922,7 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
         break;
     }
     case IT_TIRES:
-        if (DASH_NAN(v->tpfl) && DASH_NAN(v->tprl)) snprintf(o, 32, "-");
+        if (DASH_NAN(v->tpfl) && DASH_NAN(v->tpfr) && DASH_NAN(v->tprl) && DASH_NAN(v->tprr)) snprintf(o, 32, "-");
         else {
             float f = (!DASH_NAN(v->tpfl) && !DASH_NAN(v->tpfr)) ? 0.5f * (v->tpfl + v->tpfr) : (!DASH_NAN(v->tpfl) ? v->tpfl : v->tpfr);
             float r = (!DASH_NAN(v->tprl) && !DASH_NAN(v->tprr)) ? 0.5f * (v->tprl + v->tprr) : (!DASH_NAN(v->tprl) ? v->tprl : v->tprr);
@@ -913,6 +937,14 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
     case IT_PITCH:     I(DASH_NAN(v->pitch), "%+.1f", v->pitch); break;
     case IT_ROLL:      I(DASH_NAN(v->roll), "%+.1f", v->roll); break;
     case IT_ALT:       I(v->alt == -999, "%d", v->alt); break;
+    case IT_HEADING:
+        if (DASH_NAN(v->hdg)) snprintf(o, 32, "-");
+        else {
+            int h = dash_round(v->hdg) % 360;
+            if (h < 0) h += 360;
+            snprintf(o, 32, "%d", h);
+        }
+        break;
     case IT_REALSPEED: I(DASH_NAN(v->rspd), "%d", dash_round(v->rspd)); break;
     case IT_YAW:       I(DASH_NAN(v->yaw), "%+.1f", v->yaw); break;
     case IT_CABIN:     I(DASH_NAN(v->cab), "%.1f", v->cab); break;
@@ -943,10 +975,15 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
     #undef I
 }
 
-/* 当本车网关明确不下发功率/扭矩（pok=0 / tqok=0）时，自动原地替补同框尚未显示的实用真数据，避免出现“死 0 格子” */
+/* 优雅降级：
+ *   1. 当本车网关不下发功率/扭矩（pok=0 / tqok=0）时，原地替补尚未显示的实用项，避免死 0 格子；
+ *   2. 当无空悬/倾角传感器不可用（incok=0）时，自动将俯仰角/侧倾角原地替补为航向/海拔/转向角等越野实用项。 */
 static void dash_resolve_rows(const dash_vals_t *v, int out_rows[DASH_MAX_ROWS]) {
-    static const int FB[] = {
+    static const int FB_POW[] = {
         IT_REALSPEED, IT_PEDAL, IT_CABIN, IT_G, IT_RPM, IT_OIL, IT_COOLANT, IT_SPEED, IT_OUTSIDE, IT_FUEL
+    };
+    static const int FB_INC[] = {
+        IT_HEADING, IT_ALT, IT_STEER, IT_YAW, IT_REALSPEED, IT_G, IT_OIL, IT_COOLANT
     };
     int used[IT_N];
     memset(used, 0, sizeof(used));
@@ -956,11 +993,14 @@ static void dash_resolve_rows(const dash_vals_t *v, int out_rows[DASH_MAX_ROWS])
     }
     for (int r = 0; r < g_nrows; r++) {
         int it = out_rows[r];
-        int dead = ((it == IT_POWER || it == IT_PMAX) && v->pok == 0) ||
-                   ((it == IT_TORQUE || it == IT_TQMAX) && v->tqok == 0);
-        if (!dead) continue;
-        for (size_t k = 0; k < sizeof(FB) / sizeof(FB[0]); k++) {
-            int cand = FB[k];
+        int dead_pow = ((it == IT_POWER || it == IT_PMAX) && v->pok == 0) ||
+                       ((it == IT_TORQUE || it == IT_TQMAX) && v->tqok == 0);
+        int dead_inc = ((it == IT_PITCH || it == IT_ROLL) && v->incok == 0);
+        if (!dead_pow && !dead_inc) continue;
+        const int *fb = dead_inc ? FB_INC : FB_POW;
+        size_t fb_n = dead_inc ? (sizeof(FB_INC) / sizeof(FB_INC[0])) : (sizeof(FB_POW) / sizeof(FB_POW[0]));
+        for (size_t k = 0; k < fb_n; k++) {
+            int cand = fb[k];
             if (!used[cand]) {
                 out_rows[r] = cand;
                 used[cand] = 1;
@@ -1067,39 +1107,116 @@ static int dash_step_i(int *cur, int tgt, float alpha, int eps) {
     return 1;
 }
 
-static int dash_poll(uint64_t now_ms) {
+/* 防无符号 64 位时间倒流下溢的统一单调时钟与差值工具（彻底消除跨线程时间戳差导致的左框瞬时隐身） */
+static uint64_t dash_mono_ms(uint64_t fallback_ms) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+    return fallback_ms;
+}
+
+static inline uint64_t dash_elapsed_ms(uint64_t now_ms, uint64_t prev_ms) {
+    return (now_ms >= prev_ms) ? (now_ms - prev_ms) : 0ULL;
+}
+
+/* 优先无锁 Seqlock 读取 /touareg_dash_shm，未挂载或未就绪时回退读 /tmp/dash.state */
+static int dash_read_raw_line(uint64_t now_ms, char *out, size_t cap) {
+    if (!g_dash_shm && (g_dash_shm_try_ms == 0ULL || dash_elapsed_ms(now_ms, g_dash_shm_try_ms) >= 2000ULL)) {
+        g_dash_shm_try_ms = now_ms;
+        int fd = shm_open(TOUAREG_STATE_SHM_NAME, O_RDONLY, 0);
+        if (fd >= 0) {
+            struct stat st;
+            memset(&st, 0, sizeof(st));
+            if (fstat(fd, &st) == 0 && st.st_size >= (off_t)sizeof(touareg_state_shm_t)) {
+                void *p = mmap(NULL, sizeof(touareg_state_shm_t), PROT_READ, MAP_SHARED, fd, 0);
+                if (p != MAP_FAILED) g_dash_shm = (const touareg_state_shm_t *)p;
+            }
+            close(fd);
+        }
+    }
+    if (g_dash_shm && touareg_shm_read_dash(g_dash_shm, out, cap, NULL, NULL)) {
+        return 1;
+    }
+    FILE *f = fopen(DASH_STATE, "r");
+    if (!f) f = fopen(DASH_STATE ".new", "r");
+    if (!f) return 0;
+    int ok = (fgets(out, (int)cap, f) != NULL && strchr(out, '\n') != NULL);
+    fclose(f);
+    return ok;
+}
+
+/* 单次读盘/读 SHM 刷新 g_dash_latest（全程持 g_dash_latest_mx，支持解码线程与 GL 线程并发安全调用）。
+ * 内部自取 CLOCK_MONOTONIC，每次解析到新遥测行时递增单调版本号 g_dash_latest_gen，彻底解耦刷新与消费。 */
+static int dash_refresh_latest(uint64_t caller_ms) {
+    int updated = 0;
+    pthread_mutex_lock(&g_dash_latest_mx);
+    uint64_t now_ms = dash_mono_ms(caller_ms);
+    if (g_dash_latest_poll_ms == 0ULL || dash_elapsed_ms(now_ms, g_dash_latest_poll_ms) >= 16ULL) {
+        g_dash_latest_poll_ms = now_ms;
+        char l[2048];
+        if (dash_read_raw_line(now_ms, l, sizeof(l))) {
+            if (!g_dash_latest_valid || strcmp(l, g_dash_line) != 0) {
+                dash_vals_t v;
+                dash_parse(l, &v);
+                if (v.n != g_dash_last_n) {
+                    g_dash_last_n = v.n;
+                    if (now_ms >= g_dash_last_new_ms) g_dash_last_new_ms = now_ms;
+                }
+                strncpy(g_dash_line, l, sizeof(g_dash_line) - 1);
+                g_dash_line[sizeof(g_dash_line) - 1] = 0;
+                g_dash_latest = v;
+                g_dash_latest_valid = 1;
+                g_dash_latest_gen++;
+                updated = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_dash_latest_mx);
+    return updated;
+}
+
+/* 线程安全读取最新遥测快照与单调版本号/过期时间戳（供 dash_poll、read_acc_flag、v23_update_telemetry 共享） */
+static int dash_get_latest_snapshot(uint64_t caller_ms, dash_vals_t *out,
+                                    uint64_t *out_gen, uint64_t *out_last_new_ms, long *out_last_n) {
+    (void)dash_refresh_latest(caller_ms);
+    pthread_mutex_lock(&g_dash_latest_mx);
+    int valid = g_dash_latest_valid;
+    if (valid && out) *out = g_dash_latest;
+    if (out_gen) *out_gen = g_dash_latest_gen;
+    if (out_last_new_ms) *out_last_new_ms = g_dash_last_new_ms;
+    if (out_last_n) *out_last_n = g_dash_last_n;
+    pthread_mutex_unlock(&g_dash_latest_mx);
+    return valid;
+}
+
+static int dash_poll(uint64_t caller_ms) {
     int want = 0, changed = 0, got_new = 0;
+    uint64_t now_ms = dash_mono_ms(caller_ms);
     if (!g_box[0].conf.enabled && !g_box[1].conf.enabled && !g_dash_conf.enabled) {
         want = 0;
         g_dash_animating = 0;
     } else {
-        FILE *f = fopen(DASH_STATE, "r");
-        if (!f) f = fopen(DASH_STATE ".new", "r");
-        if (f) {
-            char l[2048];
-            if (fgets(l, sizeof l, f) && strchr(l, '\n')) {
-                dash_vals_t v; dash_parse(l, &v);
-                if (v.n != g_dash_last_n) { g_dash_last_n = v.n; g_dash_last_new_ms = now_ms; }
-                if (strcmp(l, g_dash_line)) {
-                    strncpy(g_dash_line, l, sizeof g_dash_line - 1);
-                    g_dash_line[sizeof g_dash_line - 1] = 0;
-                    g_dash_tgt = v;
-                    if (!g_dash_sm_inited || !g_dash_conf.smooth) {
-                        g_dash_sm = v;
-                        g_dash_sm_inited = 1;
-                    }
-                    got_new = 1;
-                }
+        dash_vals_t snap;
+        uint64_t gen = 0, last_new_ms = 0;
+        long last_n = -1;
+        if (dash_get_latest_snapshot(now_ms, &snap, &gen, &last_new_ms, &last_n) && gen != g_dash_poll_gen) {
+            g_dash_poll_gen = gen;
+            g_dash_tgt = snap;
+            if (!g_dash_sm_inited || !g_dash_conf.smooth) {
+                g_dash_sm = snap;
+                g_dash_sm_inited = 1;
             }
-            fclose(f);
+            got_new = 1;
         }
-        want = g_dash_last_n >= 0 && now_ms - g_dash_last_new_ms < (uint64_t)g_dash_conf.stale_ms;
+        now_ms = dash_mono_ms(now_ms);
+        want = last_n >= 0 && dash_elapsed_ms(now_ms, last_new_ms) < (uint64_t)g_dash_conf.stale_ms;
         if (want && g_dash_sm_inited) {
             if (!g_dash_conf.smooth) {
                 g_dash_animating = 0;
                 if (got_new) { dash_render_all(&g_dash_tgt); changed = 1; }
             } else {
-                float dt = (!g_dash_animating || !g_dash_sm_ms) ? 0.033f : (float)(now_ms - g_dash_sm_ms) * 0.001f;
+                float dt = (!g_dash_animating || !g_dash_sm_ms) ? 0.033f : (float)dash_elapsed_ms(now_ms, g_dash_sm_ms) * 0.001f;
                 if (dt < 0.01f) dt = 0.01f;
                 if (dt > 0.10f) dt = 0.10f;
                 g_dash_sm_ms = now_ms;

@@ -206,3 +206,61 @@ func TestCLILegacyMapswitchIgnoredAndOkModeTwoState(t *testing.T) {
 		t.Fatalf("expected readDash().OkSwitch=true in smart mode")
 	}
 }
+
+func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
+	root := makeFakeUSB(t)
+	p := pkg{Root: root}
+
+	// 1. 一键通过 CLI 选装黑胶音乐皮肤 + 开启自动关启停 + 开启低速转向 360
+	if code := runCLI([]string{
+		"--root", root,
+		"--vinyl-skin", "on",
+		"--auto-ss-off", "on",
+		"--turn-360", "on",
+		"--verify", "--json",
+	}); code != 0 {
+		t.Fatalf("expected v25 CLI flags to succeed, got %d", code)
+	}
+
+	// 自动补齐 hud + cluster
+	for _, d := range []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav", "VW_HUD_3_CarPlayCluster"} {
+		if loc, _ := p.location(d); loc != "mods" {
+			t.Fatalf("expected %s in mods, got %q", d, loc)
+		}
+	}
+	if !isFile(p.autoSSOffPath()) || isFile(p.autoSSOnPath()) {
+		t.Fatalf("expected auto_ss_off present and auto_ss_on absent")
+	}
+	if !isFile(p.turn360OnPath()) || isFile(p.turn360OffPath()) {
+		t.Fatalf("expected turn_360_on present and turn_360_off absent")
+	}
+	v23 := p.readV23()
+	if !v23.Enabled || !v23.VinylSkin || !v23.HasTheme {
+		t.Fatalf("expected VinylSkin enabled via CLI, got %+v", v23)
+	}
+	dash, _ := p.readDash()
+	if !dash.AutoSSOff || !dash.Turn360On {
+		t.Fatalf("expected AutoSSOff=true Turn360On=true via CLI, got %+v", dash)
+	}
+
+	// 2. 通过 CLI 全部关闭回默认状态
+	if code := runCLI([]string{
+		"--root", root,
+		"--vinyl-skin", "off",
+		"--auto-ss-off", "off",
+		"--turn-360", "off",
+		"--verify",
+	}); code != 0 {
+		t.Fatalf("expected v25 CLI off flags to succeed, got %d", code)
+	}
+	if isFile(p.autoSSOffPath()) || !isFile(p.autoSSOnPath()) {
+		t.Fatalf("expected auto_ss_off removed and auto_ss_on present")
+	}
+	if isFile(p.turn360OnPath()) || !isFile(p.turn360OffPath()) {
+		t.Fatalf("expected turn_360_on removed and turn_360_off present")
+	}
+	v23Off := p.readV23()
+	if v23Off.Enabled || v23Off.VinylSkin || v23Off.HasTheme {
+		t.Fatalf("expected VinylSkin disabled via CLI, got %+v", v23Off)
+	}
+}

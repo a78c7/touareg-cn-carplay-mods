@@ -40,15 +40,17 @@ typedef struct { uint8_t *data; int count; int capacity; int grow; } nme_array_t
 
 static int  g_disabled = -1;
 static volatile int g_patch_ok = 1;
-static volatile int g_patched = 0;
-static volatile uint16_t g_rg_comp_id = 0x0010;
-static void *volatile g_iap = NULL;
-static volatile int g_accept_gen = 0;
-static volatile int g_started_gen = 0;
-static volatile int g_saw_fffb = 0;
-static volatile int g_thread_running = 0;
+static int g_patched = 0;
+static uint16_t g_rg_comp_id = 0x0010;
+static void *g_iap = NULL;
+static int g_accept_gen = 0;
+static int g_started_gen = 0;
+static int g_saw_fffb = 0;
+static int g_thread_running = 0;
 static volatile int g_wired_shutting_down = 0;
 static pthread_mutex_t g_thr_mtx = PTHREAD_MUTEX_INITIALIZER;
+/* 保护跨线程共享的有线 iAP2 会话状态（g_iap / g_accept_gen / g_saw_fffb / g_rg_comp_id 等） */
+static pthread_mutex_t g_state_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_wired_sess_seq = 0;
 
 /* 有线 CarPlay / 单屏 HiCar 盒子握手成功（IdentificationAccepted）时原地覆写递增会话令牌，
@@ -112,22 +114,38 @@ static int arr_replace(nme_array_t *a, const uint8_t *buf, size_t n) {
 
 static void *start_thread(void *arg) {
     (void)arg;
+    pthread_mutex_lock(&g_state_mtx);
     int gen = g_accept_gen;
+    pthread_mutex_unlock(&g_state_mtx);
     for (int i = 0; i < 60 && !g_wired_shutting_down; i++) {
-        if (g_saw_fffb && i >= 10) break;
+        pthread_mutex_lock(&g_state_mtx);
+        int saw = g_saw_fffb;
+        int cur_gen = g_accept_gen;
+        pthread_mutex_unlock(&g_state_mtx);
+        if (saw && i >= 10) break;
         usleep(100000);
-        if (gen != g_accept_gen) gen = g_accept_gen;
+        if (gen != cur_gen) gen = cur_gen;
     }
+    pthread_mutex_lock(&g_state_mtx);
     void *iap = g_iap;
-    if (!g_wired_shutting_down && !disabled() && iap && g_started_gen != gen) {
+    uint16_t id = g_rg_comp_id;
+    int started_gen = g_started_gen;
+    int saw_fffb = g_saw_fffb;
+    gen = g_accept_gen;
+    pthread_mutex_unlock(&g_state_mtx);
+
+    if (!g_wired_shutting_down && !disabled() && iap && started_gen != gen) {
         typedef int (*fn_start_t)(void *, int, const uint16_t *);
         fn_start_t fn = (fn_start_t)dlsym(RTLD_DEFAULT, "ICinemoIAP_StartRouteGuidanceUpdates");
-        uint16_t id = g_rg_comp_id;
         if (fn && !g_wired_shutting_down) {
             int rc = fn(iap, 1, &id);
             w_rg_log("StartRouteGuidanceUpdates(iap=%p, comp=0x%04x) rc=%d (fffb=%d)",
-                     iap, id, rc, g_saw_fffb);
-            if (rc == 0) g_started_gen = gen;
+                     iap, id, rc, saw_fffb);
+            if (rc == 0) {
+                pthread_mutex_lock(&g_state_mtx);
+                if (g_accept_gen == gen) g_started_gen = gen;
+                pthread_mutex_unlock(&g_state_mtx);
+            }
         } else if (!fn) {
             w_rg_log("ICinemoIAP_StartRouteGuidanceUpdates not found");
         }
@@ -168,16 +186,24 @@ EXPORT int _ZNK14NmeIAP2Message6EncodeER8NmeArrayIhE(const void *self, nme_array
 
     if (id == W_IAP2_IDENT_INFO) {
         w_rg_log_hex("IDENTIFY(cinemo) orig", m, len);
+        pthread_mutex_lock(&g_state_mtx);
         g_patched = 0;
-        if (!g_patch_ok) { w_rg_log("IDENTIFY: skipped (previously rejected)"); return rc; }
-        g_rg_comp_id = pick_component_id(m, len);
+        int patch_ok = g_patch_ok;
+        pthread_mutex_unlock(&g_state_mtx);
+        if (!patch_ok) { w_rg_log("IDENTIFY: skipped (previously rejected)"); return rc; }
+        uint16_t comp_id = pick_component_id(m, len);
+        pthread_mutex_lock(&g_state_mtx);
+        g_rg_comp_id = comp_id;
+        pthread_mutex_unlock(&g_state_mtx);
         size_t cap = len + 512;
         uint8_t *out = (uint8_t *)malloc(cap);
         if (!out) return rc;
-        size_t nl = w_rg_patch_identify(m, len, g_rg_comp_id, out, cap);
+        size_t nl = w_rg_patch_identify(m, len, comp_id, out, cap);
         if (nl && arr_replace(arr, out, nl) == 0) {
+            pthread_mutex_lock(&g_state_mtx);
             g_patched = 1;
-            w_rg_log("IDENTIFY(cinemo) patched %zu -> %zu bytes (comp=0x%04x)", len, nl, g_rg_comp_id);
+            pthread_mutex_unlock(&g_state_mtx);
+            w_rg_log("IDENTIFY(cinemo) patched %zu -> %zu bytes (comp=0x%04x)", len, nl, comp_id);
         }
         free(out);
     } else if (id == W_IAP2_RG_START) {
@@ -185,9 +211,16 @@ EXPORT int _ZNK14NmeIAP2Message6EncodeER8NmeArrayIhE(const void *self, nme_array
         size_t nl = w_rg_patch_start(m, len, buf, sizeof(buf));
         if (nl && nl != len) (void)arr_replace(arr, buf, nl);
         w_rg_log_hex("0x5200 out", arr->data, (size_t)arr->count);
+    } else if (id == W_IAP2_RG_STOP) {
+        /* 主动停止导航指引更新时清空缓存的路线/路口/车道，防止下次导航串显旧数据 */
+        w_rg_reset();
+        w_rg_log("0x5203 StopRouteGuidanceUpdates out -> w_rg_reset()");
     } else if (id == W_IAP2_LOC_INFO) {
-        if (!g_saw_fffb) w_rg_log("first LocationInformation (0xFFFB) sent");
+        pthread_mutex_lock(&g_state_mtx);
+        int was_fffb = g_saw_fffb;
         g_saw_fffb = 1;
+        pthread_mutex_unlock(&g_state_mtx);
+        if (!was_fffb) w_rg_log("first LocationInformation (0xFFFB) sent");
     }
     return rc;
 }
@@ -205,17 +238,32 @@ EXPORT int _ZN14NmeIAP2Message6DecodeEPKhi(void *self, const uint8_t *buf, int l
         if (n <= 30 || (id & 0xFF00) == 0x5200 || (id & 0xFF00) == 0x1D00)
             w_rg_log("rx[%u] msgid=0x%04x len=%d", n, id, len);
         if (id == W_IAP2_IDENT_ACCEPTED) {
-            w_rg_log("IdentificationAccepted (patched=%d)", g_patched);
+            /* 新有线会话握手成功：先清空上一会话残留的路线/路口/车道缓存 */
+            w_rg_reset();
+            pthread_mutex_lock(&g_state_mtx);
+            int patched = g_patched;
+            if (patched) {
+                g_accept_gen++;
+                g_saw_fffb = 0;
+            }
+            pthread_mutex_unlock(&g_state_mtx);
+            w_rg_log("IdentificationAccepted (patched=%d) -> w_rg_reset()", patched);
             write_wired_session_token();
-            if (g_patched) { g_accept_gen++; g_saw_fffb = 0; kick_start(); }
+            if (patched) kick_start();
         } else if (id == W_IAP2_IDENT_REJECTED) {
             w_rg_log_hex("IdentificationRejected", buf, (size_t)len);
-            if (g_patched) {
-                g_patch_ok = 0;
+            pthread_mutex_lock(&g_state_mtx);
+            int patched = g_patched;
+            if (patched) g_patch_ok = 0;
+            pthread_mutex_unlock(&g_state_mtx);
+            if (patched) {
                 int fd = open(REJECT_FLAG, O_WRONLY | O_CREAT, 0666);
                 if (fd >= 0) close(fd);
                 w_rg_log("rejected after our patch -> disabled until reboot");
             }
+        } else if (id == W_IAP2_RG_STOP) {
+            w_rg_reset();
+            w_rg_log("0x5203 StopRouteGuidanceUpdates rx -> w_rg_reset()");
         } else if (id == W_IAP2_RG_UPDATE || id == W_IAP2_RG_MANEUVER || id == W_IAP2_RG_LANE) {
             w_rg_handle_rx(id, buf, (size_t)len);
         }
@@ -232,7 +280,9 @@ EXPORT int CinemoCreateIAP(void **out) {
     if (!real_create_iap) return 12;
     int rc = real_create_iap(out);
     if (rc == 0 && out && *out) {
+        pthread_mutex_lock(&g_state_mtx);
         g_iap = *out;
+        pthread_mutex_unlock(&g_state_mtx);
         if (!disabled()) w_rg_log("CinemoCreateIAP -> %p", *out);
     }
     return rc;
@@ -246,6 +296,14 @@ __attribute__((constructor)) static void cl_wired_init(void) {
  * 防止熄火/重启间隙 6s 延迟线程拿悬空 ICinemoIAP* 触发 SIGSEGV 产 dio_manager core */
 __attribute__((destructor)) static void cl_wired_dtor(void) {
     g_wired_shutting_down = 1;
+    pthread_mutex_lock(&g_state_mtx);
     g_iap = NULL;
-    for (int i = 0; i < 30 && g_thread_running; i++) usleep(10000);
+    pthread_mutex_unlock(&g_state_mtx);
+    for (int i = 0; i < 30; i++) {
+        pthread_mutex_lock(&g_thr_mtx);
+        int running = g_thread_running;
+        pthread_mutex_unlock(&g_thr_mtx);
+        if (!running) break;
+        usleep(10000);
+    }
 }

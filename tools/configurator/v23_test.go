@@ -15,9 +15,9 @@ func TestV23ConfigRoundTrip(t *testing.T) {
 	}
 	p := pkg{Root: root}
 
-	// Default state: v23_mode off, no custom theme
+	// Default state: v23_mode off, vinyl_skin off, no custom theme
 	st0 := p.readV23()
-	if st0.Enabled || st0.HasTheme {
+	if st0.Enabled || st0.VinylSkin || st0.HasTheme {
 		t.Fatalf("expected default off, got %+v", st0)
 	}
 
@@ -161,5 +161,58 @@ func TestV23ThemeNameRegex(t *testing.T) {
 		if st.ThemeName != wantName {
 			t.Errorf("[%s] readV23 ThemeName mismatch: got %q, want %q", tc.desc, st.ThemeName, wantName)
 		}
+	}
+}
+
+func TestVinylSkinOptInRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	upd := filepath.Join(root, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
+	if err := os.MkdirAll(upd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := pkg{Root: root}
+
+	// 1) 默认关闭
+	st0 := p.readV23()
+	if st0.Enabled || st0.VinylSkin || st0.HasTheme {
+		t.Fatalf("expected vinyl_skin default off, got %+v", st0)
+	}
+
+	// 2) 校验并选装公开版黑胶音乐皮肤 -> 写入 vinyl_music_theme.js + v23_mode，无 v23_off
+	reqOn := v23ApplyReq{Enabled: true, VinylSkin: true, ThemeAction: "vinyl"}
+	if err := validateV23(reqOn); err != nil {
+		t.Fatalf("validateV23(vinyl) failed: %v", err)
+	}
+	logs, err := p.writeV23(reqOn)
+	if err != nil {
+		t.Fatalf("writeV23(vinyl) failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "0.5 秒歌词延迟") {
+		t.Fatalf("expected 0.5s lyric latency note in vinyl logs, got %v", logs)
+	}
+	if !isFile(filepath.Join(upd, "v23_mode")) || isFile(filepath.Join(upd, "v23_off")) {
+		t.Fatalf("expected v23_mode present and v23_off absent after vinyl opt-in")
+	}
+	st1 := p.readV23()
+	if !st1.Enabled || !st1.VinylSkin || !st1.HasTheme || st1.ThemeSize < 4000 {
+		t.Fatalf("expected VinylSkin=true after opt-in, got %+v", st1)
+	}
+	// 验证写入内容不含任何暂停明暗闪烁开关且 author 为公开仓
+	raw, err := os.ReadFile(filepath.Join(upd, "themes_user", "my_theme.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `author: "touareg-cn-carplay-mods"`) ||
+		strings.Contains(string(raw), "blurPaused") || strings.Contains(string(raw), "coverPaused") {
+		t.Fatalf("vinyl_music_theme.js failed public / anti-flicker invariant check")
+	}
+
+	// 3) 取消选装（清除皮肤并关闭 v23_mode）-> 恢复默认经典通道
+	if _, err := p.writeV23(v23ApplyReq{Enabled: false, VinylSkin: false, ThemeAction: "clear"}); err != nil {
+		t.Fatal(err)
+	}
+	st2 := p.readV23()
+	if st2.Enabled || st2.VinylSkin || st2.HasTheme {
+		t.Fatalf("expected vinyl_skin cleared, got %+v", st2)
 	}
 }

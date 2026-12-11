@@ -1,44 +1,29 @@
-/*
- * Decompiled with CFR 0.152.
- */
 package vwcn;
 
-public class Mapper {
+/**
+ * iAP2 路线指引转向类型 -> 大众 BAP NavSD 仪表/HUD 图标与方向角映射表。
+ *
+ * 输出 int[2] = { mainElement, direction }：
+ * - mainElement：BAP NavSD 转向图标主元素编码（如 FOLLOW_STREET=11, TURN=13, UTURN=25 等）；
+ * - direction：BAP 256 格圆周方向（0=直行, 32=稍左, 64=左转, 96=锐左, 128=掉头, 160=锐右, 192=右转, 224=稍右）。
+ */
+public final class Mapper {
+    // BAP NavSD 主元素编码
     public static final int NO_SYMBOL = 0;
     public static final int NO_INFO = 1;
-    public static final int DIRECTION_TO_DESTINATION = 2;
     public static final int ARRIVED = 3;
-    public static final int NEAR_DESTINATION = 4;
-    public static final int ARRIVED_DESTINATION_OFFMAP = 5;
-    public static final int OFF_ROAD = 6;
-    public static final int OFF_MAP = 7;
-    public static final int NO_ROUTE = 8;
-    public static final int CALC_ROUTE = 9;
-    public static final int RECALC_ROUTE = 10;
     public static final int FOLLOW_STREET = 11;
     public static final int CHANGE_LANE = 12;
     public static final int TURN = 13;
-    public static final int TURN_ON_MAINROAD = 14;
     public static final int EXIT_RIGHT = 15;
     public static final int EXIT_LEFT = 16;
-    public static final int SERVICE_ROAD_RIGHT = 17;
-    public static final int SERVICE_ROAD_LEFT = 18;
-    public static final int FORK_2 = 19;
-    public static final int FORK_3 = 20;
     public static final int ROUNDABOUT_TRS_RIGHT = 21;
     public static final int ROUNDABOUT_TRS_LEFT = 22;
-    public static final int SQUARE_TRS_RIGHT = 23;
-    public static final int SQUARE_TRS_LEFT = 24;
     public static final int UTURN = 25;
     public static final int EXIT_ROUNDABOUT_TRS_RIGHT = 26;
     public static final int EXIT_ROUNDABOUT_TRS_LEFT = 27;
-    public static final int PREPARE_TURN = 28;
-    public static final int PREPARE_ROUNDABOUT = 29;
-    public static final int PREPARE_SQUARE = 30;
-    public static final int PREPARE_U_TURN = 31;
-    public static final int MICHIGAN_TURN = 34;
-    public static final int DOUBLE_TURN = 35;
-    public static final int DIRECTION_TO_WAYPOINT = 38;
+
+    // BAP 方向编码（360° 映射为 0..255，逆时针递增）
     public static final int DIR_STRAIGHT = 0;
     public static final int DIR_SLIGHT_LEFT = 32;
     public static final int DIR_LEFT = 64;
@@ -47,319 +32,207 @@ public class Mapper {
     public static final int DIR_SHARP_RIGHT = 160;
     public static final int DIR_RIGHT = 192;
     public static final int DIR_SLIGHT_RIGHT = 224;
+
+    // 路口类型与靠左/靠右通行
     public static final int JUNCTION_SINGLE_INTERSECTION = 0;
     public static final int JUNCTION_ROUNDABOUT = 1;
     public static final int DRIVING_SIDE_RIGHT = 0;
     public static final int DRIVING_SIDE_LEFT = 1;
-    public static final int MT_NOT_SET = -1;
-    public static final int MT_NO_TURN = 0;
-    public static final int MT_LEFT_TURN = 1;
-    public static final int MT_RIGHT_TURN = 2;
-    public static final int MT_STRAIGHT_AHEAD = 3;
-    public static final int MT_U_TURN = 4;
-    public static final int MT_FOLLOW_ROAD = 5;
-    public static final int MT_ENTER_ROUNDABOUT = 6;
-    public static final int MT_EXIT_ROUNDABOUT = 7;
-    public static final int MT_OFF_RAMP = 8;
-    public static final int MT_ON_RAMP = 9;
-    public static final int MT_ARRIVE_END_OF_NAVIGATION = 10;
-    public static final int MT_START_ROUTE = 11;
-    public static final int MT_ARRIVE_AT_DESTINATION = 12;
-    public static final int MT_KEEP_LEFT = 13;
-    public static final int MT_KEEP_RIGHT = 14;
-    public static final int MT_ENTER_FERRY = 15;
-    public static final int MT_EXIT_FERRY = 16;
-    public static final int MT_CHANGE_FERRY = 17;
-    public static final int MT_START_ROUTE_WITH_U_TURN = 18;
-    public static final int MT_U_TURN_AT_ROUNDABOUT = 19;
-    public static final int MT_LEFT_TURN_AT_END = 20;
-    public static final int MT_RIGHT_TURN_AT_END = 21;
-    public static final int MT_HIGHWAY_OFF_RAMP_LEFT = 22;
-    public static final int MT_HIGHWAY_OFF_RAMP_RIGHT = 23;
-    public static final int MT_ARRIVE_DESTINATION_LEFT = 24;
-    public static final int MT_ARRIVE_DESTINATION_RIGHT = 25;
-    public static final int MT_U_TURN_WHEN_POSSIBLE = 26;
-    public static final int MT_ARRIVE_END_OF_DIRECTIONS = 27;
-    public static final int MT_ROUNDABOUT_EXIT_1 = 28;
-    public static final int MT_ROUNDABOUT_EXIT_2 = 29;
-    public static final int MT_ROUNDABOUT_EXIT_3 = 30;
-    public static final int MT_ROUNDABOUT_EXIT_4 = 31;
-    public static final int MT_ROUNDABOUT_EXIT_5 = 32;
-    public static final int MT_ROUNDABOUT_EXIT_6 = 33;
-    public static final int MT_ROUNDABOUT_EXIT_7 = 34;
-    public static final int MT_ROUNDABOUT_EXIT_8 = 35;
-    public static final int MT_ROUNDABOUT_EXIT_9 = 36;
-    public static final int MT_ROUNDABOUT_EXIT_10 = 37;
-    public static final int MT_ROUNDABOUT_EXIT_11 = 38;
-    public static final int MT_ROUNDABOUT_EXIT_12 = 39;
-    public static final int MT_ROUNDABOUT_EXIT_13 = 40;
-    public static final int MT_ROUNDABOUT_EXIT_14 = 41;
-    public static final int MT_ROUNDABOUT_EXIT_15 = 42;
-    public static final int MT_ROUNDABOUT_EXIT_16 = 43;
-    public static final int MT_ROUNDABOUT_EXIT_17 = 44;
-    public static final int MT_ROUNDABOUT_EXIT_18 = 45;
-    public static final int MT_ROUNDABOUT_EXIT_19 = 46;
-    public static final int MT_SHARP_LEFT_TURN = 47;
-    public static final int MT_SHARP_RIGHT_TURN = 48;
-    public static final int MT_SLIGHT_LEFT_TURN = 49;
-    public static final int MT_SLIGHT_RIGHT_TURN = 50;
-    public static final int MT_CHANGE_HIGHWAY = 51;
-    public static final int MT_CHANGE_HIGHWAY_LEFT = 52;
-    public static final int MT_CHANGE_HIGHWAY_RIGHT = 53;
 
-    public static int[] map(int n, int n2, int n3, int n4) {
-        int n5;
-        int n6;
-        if (n == -1) {
-            int n7 = 0;
-            int n8 = 0;
-            return new int[]{n7, n8};
+    // 16 方位环岛出口角度查找表（-180°..+180°，每 22.5° 一档）
+    private static final int[] ANGLE16_DIR = new int[] {
+        128, 112, 96, 80, 64, 48, 32, 16, 0, 240, 224, 208, 192, 176, 160, 144, 128
+    };
+
+    private Mapper() {}
+
+    /**
+     * 将 iAP2 Maneuver 描述映射为 { mainElement, direction }。
+     *
+     * @param maneuverType iAP2 转向类型（-1..53）
+     * @param turnAngle    出口/转向角度（度，无效值 ±1000）
+     * @param junctionType 路口类型（0=普通路口, 1=环岛）
+     * @param drivingSide  通行侧（0=靠右行驶, 1=靠左行驶）
+     */
+    public static int[] map(int maneuverType, int turnAngle, int junctionType, int drivingSide) {
+        boolean leftSide = (drivingSide == DRIVING_SIDE_LEFT);
+
+        if (maneuverType == -1) {
+            return new int[] { NO_SYMBOL, DIR_STRAIGHT };
         }
-        if (n == 0 || n == 5) {
-            int n9 = 11;
-            int n10 = 0;
-            return new int[]{n9, n10};
+        if (maneuverType == 0 || maneuverType == 5 || maneuverType == 15 || maneuverType == 17) {
+            return new int[] { FOLLOW_STREET, DIR_STRAIGHT };
         }
-        if (n == 10 || n == 12 || n == 27) {
-            int n11 = 3;
-            int n12 = 0;
-            return new int[]{n11, n12};
+        if (maneuverType == 10 || maneuverType == 12 || maneuverType == 27) {
+            return new int[] { ARRIVED, DIR_STRAIGHT };
         }
-        if (n == 52) {
-            int n13 = 12;
-            int n14 = 64;
-            return new int[]{n13, n14};
+        if (maneuverType == 52) {
+            return new int[] { CHANGE_LANE, DIR_LEFT };
         }
-        if (n == 53) {
-            int n15 = 12;
-            int n16 = 192;
-            return new int[]{n15, n16};
+        if (maneuverType == 53) {
+            return new int[] { CHANGE_LANE, DIR_RIGHT };
         }
-        if (n == 15 || n == 17) {
-            int n17 = 11;
-            int n18 = 0;
-            return new int[]{n17, n18};
+        if (maneuverType == 11 || maneuverType == 16 || maneuverType == 51) {
+            return new int[] { TURN, directionFromTurnAngle(turnAngle) };
         }
-        if (n == 11 || n == 16 || n == 51) {
-            int n19 = 13;
-            int n20 = Mapper.directionFromTurnAngle(n2);
-            return new int[]{n19, n20};
+        if (maneuverType == 19) {
+            return new int[] { leftSide ? ROUNDABOUT_TRS_LEFT : ROUNDABOUT_TRS_RIGHT, DIR_UTURN };
         }
-        if (n == 19) {
-            int n21 = n4 == 1 ? 22 : 21;
-            int n22 = 128;
-            return new int[]{n21, n22};
+        if (maneuverType == 6) {
+            return new int[] { TURN, leftSide ? DIR_LEFT : DIR_RIGHT };
         }
-        if (n == 6) {
-            int n23 = 13;
-            int n24 = n4 == 1 ? 64 : 192;
-            n24 = Mapper.applyDsiNavBapDirectionOverride(n, n24);
-            return new int[]{n23, n24};
+
+        // 非普通路口（环岛场景）
+        if (junctionType != JUNCTION_SINGLE_INTERSECTION) {
+            if (junctionType != JUNCTION_ROUNDABOUT) {
+                return new int[] { NO_INFO, DIR_STRAIGHT };
+            }
+            if (maneuverType == 7) {
+                return new int[] {
+                    leftSide ? EXIT_ROUNDABOUT_TRS_LEFT : EXIT_ROUNDABOUT_TRS_RIGHT,
+                    leftSide ? DIR_LEFT : DIR_RIGHT
+                };
+            }
+            if (maneuverType >= 28 && maneuverType <= 46) {
+                return new int[] {
+                    leftSide ? ROUNDABOUT_TRS_LEFT : ROUNDABOUT_TRS_RIGHT,
+                    directionFromAngle16(turnAngle)
+                };
+            }
+            return new int[] { NO_INFO, DIR_STRAIGHT };
         }
-        if (n3 != 0) {
-            if (n3 != 1) {
-                int n25 = 1;
-                int n26 = 0;
-                return new int[]{n25, n26};
-            }
-            if (n == 7) {
-                int n27 = n4 == 1 ? 27 : 26;
-                int n28 = n4 == 1 ? 64 : 192;
-                return new int[]{n27, n28};
-            }
-            if (n >= 28 && n <= 46) {
-                int n29 = n4 == 1 ? 22 : 21;
-                int n30 = Mapper.directionFromAngle16(n2);
-                return new int[]{n29, n30};
-            }
-            int n31 = 1;
-            int n32 = 0;
-            return new int[]{n31, n32};
+
+        // 普通路口分支
+        int main;
+        int dir;
+        switch (maneuverType) {
+            case 3: // STRAIGHT_AHEAD
+                main = TURN;
+                dir = DIR_STRAIGHT;
+                break;
+            case 1: // LEFT_TURN
+                main = TURN;
+                dir = DIR_LEFT;
+                break;
+            case 2: // RIGHT_TURN
+                main = TURN;
+                dir = DIR_RIGHT;
+                break;
+            case 13: // KEEP_LEFT
+            case 49: // SLIGHT_LEFT_TURN
+                main = TURN;
+                dir = DIR_SLIGHT_LEFT;
+                break;
+            case 14: // KEEP_RIGHT
+            case 50: // SLIGHT_RIGHT_TURN
+                main = TURN;
+                dir = DIR_SLIGHT_RIGHT;
+                break;
+            case 47: // SHARP_LEFT_TURN
+                main = TURN;
+                dir = DIR_SHARP_LEFT;
+                break;
+            case 48: // SHARP_RIGHT_TURN
+                main = TURN;
+                dir = DIR_SHARP_RIGHT;
+                break;
+            case 4:  // U_TURN
+            case 18: // START_ROUTE_WITH_U_TURN
+            case 26: // U_TURN_WHEN_POSSIBLE
+                main = UTURN;
+                dir = leftSide ? DIR_RIGHT : DIR_LEFT;
+                break;
+            case 8: // OFF_RAMP
+                main = leftSide ? EXIT_LEFT : EXIT_RIGHT;
+                dir = leftSide ? DIR_SLIGHT_LEFT : DIR_SLIGHT_RIGHT;
+                break;
+            case 9: // ON_RAMP
+                main = TURN;
+                dir = (leftSide && ((long) turnAngle & 0xFFFFFFFFL) > 179L)
+                    ? DIR_SLIGHT_LEFT : DIR_SLIGHT_RIGHT;
+                break;
+            case 22: // HIGHWAY_OFF_RAMP_LEFT
+                main = EXIT_LEFT;
+                dir = DIR_SLIGHT_LEFT;
+                break;
+            case 23: // HIGHWAY_OFF_RAMP_RIGHT
+                main = EXIT_RIGHT;
+                dir = DIR_SLIGHT_RIGHT;
+                break;
+            case 24: // ARRIVE_DESTINATION_LEFT
+            case 25: // ARRIVE_DESTINATION_RIGHT
+                main = ARRIVED;
+                dir = (maneuverType == 24) ? DIR_LEFT : DIR_RIGHT;
+                break;
+            case 20: // LEFT_TURN_AT_END
+                main = TURN;
+                dir = dirFromEndOfRoadAngleLeft(turnAngle);
+                break;
+            case 21: // RIGHT_TURN_AT_END
+                main = TURN;
+                dir = dirFromEndOfRoadAngleRight(turnAngle);
+                break;
+            default:
+                main = NO_INFO;
+                dir = DIR_STRAIGHT;
+                break;
         }
-        switch (n) {
-            case 3: {
-                n6 = 13;
-                n5 = 0;
-                break;
-            }
-            case 1: {
-                n6 = 13;
-                n5 = 64;
-                break;
-            }
-            case 2: {
-                n6 = 13;
-                n5 = 192;
-                break;
-            }
-            case 13: 
-            case 49: {
-                n6 = 13;
-                n5 = 32;
-                break;
-            }
-            case 14: 
-            case 50: {
-                n6 = 13;
-                n5 = 224;
-                break;
-            }
-            case 47: {
-                n6 = 13;
-                n5 = 96;
-                break;
-            }
-            case 48: {
-                n6 = 13;
-                n5 = 160;
-                break;
-            }
-            case 4: 
-            case 18: 
-            case 26: {
-                n6 = 25;
-                if (n4 == 1) {
-                    n5 = 192;
-                    break;
-                }
-                n5 = 64;
-                break;
-            }
-            case 8: {
-                if (n4 == 1) {
-                    n6 = 16;
-                    n5 = 32;
-                    break;
-                }
-                n6 = 15;
-                n5 = 224;
-                break;
-            }
-            case 9: {
-                n6 = 13;
-                if (n4 == 1 && ((long)n2 & 0xFFFFFFFFL) > 179L) {
-                    n5 = 32;
-                    break;
-                }
-                n5 = 224;
-                break;
-            }
-            case 22: {
-                n6 = 16;
-                n5 = 32;
-                break;
-            }
-            case 23: {
-                n6 = 15;
-                n5 = 224;
-                break;
-            }
-            case 24: 
-            case 25: {
-                n6 = 3;
-                n5 = n == 24 ? 64 : 192;
-                break;
-            }
-            case 20: {
-                n6 = 13;
-                n5 = Mapper.dirFromEndOfRoadAngleLeft(n2);
-                break;
-            }
-            case 21: {
-                n6 = 13;
-                n5 = Mapper.dirFromEndOfRoadAngleRight(n2);
-                break;
-            }
-            default: {
-                n6 = 1;
-                n5 = 0;
-            }
-        }
-        n5 = Mapper.applyDsiNavBapDirectionOverride(n, n5);
-        return new int[]{n6, n5};
+        dir = applyDsiNavBapDirectionOverride(maneuverType, dir);
+        return new int[] { main, dir };
     }
 
-    private static int applyDsiNavBapDirectionOverride(int n, int n2) {
-        if (n == 6 || n == 7 || n == 19 || n == 4 || n == 18 || n == 26 || n >= 28 && n <= 46) {
-            return n2;
+    /** 将非特殊转向的斜向角度收敛到标准正交 4 方向，适配原厂 BAP NavSD 箭头字形。 */
+    private static int applyDsiNavBapDirectionOverride(int maneuverType, int dir) {
+        if (maneuverType == 6 || maneuverType == 7 || maneuverType == 19
+            || maneuverType == 4 || maneuverType == 18 || maneuverType == 26
+            || (maneuverType >= 28 && maneuverType <= 46)
+            || maneuverType == 8 || maneuverType == 9 || maneuverType == 22 || maneuverType == 23
+            || maneuverType == 13 || maneuverType == 14 || maneuverType == 49 || maneuverType == 50
+            || maneuverType == 47 || maneuverType == 48) {
+            return dir;
         }
-        if (n == 8 || n == 9 || n == 22 || n == 23 || n == 13 || n == 14 || n == 49 || n == 50 || n == 47 || n == 48) {
-            return n2;
+        if (dir == DIR_SLIGHT_LEFT || dir == DIR_LEFT || dir == DIR_SHARP_LEFT) {
+            return DIR_LEFT;
         }
-        if (n2 == 32 || n2 == 64 || n2 == 96) {
-            return 64;
+        if (dir == DIR_SLIGHT_RIGHT || dir == DIR_RIGHT || dir == DIR_SHARP_RIGHT) {
+            return DIR_RIGHT;
         }
-        if (n2 == 224 || n2 == 192 || n2 == 160) {
-            return 192;
+        if (dir == DIR_UTURN) {
+            return DIR_UTURN;
         }
-        if (n2 == 128) {
-            return 128;
-        }
-        return 0;
+        return DIR_STRAIGHT;
     }
 
-    public static int directionFromAngle16(int n) {
-        int n2;
-        int n3 = n;
-        if (n3 > 180) {
-            n3 = 180;
-        }
-        if (n3 < -180) {
-            n3 = -180;
-        }
-        if ((n2 = (int)Math.floor((double)(n3 + 180) / 22.5 + 0.5)) < 0) {
-            n2 = 0;
-        }
-        if (n2 > 16) {
-            n2 = 16;
-        }
-        int[] nArray = new int[]{128, 112, 96, 80, 64, 48, 32, 16, 0, 240, 224, 208, 192, 176, 160, 144, 128};
-        return nArray[n2];
+    public static int directionFromAngle16(int angleDeg) {
+        int clamped = angleDeg;
+        if (clamped > 180) clamped = 180;
+        if (clamped < -180) clamped = -180;
+        int idx = (int) Math.floor((double) (clamped + 180) / 22.5 + 0.5);
+        if (idx < 0) idx = 0;
+        if (idx > 16) idx = 16;
+        return ANGLE16_DIR[idx];
     }
 
-    private static int directionFromTurnAngle(int n) {
-        if (n == 1000 || n == -1000) {
-            return 0;
+    private static int directionFromTurnAngle(int angleDeg) {
+        if (angleDeg == 0 || angleDeg == 1000 || angleDeg == -1000) {
+            return DIR_STRAIGHT;
         }
-        if (n == 0) {
-            return 0;
-        }
-        if (n < 0) {
-            return 64;
-        }
-        return 192;
+        return angleDeg < 0 ? DIR_LEFT : DIR_RIGHT;
     }
 
-    private static int dirFromEndOfRoadAngleLeft(int n) {
-        if (n != 0 && n < 0 && n >= -180) {
-            if (n >= -67) {
-                return 32;
-            }
-            if (n < -112) {
-                return 96;
-            }
+    private static int dirFromEndOfRoadAngleLeft(int angleDeg) {
+        if (angleDeg < 0 && angleDeg >= -180) {
+            if (angleDeg >= -67) return DIR_SLIGHT_LEFT;
+            if (angleDeg < -112) return DIR_SHARP_LEFT;
         }
-        return 64;
+        return DIR_LEFT;
     }
 
-    private static int dirFromEndOfRoadAngleRight(int n) {
-        if (n != 0 && n > 0 && n <= 180) {
-            if (n <= 67) {
-                return 224;
-            }
-            if (n > 112) {
-                return 160;
-            }
+    private static int dirFromEndOfRoadAngleRight(int angleDeg) {
+        if (angleDeg > 0 && angleDeg <= 180) {
+            if (angleDeg <= 67) return DIR_SLIGHT_RIGHT;
+            if (angleDeg > 112) return DIR_SHARP_RIGHT;
         }
-        return 192;
-    }
-
-    public static boolean isHighwayManeuver(int n) {
-        return n == 8 || n == 9 || n == 22 || n == 23 || n == 51 || n == 52 || n == 53;
-    }
-
-    public static boolean isValidType(int n) {
-        return n >= 0 && n <= 53;
+        return DIR_RIGHT;
     }
 }
-

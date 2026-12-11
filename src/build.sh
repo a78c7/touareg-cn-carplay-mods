@@ -11,11 +11,13 @@
 set -e
 : ${QNX_TARGET:?set QNX_TARGET to .../sdp/target/qnx6}
 : ${SCREEN_INC:=$QNX_TARGET/usr/include}
+cd "$(dirname "$0")"; mkdir -p out
+V="$(tr -d '\r\n' < ../VERSION 2>/dev/null || echo v25.0)"
+[ -n "$V" ] || V="v25.0"
 L=$QNX_TARGET/armle-v7/lib; UL=$QNX_TARGET/armle-v7/usr/lib
-CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -nostdinc -Icommon -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"
+CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -DTOUAREG_VERSION=\"$V\" -DNETD_VERSION=\"$V\" -nostdinc -Icommon -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"
 EXE_START="--dynamic-linker=/usr/lib/ldqnx.so.2 $L/crt1.o $L/crti.o $L/crtbegin.o"
 EXE_END="$L/crtend.o $L/crtn.o"
-cd "$(dirname "$0")"; mkdir -p out
 
 # 0) Build-time assertion (Issue #44): verify streaming config parser & default cl.conf / dash.conf completeness
 if ! grep -q "cl_conf_parse.h" clusterd/clusterd.c || ! grep -q "cl_conf_parse.h" cluster-probe/cl_probe.c; then
@@ -54,35 +56,38 @@ clang $CF -fvisibility=hidden $WI -c cluster-probe/wired/cl_wired_rg.c -o out/cl
 clang $CF -fvisibility=hidden $WI -c cluster-probe/wired/cl_wired.c -o out/cl_wired.o
 arm-linux-gnueabi-ld --hash-style=both -shared -soname cl_alt.so -o out/cl_probe.so -L$L -L$UL out/cl_probe.o \
     out/cl_wired_rg.o out/cl_wired.o -lsocket -lc
+arm-linux-gnueabi-strip --strip-unneeded out/cl_probe.so
 
-# 2) clusterd
-clang $CF -fvisibility=hidden -c clusterd/clusterd.c -o out/clusterd.o
-arm-linux-gnueabi-ld --hash-style=both -o out/clusterd $EXE_START -L$L -L$UL out/clusterd.o -lc $EXE_END
+# 2) clusterd (integrated lo0 UDP bridge + Seqlock SHM)
+clang $CF -Wall -Wextra -fvisibility=hidden -c clusterd/clusterd.c -o out/clusterd.o
+arm-linux-gnueabi-ld --hash-style=both -o out/clusterd $EXE_START -L$L -L$UL out/clusterd.o -lsocket -lc $EXE_END
+arm-linux-gnueabi-strip out/clusterd
 
-# 3) cl_render (fifthBro cluster.c, CC BY-NC-SA 4.0 + QuickJS MIT v23 60fps JS theme engine)
-#    libscreen/libEGL/libGLESv2/libz must resolve to the head unit's own libraries at run time: link against
+# 3) cl_render (fifthBro cluster.c, CC BY-NC-SA 4.0 + QuickJS MIT v23/v25 60fps JS theme engine)
+#    libscreen/libEGL/libGLESv2 must resolve to the head unit's own libraries at run time: link against
 #    stub libraries with the same soname (do NOT use --unresolved-symbols=ignore-all, that crashes).
 QJS_CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -Os -fwrapv -DNDEBUG -DQJS_NO_ATOMICS -DCONFIG_VERSION=\"2026-06-04\" -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -nostdinc -Icl_render/qnx_math_clean -Icommon -Icl_render/quickjs -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format -w"
 for f in quickjs dtoa libregexp libunicode cutils; do
     clang $QJS_CF -c cl_render/quickjs/$f.c -o out/qjs_$f.o
 done
-clang $CF -DNDEBUG -DQJS_NO_ATOMICS -Icl_render/qnx_math_clean -DUSE_SCREEN_BLIT -DUSE_DASH -Icl_render -include cl_render/glchar.h -w -c cl_render/cluster.c -o out/cluster.o
-clang $CF -fvisibility=hidden -c cl_render/shim.c -o out/shim.o
-for lib in libscreen.so.1 libEGL.so.1 libGLESv2.so.2 libz.so.2; do
+clang $CF -Wall -Wextra -DNDEBUG -DQJS_NO_ATOMICS -Icl_render/qnx_math_clean -DUSE_SCREEN_BLIT -DUSE_DASH -Icl_render -include cl_render/glchar.h -c cl_render/cluster.c -o out/cluster.o
+clang $CF -Wall -Wextra -fvisibility=hidden -c cl_render/shim.c -o out/shim.o
+for lib in libscreen.so.1 libEGL.so.1 libGLESv2.so.2; do
     [ -f out/$lib ] || { echo "need stub out/$lib (copy the real one from the head unit or build a stub with that soname)"; exit 1; }
 done
 arm-linux-gnueabi-ld --hash-style=both -o out/cl_render $EXE_START -L$L -L$UL out/cluster.o out/shim.o \
     out/qjs_quickjs.o out/qjs_dtoa.o out/qjs_libregexp.o out/qjs_libunicode.o out/qjs_cutils.o \
-    out/libscreen.so.1 out/libEGL.so.1 out/libz.so.2 out/libGLESv2.so.2 -lm -lc $EXE_END
+    out/libscreen.so.1 out/libEGL.so.1 out/libGLESv2.so.2 -lm -lc $EXE_END
 arm-linux-gnueabi-strip out/cl_render
 
-# 4) vhpatch - applies / reverts the full-screen CarPlay byte patch on the car's own viewhandler.zip (zlib built in)
+# 4) vhpatch - applies / reverts the full-screen CarPlay/CarLife byte patch on viewhandler.zip (zlib built in)
 if [ -n "$ZLIB_SRC" ]; then
     for f in adler32 crc32 deflate inflate inffast inftrees trees zutil; do
         clang $CF -w -I"$ZLIB_SRC" -c "$ZLIB_SRC/$f.c" -o out/z_$f.o
     done
-    clang $CF -I"$ZLIB_SRC" -c vhpatch/vhpatch.c -o out/vhpatch.o
+    clang $CF -Wall -Wextra -I"$ZLIB_SRC" -c vhpatch/vhpatch.c -o out/vhpatch.o
     arm-linux-gnueabi-ld --hash-style=both -o out/vhpatch $EXE_START -L$L -L$UL out/vhpatch.o out/z_*.o -lc $EXE_END
+    arm-linux-gnueabi-strip out/vhpatch
 fi
 
 # 5) touareg_netd - mDNS (touareg.local) + bcm2:8080 wireless console daemon (v20)

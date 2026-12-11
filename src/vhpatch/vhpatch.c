@@ -1,21 +1,25 @@
 /*
- * vhpatch - 在车机端原地对 MH2p (QNX 6.6) 皮肤 viewhandler.zip 打补丁 / 还原补丁。
+ * vhpatch - 在车机端原地对 MH2p (QNX 6.6) 皮肤 viewhandler.zip 打补丁 / 还原补丁（多 Profile 统一版）。
  *
- * 全屏 CarPlay 仅修改车机自有 /mnt/app/eso/hmi/lsd/Resources/skin3/viewhandler.zip 中的
- * 两个编译视图（CarPlay 与 AndroidAuto 全屏/边框几何常量，共 38 字节），不随 U 盘包分发任何大众原厂文件。
+ * 支持两个独立 Profile，仅修改车机自有 /mnt/app/eso/hmi/lsd/Resources/skin3/viewhandler.zip 中的
+ * 对应编译视图几何常量，不随 U 盘包分发任何大众原厂文件：
+ *   - carplay（默认）：CarPlay + Android Auto 视图（共 38 字节）
+ *   - carlife：百度 CarLife 视图（Cm_429C.jxe，19 字节）
+ *
+ * Profile 选择优先级：
+ *   1. 显式命令行参数 --profile=carplay 或 --profile=carlife；
+ *   2. 自动按 argv[0] 文件名识别（含 "carlife" 则启用 carlife，否则默认 carplay）。
  *
  * 支持双模式（均要求严格校验、写前整包自检、100% 原地可逆还原）：
- *   1. 精确补丁表模式（优先）：按 fullscreen.patch 逐条核对条目名、大小、CRC-32 与每字节原值（如 P2878）。
- *   2. 跨版本字节码指纹模式（兜底）：面向 P2838 / P2853 / P2869 / P2876 / P2497 / P9832 等其余国行
- *      15 寸 Discover Premium (VWG36) P 版固件；在皮肤 .jxe 内按 J9 字节码唯一指纹自动定位构造矩形与
- *      两个边框 StaticImage，必须全量唯一命中、逐字节核对后动态生成同构补丁表并走同一套安全重写与自检流程；
+ *   1. 精确补丁表模式（优先）：按 patch 文件逐条核对条目名、大小、CRC-32 与每字节原值（如 P2878）。
+ *   2. 跨版本字节码指纹模式（兜底）：面向其余国行 15 寸 Discover Premium (VWG36) P 版固件；
+ *      在皮肤 .jxe 内强制校验类/常量标记（CARPLAY_MAIN / ANDROIDAUTO / CARLIFE_MAIN）+
+ *      J9 字节码唯一指纹定位构造矩形与边框 StaticImage，必须全量唯一命中、逐字节核对后动态生成同构补丁表；
  *      若任意条件不符或存在歧义，立即返回 unknown 且不触碰任何文件。
  *
  * 用法：
- *   vhpatch check  <zip> <patch>          打印 "stock"、"patched" 或 "unknown"（退出码 0 / 0 / 3）
- *   vhpatch apply  <zip> <patch> <out>    stock   -> patched 写入 <out>（成功退出码 0）
- *   vhpatch revert <zip> <patch> <out>    patched -> stock   写入 <out>
- *   vhpatch probe  <zip> <patch>          只读诊断输出（用于排查未知固件版本，不写任何文件）
+ *   vhpatch [--profile=carplay|carlife] check|probe <zip> <patch>
+ *   vhpatch [--profile=carplay|carlife] apply|revert <zip> <patch> <out>
  *
  * 除被修改的条目外，其余所有 zip 条目按原始压缩数据逐字节原样拷贝；内嵌 zlib，不依赖车机 libz。
  * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md.
@@ -43,9 +47,17 @@ typedef struct {
     int img_linked;       /* 仅诊断用：是否同步改写了 getImage(280 <-> 188) */
 } pentry;
 
-/* 跨版本 J9 字节码指纹规格（15 寸 Discover Premium 原厂 1152x592 / 1224x656 布局） */
+/* 跨版本 J9 字节码指纹规格（15 寸 Discover Premium，均强制校对类/常量 tag 防跨视图误匹配） */
+typedef enum {
+    PROF_CARPLAY = 0,
+    PROF_CARLIFE = 1
+} vh_profile_t;
+
+static vh_profile_t g_profile = PROF_CARPLAY;
+
 typedef struct {
     const char *label;
+    const char *tag;      /* 必含类/常量标记，彻底排除跨视图（如 MirrorLink）几何指纹撞车 */
     uint16_t ch_s, ch_p;  /* 构造函数 height */
     uint16_t cx_s, cx_p;  /* 构造函数 x */
     uint8_t  cy_s, cy_p;  /* 构造函数 y */
@@ -56,18 +68,31 @@ typedef struct {
     uint8_t  by_s, by_p;  /* 边框 StaticImage y */
 } vspec;
 
-static const vspec VSPEC[2] = {
+static const vspec VSPEC_CARPLAY[2] = {
     {
         "CarPlay",
+        "CARPLAY_MAIN",
         592u, 748u, 245u, 0u, 72u, 5u, 1152u, 1673u,
         594u, 750u, 1154u, 1675u, 244u, 0u, 71u, 0u
     },
     {
         "AndroidAuto",
+        "ANDROIDAUTO",
         656u, 748u, 209u, 0u, 50u, 0u, 1224u, 1673u,
         658u, 758u, 1226u, 1675u, 208u, 0u, 49u, 0u
     }
 };
+
+static const vspec VSPEC_CARLIFE[1] = {
+    {
+        "CarLife",
+        "CARLIFE_MAIN",
+        656u, 748u, 183u, 0u, 50u, 0u, 1276u, 1673u,
+        658u, 750u, 1278u, 1675u, 182u, 0u, 49u, 0u
+    }
+};
+
+static int contains_bytes(const uint8_t *hay, uint32_t hlen, const char *needle);
 
 static pentry P_EXACT[MAXP];
 static int NP_EXACT;
@@ -348,6 +373,7 @@ static int find_alpha_before(const uint8_t *u, uint32_t border_pos, uint8_t want
 
 /* 返回：0=无关文件，1=完整 stock，2=完整 patched，-1=半匹配/混合/歧义（危险状态） */
 static int analyze_jxe_for_spec(const char *name, const uint8_t *u, uint32_t len, const vspec *sp, pentry *out) {
+    if (sp->tag && !contains_bytes(u, len, sp->tag)) return 0;
     int ctor_s = 0, ctor_p = 0;
     uint32_t ctor_s_pos = 0, ctor_p_pos = 0;
     int b_s = 0, b_p = 0, partial = 0;
@@ -476,12 +502,15 @@ static int has_jxe_suffix(const char *s, int nlen) {
     return nlen > 4 && !memcmp(s + nlen - 4, ".jxe", 4);
 }
 
-/* 通用指纹扫描：全量扫描 zip 内全部 .jxe 条目，严格要求 CarPlay 全局唯一（恰好 1 个），
- * AndroidAuto 全局 0 或 1 个且状态与 CarPlay 一致，任何歧义/半匹配/重复命中一律返回 0 (unknown)。
+/* 通用指纹扫描：按当前 Profile 全量扫描 zip 内全部 .jxe 条目，严格要求主视图全局唯一，
+ * 任何歧义/半匹配/重复命中一律返回 0 (unknown)。
  * 返回：1=stock，2=patched，0=unknown */
 static int scan_generic(const uint8_t *z, long len, pentry *out_tbl, int *out_np) {
     zipinfo zi;
     if (zip_open(z, len, &zi)) return 0;
+
+    const vspec *specs = (g_profile == PROF_CARLIFE) ? VSPEC_CARLIFE : VSPEC_CARPLAY;
+    int nspecs = (g_profile == PROF_CARLIFE) ? 1 : 2;
 
     int cnt[2] = {0, 0};
     int st[2] = {0, 0};
@@ -504,9 +533,9 @@ static int scan_generic(const uint8_t *z, long len, pentry *out_tbl, int *out_np
                 nbuf[nl] = '\0';
                 int matched_specs = 0;
                 int bad = 0;
-                for (int s = 0; s < 2; s++) {
+                for (int s = 0; s < nspecs; s++) {
                     pentry cand;
-                    int r = analyze_jxe_for_spec(nbuf, u, usize, &VSPEC[s], &cand);
+                    int r = analyze_jxe_for_spec(nbuf, u, usize, &specs[s], &cand);
                     if (r < 0) {
                         bad = 1;
                     } else if (r > 0) {
@@ -522,7 +551,16 @@ static int scan_generic(const uint8_t *z, long len, pentry *out_tbl, int *out_np
         p += 46 + nl + el + cl;
     }
 
-    /* 严格要求：CarPlay 恰好 1 个；AndroidAuto 为 0 或 1 个且状态与 CarPlay 一致 */
+    if (g_profile == PROF_CARLIFE) {
+        if (cnt[0] == 1) {
+            out_tbl[0] = hit[0];
+            *out_np = 1;
+            return st[0];
+        }
+        return 0;
+    }
+
+    /* carplay Profile 严格要求：CarPlay 恰好 1 个；AndroidAuto 为 0 或 1 个且状态与 CarPlay 一致 */
     if (cnt[0] == 1 && (cnt[1] == 0 || (cnt[1] == 1 && st[1] == st[0]))) {
         int n = 0;
         if (cnt[1] == 1) out_tbl[n++] = hit[1]; /* 保持 Am 在前、Cm 在后的经典顺序 */
@@ -760,22 +798,37 @@ static int probe_zip(const uint8_t *z, long len) {
             uint32_t usize = 0;
             uint8_t *u = extract_zip_entry(z, len, p, &usize);
             if (u) {
-                int is_known_name = ((nl == 6 && !memcmp(nm, "Am.jxe", 6)) ||
-                                     (nl == 11 && !memcmp(nm, "Cm_0409.jxe", 11)));
-                int has_cp = contains_bytes(u, usize, "CARPLAY_MAIN");
-                int has_aa = contains_bytes(u, usize, "ANDROIDAUTO");
-                if (is_known_name || has_cp || has_aa) {
-                    char nbuf[128];
-                    memcpy(nbuf, nm, nl); nbuf[nl] = '\0';
-                    printf("probe candidate: %s size=%u crc=%08x%s%s\n",
-                           nbuf, usize, rd32(p + 16),
-                           has_cp ? " [CARPLAY_MAIN]" : "",
-                           has_aa ? " [ANDROIDAUTO]" : "");
-                    for (int s = 0; s < 2; s++) {
-                        int r = analyze_jxe_for_spec(nbuf, u, usize, &VSPEC[s], NULL);
-                        if (r != 0) printf("  spec[%s]: result=%d\n", VSPEC[s].label, r);
+                if (g_profile == PROF_CARLIFE) {
+                    int is_known_name = (nl == 11 && !memcmp(nm, "Cm_429C.jxe", 11));
+                    int has_cl = contains_bytes(u, usize, "CARLIFE_MAIN");
+                    if (is_known_name || has_cl) {
+                        char nbuf[128];
+                        memcpy(nbuf, nm, nl); nbuf[nl] = '\0';
+                        printf("probe candidate: %s size=%u crc=%08x%s\n",
+                               nbuf, usize, rd32(p + 16),
+                               has_cl ? " [CARLIFE_MAIN]" : "");
+                        int r = analyze_jxe_for_spec(nbuf, u, usize, &VSPEC_CARLIFE[0], NULL);
+                        if (r != 0) printf("  spec[%s]: result=%d\n", VSPEC_CARLIFE[0].label, r);
+                        dump_ctor_candidates(u, usize);
                     }
-                    dump_ctor_candidates(u, usize);
+                } else {
+                    int is_known_name = ((nl == 6 && !memcmp(nm, "Am.jxe", 6)) ||
+                                         (nl == 11 && !memcmp(nm, "Cm_0409.jxe", 11)));
+                    int has_cp = contains_bytes(u, usize, "CARPLAY_MAIN");
+                    int has_aa = contains_bytes(u, usize, "ANDROIDAUTO");
+                    if (is_known_name || has_cp || has_aa) {
+                        char nbuf[128];
+                        memcpy(nbuf, nm, nl); nbuf[nl] = '\0';
+                        printf("probe candidate: %s size=%u crc=%08x%s%s\n",
+                               nbuf, usize, rd32(p + 16),
+                               has_cp ? " [CARPLAY_MAIN]" : "",
+                               has_aa ? " [ANDROIDAUTO]" : "");
+                        for (int s = 0; s < 2; s++) {
+                            int r = analyze_jxe_for_spec(nbuf, u, usize, &VSPEC_CARPLAY[s], NULL);
+                            if (r != 0) printf("  spec[%s]: result=%d\n", VSPEC_CARPLAY[s].label, r);
+                        }
+                        dump_ctor_candidates(u, usize);
+                    }
                 }
                 free(u);
             }
@@ -785,17 +838,56 @@ static int probe_zip(const uint8_t *z, long len) {
     return 3;
 }
 
+static void detect_profile_from_argv0(const char *argv0) {
+    if (!argv0) return;
+    const char *base = strrchr(argv0, '/');
+    base = base ? (base + 1) : argv0;
+    if (strstr(base, "carlife") != NULL) {
+        g_profile = PROF_CARLIFE;
+    } else {
+        g_profile = PROF_CARPLAY;
+    }
+}
+
 int main(int argc, char **argv) {
-    if (argc < 4) {
-        fprintf(stderr, "usage: vhpatch check|probe <zip> <patch> | apply|revert <zip> <patch> <out>\n");
+    detect_profile_from_argv0(argc > 0 ? argv[0] : NULL);
+
+    const char *pos[4];
+    int npos = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strncmp(argv[i], "--profile=", 10)) {
+            const char *val = argv[i] + 10;
+            if (!strcmp(val, "carplay")) {
+                g_profile = PROF_CARPLAY;
+            } else if (!strcmp(val, "carlife")) {
+                g_profile = PROF_CARLIFE;
+            } else {
+                fprintf(stderr, "vhpatch: unknown profile '%s' (expected carplay|carlife)\n", val);
+                return 2;
+            }
+        } else if (npos < 4) {
+            pos[npos++] = argv[i];
+        } else {
+            fprintf(stderr, "usage: vhpatch [--profile=carplay|carlife] check|probe <zip> <patch> | apply|revert <zip> <patch> <out>\n");
+            return 2;
+        }
+    }
+
+    if (npos < 3) {
+        fprintf(stderr, "usage: vhpatch [--profile=carplay|carlife] check|probe <zip> <patch> | apply|revert <zip> <patch> <out>\n");
         return 2;
     }
-    if (load_patch(argv[3])) return 2;
+    const char *cmd = pos[0];
+    const char *zip_path = pos[1];
+    const char *patch_path = pos[2];
+    const char *out_path = (npos >= 4) ? pos[3] : NULL;
+
+    if (load_patch(patch_path)) return 2;
     long len = 0;
-    uint8_t *z = load_file(argv[2], &len);
+    uint8_t *z = load_file(zip_path, &len);
     if (!z) return die("cannot read zip");
 
-    if (!strcmp(argv[1], "probe")) {
+    if (!strcmp(cmd, "probe")) {
         int rc = probe_zip(z, len);
         free(z);
         return rc;
@@ -805,27 +897,27 @@ int main(int argc, char **argv) {
     int np = 0, is_gen = 0;
     int st = resolve_zip(z, len, &tbl, &np, &is_gen);
 
-    if (!strcmp(argv[1], "check")) {
+    if (!strcmp(cmd, "check")) {
         puts(st == 1 ? "stock" : st == 2 ? "patched" : "unknown");
         free(z);
         return st ? 0 : 3;
     }
-    if (argc < 5) { free(z); return die("missing output file"); }
-    if (!strcmp(argv[1], "apply")) {
+    if (!out_path) { free(z); return die("missing output file"); }
+    if (!strcmp(cmd, "apply")) {
         if (st != 1) {
             free(z);
             return die(st == 2 ? "already patched" : "zip is not a supported stock version - nothing written");
         }
-        int rc = rewrite(z, len, tbl, np, is_gen, 1, argv[4]);
+        int rc = rewrite(z, len, tbl, np, is_gen, 1, out_path);
         free(z);
         return rc;
     }
-    if (!strcmp(argv[1], "revert")) {
+    if (!strcmp(cmd, "revert")) {
         if (st != 2) {
             free(z);
             return die(st == 1 ? "already stock" : "zip is not a supported patched version - nothing written");
         }
-        int rc = rewrite(z, len, tbl, np, is_gen, 0, argv[4]);
+        int rc = rewrite(z, len, tbl, np, is_gen, 0, out_path);
         free(z);
         return rc;
     }

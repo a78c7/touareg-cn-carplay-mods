@@ -29,7 +29,7 @@ var features = []feature{
 	{"aa", "Android Auto", "解锁原车隐藏的安卓投屏，适合海外版或安卓机用户（LawPaul 模块）", []string{"AndroidAuto"}},
 	{"carlife", "全屏百度 CarLife 增强", "有线 CarLife 15 寸满屏（1664×736@20fps）+ 防崩护盾 + 挡风 HUD 联动，与 CarPlay 独立共存", []string{"VW_FullScreenCarLife"}},
 	{"hud", "导航上 HUD", "把苹果/高德/百度地图的转向箭头、距离、路名和车道投射到前风挡抬头显示", []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav"}},
-	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 51 项真车数据、导航卡与自定义皮肤（内置方向盘 OK 键智能切换）", []string{"VW_HUD_3_CarPlayCluster"}},
+	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 52 项真车数据、导航卡、原车便利增强与可选黑胶音乐皮肤（内置方向盘 OK 键智能切换）", []string{"VW_HUD_3_CarPlayCluster"}},
 	{"siri", "语音键短按直接唤 Siri（试验）", "连 CarPlay 时短按方向盘语音键直接唤 Siri（试验项，个别固件可能同时触发原车语音）", []string{"VW_HUD_5_SiriShortPress"}},
 	{"wifi5gfix", "老固件升 P2878 无线 5GHz 修复", "仅老版本（如 P9832）升 P2878 后出现“有线正常、无线连不上”时勾选", []string{"VW_Wireless5GHzFix"}},
 	{"nobtauth", "去除蓝牙「输入用户名」弹窗", "屏蔽蓝牙连接时反复弹出的认证输入框，不影响通话、听歌与 CarPlay", []string{"VW_NoBtAuthPopup"}},
@@ -99,6 +99,7 @@ var catalogue = []item{
 	{"wrl", "左后轮速", "km/h", "83.1", "胎压与越野", "左后轮独立轮速"},
 	{"wrr", "右后轮速", "km/h", "83.3", "胎压与越野", "右后轮独立轮速"},
 	{"cond", "底盘工况", "", "OK", "胎压与越野", "热告警(HOT!) / ESP / EDS / HDC / KickDown(KD) / 滑行(CST) / 制动(BRK)"},
+	{"heading", "航向", "°", "284", "胎压与越野", "原车 GNSS 实时真航向角（0–359°），无空悬车型倾角自动优雅替补"},
 }
 
 const maxRows = 10
@@ -127,6 +128,9 @@ type dashConf struct {
 	NavSide  string `json:"nav_side"` // "right" (default) or "left"
 	NavTz    int    `json:"nav_tz"`
 	OkSwitch bool   `json:"ok_switch"`
+	// v25.0: 原车便利增强（默认关闭，落盘于 VW_HUD_3_CarPlayCluster/Update/ 显式 on/off 标志文件）
+	AutoSSOff bool `json:"auto_ss_off"` // 开机自动关闭自动启停（auto_ss_off / auto_ss_on）
+	Turn360On bool `json:"turn_360_on"` // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
 }
 
 func normAccent(s string) string {
@@ -276,6 +280,22 @@ func (p pkg) switchOnPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "switch_on")
 }
 
+func (p pkg) autoSSOffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "auto_ss_off")
+}
+
+func (p pkg) autoSSOnPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "auto_ss_on")
+}
+
+func (p pkg) turn360OnPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "turn_360_on")
+}
+
+func (p pkg) turn360OffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "turn_360_off")
+}
+
 func confKV(line string) (string, string, bool) {
 	t := strings.TrimSpace(line)
 	if t == "" || strings.HasPrefix(t, "#") {
@@ -403,6 +423,8 @@ func (p pkg) readDash() (dashConf, bool) {
 		}
 	}
 	d.OkSwitch = !isFile(p.switchOffPath())
+	d.AutoSSOff = isFile(p.autoSSOffPath())
+	d.Turn360On = isFile(p.turn360OnPath())
 	return d, true
 }
 
@@ -440,8 +462,8 @@ func (p pkg) writeDash(d dashConf) error {
 		{"bars", strconv.Itoa(bars)},
 		{"smooth", strconv.Itoa(smooth)},
 		{"accent", normAccent(d.Accent)},
-		{"x", strconv.Itoa(d.X)},
-		{"y", strconv.Itoa(d.Y)},
+		{"x", "5"},
+		{"y", "200"},
 		{"alpha", strconv.Itoa(clamp(d.Alpha, 0, 255))},
 		{"tank_l", strconv.Itoa(clamp(d.TankL, 0, 200))},
 		{"lat_flip", strconv.Itoa(clamp(d.LatFlip, 0, 1))},
@@ -513,6 +535,37 @@ func (p pkg) writeDash(d dashConf) error {
 			return err
 		}
 		if err := writeFileSync(swOffPath, []byte{}, 0o644); err != nil {
+			return err
+		}
+	}
+	// v25.0 原车便利增强：在 U 盘显式写入 on/off 互斥标志，避免老车主静默升级时原车机配置被误清
+	if d.AutoSSOff {
+		if err := os.Remove(p.autoSSOnPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.autoSSOffPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.autoSSOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.autoSSOnPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if d.Turn360On {
+		if err := os.Remove(p.turn360OffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.turn360OnPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.turn360OnPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.turn360OffPath(), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
 	}
@@ -735,6 +788,16 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 				log = append(log, "方向盘 OK 键：默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）")
 			} else {
 				log = append(log, "方向盘 OK 键：专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）")
+			}
+			if r.Dash.AutoSSOff {
+				log = append(log, "开机自动关闭自动启停（auto_ss_off）：开启（冷启静默关闭一次，无启停车型自动跳过）")
+			} else {
+				log = append(log, "开机自动关闭自动启停（auto_ss_off）：关闭（保持原车默认）")
+			}
+			if r.Dash.Turn360On {
+				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速前进挡打转向灯自动拉起，无 360 车型自动跳过）")
+			} else {
+				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：关闭（保持原车默认）")
 			}
 			v23Logs, err := p.writeV23(r.V23)
 			if err != nil {

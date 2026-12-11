@@ -36,18 +36,10 @@
 #include <screen/screen.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
-#include <zlib.h>                 /* canim files are zlib-compressed */
 #include <dlfcn.h>                /* h264 mode: dlopen NvMedia/parser */
-#include <stdlib.h>
-#include <string.h>
 #include "cluster_h264_shm.h"
-static const char *cl_disp_id(void) { const char *e = getenv("CL_DISPID"); return (e && *e) ? e : "33"; }
-     /* h264 mode: shared SHM struct + magic */
-/* Embedded 2s boot splash (boot_canim_data.h) removed for instant map startup;
+/* Embedded 2s boot splash removed for instant map startup;
  * CC BY-NC-SA 4.0 credit is preserved in README and LICENSES/THIRD_PARTY_NOTICES.md. */
-#include <sys/neutrino.h>
-#include <sys/syspage.h>
-#include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <signal.h>
@@ -61,50 +53,24 @@ static const char *cl_disp_id(void) { const char *e = getenv("CL_DISPID"); retur
 #include <time.h>
 #include "cl_conf_parse.h"
 
+static const char *cl_disp_id(void) { const char *e = getenv("CL_DISPID"); return (e && *e) ? e : "33"; }
+
 #ifdef USE_DASH
-#include "dash.c"                 /* v16/v21: cluster info box, items chosen in dash.conf */
-#include "navbox.c"               /* v20/v21: large-font CarPlay navigation card (AMap/Baidu/Apple) */
-#endif
-#ifdef USE_DASH
+#include "dash.c"                 /* v16/v21/v25: cluster info box + Seqlock SHM telemetry */
+#include "navbox.c"               /* v20/v21/v25: large-font CarPlay navigation card (AMap/Baidu/Apple) */
 static void dash_setup(int win_w, int win_h);
 #endif
 /* SCREEN_FORMAT_YV12 — used in h264 mode for the decode window */
 #define SCREEN_FORMAT_YV12  13
 
-/* -------- CPVC shmem (legacy capture=shmem path; superseded by capture=h264) --
- * Kept compiling so existing capture=shmem invocations don't crash, but the
- * gal0 hook with AA_HOOK_DECODE=0 no longer fills /cluster_shm — practical
- * use is gone. Will be removed in a follow-up cleanup. */
-#define CPVC_SHM_NAME   "/cluster_shm"
-#define CPVC_MAGIC      0x43505643u
-#define CPVC_SLOTS      3
-#define CPVC_SLOT_BYTES (1280 * 720 * 4)
-typedef struct {
-    volatile uint32_t magic;
-    volatile uint32_t version;
-    volatile uint32_t width;
-    volatile uint32_t height;
-    volatile uint32_t stride;
-    volatile uint32_t format;
-    volatile uint32_t sequence;
-    volatile uint32_t current_slot;
-    volatile uint32_t frame_ready;
-    volatile uint32_t _pad;
-    uint8_t           data[CPVC_SLOTS * CPVC_SLOT_BYTES];
-} cpvc_shm_t;
-
 /* Default cluster display size — auto-detected at startup from displayable 33
- * via QNX screen API; the hardcoded values below are upstream Porsche PCM 5
- * fallback defaults (1280x860 = Porsche MH2p cluster; Macan is ~540x480).
- * VW Touareg CR7 Digital Cockpit is officially 1920x720 (displayable 33/58 map
- * viewport 1920x639), always passed explicitly via xres=1920 yres=639. */
+ * via QNX screen API; VW Touareg CR7 Digital Cockpit is 1920x720 (displayable
+ * 33/58 map viewport 1920x639), passed explicitly via xres=1920 yres=639. */
 #define DISP_W_DEFAULT  1280
 #define DISP_H_DEFAULT   860
 #define DISP_ID_TARGET  33
 static int DISP_W = DISP_W_DEFAULT;
 static int DISP_H = DISP_H_DEFAULT;
-
-#define SCREEN_DISPLAY_MANAGER_CONTEXT  8
 
 /* Query the actual pixel dimensions of displayable 33 via the QNX screen API.
  * Returns 0 on success (sets *out_w, *out_h), non-zero on failure (caller
@@ -160,10 +126,6 @@ static int detect_disp_size(int target_id, int* out_w, int* out_h) {
     free(displays);
     screen_destroy_context(ctx);
     return found;
-}
-
-static uint64_t cc_to_us(uint64_t d) {
-    return d * 1000000ULL / SYSPAGE_ENTRY(qtime)->cycles_per_sec;
 }
 
 /* -------- GL via eglGetProcAddress (never link -lGLESv2 directly) -------- */
@@ -236,407 +198,6 @@ static void load_gl(void) {
     L(GetAttribLocation); L(EnableVertexAttribArray); L(VertexAttribPointer);
     L(DrawArrays); L(GetUniformLocation); L(Uniform1i); L(ActiveTexture);
 #undef L
-}
-
-/* -------- Shaders -------- */
-static const char *vs_src =
-    "attribute vec2 pos;\n"
-    "attribute vec2 uv;\n"
-    "varying vec2 v_uv;\n"
-    "void main() { gl_Position = vec4(pos,0,1); v_uv = uv; }\n";
-
-/* screen_read_display delivers BGRA into an RGBX pixmap — swap R/B */
-static const char *fs_src =
-    "precision mediump float;\n"
-    "varying vec2 v_uv;\n"
-    "uniform sampler2D tex;\n"
-    "void main() { vec4 c = texture2D(tex,v_uv); gl_FragColor=vec4(c.b,c.g,c.r,1.0); }\n";
-
-/* YV12 shader: 3 GL_LUMINANCE textures (Y full-res, V half-res, U half-res).
- * BT.601 limited-range YCbCr → RGB. */
-static const char *fs_yuv_src =
-    "precision mediump float;\n"
-    "varying vec2 v_uv;\n"
-    "uniform sampler2D tex_y;\n"
-    "uniform sampler2D tex_v;\n"
-    "uniform sampler2D tex_u;\n"
-    "void main() {\n"
-    "    float y = texture2D(tex_y, v_uv).r - 0.0625;\n"
-    "    float v = texture2D(tex_v, v_uv).r - 0.5;\n"
-    "    float u = texture2D(tex_u, v_uv).r - 0.5;\n"
-    "    float r = clamp(y * 1.164 + v * 1.596,           0.0, 1.0);\n"
-    "    float g = clamp(y * 1.164 - v * 0.813 - u * 0.391, 0.0, 1.0);\n"
-    "    float b = clamp(y * 1.164 + u * 2.018,           0.0, 1.0);\n"
-    "    gl_FragColor = vec4(r, g, b, 1.0);\n"
-    "}\n";
-
-static void build_quad_xy(float *v, float qx, float qy, float u0, float u1, float v0, float v1) {
-    float q[24] = {
-        -qx,  qy, u0, v0,
-        -qx, -qy, u0, v1,
-         qx, -qy, u1, v1,
-        -qx,  qy, u0, v0,
-         qx, -qy, u1, v1,
-         qx,  qy, u1, v0,
-    };
-    int i; for (i=0;i<24;i++) v[i]=q[i];
-}
-static void build_quad(float *v, float qy, float u0, float u1, float v0, float v1) {
-    build_quad_xy(v, 1.0f, qy, u0, u1, v0, v1);
-}
-
-/* forward declarations */
-static float get_arg_f(int argc, char **argv, const char *key, float def);
-static const char *get_arg_s(int argc, char **argv, const char *key, const char *def);
-
-/* -------- Watchdog -------- */
-
-static int process_running(const char *name) {
-    char cmd[128];
-    char buf[64];
-    snprintf(cmd, sizeof(cmd), "pidin | grep ' %s$' 2>/dev/null", name);
-    FILE *f = popen(cmd, "r");
-    if (!f) return 0;
-    int found = (fgets(buf, sizeof(buf), f) != NULL);
-    pclose(f);
-    return found;
-}
-
-static int watchdog_run(int argc, char **argv) {
-    int settle = 3;
-    int poll   = 2;
-    int i;
-
-    /* parse watchdog-specific args */
-    for (i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "settle=", 7) == 0) settle = atoi(argv[i] + 7);
-        if (strncmp(argv[i], "poll=",   5) == 0) poll   = atoi(argv[i] + 5);
-    }
-
-    /* build child argv: same as ours but without "watch" */
-    char **cargv = malloc(((size_t)argc + 1) * sizeof(char *));
-    int    cargc = 0;
-    for (i = 0; i < argc; i++) {
-        if (i > 0 && strcmp(argv[i], "watch") == 0) continue;
-        cargv[cargc++] = argv[i];
-    }
-    cargv[cargc] = NULL;
-
-    printf("[watchdog] started  monitor=gal  settle=%ds poll=%ds\n", settle, poll);
-    printf("[watchdog] mirror cmd: ");
-    for (i = 0; i < cargc; i++) printf("%s ", cargv[i]);
-    printf("\n");
-
-    while (1) {
-        /* wait for gal */
-        printf("[watchdog] waiting for gal...\n");
-        while (!process_running("gal")) sleep(poll);
-
-        printf("[watchdog] gal detected, settling %ds\n", settle);
-        sleep(settle);
-        if (!process_running("gal")) {
-            printf("[watchdog] gal gone during settle\n");
-            continue;
-        }
-
-        /* fork mirror child */
-        pid_t pid = fork();
-        if (pid == 0) {
-            execv(cargv[0], cargv);
-            fprintf(stderr, "[watchdog] execv failed errno=%d\n", errno);
-            exit(1);
-        }
-        if (pid < 0) {
-            fprintf(stderr, "[watchdog] fork failed errno=%d\n", errno);
-            sleep(poll);
-            continue;
-        }
-        printf("[watchdog] mirror started pid=%d\n", (int)pid);
-
-        /* monitor: exit if gal dies or child exits */
-        while (1) {
-            sleep(poll);
-
-            /* check if child is still alive */
-            int status;
-            pid_t r = waitpid(pid, &status, WNOHANG);
-            if (r == pid) {
-                printf("[watchdog] mirror exited (status=%d), restarting loop\n",
-                       WEXITSTATUS(status));
-                pid = -1;
-                break;
-            }
-
-            /* check if gal is still running */
-            if (!process_running("gal")) {
-                printf("[watchdog] gal gone, killing mirror pid=%d\n", (int)pid);
-                kill(pid, SIGTERM);
-                waitpid(pid, NULL, 0);
-                pid = -1;
-                break;
-            }
-        }
-
-        printf("[watchdog] sleeping %ds before restart loop\n", poll);
-        sleep(poll);
-    }
-
-    return 0;
-}
-
-/* -------- Daemon (control file polled every 1s) -------- */
-/*
- * /tmp doesn't support mkfifo (errno=89 ENOSYS on QNX tmpfs).
- * Use a plain file instead: Java writes "start [args]\n" or "stop\n",
- * daemon polls every second, reads+truncates, acts on the command.
- */
-
-#define DAEMON_CTL "/tmp/cluster_ctl"
-
-static pid_t daemon_start_mirror(const char *self, const char *cmdline) {
-    char buf[512];
-    strncpy(buf, cmdline, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-
-    char *targv[64];
-    int   targc = 0;
-    targv[targc++] = (char *)self;
-
-    char *tok = strtok(buf, " \t\r\n");
-    while (tok && targc < 63) {
-        targv[targc++] = tok;
-        tok = strtok(NULL, " \t\r\n");
-    }
-    targv[targc] = NULL;
-
-    pid_t pid = fork();
-    if (pid == 0) {
-        execv(self, targv);
-        fprintf(stderr, "[daemon] execv failed errno=%d\n", errno);
-        exit(1);
-    }
-    return pid;
-}
-
-/* Daemon is a dumb command dispatcher. Java owns lifecycle state.
- *
- * Command set:
- *   prepare [args] — kill any child, spawn fresh with `prepare` arg appended
- *   start   [args] — kill any child, spawn fresh
- *   resume         — SIGUSR1 to child (no-op if no child). Promotes h264
- *                    PREPARE→RENDERING or PAUSED→RENDERING. No spawn.
- *   pause          — SIGUSR2 to child (no-op if no child). h264 child handles
- *                    it as RENDERING→PAUSED; mirror child has no handler so
- *                    kernel kills it (mirror has no useful warm state).
- *   stop           — SIGTERM child.
- *
- * Daemon does NOT track prepared vs rendering vs paused state — those live in
- * the Java integration. Daemon just executes what Java tells it. */
-
-static int daemon_run(int argc, char **argv) {
-    int i;
-    int poll_ms = (int)(get_arg_f(argc, argv, "poll", 2.0f) * 1000);
-
-    /* default mirror args: everything after "daemon", excluding daemon control args.
-     * No xres/yres injection — each child runs its own detect_disp_size in
-     * main(), same as direct invocation, which is the path empirically known
-     * to work with the displaymanager. */
-    char default_args[512] = "";
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "daemon") == 0) continue;
-        if (strncmp(argv[i], "poll=", 5) == 0) continue;
-        if (strlen(default_args) > 0) strncat(default_args, " ", sizeof(default_args) - strlen(default_args) - 1);
-        strncat(default_args, argv[i], sizeof(default_args) - strlen(default_args) - 1);
-    }
-
-    /* create empty control file (0666 so Java can write to it) */
-    FILE *init = fopen(DAEMON_CTL, "w");
-    if (!init) {
-        fprintf(stderr, "[daemon] cannot create %s errno=%d\n", DAEMON_CTL, errno);
-        return 1;
-    }
-    fclose(init);
-    chmod(DAEMON_CTL, 0666);
-
-    printf("[daemon] polling %s every %dms\n", DAEMON_CTL, poll_ms);
-    printf("[daemon] default args: '%s'\n", default_args);
-    printf("[daemon] commands: prepare [args]  start [args]  resume [args]  pause  stop\n");
-
-    pid_t       child_pid = -1;
-    pid_t       splash_pid = -1;  /* idle_logo child holding disp 33 when no real child runs */
-    int         boot_splash_shown = 0;  /* once per daemon lifetime (per boot) */
-    const char *self      = argv[0];
-
-    /* Daemon comes up silent: native maps owns disp 33 by default.
-     * Splash (canim) only spawns on pause/stop commands from Java; fifthBro
-     * is shown for 2s on the first 'prepare' or 'start' command per daemon
-     * lifetime (CarPlay or AA session start), then never again until reboot. */
-
-    while (1) {
-        usleep(poll_ms * 1000);
-
-        /* reap child if it exited on its own */
-        if (child_pid > 0) {
-            int status;
-            if (waitpid(child_pid, &status, WNOHANG) == child_pid) {
-                printf("[daemon] child exited on its own (status=%d)\n", WEXITSTATUS(status));
-                child_pid = -1;
-            }
-        }
-
-        /* reap splash if it exited */
-        if (splash_pid > 0) {
-            int status;
-            if (waitpid(splash_pid, &status, WNOHANG) == splash_pid) {
-                splash_pid = -1;
-            }
-        }
-
-        /* read control file */
-        FILE *f = fopen(DAEMON_CTL, "r");
-        if (!f) continue;
-        char line[512];
-        int got = (fgets(line, sizeof(line), f) != NULL);
-        fclose(f);
-
-        if (!got) continue;
-
-        /* strip trailing whitespace */
-        char *end = line + strlen(line) - 1;
-        while (end >= line && (*end == '\n' || *end == '\r' || *end == ' ')) *end-- = '\0';
-        if (strlen(line) == 0) continue;
-
-        /* truncate the file so we don't re-process the same command */
-        FILE *clr = fopen(DAEMON_CTL, "w");
-        if (clr) fclose(clr);
-
-        printf("[daemon] cmd: '%s' (pid=%d)\n", line, (int)child_pid);
-
-        /* ── STOP: SIGTERM child, then spawn canim splash. Only spawn canim
-         *           if there was actually a child to stop — otherwise we'd
-         *           steal disp 33 from native at boot when no session ever
-         *           ran. */
-        if (strncmp(line, "stop", 4) == 0) {
-            int had_child = (child_pid > 0);
-            if (had_child) {
-                printf("[daemon] stop: SIGTERM pid=%d\n", (int)child_pid);
-                kill(child_pid, SIGTERM);
-                waitpid(child_pid, NULL, 0);
-                child_pid = -1;
-            } else {
-                printf("[daemon] stop: no child (canim suppressed)\n");
-            }
-            if (had_child && splash_pid <= 0) {
-                splash_pid = daemon_start_mirror(self, "capture=canim_splash");
-                printf("[daemon] stop: canim_splash spawned pid=%d\n", (int)splash_pid);
-            }
-
-        /* ── PAUSE: SIGUSR2 to h264 child. NO canim_splash spawn —
-         *           the h264 child paints canim itself in STAGE_PAUSED so
-         *           disp 33 stays bound to the h264 post_win throughout.
-         *           Spawning a second window here would steal the
-         *           displaymanager binding and prevent recovery on resume. */
-        } else if (strncmp(line, "pause", 5) == 0) {
-            if (child_pid > 0) {
-                printf("[daemon] pause: SIGUSR2 pid=%d\n", (int)child_pid);
-                kill(child_pid, SIGUSR2);
-            } else {
-                printf("[daemon] pause: no child\n");
-            }
-
-        /* ── RESUME: SIGUSR1 (h264 PREPARE/PAUSED → RENDERING) ─────── */
-        } else if (strncmp(line, "resume", 6) == 0) {
-            /* Kill splash first so it releases disp 33 before h264 child
-             * window becomes visible again. */
-            if (splash_pid > 0) {
-                kill(splash_pid, SIGTERM);
-                waitpid(splash_pid, NULL, 0);
-                splash_pid = -1;
-            }
-            if (child_pid > 0) {
-                printf("[daemon] resume: SIGUSR1 pid=%d\n", (int)child_pid);
-                kill(child_pid, SIGUSR1);
-            } else {
-                printf("[daemon] resume: no child\n");
-            }
-
-        /* ── PREPARE: kill any child, spawn with `prepare` arg ─────── */
-        } else if (strncmp(line, "prepare", 7) == 0) {
-            const char *extra = line + 7;
-            while (*extra == ' ') extra++;
-            char cmdline[512];
-            /* Merge daemon's default_args with command's extra args so
-             * daemon-level flags (e.g. verbose=2) flow into every child.
-             * cluster.c arg parsing is last-wins, so extra overrides
-             * default_args on conflicts. */
-            int n;
-            if (*extra && *default_args)
-                n = snprintf(cmdline, sizeof(cmdline), "%s %s prepare", default_args, extra);
-            else if (*extra)
-                n = snprintf(cmdline, sizeof(cmdline), "%s prepare", extra);
-            else
-                n = snprintf(cmdline, sizeof(cmdline), "%s prepare", default_args);
-            if (n < 0 || n >= (int)sizeof(cmdline)) cmdline[sizeof(cmdline)-1] = '\0';
-
-            /* No boot_splash on prepare — embedded boot_canim_data.h splash was removed
-             * for instant map startup; spawning boot_splash here would override disp 33 too early. */
-
-            if (child_pid > 0) {
-                kill(child_pid, SIGTERM);
-                waitpid(child_pid, NULL, 0);
-                child_pid = -1;
-            }
-            /* Do NOT kill canim_splash here (upstream Porsche PCM 5 daemon path). h264 child
-             * spawns in PREPARE with post_win VISIBLE=0 — it doesn't claim disp 33 until
-             * resume. Leaving canim_splash alive across PREPARE avoids a black gap; resume kills it. */
-            child_pid = daemon_start_mirror(self, cmdline);
-            /* Mark per-boot splash as consumed so future start commands don't spawn boot_splash. */
-            boot_splash_shown = 1;
-            printf("[daemon] prepare: pid=%d args='%s'\n", (int)child_pid, cmdline);
-
-        /* ── START: kill any child, spawn fresh ────────────────────── */
-        } else if (strncmp(line, "start", 5) == 0) {
-            const char *extra = line + 5;
-            while (*extra == ' ') extra++;
-            char cmdline[512];
-            /* Same merge as prepare: default_args + extra so daemon flags
-             * (verbose etc) reach every spawned child. */
-            int n;
-            if (*extra && *default_args)
-                n = snprintf(cmdline, sizeof(cmdline), "%s %s", default_args, extra);
-            else if (*extra)
-                n = snprintf(cmdline, sizeof(cmdline), "%s", extra);
-            else
-                n = snprintf(cmdline, sizeof(cmdline), "%s", default_args);
-            if (n < 0 || n >= (int)sizeof(cmdline)) cmdline[sizeof(cmdline)-1] = '\0';
-
-            if (!boot_splash_shown) {
-                pid_t bp = daemon_start_mirror(self, "capture=boot_splash duration_s=2");
-                printf("[daemon] boot_splash: pid=%d, waiting 2s before start\n", (int)bp);
-                if (bp > 0) waitpid(bp, NULL, 0);
-                boot_splash_shown = 1;
-            }
-
-            if (child_pid > 0) {
-                kill(child_pid, SIGTERM);
-                waitpid(child_pid, NULL, 0);
-                child_pid = -1;
-            }
-            /* Release disp 33 from the idle splash before spawning. */
-            if (splash_pid > 0) {
-                kill(splash_pid, SIGTERM);
-                waitpid(splash_pid, NULL, 0);
-                splash_pid = -1;
-            }
-            child_pid = daemon_start_mirror(self, cmdline);
-            printf("[daemon] start: pid=%d args='%s'\n", (int)child_pid, cmdline);
-
-        } else {
-            printf("[daemon] unknown command '%s' (use: prepare/start [args] / resume / pause / stop)\n", line);
-        }
-    }
-
-    return 0;
 }
 
 /* parse "key=value" args */
@@ -718,8 +279,8 @@ static void log_open(void) {
         if (!f) continue;
 
         /* truncate if already >= 1MB */
-        fseek(f, 0, SEEK_END);
-        if (ftell(f) >= LOG_MAX_BYTES) {
+        struct stat st;
+        if (fstat(fileno(f), &st) == 0 && st.st_size >= LOG_MAX_BYTES) {
             fclose(f);
             f = fopen(path, "w");
             if (!f) continue;
@@ -741,9 +302,6 @@ static void log_open(void) {
  * NvMedia decodes, screen_blit YV12 → RGBA into the cluster window's buffer,
  * screen_post. No GL/EGL — VIC HW does the YUV→RGB conversion. */
 int run_h264_mode(int argc, char **argv);
-int run_test_mode(int argc, char **argv);
-int run_idle_logo(int argc, char **argv, int default_duration_s);
-int run_canim_splash(int argc, char **argv, int default_duration_s);
 static const cluster_h264_shm_base_t *g_shm_ro = NULL;
 static volatile uint32_t g_shm_last_total = 0;
 static volatile uint32_t g_shm_overrun_cnt = 0;
@@ -753,7 +311,6 @@ static inline uint32_t cl_shm_live_backlog(void) {
     return cluster_shm_backlog_bytes(g_shm_ro, g_shm_last_total);
 }
 #ifdef USE_DASH
-static int run_gles60_mode(int argc, char **argv);
 static volatile int g_v23_mode = 0;
 static volatile sig_atomic_t g_v23_stop = 0;
 static int v23_map_setup(int w, int h);
@@ -765,57 +322,18 @@ static int v23_classic_should_shield(int didx, int have_clean_frame);
 static int run_v23_idle_mode(int argc, char **argv);
 #endif
 
-/* Forward declarations for canim helper used by run_h264_mode (defined later
- * in the file alongside run_canim_splash). */
-#define CANIM_DEFAULT_PATH "/mnt/app/eso/hmi/splashscreen/splashscreen_000.canim"
-static int canim_load_into_buf(const char* path,
-                               uint8_t* dst, int dst_stride,
-                               int dst_w, int dst_h,
-                               int swap_rb);
-static int canim_load_from_mem(const uint8_t* zbuf, size_t zlen,
-                               uint8_t* dst, int dst_stride,
-                               int dst_w, int dst_h,
-                               int swap_rb);
 static uint64_t now_us(void);
 
 int main(int argc, char **argv) {
-    int rc, i;
-
-    /* 保持原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
+    /* 焊死原厂默认 NVWSI_ENABLE_BUFFER_SYNC_OPTS=0（libnvwsi.so@0x5328 在 nbufs>2 遇乱序归还会永久掐死渲染；
      * 正常 EGL 路径由 libnvwsi 后台线程 NvRmSyncWait(2000) + displaymanager 消费端 glFinish() 双向封闭同步）。 */
-    {
-        int no_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_no_fifo", F_OK) == 0 ||
-                       access("/tmp/v23_no_fifo", F_OK) == 0 ||
-                       access("/mnt/app/eso/bin/apps/cluster/v23_no_nvwsi_fifo", F_OK) == 0 ||
-                       access("/tmp/v23_no_nvwsi_fifo", F_OK) == 0);
-        int force_fifo = (access("/mnt/app/eso/bin/apps/cluster/v23_nvwsi_fifo", F_OK) == 0 ||
-                          access("/tmp/v23_nvwsi_fifo", F_OK) == 0);
-        if (force_fifo && !no_fifo) {
-            setenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS", "1", 1);
-        } else {
-            unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
-        }
-    }
+    unsetenv("NVWSI_ENABLE_BUFFER_SYNC_OPTS");
 
     /* Parse verbose= early so log_open() can take effect before any LOG calls. */
     g_verbose = (int)get_arg_f(argc, argv, "verbose", 0.0f);
     if (g_verbose >= 2) log_open();
 
-    /* watchdog / daemon dispatch BEFORE any screen API calls. Daemon process
-     * must not create a screen context (empirically: doing so registers the
-     * daemon as a displaymanager client and interferes with subsequent
-     * child-process windows claiming disp 33). Resolution detection moved
-     * below so it only runs in render-mode children. */
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "watch") == 0)
-            return watchdog_run(argc, argv);
-        if (strcmp(argv[i], "daemon") == 0)
-            return daemon_run(argc, argv);
-    }
-
-    /* Resolve cluster display resolution. Runs in render-mode processes only
-     * (h264, mirror, test, idle_logo, canim_splash, …). Daemon path returned
-     * above without touching the screen API. */
+    /* Resolve cluster display resolution. */
     float xres_arg = get_arg_f(argc, argv, "xres", -1.0f);
     float yres_arg = get_arg_f(argc, argv, "yres", -1.0f);
     if (xres_arg >= 64.0f && yres_arg >= 64.0f) {
@@ -834,21 +352,12 @@ int main(int argc, char **argv) {
             auto_ok ? "ok" : "fail", auto_w, auto_h);
     }
 
-    /* capture= source selector:
-     *   display (default) — screen_read_display from HMI display, GL render
-     *   h264              — read raw H.264 from /dev/shmem/cluster_h264_shm,
-     *                       NvMedia decode, screen_blit to cluster, no GL
-     *   test              — render a static calibration pattern to displayable
-     *                       33 (concentric inset rectangles + tick marks) for
-     *                       bezel-shape measurement. No external input. */
-    const char *capture = get_arg_s(argc, argv, "capture", "display");
+    /* capture= 渲染模式选择（v25.0 仅保留 h264 经典硬解 + v23/v23_idle 60fps GLES2 引擎） */
+    const char *capture = get_arg_s(argc, argv, "capture", "h264");
     if (strcmp(capture, "h264") == 0) {
         return run_h264_mode(argc, argv);
     }
 #ifdef USE_DASH
-    if (strcmp(capture, "gles60") == 0) {
-        return run_gles60_mode(argc, argv);
-    }
     if (strcmp(capture, "v23") == 0) {
         g_v23_mode = 1;
         return run_h264_mode(argc, argv);
@@ -857,539 +366,8 @@ int main(int argc, char **argv) {
         return run_v23_idle_mode(argc, argv);
     }
 #endif
-    if (strcmp(capture, "test") == 0) {
-        return run_test_mode(argc, argv);
-    }
-    if (strcmp(capture, "idle_logo") == 0) {
-        /* idle_logo: indefinite, exits on SIGTERM from daemon. */
-        return run_idle_logo(argc, argv, 0);
-    }
-    if (strcmp(capture, "boot_splash") == 0) {
-        /* boot_splash: fifthBro credit, owns disp 33 from daemon start until
-         * Java sends the first `start`/`prepare`. Runs indefinitely — exits
-         * only on SIGTERM from daemon when a real renderer is spawned. */
-        return run_idle_logo(argc, argv, 0);
-    }
-    if (strcmp(capture, "canim_splash") == 0) {
-        /* Direct invocation, no fallback. Useful for manual testing. */
-        return run_canim_splash(argc, argv, 0);
-    }
-    int use_shmem = (strcmp(capture, "shmem") == 0);
-
-    /* mode: accept both positional ("fill") and key=value ("mode=fill") */
-    const char *mode = "letter";
-    if (argc > 1 && strchr(argv[1], '=') == NULL)
-        mode = argv[1];
-    else
-        mode = get_arg_s(argc, argv, "mode", "letter");
-
-    /* zoomX/Y: UV scale factor > 1.0 crops edges and magnifies centre
-     * panX/Y:  UV shift, positive = image moves left/up (shows more right/bottom) */
-    float zoomX = get_arg_f(argc, argv, "zoomX", 1.0f);
-    float zoomY = get_arg_f(argc, argv, "zoomY", 1.0f);
-    float panX  = get_arg_f(argc, argv, "panX",  0.0f);
-    float panY  = get_arg_f(argc, argv, "panY",  0.0f);
-    if (zoomX < 0.1f) zoomX = 0.1f;
-    if (zoomY < 0.1f) zoomY = 0.1f;
-    /* DISP_W/H were resolved at the top of main() (auto-detect + xres=/yres= override).
-     * verbose / log_open were also parsed before the dispatch above. */
-
-    LOG("+--------------------------------------------------+\n");
-    LOG("  aa_cluster_mirror  capture=%s\n", capture);
-    LOG("  mode: %s  zoomX: %.3f  zoomY: %.3f  panX: %.3f  panY: %.3f\n", mode, zoomX, zoomY, panX, panY);
-    LOG("+--------------------------------------------------+\n\n");
-
-    /* ------------------------------------------------------------------ */
-    /* [1] DISPLAY_MANAGER_CONTEXT — for screen_read_display              */
-    /* ------------------------------------------------------------------ */
-    screen_context_t ctx_mgr = NULL;
-    rc = screen_create_context(&ctx_mgr, SCREEN_DISPLAY_MANAGER_CONTEXT);
-    if (rc != 0) {
-        LOG("[1] DISPLAY_MANAGER_CONTEXT failed errno=%d, trying APPLICATION_CONTEXT\n", errno);
-        rc = screen_create_context(&ctx_mgr, SCREEN_APPLICATION_CONTEXT);
-        if (rc != 0) { LOG("[!] context creation failed\n"); return 1; }
-        LOG("[1] ctx_mgr=APPLICATION_CONTEXT (fallback) %p\n\n", (void*)ctx_mgr);
-    } else {
-        LOG("[1] ctx_mgr=DISPLAY_MANAGER_CONTEXT %p\n\n", (void*)ctx_mgr);
-    }
-
-
-    /* ------------------------------------------------------------------ */
-    /* [2] Find HMI display (upstream Porsche PCM 5: 1920×720;            */
-    /*     VW Touareg 15" Discover Premium: 1920×1020)                    */
-    /* ------------------------------------------------------------------ */
-    int ndisplays = 0;
-    screen_get_context_property_iv(ctx_mgr, SCREEN_PROPERTY_DISPLAY_COUNT, &ndisplays);
-    LOG("[2] display_count=%d\n", ndisplays);
-    if (ndisplays <= 0) { LOG("[!] no displays\n"); return 1; }
-
-    screen_display_t *displays = calloc(ndisplays, sizeof(screen_display_t));
-    screen_get_context_property_pv(ctx_mgr, SCREEN_PROPERTY_DISPLAYS, (void**)displays);
-
-    int sel=0, sel_w=0, sel_h=0;
-    int hmi_w_max = 0;
-    int cluster_w_auto = 0, cluster_h_auto = 0;
-    for (i = 0; i < ndisplays; i++) {
-        int id=-1, sz[2]={0,0};
-        screen_get_display_property_iv(displays[i], SCREEN_PROPERTY_ID,   &id);
-        screen_get_display_property_iv(displays[i], SCREEN_PROPERTY_SIZE, sz);
-        LOG("    disp[%d]: id=%d  size=%dx%d\n", i, id, sz[0], sz[1]);
-        if (sz[0] > hmi_w_max) hmi_w_max = sz[0];
-        if (sel_h == 0 || sz[1] == 720) { sel=i; sel_w=sz[0]; sel_h=sz[1]; }
-    }
-    /* Pick cluster: first non-zero display that isn't the widest (HMI). */
-    for (i = 0; i < ndisplays; i++) {
-        int sz[2] = {0,0};
-        screen_get_display_property_iv(displays[i], SCREEN_PROPERTY_SIZE, sz);
-        if (sz[0] == 0 || sz[1] == 0) continue;
-        if (sz[0] == hmi_w_max) continue;
-        cluster_w_auto = sz[0]; cluster_h_auto = sz[1];
-        break;
-    }
-    /* Only apply auto if user didn't override with xres=/yres=. */
-    if (cluster_w_auto > 0 && DISP_W == DISP_W_DEFAULT) DISP_W = cluster_w_auto;
-    if (cluster_h_auto > 0 && DISP_H == DISP_H_DEFAULT) DISP_H = cluster_h_auto;
-    LOG("    cluster: auto=%dx%d, using=%dx%d\n", cluster_w_auto, cluster_h_auto, DISP_W, DISP_H);
-
-    screen_display_t hmi_disp = displays[sel];
-    int cap_w = (sel_w > 0 && sel_w <= 1920) ? sel_w : 1920;
-    int cap_h = (sel_h > 0 && sel_h <= 1080) ? sel_h : 720;
-    LOG("    => disp[%d] %dx%d  cap=%dx%d\n\n", sel, sel_w, sel_h, cap_w, cap_h);
-
-    /* ------------------------------------------------------------------ */
-    /* [3] Capture pixmap (RGBX8888, READ|WRITE)                          */
-    /* ------------------------------------------------------------------ */
-    int fmt   = SCREEN_FORMAT_RGBX8888;
-    int usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    int bsz[2] = { cap_w, cap_h };
-
-    screen_pixmap_t  cap_pixmap = NULL;
-    screen_buffer_t  cap_buf    = NULL;
-    void            *cap_ptr    = NULL;
-    int              cap_stride = 0;
-
-    rc = screen_create_pixmap(&cap_pixmap, ctx_mgr);
-    LOG("[3] create_pixmap rc=%d pix=%p\n", rc, (void*)cap_pixmap);
-    if (rc) { LOG("[!] failed errno=%d\n", errno); return 1; }
-
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_FORMAT,      &fmt);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_USAGE,       &usage);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, bsz);
-
-    rc = screen_create_pixmap_buffer(cap_pixmap);
-    if (rc) { LOG("[!] create_pixmap_buffer failed errno=%d\n", errno); return 1; }
-
-    screen_get_pixmap_property_pv(cap_pixmap, SCREEN_PROPERTY_RENDER_BUFFERS, (void**)&cap_buf);
-    screen_get_buffer_property_pv(cap_buf, SCREEN_PROPERTY_POINTER, &cap_ptr);
-    screen_get_buffer_property_iv(cap_buf, SCREEN_PROPERTY_STRIDE,  &cap_stride);
-    LOG("    ptr=%p  stride=%d\n\n", cap_ptr, cap_stride);
-    if (!cap_ptr) { LOG("[!] pixmap ptr is NULL\n"); return 1; }
-
-    /* ------------------------------------------------------------------ */
-    /* [4] APPLICATION_CONTEXT — cluster window on display 33             */
-    /* ------------------------------------------------------------------ */
-    screen_context_t ctx_app = NULL;
-    rc = screen_create_context(&ctx_app, SCREEN_APPLICATION_CONTEXT);
-    LOG("[4] ctx_app=APPLICATION_CONTEXT rc=%d %p\n", rc, (void*)ctx_app);
-    if (rc) { LOG("[!] failed errno=%d\n", errno); return 1; }
-
-    screen_window_t cl_win = NULL;
-    rc = screen_create_window(&cl_win, ctx_app);
-    if (rc) { LOG("[!] create_window failed\n"); return 1; }
-
-    screen_set_window_property_cv(cl_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
-    int cl_size[2] = { DISP_W, DISP_H };
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_SIZE,        cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_BUFFER_SIZE, cl_size);
-    int cl_fmt   = SCREEN_FORMAT_RGBX8888;
-    int cl_usage = SCREEN_USAGE_OPENGL_ES2;
-    int cl_vis   = 0;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_FORMAT,  &cl_fmt);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_USAGE,   &cl_usage);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE, &cl_vis);
-    screen_flush_context(ctx_app, 0);
-    rc = screen_create_window_buffers(cl_win, 2);
-    if (rc) { LOG("[!] create_window_buffers failed\n"); return 1; }
-    LOG("    cluster window created\n\n");
-
-    /* ------------------------------------------------------------------ */
-    /* [5] EGL on cluster window                                          */
-    /* ------------------------------------------------------------------ */
-    EGLDisplay egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(egl_dpy, NULL, NULL);
-    eglBindAPI(EGL_OPENGL_ES_API);
-
-    EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    EGLConfig egl_cfg; EGLint ncfg;
-    eglChooseConfig(egl_dpy, cfg_attr, &egl_cfg, 1, &ncfg);
-
-    EGLSurface egl_surf = eglCreateWindowSurface(egl_dpy, egl_cfg,
-                                                 (EGLNativeWindowType)cl_win, NULL);
-    if (egl_surf == EGL_NO_SURFACE) {
-        LOG("[!] eglCreateWindowSurface failed 0x%x\n", eglGetError());
-        return 1;
-    }
-    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLContext egl_ctx = eglCreateContext(egl_dpy, egl_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (egl_ctx == EGL_NO_CONTEXT) { LOG("[!] eglCreateContext failed\n"); return 1; }
-    eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx);
-
-    /* drain any EGL errors before loading GL */
-    while (eglGetError() != EGL_SUCCESS) {}
-    load_gl();
-    LOG("[5] EGL ready\n\n");
-
-    /* ------------------------------------------------------------------ */
-    /* [6] GL texture (cap_w × cap_h)                                     */
-    /* ------------------------------------------------------------------ */
-
-    /* ------------------------------------------------------------------ */
-    /* shmem setup (capture=shmem only)                                   */
-    /* ------------------------------------------------------------------ */
-    cpvc_shm_t *g_shm = NULL;
-    uint32_t    shm_last_seq = 0;
-
-    if (use_shmem) {
-        LOG("[6] capture=shmem: opening %s...\n", CPVC_SHM_NAME);
-        int sfd = shm_open(CPVC_SHM_NAME, O_RDONLY, 0);
-        if (sfd < 0) { LOG("[!] shm_open failed errno=%d\n", errno); return 1; }
-        size_t shm_sz = sizeof(cpvc_shm_t);
-        g_shm = (cpvc_shm_t *)mmap(NULL, shm_sz, PROT_READ, MAP_SHARED, sfd, 0);
-        close(sfd);
-        if (g_shm == MAP_FAILED) { LOG("[!] mmap failed errno=%d\n", errno); return 1; }
-
-        /* wait for hook to write first frame */
-        int attempts;
-        for (attempts = 0; attempts < 100; attempts++) {
-            if (g_shm->magic == CPVC_MAGIC && g_shm->frame_ready) break;
-            LOG("    waiting for shmem frame... attempt=%d\n", attempts);
-            usleep(200000);
-        }
-        if (g_shm->magic != CPVC_MAGIC || !g_shm->frame_ready) {
-            LOG("[!] shmem never became ready\n"); return 1;
-        }
-        /* override cap dimensions from shmem */
-        cap_w = (int)g_shm->width;
-        cap_h = (int)g_shm->height;
-        shm_last_seq = g_shm->sequence;
-        LOG("    shmem ready: %dx%d fmt=%u seq=%u\n\n",
-            cap_w, cap_h, g_shm->format, shm_last_seq);
-    }
-
-    /* Detect YV12 shmem format */
-    int shm_yuv = use_shmem && (g_shm->format == SCREEN_FORMAT_YV12);
-
-    /* Do initial capture to have real pixels for glTexImage2D
-     * (glTexImage2D(NULL) crashes on Tegra K1) */
-    if (!use_shmem) {
-        LOG("[6] Initial capture (display)...\n");
-        int attempts;
-        for (attempts = 0; attempts < 50; attempts++) {
-            rc = screen_read_display(hmi_disp, cap_buf, 0, NULL, 0);
-            if (rc == 0) break;
-            LOG("    waiting for display... attempt=%d errno=%d\n", attempts, errno);
-            usleep(200000);
-        }
-        if (rc != 0) { LOG("[!] screen_read_display never succeeded\n"); return 1; }
-        LOG("    first capture ok  ptr=%p stride=%d\n", cap_ptr, cap_stride);
-    }
-
-    /* If stride is tight, pass ptr directly. Otherwise copy to tight buffer first. */
-    uint8_t *upload_buf = NULL;
-    int tight = use_shmem ? 1 : (cap_stride == cap_w * 4);
-    if (!tight) {
-        upload_buf = malloc((size_t)cap_w * (size_t)cap_h * 4);
-        if (!upload_buf) { LOG("[!] malloc failed\n"); return 1; }
-        int r;
-        for (r = 0; r < cap_h; r++)
-            memcpy(upload_buf + (size_t)r * (size_t)cap_w * 4,
-                   (uint8_t*)cap_ptr + (size_t)r * (size_t)cap_stride,
-                   (size_t)cap_w * 4);
-    }
-    uint32_t init_slot = (use_shmem && g_shm->version >= 2)
-        ? g_shm->current_slot : 0;
-    const void *px = use_shmem ? (const void *)(g_shm->data + (size_t)init_slot * CPVC_SLOT_BYTES)
-                                : (tight ? cap_ptr : upload_buf);
-
-    /* YV12 SHM (upstream Porsche PCM 5 1920×720 example; actual size is cap_w×cap_h):
-     *   Y: [0 .. cap_w*cap_h)
-     *   V: [cap_w*cap_h .. cap_w*cap_h + (cap_w/2)*(cap_h/2))
-     *   U: [cap_w*cap_h + (cap_w/2)*(cap_h/2) .. ) */
-    GLuint tex_y = 0, tex_v = 0, tex_u = 0;
-    if (shm_yuv) {
-        int uv_w = cap_w / 2, uv_h = cap_h / 2;
-        const uint8_t *y_ptr = g_shm->data + (size_t)init_slot * CPVC_SLOT_BYTES;
-        const uint8_t *v_ptr = y_ptr + (size_t)cap_w * cap_h;
-        const uint8_t *u_ptr = v_ptr + (size_t)uv_w * uv_h;
-
-        gl_GenTextures(1, &tex_y);
-        gl_ActiveTexture(GL_TEXTURE0);
-        gl_BindTexture(GL_TEXTURE_2D, tex_y);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, cap_w, cap_h, 0,
-                      GL_LUMINANCE, GL_UNSIGNED_BYTE, y_ptr);
-
-        gl_GenTextures(1, &tex_v);
-        gl_ActiveTexture(GL_TEXTURE1);
-        gl_BindTexture(GL_TEXTURE_2D, tex_v);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, uv_w, uv_h, 0,
-                      GL_LUMINANCE, GL_UNSIGNED_BYTE, v_ptr);
-
-        gl_GenTextures(1, &tex_u);
-        gl_ActiveTexture(GL_TEXTURE2);
-        gl_BindTexture(GL_TEXTURE_2D, tex_u);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, uv_w, uv_h, 0,
-                      GL_LUMINANCE, GL_UNSIGNED_BYTE, u_ptr);
-
-        LOG("    YV12 textures Y=%u V=%u U=%u  Y:%dx%d UV:%dx%d\n\n",
-            tex_y, tex_v, tex_u, cap_w, cap_h, uv_w, uv_h);
-    } else {
-        GLuint tex;
-        gl_GenTextures(1, &tex);
-        gl_ActiveTexture(GL_TEXTURE0);
-        gl_BindTexture(GL_TEXTURE_2D, tex);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cap_w, cap_h, 0,
-                      GL_RGBA, GL_UNSIGNED_BYTE, px);
-        tex_y = tex;
-        LOG("    texture %dx%d uploaded\n\n", cap_w, cap_h);
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* [7] Shader + quad                                                  */
-    /* ------------------------------------------------------------------ */
-    const char *frag = shm_yuv ? fs_yuv_src : fs_src;
-    GLuint vs = gl_CreateShader(GL_VERTEX_SHADER);
-    gl_ShaderSource(vs, 1, &vs_src, NULL); gl_CompileShader(vs);
-    GLuint fs = gl_CreateShader(GL_FRAGMENT_SHADER);
-    gl_ShaderSource(fs, 1, &frag, NULL); gl_CompileShader(fs);
-    GLuint prog = gl_CreateProgram();
-    gl_AttachShader(prog, vs); gl_AttachShader(prog, fs);
-    gl_LinkProgram(prog); gl_UseProgram(prog);
-    if (shm_yuv) {
-        gl_Uniform1i(gl_GetUniformLocation(prog, "tex_y"), 0);
-        gl_Uniform1i(gl_GetUniformLocation(prog, "tex_v"), 1);
-        gl_Uniform1i(gl_GetUniformLocation(prog, "tex_u"), 2);
-    } else {
-        gl_Uniform1i(gl_GetUniformLocation(prog, "tex"), 0);
-    }
-
-    float src_ar   = (float)cap_w / (float)cap_h;
-    float disp_ar  = (float)DISP_W / (float)DISP_H;
-    float qx = 1.0f;
-    float qy = disp_ar / src_ar;
-    float u0 = 0.0f, u1 = 1.0f;
-    float v0 = 0.0f, v1 = 1.0f;
-    if (strcmp(mode, "fill") == 0) {
-        qy = 1.0f;
-        float vis = disp_ar / src_ar;
-        u0 = (1.0f - vis) * 0.5f; u1 = 1.0f - u0;
-    } else if (strcmp(mode, "stretch") == 0) {
-        qy = 1.0f;
-    } else if (strcmp(mode, "native") == 0) {
-        /* 1:1 pixel mapping — source cap_w × cap_h drawn at native pixel
-         * size centered on display, with black borders around. */
-        qx = (float)cap_w / (float)DISP_W;
-        qy = (float)cap_h / (float)DISP_H;
-        if (qx > 1.0f) qx = 1.0f;
-        if (qy > 1.0f) qy = 1.0f;
-    }
-
-    /* Apply zoomX: shrink U range around centre */
-    {
-        float centre = (u0 + u1) * 0.5f;
-        float half   = (u1 - u0) * 0.5f / zoomX;
-        u0 = centre - half;
-        u1 = centre + half;
-    }
-    /* Apply zoomY: shrink V range around centre */
-    {
-        float centre = (v0 + v1) * 0.5f;
-        float half   = (v1 - v0) * 0.5f / zoomY;
-        v0 = centre - half;
-        v1 = centre + half;
-    }
-
-    /* Apply panX/panY: shift UV ranges (positive = image moves left/up) */
-    { float s = panX * (u1 - u0); u0 += s; u1 += s; }
-    { float s = panY * (v1 - v0); v0 += s; v1 += s; }
-
-    /* No UV clamping — GL_CLAMP_TO_EDGE handles out-of-range values. */
-
-    float verts[24];
-    build_quad_xy(verts, qx, qy, u0, u1, v0, v1);
-    LOG("[7] quad: qy=%.4f u0=%.4f u1=%.4f v0=%.4f v1=%.4f  src=%dx%d disp=%dx%d"
-           "  zoomX=%.3f zoomY=%.3f panX=%.3f panY=%.3f\n\n",
-           qy, u0, u1, v0, v1, cap_w, cap_h, DISP_W, DISP_H, zoomX, zoomY, panX, panY);
-
-    GLint pos_loc = gl_GetAttribLocation(prog, "pos");
-    GLint uv_loc  = gl_GetAttribLocation(prog, "uv");
-    gl_EnableVertexAttribArray(pos_loc);
-    gl_EnableVertexAttribArray(uv_loc);
-    gl_VertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts);
-    gl_VertexAttribPointer(uv_loc,  2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts+2);
-
-    cl_vis = 1;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE, &cl_vis);
-    screen_flush_context(ctx_app, 0);
-
-    /* ------------------------------------------------------------------ */
-    /* [8] Render loop                                                     */
-    /* ------------------------------------------------------------------ */
-    LOG("[8] Running (Ctrl-C to stop)...\n");
-
-    uint32_t render_fps = 0, cap_fps = 0;
-    time_t   fps_ts = time(NULL);
-    uint32_t cap_fails = 0;
-
-    while (1) {
-        uint64_t t0 = ClockCycles();
-        uint64_t t_tex0 = 0, t_tex1 = 0, t_draw0, t_draw1, t_swap0, t_swap1;
-        int got_frame = 0;
-
-        if (use_shmem) {
-            /* poll shmem for new frame */
-            uint32_t seq = g_shm->sequence;
-            if (g_shm->frame_ready && seq != shm_last_seq) {
-                uint32_t missed = seq - shm_last_seq - 1;
-                if (missed > 0) LOG("  [!] missed %u shmem frames (seq %u->%u)\n",
-                                    missed, shm_last_seq, seq);
-                shm_last_seq = seq;
-                t_tex0 = ClockCycles();
-                /* v2 ring: read from current_slot. v1 falls back to slot 0. */
-                uint32_t slot = (g_shm->version >= 2)
-                    ? __atomic_load_n(&g_shm->current_slot, __ATOMIC_ACQUIRE)
-                    : 0;
-                const uint8_t *base = g_shm->data + (size_t)slot * CPVC_SLOT_BYTES;
-                if (shm_yuv) {
-                    int uv_w = cap_w / 2, uv_h = cap_h / 2;
-                    const uint8_t *y_p = base;
-                    const uint8_t *v_p = y_p + (size_t)cap_w * cap_h;
-                    const uint8_t *u_p = v_p + (size_t)uv_w * uv_h;
-                    gl_ActiveTexture(GL_TEXTURE0);
-                    gl_BindTexture(GL_TEXTURE_2D, tex_y);
-                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cap_w, cap_h,
-                                     GL_LUMINANCE, GL_UNSIGNED_BYTE, y_p);
-                    gl_ActiveTexture(GL_TEXTURE1);
-                    gl_BindTexture(GL_TEXTURE_2D, tex_v);
-                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, uv_w, uv_h,
-                                     GL_LUMINANCE, GL_UNSIGNED_BYTE, v_p);
-                    gl_ActiveTexture(GL_TEXTURE2);
-                    gl_BindTexture(GL_TEXTURE_2D, tex_u);
-                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, uv_w, uv_h,
-                                     GL_LUMINANCE, GL_UNSIGNED_BYTE, u_p);
-                } else {
-                    gl_ActiveTexture(GL_TEXTURE0);
-                    gl_BindTexture(GL_TEXTURE_2D, tex_y);
-                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cap_w, cap_h,
-                                     GL_RGBA, GL_UNSIGNED_BYTE, base);
-                }
-                t_tex1 = ClockCycles();
-                cap_fps++;
-                got_frame = 1;
-                cap_fails = 0;
-            } else {
-                cap_fails++;
-                /* No new frame. Phone may legitimately send nothing for many
-                 * seconds when the map is static — don't exit, just idle.
-                 *
-                 * For the first few polls fall through to draw+swap so the
-                 * initial frame (uploaded before the loop) hits the window.
-                 * After that, go into cheap-idle: sleep longer and skip the
-                 * draw+swap entirely. Compositor keeps displaying the last
-                 * posted frame, so the cluster stays lit without burning
-                 * CPU/GPU redrawing identical pixels at 50 Hz. */
-                if (cap_fails > 5) {
-                    usleep(100000); /* 100 ms idle poll */
-                    continue;
-                }
-                usleep(20000);
-            }
-        } else {
-            rc = screen_read_display(hmi_disp, cap_buf, 0, NULL, 0);
-            if (rc == 0) {
-                cap_fails = 0;
-                if (!tight) {
-                    int r;
-                    for (r = 0; r < cap_h; r++)
-                        memcpy(upload_buf + (size_t)r * (size_t)cap_w * 4,
-                               (uint8_t*)cap_ptr + (size_t)r * (size_t)cap_stride,
-                               (size_t)cap_w * 4);
-                }
-                gl_ActiveTexture(GL_TEXTURE0);
-                gl_BindTexture(GL_TEXTURE_2D, tex_y);
-                t_tex0 = ClockCycles();
-                gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cap_w, cap_h,
-                                 GL_RGBA, GL_UNSIGNED_BYTE, px);
-                t_tex1 = ClockCycles();
-                cap_fps++;
-                got_frame = 1;
-            } else {
-                cap_fails++;
-                if (cap_fails <= 5 || cap_fails % 100 == 0)
-                    LOG("  [!] screen_read_display rc=%d errno=%d fails=%u\n",
-                           rc, errno, cap_fails);
-                if (cap_fails > 150) { LOG("  [!] too many failures, exiting\n"); break; }
-                usleep(20000);
-            }
-        }
-        (void)got_frame;
-
-        gl_Viewport(0, 0, DISP_W, DISP_H);
-        gl_ClearColor(0, 0, 0, 1);
-        gl_Clear(GL_COLOR_BUFFER_BIT);
-        gl_ActiveTexture(GL_TEXTURE0);
-        gl_BindTexture(GL_TEXTURE_2D, tex_y);
-        if (shm_yuv) {
-            gl_ActiveTexture(GL_TEXTURE1);
-            gl_BindTexture(GL_TEXTURE_2D, tex_v);
-            gl_ActiveTexture(GL_TEXTURE2);
-            gl_BindTexture(GL_TEXTURE_2D, tex_u);
-        }
-        gl_VertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts);
-        gl_VertexAttribPointer(uv_loc,  2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts+2);
-        t_draw0 = ClockCycles();
-        gl_DrawArrays(GL_TRIANGLES, 0, 6);
-        t_draw1 = ClockCycles();
-        t_swap0 = ClockCycles();
-        eglSwapBuffers(egl_dpy, egl_surf);
-        t_swap1 = ClockCycles();
-        render_fps++;
-
-        uint64_t t1 = ClockCycles();
-        time_t now = time(NULL);
-        if (now != fps_ts) {
-            LOG("  render=%u fps  cap=%u fps"
-                   "  rd=%lluus  tex=%lluus  draw=%lluus  swap=%lluus\n",
-                   render_fps, cap_fps,
-                   (unsigned long long)cc_to_us(t1 - t0),
-                   (unsigned long long)cc_to_us(t_tex1 - t_tex0),
-                   (unsigned long long)cc_to_us(t_draw1 - t_draw0),
-                   (unsigned long long)cc_to_us(t_swap1 - t_swap0));
-            render_fps = 0; cap_fps = 0; fps_ts = now;
-        }
-    }
-
-    return 0;
+    LOG("unsupported capture mode: '%s' (supported: h264, v23, v23_idle)\n", capture);
+    return 2;
 }
 /* Args populated by run_h264_mode (or the STANDALONE main below). Read
  * inside cb_display_picture to compute SCREEN_BLIT_* attribs from
@@ -1453,11 +431,22 @@ static void read_crop_conf(void) {
         fclose(f);
     }
 }
-/* acc=1 in a dash.state that is still being written: the Java side rewrites it at least once a second with an
- * increasing n=, so an n that has not changed for 5 s means the data is stale (plug-in stopped) -> treat as off */
+/* acc=1 in dash telemetry that is still being updated (stale >5s -> treat as off) */
+#ifndef USE_DASH
 static long g_acc_last_n = -1;
 static uint64_t g_acc_n_ms = 0;
+#endif
 static int read_acc_flag(uint64_t now_ms) {
+#ifdef USE_DASH
+    /* 线程安全读取 Seqlock SHM 遥测快照，统一防无符号下溢并严守 >5s 过期防呆 */
+    dash_vals_t snap;
+    uint64_t last_new_ms = 0;
+    long last_n = -1;
+    if (!dash_get_latest_snapshot(now_ms, &snap, NULL, &last_new_ms, &last_n)) return 0;
+    uint64_t cur_ms = dash_mono_ms(now_ms);
+    if (last_n < 0 || dash_elapsed_ms(cur_ms, last_new_ms) >= 5000ULL) return 0;
+    return snap.acc ? 1 : 0;
+#else
     FILE *f = fopen("/tmp/dash.state", "r");
     if (!f) f = fopen("/tmp/dash.state.new", "r");
     if (!f) return 0;
@@ -1468,7 +457,8 @@ static int read_acc_flag(uint64_t now_ms) {
         on = a && a[5] == '1';
     }
     fclose(f);
-    return on && now_ms - g_acc_n_ms < 5000;
+    return on && (now_ms >= g_acc_n_ms ? (now_ms - g_acc_n_ms) : 0ULL) < 5000ULL;
+#endif
 }
 /* once per frame in tall mode: poll every 300 ms, move g_crop_top toward its target by up to 4 rows */
 static void crop_tick(int dec_h, int out_h) {
@@ -1543,9 +533,6 @@ typedef void* (*fn_decoder_create)(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,
 typedef void  (*fn_destroy)(void*);
 typedef int   (*fn_decoder_render)(void*,void*,void*,uint32_t,void*);
 typedef void  (*fn_decoder_set_attr)(void*,uint32_t,void*);
-typedef void* (*fn_mixer_create)(void*,uint32_t,uint32_t,float,
-               uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
-typedef int   (*fn_mixer_render)(void*,void*,uint32_t,void*,uint32_t,uint32_t,uint32_t);
 typedef void* (*fn_surface_create)(void*,uint32_t,uint32_t,uint32_t);
 typedef int   (*fn_surface_wait)(void*,uint32_t);
 typedef int   (*fn_surface_lock)(void*,void*);
@@ -1556,11 +543,6 @@ typedef int   (*fn_parser_parse)(void*,void*);
 typedef void  (*fn_parser_flush)(void*);
 typedef void  (*fn_parser_destroy)(void*);
 typedef int   (*fn_sibling_create)(void*,void*,void**);
-/* NvMedia2D — alternate to NvMedia mixer for YV12→RGBA conversion. */
-typedef void* (*fn_2d_create)(void*);
-typedef void  (*fn_2d_destroy)(void*);
-typedef int   (*fn_2d_blit)(void*, void*, void*, void*, void*, void*);
-typedef int   (*fn_2d_blit_ext)(void*, void*, void*, void*, void*, void*);
 
 static struct {
     fn_device_create    DeviceCreate;
@@ -1569,9 +551,6 @@ static struct {
     fn_destroy          DecoderDestroy;
     fn_decoder_render   DecoderRender;
     fn_decoder_set_attr DecoderSetAttr;
-    fn_mixer_create     MixerCreate;
-    fn_destroy          MixerDestroy;
-    fn_mixer_render     MixerRender;
     fn_surface_create   SurfaceCreate;
     fn_destroy          SurfaceDestroy;
     fn_surface_wait     SurfaceWait;
@@ -1583,10 +562,6 @@ static struct {
     fn_parser_flush     ParserFlush;
     fn_parser_destroy   ParserDestroy;
     fn_sibling_create   SiblingCreate;
-    fn_2d_create        TwoDCreate;
-    fn_2d_destroy       TwoDDestroy;
-    fn_2d_blit          TwoDBlit;
-    fn_2d_blit_ext      TwoDBlitExt;
 } nv;
 
 static int load_nvmedia(void) {
@@ -1601,19 +576,12 @@ static int load_nvmedia(void) {
     nv.DecoderDestroy= (fn_destroy)dlsym(h1, "NvMediaVideoDecoderDestroy");
     nv.DecoderRender = (fn_decoder_render)dlsym(h1, "NvMediaVideoDecoderRender");
     nv.DecoderSetAttr= (fn_decoder_set_attr)dlsym(h1, "NvMediaVideoDecoderSetAttributes");
-    nv.MixerCreate   = (fn_mixer_create)dlsym(h1, "NvMediaVideoMixerCreate");
-    nv.MixerDestroy  = (fn_destroy)dlsym(h1, "NvMediaVideoMixerDestroy");
-    nv.MixerRender   = (fn_mixer_render)dlsym(h1, "NvMediaVideoMixerRenderSurface");
     nv.SurfaceCreate = (fn_surface_create)dlsym(h1, "NvMediaVideoSurfaceCreate");
     nv.SurfaceDestroy= (fn_destroy)dlsym(h1, "NvMediaVideoSurfaceDestroy");
     nv.SurfaceWait   = (fn_surface_wait)dlsym(h1, "NvMediaVideoSurfaceWaitForCompletion");
     nv.SurfaceLock   = (fn_surface_lock)dlsym(h1, "NvMediaVideoSurfaceLock");
     nv.SurfaceUnlock = (fn_surface_unlock)dlsym(h1, "NvMediaVideoSurfaceUnlock");
     nv.SiblingCreate = (fn_sibling_create)dlsym(h1, "NvxScreenCreateNvMediaVideoSurfaceSibling");
-    nv.TwoDCreate    = (fn_2d_create)dlsym(h1, "NvMedia2DCreate");
-    nv.TwoDDestroy   = (fn_2d_destroy)dlsym(h1, "NvMedia2DDestroy");
-    nv.TwoDBlit      = (fn_2d_blit)dlsym(h1, "NvMedia2DBlit");
-    nv.TwoDBlitExt   = (fn_2d_blit_ext)dlsym(h1, "NvMedia2DBlitExt");
     nv.ParserCreate  = (fn_parser_create)dlsym(h2, "video_parser_create");
     nv.ParserSetAttr = (fn_parser_set_attr)dlsym(h2, "video_parser_set_attribute");
     nv.ParserParse   = (fn_parser_parse)dlsym(h2, "video_parser_parse");
@@ -1634,8 +602,6 @@ static int load_nvmedia(void) {
 typedef struct {
     void* device;
     void* decoder;
-    void* mixer;
-    void* nvm2d;            /* NvMedia2D handle for variant 2 (-DUSE_NVMEDIA2D) */
     void* surfaces[MAX_SURFACES];
     int   surf_refcount[MAX_SURFACES];
     int   num_surfaces;
@@ -1646,42 +612,16 @@ typedef struct {
     int   frames_decoded;
     int   frames_displayed;
     int   frame_counter;      /* monotonic counter written to pCurrPic[5] per gal */
-    /* NvMedia post buffers — classic mode displayable window buffers (8-slot FIFO). */
+    /* Classic mode displayable window buffers (8-slot FIFO). */
     screen_context_t scr_ctx;
     screen_window_t  post_win;
     screen_buffer_t  post_bufs[MAX_POST_BUFFERS];
-    void*  scr_siblings[MAX_POST_BUFFERS];   /* RGBA siblings (mixer dest) */
     int    post_buf_idx;
-    /* OPTION B-PRIME v1: separate YV12 window for decode targets so the
-     * decoder writes via the sibling path (sets TVMR +8 flag correctly). */
+    /* Separate YV12 non-displayable window for NVDEC sibling targets. */
     screen_window_t  decode_win;
     screen_buffer_t  decode_bufs[MAX_SURFACES];
     void*  decode_siblings[MAX_SURFACES];  /* YV12 siblings (decode targets) */
-    /* Read pixmap for screen_read_window (CPU-readable RGBA) */
-    screen_pixmap_t  read_pix;
-    screen_buffer_t  read_buf;
-    void*  read_ptr;
-    int    read_stride;
-    /* EGL display on display 33 */
-    screen_window_t  egl_win;
-    EGLDisplay egl_dpy;
-    EGLSurface egl_surf;
-    EGLContext egl_ctx;
-    GLuint tex_y, tex_v, tex_u;
-    GLuint prog;
-    GLint  pos_loc, uv_loc;
     int    scr_ready;
-    /* canim splash buffer loaded once at h264 child startup; staged here
-     * and later memcpy'd into canim_pixmap in setup_screen. NULL if load
-     * failed — pause then leaves the last decoded frame frozen. */
-    uint8_t* canim_buf;
-    /* Pixmap holding the canim splash at post_win buffer dimensions
-     * (g_dec.width × g_dec.height). Filled once in setup_screen from
-     * canim_buf, then on each pause we screen_blit it into post_bufs[pidx]
-     * and screen_post_window — same blit mechanism the mixer path uses.
-     * Single window on disp 33, no second-window competition. */
-    screen_pixmap_t canim_pixmap;
-    screen_buffer_t canim_pix_buf;
 } DecoderState;
 
 static DecoderState g_dec = {0};
@@ -1817,18 +757,9 @@ static int setup_screen(int width, int height) {
 #endif
     {
         int win_size[2] = { width, height };
-        int pfmt = SCREEN_FORMAT_RGBX8888;       /* 8 — matches Option A egl_win that bound */
-#ifdef USE_SCREEN_BLIT
-        /* v3: post_win must accept compositor writes (screen_blit destination)
-         * AND remain a cluster displayable. NATIVE+WRITE for blit dest, OPENGL_ES2
-         * preserved so id_string="33" binding still succeeds. */
+        int pfmt = SCREEN_FORMAT_RGBX8888;
+        /* post_win 接收 VIC screen_blit 写入同时作为仪表盘显示窗口，保留 OPENGL_ES2 以支持 id_string="33" 绑定 */
         int pusage = (SCREEN_USAGE_NATIVE | SCREEN_USAGE_WRITE | SCREEN_USAGE_OPENGL_ES2);
-#else
-        /* OPENGL_ES2 only — keep post_win clean for the NvMedia mixer's HW write
-         * path. Canim is painted by a SEPARATE window (canim_win, created below)
-         * which carries the WRITE flag; post_win never sees a CPU memcpy. */
-        int pusage = SCREEN_USAGE_OPENGL_ES2;
-#endif
         int vis = (g_render_stage == STAGE_PREPARE) ? 0 : 1;
         int transp = SCREEN_TRANSPARENCY_NONE;
         int bg_col = (int)0xff000000u;
@@ -1873,221 +804,6 @@ static int setup_screen(int width, int height) {
             g_dec.post_bufs[0], g_dec.post_bufs[1]);
     }
 
-    /* --- canim_pixmap (upstream Porsche PCM 5 path; unused on Touareg):
-     * CPU-writable pixmap holding an optional .canim splash at post_win buffer dimensions. On pause, screen_blit copies it into the
-     * next post_buf — same screen API mechanism the mixer-output path uses
-     * (USE_SCREEN_BLIT) every frame. Single window (post_win) owns disp 33
-     * throughout; no second-window competition, no VISIBLE flip, no z-order. */
-    if (
-#ifdef USE_DASH
-        !g_v23_mode &&
-#endif
-        g_dec.canim_buf) {
-        int prc = screen_create_pixmap(&g_dec.canim_pixmap, g_dec.scr_ctx);
-        if (prc) {
-            LOG("  canim_pixmap create failed rc=%d errno=%d — splash disabled\n",
-                prc, errno);
-            g_dec.canim_pixmap = NULL;
-        } else {
-            int pix_fmt = SCREEN_FORMAT_RGBX8888;
-            int pix_usage = SCREEN_USAGE_WRITE | SCREEN_USAGE_NATIVE;
-            int pix_size[2] = { width, height };
-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_FORMAT,      &pix_fmt);
-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_USAGE,       &pix_usage);
-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, pix_size);
-            int pbrc;
-            do {
-                pbrc = screen_create_pixmap_buffer(g_dec.canim_pixmap);
-            } while (pbrc < 0 && errno == EINTR);
-            if (pbrc) {
-                LOG("  canim_pixmap buffer failed rc=%d errno=%d — splash disabled\n",
-                    pbrc, errno);
-                screen_destroy_pixmap(g_dec.canim_pixmap);
-                g_dec.canim_pixmap = NULL;
-            } else {
-                g_dec.canim_pix_buf = NULL;
-                screen_get_pixmap_property_pv(g_dec.canim_pixmap,
-                                              SCREEN_PROPERTY_RENDER_BUFFERS,
-                                              (void**)&g_dec.canim_pix_buf);
-                void* pix_ptr = NULL;
-                int pix_stride = 0;
-                screen_get_buffer_property_pv(g_dec.canim_pix_buf,
-                                              SCREEN_PROPERTY_POINTER, &pix_ptr);
-                screen_get_buffer_property_iv(g_dec.canim_pix_buf,
-                                              SCREEN_PROPERTY_STRIDE, &pix_stride);
-                /* Re-render the canim into the pixmap at post_buf dimensions.
-                 * canim_load_into_buf handles centering + crop/pad — does not
-                 * need to match the staging canim_buf (DISP_W × DISP_H).
-                 * swap_rb=0 → RGBA byte order, same as the mixer's RGBA
-                 * sibling output (screen_blit is identity-blit between
-                 * RGBX8888 buffers, no R/B swap). */
-                if (pix_ptr && pix_stride > 0) {
-                    int lr = canim_load_into_buf(CANIM_DEFAULT_PATH, pix_ptr,
-                                                 pix_stride, width, height, 0);
-                    LOG("  canim_pixmap: %dx%d stride=%d ptr=%p load_rc=%d\n",
-                        width, height, pix_stride, pix_ptr, lr);
-                    if (lr != 0) {
-                        screen_destroy_pixmap(g_dec.canim_pixmap);
-                        g_dec.canim_pixmap = NULL;
-                        g_dec.canim_pix_buf = NULL;
-                    }
-                } else {
-                    LOG("  canim_pixmap: %dx%d ptr=%p stride=%d — no CPU access, "
-                        "splash disabled\n", width, height, pix_ptr, pix_stride);
-                    screen_destroy_pixmap(g_dec.canim_pixmap);
-                    g_dec.canim_pixmap = NULL;
-                    g_dec.canim_pix_buf = NULL;
-                }
-            }
-        }
-    } else {
-        LOG("  canim_pixmap: skipped (canim_buf not loaded — splash disabled)\n");
-    }
-
-    /* NvxScreen siblings for post buffers — skipped in v23 mode because post_win
-     * only allocates 2 EGL buffers (post_bufs[2..] are NULL -> would segfault SiblingCreate)
-     * and is owned exclusively by the 60fps EGL/GLES2 thread. */
-    if (
-#ifdef USE_DASH
-        !g_v23_mode &&
-#endif
-        nv.SiblingCreate && g_dec.device) {
-        int i;
-        for (i = 0; i < MAX_POST_BUFFERS; i++) {
-            int sr = nv.SiblingCreate(g_dec.device, g_dec.post_bufs[i], &g_dec.scr_siblings[i]);
-            LOG("  sibling[%d]: rc=%d nv_surf=%p\n", i, sr, g_dec.scr_siblings[i]);
-            if (sr != 0) g_dec.scr_siblings[i] = NULL;
-        }
-    }
-
-#if 0 /* OPTION B: read_pix + egl_win + EGL + GL all unused — post_win renders YV12 directly. */
-    /* Read pixmap: screen_read_window target (CPU-readable RGBA) */
-    rc = screen_create_pixmap(&g_dec.read_pix, g_dec.scr_ctx);
-    if (rc) { LOG("create read_pix failed\n"); return -1; }
-    int rfmt = SCREEN_FORMAT_RGBX8888;
-    int rusage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    screen_set_pixmap_property_iv(g_dec.read_pix, SCREEN_PROPERTY_FORMAT, &rfmt);
-    screen_set_pixmap_property_iv(g_dec.read_pix, SCREEN_PROPERTY_USAGE, &rusage);
-    screen_set_pixmap_property_iv(g_dec.read_pix, SCREEN_PROPERTY_BUFFER_SIZE, pbsize);
-    rc = screen_create_pixmap_buffer(g_dec.read_pix);
-    if (rc) { LOG("create read_pix buffer failed\n"); return -1; }
-    screen_get_pixmap_property_pv(g_dec.read_pix, SCREEN_PROPERTY_RENDER_BUFFERS,
-                                  (void**)&g_dec.read_buf);
-    screen_get_buffer_property_pv(g_dec.read_buf, SCREEN_PROPERTY_POINTER,
-                                  (void**)&g_dec.read_ptr);
-    screen_get_buffer_property_iv(g_dec.read_buf, SCREEN_PROPERTY_STRIDE,
-                                  &g_dec.read_stride);
-    LOG("  read_pix: %dx%d RGBA ptr=%p stride=%d\n",
-        width, height, g_dec.read_ptr, g_dec.read_stride);
-
-    /* --- EGL window on display 33 (same setup as aa_cluster_mirror) --- */
-    rc = screen_create_window(&g_dec.egl_win, g_dec.scr_ctx);
-    if (rc) { LOG("create egl_win failed\n"); return -1; }
-    screen_set_window_property_cv(g_dec.egl_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
-    int esize[2] = { DISP_W, DISP_H };
-    int efmt = SCREEN_FORMAT_RGBX8888;
-    int eusage = SCREEN_USAGE_OPENGL_ES2;
-    int evis = 1;
-    screen_set_window_property_iv(g_dec.egl_win, SCREEN_PROPERTY_SIZE, esize);
-    screen_set_window_property_iv(g_dec.egl_win, SCREEN_PROPERTY_BUFFER_SIZE, esize);
-    screen_set_window_property_iv(g_dec.egl_win, SCREEN_PROPERTY_FORMAT, &efmt);
-    screen_set_window_property_iv(g_dec.egl_win, SCREEN_PROPERTY_USAGE, &eusage);
-    screen_set_window_property_iv(g_dec.egl_win, SCREEN_PROPERTY_VISIBLE, &evis);
-    screen_flush_context(g_dec.scr_ctx, 0);
-    rc = screen_create_window_buffers(g_dec.egl_win, 2);
-    if (rc) { LOG("create egl_win buffers failed\n"); return -1; }
-
-    /* EGL init */
-    g_dec.egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(g_dec.egl_dpy, NULL, NULL);
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    EGLConfig egl_cfg; EGLint ncfg;
-    eglChooseConfig(g_dec.egl_dpy, cfg_attr, &egl_cfg, 1, &ncfg);
-    g_dec.egl_surf = eglCreateWindowSurface(g_dec.egl_dpy, egl_cfg,
-                                             (EGLNativeWindowType)g_dec.egl_win, NULL);
-    if (g_dec.egl_surf == EGL_NO_SURFACE) {
-        LOG("eglCreateWindowSurface failed 0x%x\n", eglGetError()); return -1;
-    }
-    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    g_dec.egl_ctx = eglCreateContext(g_dec.egl_dpy, egl_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (g_dec.egl_ctx == EGL_NO_CONTEXT) { LOG("eglCreateContext failed\n"); return -1; }
-    eglMakeCurrent(g_dec.egl_dpy, g_dec.egl_surf, g_dec.egl_surf, g_dec.egl_ctx);
-    while (eglGetError() != EGL_SUCCESS) {}
-    load_gl();
-    LOG("  EGL ready\n");
-
-    /* GL shader — YV12 → RGB (from aa_cluster_mirror2.c) */
-    GLuint vs = gl_CreateShader(0x8B31); /* GL_VERTEX_SHADER */
-    gl_ShaderSource(vs, 1, &vs_src, NULL);
-    gl_CompileShader(vs);
-    GLuint fs = gl_CreateShader(0x8B30); /* GL_FRAGMENT_SHADER */
-    gl_ShaderSource(fs, 1, &fs_src, NULL);
-    gl_CompileShader(fs);
-    g_dec.prog = gl_CreateProgram();
-    gl_AttachShader(g_dec.prog, vs);
-    gl_AttachShader(g_dec.prog, fs);
-    gl_LinkProgram(g_dec.prog);
-    gl_UseProgram(g_dec.prog);
-    g_dec.pos_loc = gl_GetAttribLocation(g_dec.prog, "pos");
-    g_dec.uv_loc = gl_GetAttribLocation(g_dec.prog, "uv");
-    gl_EnableVertexAttribArray(g_dec.pos_loc);
-    gl_EnableVertexAttribArray(g_dec.uv_loc);
-    gl_Uniform1i(gl_GetUniformLocation(g_dec.prog, "tex_y"), 0);
-    gl_Uniform1i(gl_GetUniformLocation(g_dec.prog, "tex_v"), 1);
-    gl_Uniform1i(gl_GetUniformLocation(g_dec.prog, "tex_u"), 2);
-
-    /* tex_y is now used as a single RGBA texture (BGRA from screen_read_window;
-     * shader does R↔B swap). Sized at read_pix's actual row stride width
-     * (e.g. 832 for an 800-wide buffer with 3328-byte stride) so that
-     * glTexSubImage2D can upload directly from the strided source — no
-     * row-by-row pack memcpy needed. UV at draw time clamps to width/tex_w
-     * to crop the padding columns. */
-    int tex_w = g_dec.read_stride / 4;
-    int uv_w = width / 2, uv_h = height / 2;
-    void* zero_y = calloc((size_t)tex_w * (size_t)height, 4);
-    void* zero_uv = calloc(uv_w * uv_h, 1);
-
-    gl_GenTextures(1, &g_dec.tex_y);
-    gl_ActiveTexture(0x84C0);
-    gl_BindTexture(GL_TEXTURE_2D, g_dec.tex_y);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w, height, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, zero_y);
-
-    gl_GenTextures(1, &g_dec.tex_v);
-    gl_ActiveTexture(0x84C1);
-    gl_BindTexture(GL_TEXTURE_2D, g_dec.tex_v);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, uv_w, uv_h, 0,
-                  GL_LUMINANCE, GL_UNSIGNED_BYTE, zero_uv);
-
-    gl_GenTextures(1, &g_dec.tex_u);
-    gl_ActiveTexture(0x84C2);
-    gl_BindTexture(GL_TEXTURE_2D, g_dec.tex_u);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, uv_w, uv_h, 0,
-                  GL_LUMINANCE, GL_UNSIGNED_BYTE, zero_uv);
-
-    free(zero_y); free(zero_uv);
-    while (gl_GetError() != 0) {}
-    LOG("  YV12 textures Y=%u V=%u U=%u (%dx%d / %dx%d)\n",
-        g_dec.tex_y, g_dec.tex_v, g_dec.tex_u, width, height, uv_w, uv_h);
-#endif /* OPTION B */
 
 #ifdef USE_DASH
     if (g_v23_mode) {
@@ -2212,15 +928,6 @@ static int cb_begin_sequence(void* user, int* si) {
         }
     }
 
-    /* Mixer no longer used (siblings-as-target mode), but keep create for
-     * possible fallback. */
-    if (!g_dec.mixer && nv.MixerCreate && g_dec.device) {
-        float aspect = (float)w / (float)h;
-        g_dec.mixer = nv.MixerCreate(g_dec.device, (uint32_t)w, (uint32_t)h, aspect,
-                                      0,0,0,0,0,0,0,0, 0x20000, 0);
-        LOG("  mixer=%p (unused; siblings are decode targets)\n", g_dec.mixer);
-    }
-
     return nbuf;
 }
 
@@ -2294,7 +1001,7 @@ static void cl_translate_h264_pd(const void* parser_pd, void* nv_pic_info_out) {
         *(uint32_t*)(rpi + 0x4b*4) = *(const uint32_t*)(rpd + 0x104);
 
         int32_t ref_handle = 0;
-        if (ref_obj != 0) ref_handle = *(const int32_t*)(ref_obj + 8);
+        if (ref_obj != 0) ref_handle = *(const int32_t*)((uintptr_t)(uint32_t)ref_obj + 8u);
         *(uint32_t*)(rpi + 0x46*4) = (uint32_t)ref_handle;
 
         rpi += 7 * 4;
@@ -2312,13 +1019,14 @@ static uint8_t g_surf_decode_bad[MAX_SURFACES];
  *   2. DecoderRender 提交后立即对 target_surface 执行 SurfaceWait 同步等待硬解完成（~1.5~2.5ms，仅占 20fps 解码线程预算 <5%，
  *      60fps GLES2 UI 运行在独立线程零阻塞），确保 ParserParse 返回并 free(chunk) 前硬解 DMA 已 100% 读完码流并落盘 YV12。 */
 static int cb_decode_picture(void* user, void* pic_info) {
+    (void)user;
     if (!pic_info || !g_dec.decoder || !nv.DecoderRender) return 1;
 
     /* pic_info+0x08 = pCurrPic, pCurrPic+0x08 = target surface */
     int* pi = (int*)pic_info;
-    int* curr_pic = (int*)pi[2];
+    int* curr_pic = (int*)(uintptr_t)(uint32_t)pi[2];
     if (!curr_pic) return 1;
-    void* target_surface = (void*)curr_pic[2];
+    void* target_surface = (void*)(uintptr_t)(uint32_t)curr_pic[2];
     if (!target_surface) return 1;
 
     int slot = -1;
@@ -2362,16 +1070,8 @@ static int cb_decode_picture(void* user, void* pic_info) {
     return 1;
 }
 
-/* Apply pause/resume signals from daemon. On pause we screen_blit the canim
- * pixmap into the next post_buf and screen_post_window it — same mechanism
- * the mixer path uses every frame in USE_SCREEN_BLIT. Single window owns
- * disp 33 throughout; no second window, no VISIBLE flip, no z-order. Resume
- * just sets the stage — the mixer's next decoded frame overwrites canim.
- *
- * Called from BOTH cb_display_picture (so transitions happen mid-decode) AND
- * the main decode loop's idle path (so transitions also fire when no new
- * H.264 data is arriving — the pause case, where the phone has stopped
- * sending frames and cb_display_picture is no longer invoked). */
+/* Apply pause/resume signals from daemon (SIGUSR1/SIGUSR2).
+ * Called from both cb_display_picture and the main decode loop's idle path. */
 #ifdef USE_DASH
 /* v16 info box glue: pixmap holding the panel, blitted (source-over) onto each frame for the cluster window. */
 /* v19: one pixmap per box (0 left, 1 right) + v20.1 right-box navigation card */
@@ -2700,20 +1400,7 @@ static void apply_stage_signals(void) {
     }
     if (g_pause_requested) {
         g_pause_requested = 0;
-        if (g_dec.scr_ready && g_dec.canim_pixmap && g_dec.canim_pix_buf) {
-            int pidx = -1;
-            screen_buffer_t dst = cl_pick_render_buf(&pidx);
-            int blit_attribs[] = { SCREEN_BLIT_END };
-            int br = dst ? screen_blit(g_dec.scr_ctx, dst, g_dec.canim_pix_buf, blit_attribs) : -1;
-            cl_flush_blits_idle();
-            cl_post_buf(dst, pidx, 0);
-            LOG("h264: pause → PAUSED, canim blit rc=%d posted to pidx=%d "
-                "(frame=%d)\n", br, pidx, g_dec.frames_displayed);
-        } else {
-            LOG("h264: pause → PAUSED, no canim (scr_ready=%d pixmap=%p buf=%p) "
-                "(frame=%d)\n", g_dec.scr_ready, (void*)g_dec.canim_pixmap,
-                (void*)g_dec.canim_pix_buf, g_dec.frames_displayed);
-        }
+        LOG("h264: pause → PAUSED (frame=%d)\n", g_dec.frames_displayed);
         g_render_stage = STAGE_PAUSED;
     }
 
@@ -2741,12 +1428,6 @@ static void apply_stage_signals(void) {
     }
 }
 
-/* DisplayPicture: decoded frame ready →
- *   1. MixerRender into DINT sibling (YV12)
- *   2. Read YV12 planes directly from post_buf CPU pointer
- *   3. Upload Y/V/U to 3 GL textures
- *   4. YUV→RGB shader → eglSwapBuffers → display 33 */
-#ifdef USE_SCREEN_BLIT
 /* v19.4: AMap car icon position for clusterd (amap_turn=3). While /tmp/cl_det_on exists, once a second: blit the
  * band under the map centre from the decoded frame at half size into a CPU-readable pixmap (the GPU scales), copy it
  * out, and let a worker thread do the template search (~10 ms on a PC, more on the head unit; kept off the frame
@@ -2788,9 +1469,13 @@ static void *carpos_worker(void *arg) {
     unsigned seq = 0;
     carpos_dbg("worker-started", 0, 0);
     for (;;) {
+        int local_crop, local_tail;
         pthread_mutex_lock(&g_cp_mx);
         while (!g_cp_busy) pthread_cond_wait(&g_cp_cv, &g_cp_mx);
+        local_crop = g_cp_crop;
+        local_tail = g_cp_tail_mode;
         pthread_mutex_unlock(&g_cp_mx);
+
         int x, y, side; double best, second;
         uint64_t t0 = now_us();
         carpos_find3(g_cp_copy, CARPOS_W * 4, &side, &best, &second, &x, &y);
@@ -2799,6 +1484,9 @@ static void *carpos_worker(void *arg) {
         int ok = best >= 0.58 && best - second >= 0.12;
         x += CARPOS_X0; y += CARPOS_Y0;                    /* in the 1920 layout, as before */
         static int tail_miss = 0;
+        int pan_changed = 0, pan_off_log = 0, pan_cur_snap = 0;
+
+        pthread_mutex_lock(&g_cp_mx);
         if (g_pan_mode) {
             /* pan to where the icon is (AMap: 0 or about +-213); two agreeing results in a row before moving */
             int off = x - 959;
@@ -2807,22 +1495,35 @@ static void *carpos_worker(void *arg) {
                 if (off - g_pan_tgt > 20 || off - g_pan_tgt < -20) {
                     if (++g_cp_hits >= 2 && (off - g_cp_last > -30 && off - g_cp_last < 30)) {
                         g_pan_tgt = off; g_cp_hits = 0;
-                        FILE *lf = fopen("/tmp/clusterd.log", "a");
-                        if (lf) { fprintf(lf, "[%ld] car icon at x=%d (score %d, next %d): map follows, pan %d\n", (long)time(NULL), x, (int)(best * 1000), (int)(second * 1000), off); fclose(lf); }
+                        pan_changed = 1; pan_off_log = off;
                     }
                     g_cp_last = off;
                 } else g_cp_hits = 0;
-            } else if (g_cp_tail_mode && ++tail_miss >= 2) {
+            } else if (local_tail && ++tail_miss >= 2) {
                 g_pan_tgt = 0; g_cp_hits = 0; tail_miss = 0;
             }
         }
+        pan_cur_snap = g_pan_tgt;
+        g_cp_busy = 0;
+        pthread_mutex_unlock(&g_cp_mx);
+
+        if (pan_changed) {
+            FILE *lf = fopen("/tmp/clusterd.log", "a");
+            if (lf) {
+                fprintf(lf, "[%ld] car icon at x=%d (score %d, next %d): map follows, pan %d\n",
+                        (long)time(NULL), x, (int)(best * 1000), (int)(second * 1000), pan_off_log);
+                fclose(lf);
+            }
+        }
         char b[96];
-        int n = snprintf(b, sizeof b, "%u %d %d %d %d\n", ++seq, x, y, ok ? (int)(best * 1000) : (best > 0.5 ? 500 : (int)(best * 1000)), g_cp_crop);
+        int n = snprintf(b, sizeof b, "%u %d %d %d %d\n", ++seq, x, y,
+                         ok ? (int)(best * 1000) : (best > 0.5 ? 500 : (int)(best * 1000)), local_crop);
         /* one write() of a short line; rename() does not work on the head unit's /tmp. clusterd checks the 5 fields */
         int fd = open("/tmp/cl_car", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        if (fd >= 0) { write(fd, b, n); close(fd); }
-        if (seq <= 3 || seq % 300 == 0) rdbg_printf("carpos: #%u x=%d y=%d score=%.2f next=%.2f side=%d ok=%d pan=%d (%d ms)\n", seq, x, y, best, second, side, ok, g_pan_tgt, ms);
-        g_cp_busy = 0;
+        if (fd >= 0) { if (n > 0 && write(fd, b, (size_t)n) < 0) {} close(fd); }
+        if (seq <= 3 || seq % 300 == 0)
+            rdbg_printf("carpos: #%u x=%d y=%d score=%.2f next=%.2f side=%d ok=%d pan=%d (%d ms)\n",
+                        seq, x, y, best, second, side, ok, pan_cur_snap, ms);
     }
     return NULL;
 }
@@ -2856,15 +1557,24 @@ static void carpos_tick(int didx) {
     uint64_t now = now_us() / 1000ULL;
     if (now - g_cp_ms < 1000) return;
     g_cp_ms = now;
+    int tail_mode = 0;
     {
         char det_ch = 0;
         int dfd = open("/tmp/cl_det_on", O_RDONLY);
-        if (dfd < 0) { g_pan_tgt = 0; g_cp_hits = 0; g_cp_tail_mode = 0; return; }
+        if (dfd < 0) {
+            pthread_mutex_lock(&g_cp_mx);
+            g_pan_tgt = 0; g_cp_hits = 0; g_cp_tail_mode = 0;
+            pthread_mutex_unlock(&g_cp_mx);
+            return;
+        }
         if (read(dfd, &det_ch, 1) <= 0) det_ch = '1';
         close(dfd);
-        g_cp_tail_mode = (det_ch == '0');
+        tail_mode = (det_ch == '0');
     }
-    if (g_cp_busy) return;
+    pthread_mutex_lock(&g_cp_mx);
+    int busy = g_cp_busy;
+    pthread_mutex_unlock(&g_cp_mx);
+    if (busy) return;
     /* the band is in canvas pixels around the canvas point under the clock: only for the tall Touareg stream */
     if (g_dec.width < 1920 || !g_post_h || g_dec.height <= g_post_h + 16) { carpos_dbg("not-tall", g_dec.width, g_dec.height); return; }
     if (!g_cp_state) { g_cp_state = carpos_setup(); if (g_cp_state < 0) { carpos_dbg("setup-failed", errno, 0); return; } }
@@ -2885,15 +1595,16 @@ static void carpos_tick(int didx) {
     if (rc) { LOG("carpos: blit failed rc=%d errno=%d, off\n", rc, errno); carpos_dbg("blit-failed", rc, errno); g_cp_state = -1; return; }
     carpos_dbg("running", flush_blits != NULL, g_cp_stride);
     for (int y = 0; y < CARPOS_H; y++) memcpy(g_cp_copy + y * CARPOS_W * 4, g_cp_ptr + y * g_cp_stride, CARPOS_W * 4);
-    g_cp_crop = g_crop_top;
     pthread_mutex_lock(&g_cp_mx);
+    g_cp_tail_mode = tail_mode;
+    g_cp_crop = g_crop_top;
     g_cp_busy = 1;
     pthread_cond_signal(&g_cp_cv);
     pthread_mutex_unlock(&g_cp_mx);
 }
-#endif
 
 static int cb_display_picture(void* user, void* disp_info) {
+    (void)user;
     g_dec.frames_displayed++;
 
     apply_stage_signals();
@@ -2901,25 +1612,13 @@ static int cb_display_picture(void* user, void* disp_info) {
     if (!disp_info || !g_dec.scr_ready) return 1;
 
     int* di = (int*)disp_info;
-    void* yuv_surface = (void*)di[2];
+    void* yuv_surface = (void*)(uintptr_t)(uint32_t)di[2];
     if (!yuv_surface) return 1;
-
-    if (
-#ifdef USE_DASH
-        !g_v23_mode &&
-#endif
-        (!g_dec.scr_siblings[0] || !g_dec.mixer || !nv.MixerRender)) {
-        if (nv.SurfaceWait) nv.SurfaceWait(yuv_surface, 0);
-        if (g_dec.frames_displayed <= 3)
-            LOG("DisplayPicture: frame=%d missing dst_sibling/mixer/MixerRender\n",
-                g_dec.frames_displayed);
-        return 1;
-    }
 
     struct timespec ts0, ts1, ts2, ts3;
     clock_gettime(CLOCK_MONOTONIC, &ts0);
 
-    /* Wait for decoder before mixer/blit reads; 对齐原厂 libairplay.so (0xb8264) 与 gal (0x10883a)，
+    /* Wait for decoder before VIC screen_blit reads; 对齐原厂 libairplay.so (0xb8264) 与 gal (0x10883a)，
      * 由于 screen-nvidia.so nv_blit 仅识别 VIC 栅栏魔数 0x6789abcd 而对 NVDEC 栅栏失明，此处显式执行
      * SurfaceWait + SurfaceLock/Unlock 排空 TVMR DMA 与内存控制器写缓冲后再交给 VIC screen_blit。 */
     int sw_rc = nv.SurfaceWait ? nv.SurfaceWait(yuv_surface, 0) : 0;
@@ -2933,13 +1632,8 @@ static int cb_display_picture(void* user, void* disp_info) {
     clock_gettime(CLOCK_MONOTONIC, &ts1);
 
     int pidx = -1;
-    void* dst_sibling = NULL;
 
-#ifdef USE_SCREEN_BLIT
-    /* v3: compositor screen_blit YV12 (decode_buf) → RGBA (post_buf).
-     * Explicit src/dst rects so blit operates on the visible 1280×720 Y area
-     * only; the YV12 buffer is taller (1088 rows) for chroma packing and
-     * default rect would stretch the whole thing. */
+    /* Compositor screen_blit YV12 (decode_buf) → RGBX8888 (post_buf). */
     int didx = -1;
     for (int i = 0; i < MAX_SURFACES; i++) {
         if (g_dec.decode_siblings[i] == yuv_surface) { didx = i; break; }
@@ -2970,7 +1664,12 @@ static int cb_display_picture(void* user, void* disp_info) {
              * optional view scale, horizontal pan toward the AMap car icon */
             crop_tick(g_dec.height, dst_h);
             {
-                int tgt = g_pan_mode ? g_pan_tgt : 0;
+                int tgt = 0;
+                if (g_pan_mode) {
+                    pthread_mutex_lock(&g_cp_mx);
+                    tgt = g_pan_tgt;
+                    pthread_mutex_unlock(&g_cp_mx);
+                }
                 if (g_pan_cur < tgt) g_pan_cur = g_pan_cur + 12 > tgt ? tgt : g_pan_cur + 12;
                 else if (g_pan_cur > tgt) g_pan_cur = g_pan_cur - 12 < tgt ? tgt : g_pan_cur - 12;
                 sw = (1920 * 100 + g_view / 2) / g_view; sh = (dst_h * 100 + g_view / 2) / g_view;
@@ -3081,7 +1780,6 @@ static int cb_display_picture(void* user, void* disp_info) {
     g_batch_deferred = 0;
     screen_buffer_t dst_buf = cl_pick_render_buf(&pidx);
     if (!dst_buf) return 1;
-    dst_sibling = (pidx >= 0 && pidx < MAX_POST_BUFFERS) ? g_dec.scr_siblings[pidx] : NULL;
     int mr = screen_blit(g_dec.scr_ctx, dst_buf,
                          g_dec.decode_bufs[didx], blit_attribs);
 #ifdef USE_DASH
@@ -3105,29 +1803,6 @@ static int cb_display_picture(void* user, void* disp_info) {
     g_last_clean_didx = didx;
     memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
     g_have_clean_didx = 1;
-#endif
-#elif defined(USE_NVMEDIA2D)
-    pidx = cl_pick_next_pidx();
-    screen_buffer_t dst_buf = g_dec.post_bufs[pidx];
-    dst_sibling = g_dec.scr_siblings[pidx];
-    /* NvMedia2DBlit: YV12 src → RGBA dst. NULL rects = full surface, NULL params = defaults. */
-    int mr = -1;
-    if (nv.TwoDBlit && g_dec.nvm2d) {
-        mr = nv.TwoDBlit(g_dec.nvm2d, dst_sibling, NULL, yuv_surface, NULL, NULL);
-    } else if (nv.TwoDBlitExt && g_dec.nvm2d) {
-        mr = nv.TwoDBlitExt(g_dec.nvm2d, dst_sibling, NULL, yuv_surface, NULL, NULL);
-    }
-    if (nv.SurfaceWait) nv.SurfaceWait(dst_sibling, 0);
-#else
-    pidx = cl_pick_next_pidx();
-    screen_buffer_t dst_buf = g_dec.post_bufs[pidx];
-    dst_sibling = g_dec.scr_siblings[pidx];
-    /* Mixer: YV12 (yuv_surface) → RGBA (dst_sibling) */
-    uint32_t video_desc[7] = {0};
-    video_desc[0] = 0x20000;
-    video_desc[2] = (uint32_t)yuv_surface;
-    int mr = nv.MixerRender(g_dec.mixer, dst_sibling, 0, video_desc, 0, 0, 0);
-    if (nv.SurfaceWait) nv.SurfaceWait(dst_sibling, 0);
 #endif
     clock_gettime(CLOCK_MONOTONIC, &ts2);
 
@@ -3153,6 +1828,7 @@ static int cb_display_picture(void* user, void* disp_info) {
 
 /* AllocPictureBuffer: return a free surface */
 static int cb_alloc_picture(void* user, void** pic_buf) {
+    (void)user;
     if (!pic_buf) return 0;
     /* Diagnostic: log first 12 alloc calls' state, then every 100th if still
      * starved. Surface-leak symptom is "no free surfaces" right after
@@ -3189,7 +1865,7 @@ static int cb_alloc_picture(void* user, void** pic_buf) {
                     rr_next = (i + 1) % g_dec.num_surfaces;
                     pic_bufs[i][0] = i;
                     pic_bufs[i][1] = 0;
-                    pic_bufs[i][2] = (int)g_dec.surfaces[i];
+                    pic_bufs[i][2] = (int)(uintptr_t)g_dec.surfaces[i];
                     pic_bufs[i][3] = 0;
                     pic_bufs[i][4] = 1; /* refcount = 1 */
                     pic_bufs[i][5] = g_dec.frames_decoded;
@@ -3215,6 +1891,7 @@ static int cb_alloc_picture(void* user, void** pic_buf) {
 }
 
 static int cb_release(void* user, void* pic) {
+    (void)user;
     /* Diagnostic: log first 16 + every 200th. Shows refcount transitions so
      * we can spot leak / imbalance with cb_alloc and cb_addref. */
     static int rel_dbg = 0;
@@ -3244,6 +1921,7 @@ static int cb_release(void* user, void* pic) {
 }
 
 static int cb_addref(void* user, void* pic) {
+    (void)user;
     static int addref_dbg = 0;
     addref_dbg++;
     if (!pic) {
@@ -3264,7 +1942,7 @@ static int cb_addref(void* user, void* pic) {
     return 1;
 }
 
-static int cb_stub(void* user, void* p) { return 0; }
+static int cb_stub(void* user, void* p) { (void)user; (void)p; return 0; }
 
 /* ------------------------------------------------------------------ */
 /*  SHM reader                                                        */
@@ -3400,14 +2078,6 @@ int run_h264_mode(int argc, char** argv) {
     g_dec.device = nv.DeviceCreate();
     if (!g_dec.device) { LOG("NvMediaDeviceCreate failed\n"); return 1; }
     LOG("device=%p\n", g_dec.device);
-#ifdef USE_NVMEDIA2D
-    if (nv.TwoDCreate) {
-        g_dec.nvm2d = nv.TwoDCreate(g_dec.device);
-        LOG("NvMedia2D instance=%p\n", g_dec.nvm2d);
-    } else {
-        LOG("ERROR: NvMedia2DCreate symbol not loaded — variant 2 won't work\n");
-    }
-#endif
 
     /* Create parser */
     /* Parser reads callbacks from user_data + 0x28 (like gal's renderer).
@@ -3427,8 +2097,8 @@ int run_h264_mode(int argc, char** argv) {
     *(void**)(fake_renderer + 0xD0) = g_dec.device;
 
     uint32_t params[6] = {0};
-    params[0] = (uint32_t)(fake_renderer + 0x28);  /* callbacks AT user_data+0x28 */
-    params[1] = (uint32_t)fake_renderer;             /* user_data */
+    params[0] = (uint32_t)(uintptr_t)(fake_renderer + 0x28);  /* callbacks AT user_data+0x28 */
+    params[1] = (uint32_t)(uintptr_t)fake_renderer;           /* user_data */
     params[4] = 4; /* codec = H.264 */
 
     void* parser = nv.ParserCreate(params);
@@ -3436,33 +2106,12 @@ int run_h264_mode(int argc, char** argv) {
     LOG("parser=%p\n", parser);
 
     float fps = 30.0f;
-    nv.ParserSetAttr(parser, 9, 4, &fps);
     /* v23.7 对齐原厂 libairplay.so (0xb7d46)：开启零显示重排扣帧延迟 (attr=4, ZeroDisplayDelay=1)，
      * 配合 cl_probe 12B AUD 双哨兵与 parse_data[3]=1，消除 decoded 领先 displayed 1 帧的驻车 250ms 延迟。 */
     if (nv.ParserSetAttr) {
+        nv.ParserSetAttr(parser, 9, 4, &fps);
         uint8_t zero_disp_delay = 1;
         nv.ParserSetAttr(parser, 4, 1, &zero_disp_delay);
-    }
-
-    /* Load canim splash into a CPU buffer once. h264 child paints it into
-     * post_buf on STAGE_PAUSED so disp 33 stays owned by post_win throughout
-     * the session — no separate canim_splash process competing for the
-     * displaymanager binding. RGBA byte order (no R/B swap) because post_buf
-     * goes directly to screen_post_window without a shader. */
-    g_dec.canim_buf =
-#ifdef USE_DASH
-        g_v23_mode ? NULL :
-#endif
-        (uint8_t*)malloc((size_t)DISP_W * DISP_H * 4);
-    if (g_dec.canim_buf) {
-        if (canim_load_into_buf(CANIM_DEFAULT_PATH, g_dec.canim_buf,
-                                DISP_W * 4, DISP_W, DISP_H, 0) != 0) {
-            LOG("h264: canim load failed — STAGE_PAUSED will show last frame instead\n");
-            free(g_dec.canim_buf);
-            g_dec.canim_buf = NULL;
-        } else {
-            LOG("h264: canim splash loaded for STAGE_PAUSED overlay\n");
-        }
     }
 
     /* Main decode loop: read from SHM, feed to parser.
@@ -3492,11 +2141,7 @@ int run_h264_mode(int argc, char** argv) {
     g_h264_exit_code = 0;
 
     while (!g_term_req) {
-        /* Apply pause/resume signals here too — when AA is paused, the phone
-         * stops sending H.264 frames, so the decoder's cb_display_picture
-         * stops firing and pause handling stuck inside that callback would
-         * never run. Polling here ensures canim still gets painted on pause
-         * even with no new frames in flight. */
+        /* Apply pause/resume signals here too so idle transitions fire promptly. */
         apply_stage_signals();
         uint32_t total = shm->total_bytes;
         if (total == last_total) {
@@ -3600,7 +2245,7 @@ int run_h264_mode(int argc, char** argv) {
             if (!found) { free(chunk); continue; }
             g_wait_idr = 0; rdbg_printf("key frame after overrun, decoding again\n");
         }
-        parse_data[0] = (uint32_t)(chunk + feed_off);
+        parse_data[0] = (uint32_t)(uintptr_t)(chunk + feed_off);
         parse_data[1] = avail - feed_off;
         parse_data[3] = 1; /* bCompletePicture: 对齐原厂 libairplay.so 0xba48c 立即吐帧 */
 
@@ -3653,881 +2298,7 @@ int run_h264_mode(int argc, char** argv) {
     return g_h264_exit_code;
 }
 
-/* ====================================================================
- *  TEST MODE — render a calibration pattern to displayable 33
- *
- *  Concentric inset rectangles (each in a distinct color) plus tick marks
- *  along the top and left edges. User looks at the cluster and identifies
- *  the outermost color that's fully visible (not clipped by the bezel) →
- *  that color's inset = a safe stable_content_insets value.
- *
- *  Usage:
- *    cluster capture=test                → 1280×860, default
- *    cluster capture=test xres=540 yres=480
- *    cluster capture=test step=10        → finer ticks (default 25 px)
- *
- *  Doesn't need NvMedia, doesn't need external input. Just allocates an
- *  RGBX8888 window on display 33, fills it, posts once, sleeps.
- * ==================================================================== */
-
-/* Pixel write in BGR byte order so the R/B-swap fragment shader (fs_src,
- * which is written for screen_read_display's BGRA output) produces the
- * intended (r,g,b) on screen. Callers pass logical RGB. */
-static inline void tm_set_px(uint8_t* p, int stride, int x, int y, int w, int h,
-                             uint8_t r, uint8_t g, uint8_t b) {
-    if (x < 0 || y < 0 || x >= w || y >= h) return;
-    uint8_t* px = p + y * stride + x * 4;
-    px[0] = b; px[1] = g; px[2] = r; px[3] = 0xFF;
-}
-
-static void tm_rect_outline(uint8_t* p, int stride, int w, int h,
-                            int x0, int y0, int rw, int rh,
-                            uint8_t r, uint8_t g, uint8_t b) {
-    for (int x = x0; x < x0 + rw; x++) {
-        tm_set_px(p, stride, x, y0,           w, h, r, g, b);
-        tm_set_px(p, stride, x, y0 + rh - 1,  w, h, r, g, b);
-    }
-    for (int y = y0; y < y0 + rh; y++) {
-        tm_set_px(p, stride, x0,          y, w, h, r, g, b);
-        tm_set_px(p, stride, x0 + rw - 1, y, w, h, r, g, b);
-    }
-}
-
-static void tm_fill_rect(uint8_t* p, int stride, int w, int h,
-                         int x0, int y0, int rw, int rh,
-                         uint8_t r, uint8_t g, uint8_t b) {
-    for (int y = y0; y < y0 + rh; y++)
-        for (int x = x0; x < x0 + rw; x++)
-            tm_set_px(p, stride, x, y, w, h, r, g, b);
-}
-
-/* 5x7 ASCII bitmap font for the idle splash / boot splash modes.
- * Column-major: 5 bytes per glyph, bit 0 = top row, bit 6 = bottom row of
- * 7-row cell. Char width is 5, so use 6-px advance for 1-px gap between chars.
- *
- * Only glyphs used in the current splash strings are defined; unmapped chars
- * render as the placeholder rectangle in tm_draw_char. Easy to extend. */
-typedef struct { uint8_t ch; uint8_t col[5]; } font5x7_glyph_t;
-static const font5x7_glyph_t FONT5X7[] = {
-    { ' ',  {0x00,0x00,0x00,0x00,0x00} },
-    { '(',  {0x00,0x00,0x1C,0x22,0x41} },
-    { ')',  {0x41,0x22,0x1C,0x00,0x00} },
-    { '.',  {0x00,0x60,0x60,0x00,0x00} },
-    { '/',  {0x40,0x30,0x08,0x06,0x01} },
-    { '0',  {0x3E,0x41,0x41,0x41,0x3E} },
-    { '2',  {0x42,0x61,0x51,0x49,0x46} },
-    { '6',  {0x3C,0x4A,0x49,0x49,0x31} },
-    { 'B',  {0x7F,0x49,0x49,0x49,0x36} },
-    { 'b',  {0x7F,0x48,0x48,0x48,0x78} },
-    { 'c',  {0x38,0x44,0x44,0x44,0x20} },
-    { 'f',  {0x08,0x7E,0x09,0x01,0x01} },
-    { 'g',  {0x0C,0x52,0x52,0x52,0x3C} },
-    { 'h',  {0x7F,0x08,0x04,0x04,0x78} },
-    { 'i',  {0x00,0x44,0x7D,0x40,0x00} },
-    { 'o',  {0x38,0x44,0x44,0x44,0x38} },
-    { 'r',  {0x7C,0x08,0x04,0x04,0x08} },
-    { 't',  {0x04,0x3F,0x44,0x40,0x20} },
-};
-
-static const uint8_t* font5x7_lookup(char c) {
-    for (size_t i = 0; i < sizeof(FONT5X7)/sizeof(FONT5X7[0]); i++)
-        if (FONT5X7[i].ch == (uint8_t)c) return FONT5X7[i].col;
-    return NULL;  /* caller draws a placeholder rect */
-}
-
-/* Draw one glyph at logical (x,y). Each font pixel becomes a scale*scale
- * block. 1-px right-side gap is the caller's responsibility (x-advance =
- * 6*scale). Bit 0 of column byte = top row, bit 6 = bottom row (rows 0..6). */
-static void tm_draw_char(uint8_t* p, int stride, int w, int h,
-                         int x, int y, char c, int scale,
-                         uint8_t r, uint8_t g, uint8_t b) {
-    const uint8_t* glyph = font5x7_lookup(c);
-    if (!glyph) {
-        tm_rect_outline(p, stride, w, h, x, y, 5*scale, 7*scale, r, g, b);
-        return;
-    }
-    for (int col = 0; col < 5; col++) {
-        uint8_t bits = glyph[col];
-        for (int row = 0; row < 7; row++) {
-            if (bits & (1u << row)) {
-                tm_fill_rect(p, stride, w, h,
-                             x + col*scale, y + row*scale,
-                             scale, scale, r, g, b);
-            }
-        }
-    }
-}
-
-static int tm_text_width(const char* str, int scale) {
-    int n = (int)strlen(str);
-    if (n <= 0) return 0;
-    return n*5*scale + (n-1)*scale;  /* 5 px wide + 1 px gap per char */
-}
-
-static void tm_draw_text(uint8_t* p, int stride, int w, int h,
-                         int x, int y, const char* str, int scale,
-                         uint8_t r, uint8_t g, uint8_t b) {
-    int cx = x;
-    for (const char* s = str; *s; s++) {
-        tm_draw_char(p, stride, w, h, cx, y, *s, scale, r, g, b);
-        cx += 6*scale;  /* 5 px glyph + 1 px gap */
-    }
-}
-
-int run_test_mode(int argc, char **argv) {
-    int rc;
-    int xres = (int)get_arg_f(argc, argv, "xres", (float)DISP_W);
-    int yres = (int)get_arg_f(argc, argv, "yres", (float)DISP_H);
-    int step = (int)get_arg_f(argc, argv, "step", 25.0f);
-    /* zoom/pan applied as UV manipulation on the GL quad — same semantics
-     * as capture=display mirror. Use this to dial in per-car values
-     * visually (set xres/yres to the h264 source size, e.g. 1280×720, then
-     * tune zoom/pan until the cluster framing looks right). */
-    float zoomX = get_arg_f(argc, argv, "zoomX", 1.0f);
-    float zoomY = get_arg_f(argc, argv, "zoomY", 1.0f);
-    float panX  = get_arg_f(argc, argv, "panX",  0.0f);
-    float panY  = get_arg_f(argc, argv, "panY",  0.0f);
-    if (zoomX < 0.1f) zoomX = 0.1f;
-    if (zoomY < 0.1f) zoomY = 0.1f;
-    if (xres < 64) xres = DISP_W;
-    if (yres < 64) yres = DISP_H;
-    if (step < 5)  step = 5;
-
-    LOG("test pattern %dx%d step=%dpx zoomX=%.3f zoomY=%.3f panX=%.3f panY=%.3f "
-        "(display %dx%d)\n",
-        xres, yres, step, zoomX, zoomY, panX, panY, DISP_W, DISP_H);
-
-    /* ------------------------------------------------------------------ */
-    /* APPLICATION_CONTEXT — pixmap (CPU-writable) + window (GL on disp 33)*/
-    /* ------------------------------------------------------------------ */
-    screen_context_t ctx_app = NULL;
-    rc = screen_create_context(&ctx_app, SCREEN_APPLICATION_CONTEXT);
-    if (rc) { LOG("[!] create_context rc=%d errno=%d\n", rc, errno); return 1; }
-
-    /* Pixmap: CPU-writable RGBX8888, will be uploaded to a GL texture */
-    int fmt   = SCREEN_FORMAT_RGBX8888;
-    int usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    int bsz[2] = { xres, yres };
-
-    screen_pixmap_t cap_pixmap = NULL;
-    rc = screen_create_pixmap(&cap_pixmap, ctx_app);
-    if (rc) { LOG("[!] create_pixmap rc=%d\n", rc); return 1; }
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_FORMAT,      &fmt);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_USAGE,       &usage);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, bsz);
-    rc = screen_create_pixmap_buffer(cap_pixmap);
-    if (rc) { LOG("[!] create_pixmap_buffer rc=%d errno=%d\n", rc, errno); return 1; }
-
-    screen_buffer_t cap_buf = NULL;
-    void *cap_ptr = NULL;
-    int   cap_stride = 0;
-    screen_get_pixmap_property_pv(cap_pixmap, SCREEN_PROPERTY_RENDER_BUFFERS, (void**)&cap_buf);
-    screen_get_buffer_property_pv(cap_buf, SCREEN_PROPERTY_POINTER, &cap_ptr);
-    screen_get_buffer_property_iv(cap_buf, SCREEN_PROPERTY_STRIDE,  &cap_stride);
-    if (!cap_ptr) { LOG("[!] pixmap pointer NULL\n"); return 1; }
-    LOG("pixmap: ptr=%p stride=%d (tight=%d)\n", cap_ptr, cap_stride, cap_stride == xres * 4);
-
-    /* Cluster window on display 33 — must use OPENGL_ES2 to bind to disp 33 */
-    screen_window_t cl_win = NULL;
-    rc = screen_create_window(&cl_win, ctx_app);
-    if (rc) { LOG("[!] create_window rc=%d\n", rc); return 1; }
-    screen_set_window_property_cv(cl_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
-    int cl_size[2] = { DISP_W, DISP_H };
-    int cl_fmt   = SCREEN_FORMAT_RGBX8888;
-    int cl_usage = SCREEN_USAGE_OPENGL_ES2;
-    int cl_vis   = 0;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_SIZE,        cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_BUFFER_SIZE, cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_FORMAT,      &cl_fmt);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_USAGE,       &cl_usage);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE,     &cl_vis);
-    screen_flush_context(ctx_app, 0);
-    rc = screen_create_window_buffers(cl_win, 2);
-    if (rc) { LOG("[!] create_window_buffers rc=%d errno=%d\n", rc, errno); return 1; }
-
-    /* CPU-fill the pixmap with the test pattern (via tm_set_px which writes
-     * BGR to compensate for the R/B swap fragment shader). */
-    uint8_t* p   = (uint8_t*)cap_ptr;
-    int      stride = cap_stride;
-
-    /* Background: dark gray */
-    tm_fill_rect(p, stride, xres, yres, 0, 0, xres, yres, 0x20, 0x20, 0x20);
-
-    /* Outermost edge: white outline at (0,0,W,H). Almost always partially
-     * clipped by bezel — this is your reference for "screen edge". */
-    tm_rect_outline(p, stride, xres, yres, 0, 0, xres, yres, 0xFF, 0xFF, 0xFF);
-
-    /* Concentric inset rectangles, each in a distinct color.
-     * Outer rings packed at 25 px steps for bezel calibration; inner rings
-     * extended at 50 px steps so the whole panel is covered visually.
-     * Each ring drawn 2 px thick to survive thumbnail down-scaling. */
-    struct { int inset; uint8_t r, g, b; const char* name; } rings[] = {
-        {  25, 0xFF, 0x00, 0x00, "RED" },
-        {  50, 0xFF, 0x80, 0x00, "ORANGE" },
-        {  75, 0xFF, 0xFF, 0x00, "YELLOW" },
-        { 100, 0x00, 0xFF, 0x00, "GREEN" },
-        { 125, 0x00, 0xFF, 0xFF, "CYAN" },
-        { 150, 0x00, 0x80, 0xFF, "BLUE" },
-        { 200, 0xFF, 0x00, 0xFF, "MAGENTA" },
-        { 250, 0xFF, 0x40, 0x80, "PINK" },
-        { 300, 0x80, 0xFF, 0x80, "LIME" },
-        { 350, 0x40, 0x80, 0xFF, "AZURE" },
-        { 400, 0xFF, 0xC0, 0x40, "AMBER" },
-    };
-    int num_rings = (int)(sizeof(rings) / sizeof(rings[0]));
-    LOG("Rings (color → inset px from edge):\n");
-    for (int i = 0; i < num_rings; i++) {
-        int m = rings[i].inset;
-        if (m * 2 + 32 > xres || m * 2 + 32 > yres) {
-            LOG("  %-7s = %d px (skipped, doesn't fit)\n", rings[i].name, m);
-            continue;
-        }
-        /* 2 px thick outline (m and m+1) so it survives image down-scaling */
-        tm_rect_outline(p, stride, xres, yres,
-                        m, m, xres - 2*m, yres - 2*m,
-                        rings[i].r, rings[i].g, rings[i].b);
-        tm_rect_outline(p, stride, xres, yres,
-                        m + 1, m + 1, xres - 2*(m + 1), yres - 2*(m + 1),
-                        rings[i].r, rings[i].g, rings[i].b);
-        LOG("  %-7s = %d px\n", rings[i].name, m);
-    }
-
-    /* Center crosshair (60 px wide, white) */
-    int cx = xres / 2, cy = yres / 2;
-    for (int x = cx - 30; x <= cx + 30; x++)
-        tm_set_px(p, stride, x, cy, xres, yres, 0xFF, 0xFF, 0xFF);
-    for (int y = cy - 30; y <= cy + 30; y++)
-        tm_set_px(p, stride, cx, y, xres, yres, 0xFF, 0xFF, 0xFF);
-
-    /* Tick marks along top edge (3 px wide, 8 px tall, alternating colors).
-     * Major ticks (every 100 px) longer + magenta; minor ticks every `step`
-     * yellow. */
-    for (int x = 0; x < xres; x += step) {
-        int major = (x % 100 == 0);
-        int height = major ? 16 : 8;
-        uint8_t r = major ? 0xFF : 0xFF;
-        uint8_t g = major ? 0x00 : 0xFF;
-        uint8_t b = major ? 0xFF : 0x00;
-        tm_fill_rect(p, stride, xres, yres, x, 0, 3, height, r, g, b);
-    }
-
-    /* Tick marks along left edge */
-    for (int y = 0; y < yres; y += step) {
-        int major = (y % 100 == 0);
-        int width = major ? 16 : 8;
-        uint8_t r = major ? 0xFF : 0xFF;
-        uint8_t g = major ? 0x00 : 0xFF;
-        uint8_t b = major ? 0xFF : 0x00;
-        tm_fill_rect(p, stride, xres, yres, 0, y, width, 3, r, g, b);
-    }
-
-    /* Tick marks along bottom edge */
-    for (int x = 0; x < xres; x += step) {
-        int major = (x % 100 == 0);
-        int height = major ? 16 : 8;
-        uint8_t r = major ? 0xFF : 0xFF;
-        uint8_t g = major ? 0x00 : 0xFF;
-        uint8_t b = major ? 0xFF : 0x00;
-        tm_fill_rect(p, stride, xres, yres, x, yres - height, 3, height, r, g, b);
-    }
-
-    /* Tick marks along right edge */
-    for (int y = 0; y < yres; y += step) {
-        int major = (y % 100 == 0);
-        int width = major ? 16 : 8;
-        uint8_t r = major ? 0xFF : 0xFF;
-        uint8_t g = major ? 0x00 : 0xFF;
-        uint8_t b = major ? 0xFF : 0x00;
-        tm_fill_rect(p, stride, xres, yres, xres - width, y, width, 3, r, g, b);
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* EGL on cluster window + GL upload of the CPU-filled pixmap         */
-    /* ------------------------------------------------------------------ */
-    EGLDisplay egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(egl_dpy, NULL, NULL);
-    eglBindAPI(EGL_OPENGL_ES_API);
-
-    EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    EGLConfig egl_cfg; EGLint ncfg;
-    eglChooseConfig(egl_dpy, cfg_attr, &egl_cfg, 1, &ncfg);
-
-    EGLSurface egl_surf = eglCreateWindowSurface(egl_dpy, egl_cfg,
-                                                 (EGLNativeWindowType)cl_win, NULL);
-    if (egl_surf == EGL_NO_SURFACE) {
-        LOG("[!] eglCreateWindowSurface failed 0x%x\n", eglGetError());
-        return 1;
-    }
-    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLContext egl_ctx = eglCreateContext(egl_dpy, egl_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (egl_ctx == EGL_NO_CONTEXT) { LOG("[!] eglCreateContext failed\n"); return 1; }
-    eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx);
-
-    while (eglGetError() != EGL_SUCCESS) {}
-    load_gl();
-
-    /* If pixmap stride isn't tight, copy to a tight buffer for upload */
-    uint8_t *upload_buf = NULL;
-    const void *px = p;
-    if (stride != xres * 4) {
-        upload_buf = malloc((size_t)xres * (size_t)yres * 4);
-        if (!upload_buf) { LOG("[!] malloc failed\n"); return 1; }
-        for (int r = 0; r < yres; r++)
-            memcpy(upload_buf + (size_t)r * xres * 4,
-                   p + (size_t)r * stride,
-                   (size_t)xres * 4);
-        px = upload_buf;
-    }
-
-    GLuint tex = 0;
-    gl_GenTextures(1, &tex);
-    gl_ActiveTexture(GL_TEXTURE0);
-    gl_BindTexture(GL_TEXTURE_2D, tex);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, xres, yres, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, px);
-
-    /* Shaders: same vs_src + fs_src as mirror (fs_src does R/B swap, which
-     * matches the BGR byte order written by tm_set_px). */
-    GLuint vs = gl_CreateShader(GL_VERTEX_SHADER);
-    gl_ShaderSource(vs, 1, &vs_src, NULL); gl_CompileShader(vs);
-    GLuint fs = gl_CreateShader(GL_FRAGMENT_SHADER);
-    gl_ShaderSource(fs, 1, &fs_src, NULL); gl_CompileShader(fs);
-    GLuint prog = gl_CreateProgram();
-    gl_AttachShader(prog, vs); gl_AttachShader(prog, fs);
-    gl_LinkProgram(prog); gl_UseProgram(prog);
-    gl_Uniform1i(gl_GetUniformLocation(prog, "tex"), 0);
-
-    /* UV range starts at full (0,0)-(1,1) and gets shrunk/shifted by
-     * zoom/pan — same math as the mirror (capture=display) path so test-mode
-     * tuning numbers transfer directly to h264 (when xres/yres match the
-     * h264 source dims). */
-    float u0 = 0.0f, u1 = 1.0f, v0 = 0.0f, v1 = 1.0f;
-    /* Apply zoomX: shrink U range around centre (>1 crops edges, magnifies). */
-    {
-        float centre = (u0 + u1) * 0.5f;
-        float half   = (u1 - u0) * 0.5f / zoomX;
-        u0 = centre - half;
-        u1 = centre + half;
-    }
-    /* Apply zoomY: shrink V range around centre. */
-    {
-        float centre = (v0 + v1) * 0.5f;
-        float half   = (v1 - v0) * 0.5f / zoomY;
-        v0 = centre - half;
-        v1 = centre + half;
-    }
-    /* Apply panX/panY: shift UV ranges (positive = image moves left/up). */
-    { float s = panX * (u1 - u0); u0 += s; u1 += s; }
-    { float s = panY * (v1 - v0); v0 += s; v1 += s; }
-
-    float verts[24];
-    build_quad_xy(verts, 1.0f, 1.0f, u0, u1, v0, v1);
-    LOG("test quad: u0=%.4f u1=%.4f v0=%.4f v1=%.4f (zoomX=%.3f zoomY=%.3f "
-        "panX=%.3f panY=%.3f)\n", u0, u1, v0, v1, zoomX, zoomY, panX, panY);
-    GLint pos_loc = gl_GetAttribLocation(prog, "pos");
-    GLint uv_loc  = gl_GetAttribLocation(prog, "uv");
-    gl_EnableVertexAttribArray(pos_loc);
-    gl_EnableVertexAttribArray(uv_loc);
-    gl_VertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts);
-    gl_VertexAttribPointer(uv_loc,  2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts+2);
-
-    cl_vis = 1;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE, &cl_vis);
-    screen_flush_context(ctx_app, 0);
-
-    gl_Viewport(0, 0, DISP_W, DISP_H);
-    gl_ClearColor(0.f, 0.f, 0.f, 1.f);
-    gl_Clear(GL_COLOR_BUFFER_BIT);
-    gl_DrawArrays(GL_TRIANGLES, 0, 6);
-    eglSwapBuffers(egl_dpy, egl_surf);
-
-    /* Re-draw a few times to make sure the window comes up on display 33
-     * (some compositor states require a couple of buffer flips before the
-     * window shows). */
-    for (int i = 0; i < 3; i++) {
-        gl_Clear(GL_COLOR_BUFFER_BIT);
-        gl_DrawArrays(GL_TRIANGLES, 0, 6);
-        eglSwapBuffers(egl_dpy, egl_surf);
-    }
-
-    LOG("Test pattern posted to displayable 33. Sleeping. SIGTERM/Ctrl-C to exit.\n");
-
-    while (1) sleep(60);
-    return 0;
-}
-
-/* Idle splash / boot splash mode. Posts a centered two-line message on
- * displayable 33 over a near-black background. Used by the daemon to own
- * disp 33 when no real renderer (h264/mirror) is running, so the cluster
- * doesn't show a stale frozen frame. Also used as a one-shot boot splash.
- *
- * Args:
- *   duration_s=N   exit after N seconds (0 = idle indefinitely, wait SIGTERM)
- *   line1=...      first line text (default: "(c) 2026 fifthBro")
- *   line2=...      second line text (default: "fifthbro.github.io")
- *
- * Display: pixmap CPU-filled (same path as run_test_mode) → GL texture →
- * fragment shader R/B swap → screen window on disp 33. Fonts are the 5x7
- * bitmap font defined above. No external assets, no decoder.            */
-int run_idle_logo(int argc, char **argv, int default_duration_s) {
-    int rc;
-    int xres = DISP_W, yres = DISP_H;
-    int duration_s = (int)get_arg_f(argc, argv, "duration_s", (float)default_duration_s);
-    int blank = (int)get_arg_f(argc, argv, "blank", 0.0f);
-    const char* line1 = get_arg_s(argc, argv, "line1", "(c) 2026 fifthBro");
-    const char* line2 = get_arg_s(argc, argv, "line2", "fifthbro.github.io");
-
-    LOG("idle_logo: %dx%d duration_s=%d line1='%s' line2='%s'\n",
-        xres, yres, duration_s, line1, line2);
-
-    screen_context_t ctx_app = NULL;
-    rc = screen_create_context(&ctx_app, SCREEN_APPLICATION_CONTEXT);
-    if (rc) { LOG("[!] idle_logo create_context rc=%d errno=%d\n", rc, errno); return 1; }
-
-    int fmt   = SCREEN_FORMAT_RGBX8888;
-    int usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    int bsz[2] = { xres, yres };
-
-    screen_pixmap_t cap_pixmap = NULL;
-    rc = screen_create_pixmap(&cap_pixmap, ctx_app);
-    if (rc) { LOG("[!] idle_logo create_pixmap rc=%d\n", rc); return 1; }
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_FORMAT,      &fmt);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_USAGE,       &usage);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, bsz);
-    rc = screen_create_pixmap_buffer(cap_pixmap);
-    if (rc) { LOG("[!] idle_logo create_pixmap_buffer rc=%d errno=%d\n", rc, errno); return 1; }
-
-    screen_buffer_t cap_buf = NULL;
-    void *cap_ptr = NULL;
-    int   cap_stride = 0;
-    screen_get_pixmap_property_pv(cap_pixmap, SCREEN_PROPERTY_RENDER_BUFFERS, (void**)&cap_buf);
-    screen_get_buffer_property_pv(cap_buf, SCREEN_PROPERTY_POINTER, &cap_ptr);
-    screen_get_buffer_property_iv(cap_buf, SCREEN_PROPERTY_STRIDE,  &cap_stride);
-    if (!cap_ptr) { LOG("[!] idle_logo pixmap pointer NULL\n"); return 1; }
-
-    screen_window_t cl_win = NULL;
-    rc = screen_create_window(&cl_win, ctx_app);
-    if (rc) { LOG("[!] idle_logo create_window rc=%d\n", rc); return 1; }
-    screen_set_window_property_cv(cl_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
-    int cl_size[2] = { DISP_W, DISP_H };
-    int cl_fmt   = SCREEN_FORMAT_RGBX8888;
-    int cl_usage = SCREEN_USAGE_OPENGL_ES2;
-    int cl_vis   = 0;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_SIZE,        cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_BUFFER_SIZE, cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_FORMAT,      &cl_fmt);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_USAGE,       &cl_usage);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE,     &cl_vis);
-    screen_flush_context(ctx_app, 0);
-    rc = screen_create_window_buffers(cl_win, 2);
-    if (rc) { LOG("[!] idle_logo create_window_buffers rc=%d errno=%d\n", rc, errno); return 1; }
-
-    uint8_t* p = (uint8_t*)cap_ptr;
-    int stride = cap_stride;
-    if (blank) {
-        tm_fill_rect(p, stride, xres, yres, 0, 0, xres, yres, 0x00, 0x00, 0x00);
-    } else {
-        tm_fill_rect(p, stride, xres, yres, 0, 0, xres, yres, 0x0A, 0x0A, 0x0A);
-        int accent_y = yres / 2;
-        int accent_w = xres / 3;
-        int accent_x = (xres - accent_w) / 2;
-        tm_fill_rect(p, stride, xres, yres, accent_x, accent_y, accent_w, 1,
-                     0x30, 0x30, 0x30);
-        int s1 = 6;
-        int line1_w = tm_text_width(line1, s1);
-        int line1_x = (xres - line1_w) / 2;
-        int line1_y = accent_y - 7*s1 - 18;
-        tm_draw_text(p, stride, xres, yres, line1_x, line1_y, line1, s1,
-                     0xE0, 0xE0, 0xE0);
-        int s2 = 4;
-        int line2_w = tm_text_width(line2, s2);
-        int line2_x = (xres - line2_w) / 2;
-        int line2_y = accent_y + 18;
-        tm_draw_text(p, stride, xres, yres, line2_x, line2_y, line2, s2,
-                     0x80, 0x80, 0x80);
-    }
-
-    /* EGL + GL upload — same path as run_test_mode. */
-    EGLDisplay egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(egl_dpy, NULL, NULL);
-    eglBindAPI(EGL_OPENGL_ES_API);
-
-    EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    EGLConfig egl_cfg; EGLint ncfg;
-    eglChooseConfig(egl_dpy, cfg_attr, &egl_cfg, 1, &ncfg);
-
-    EGLSurface egl_surf = eglCreateWindowSurface(egl_dpy, egl_cfg,
-                                                 (EGLNativeWindowType)cl_win, NULL);
-    if (egl_surf == EGL_NO_SURFACE) {
-        LOG("[!] idle_logo eglCreateWindowSurface failed 0x%x\n", eglGetError());
-        return 1;
-    }
-    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLContext egl_ctx = eglCreateContext(egl_dpy, egl_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (egl_ctx == EGL_NO_CONTEXT) { LOG("[!] idle_logo eglCreateContext failed\n"); return 1; }
-    eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx);
-
-    while (eglGetError() != EGL_SUCCESS) {}
-    load_gl();
-
-    uint8_t *upload_buf = NULL;
-    const void *px = p;
-    if (stride != xres * 4) {
-        upload_buf = malloc((size_t)xres * (size_t)yres * 4);
-        if (!upload_buf) { LOG("[!] idle_logo malloc failed\n"); return 1; }
-        for (int r = 0; r < yres; r++)
-            memcpy(upload_buf + (size_t)r * xres * 4,
-                   p + (size_t)r * stride,
-                   (size_t)xres * 4);
-        px = upload_buf;
-    }
-
-    GLuint tex = 0;
-    gl_GenTextures(1, &tex);
-    gl_ActiveTexture(GL_TEXTURE0);
-    gl_BindTexture(GL_TEXTURE_2D, tex);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, xres, yres, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, px);
-
-    GLuint vs = gl_CreateShader(GL_VERTEX_SHADER);
-    gl_ShaderSource(vs, 1, &vs_src, NULL); gl_CompileShader(vs);
-    GLuint fs = gl_CreateShader(GL_FRAGMENT_SHADER);
-    gl_ShaderSource(fs, 1, &fs_src, NULL); gl_CompileShader(fs);
-    GLuint prog = gl_CreateProgram();
-    gl_AttachShader(prog, vs); gl_AttachShader(prog, fs);
-    gl_LinkProgram(prog); gl_UseProgram(prog);
-    gl_Uniform1i(gl_GetUniformLocation(prog, "tex"), 0);
-
-    float verts[24];
-    build_quad_xy(verts, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f);
-    GLint pos_loc = gl_GetAttribLocation(prog, "pos");
-    GLint uv_loc  = gl_GetAttribLocation(prog, "uv");
-    gl_EnableVertexAttribArray(pos_loc);
-    gl_EnableVertexAttribArray(uv_loc);
-    gl_VertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts);
-    gl_VertexAttribPointer(uv_loc,  2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts+2);
-
-    cl_vis = 1;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE, &cl_vis);
-    screen_flush_context(ctx_app, 0);
-
-    gl_Viewport(0, 0, DISP_W, DISP_H);
-    gl_ClearColor(0.f, 0.f, 0.f, 1.f);
-    for (int i = 0; i < 3; i++) {
-        gl_Clear(GL_COLOR_BUFFER_BIT);
-        gl_DrawArrays(GL_TRIANGLES, 0, 6);
-        eglSwapBuffers(egl_dpy, egl_surf);
-    }
-
-    LOG("idle_logo: posted to displayable 33.\n");
-
-    if (duration_s > 0) {
-        sleep(duration_s);
-        LOG("idle_logo: duration_s=%d elapsed, exiting.\n", duration_s);
-    } else {
-        while (1) sleep(60);  /* SIGTERM from daemon exits us */
-    }
-    return 0;
-}
-
-/* ------------------------------------------------------------------------
- * canim splash (upstream Porsche PCM 5 path; unused on VW Touareg) — reads
- * an on-target Porsche .canim file, decompresses (zlib), parses the format,
- * and posts the first contained image to displayable 33. Porsche PCM 5 source
- * image is 1920x720 RGB, center-cropped to 1280x860 for the Porsche cluster.
- *
- * Format (from jilleb/mib2-toolbox extract-canim.py):
- *   - whole file = zlib-compressed stream
- *   - decompressed:
- *       0x00  8 bytes   magic "ANIM1   "
- *       0x08  uint32    stage_width
- *       0x0C  uint32    stage_height
- *       0x10  uint32    cmdblock_len
- *       0x14  uint32    brand
- *       0x18  start of 32-byte command blocks
- *               uint32  cmd_code   (0x11 = image)
- *               uint32  img_num
- *               uint32  img_width
- *               uint32  img_height
- *               uint32  bytes_per_pixel    (3 = RGB, 4 = RGBA)
- *               uint32  data_start         (offset within payload)
- *               (8 bytes trailing)
- *   - pixel payload begins at offset 0x20 + cmdblock_len + data_start.
- *
- * Some files start their first cmd block at offset 0x18 (24); others put
- * it at 24 + 0x78 = 144 — the script tries both. We do the same.
- *
- * Returns 0 on success, non-zero if the file is missing or parse fails
- * (caller can then fall back to the text splash). */
-
-/* CANIM_DEFAULT_PATH defined near the forward declarations at the top of the file. */
-
-/* Parse a canim file and blit its first image (center-cropped + vertically
- * padded) into a destination buffer. Returns 0 on success, non-zero on any
- * parse/IO failure. Destination is dst_w × dst_h pixels, dst_stride bytes
- * per row, 4 bytes per pixel.
- *
- *   swap_rb=1 → write BGRA (for the GL R/B-swap shader path used by
- *               run_canim_splash and run_idle_logo).
- *   swap_rb=0 → write RGBA (for direct screen_post_window paths, e.g.
- *               the h264 child painting canim itself during STAGE_PAUSED).
- *
- * The destination is filled with black outside the image's center-crop area. */
-/* Shared canim decode: takes a zlib-compressed buffer (the raw file bytes
- * for file-loaded canims, or the embedded array for the boot logo). */
-static int canim_load_from_mem(const uint8_t* zbuf, size_t zlen,
-                               uint8_t* dst, int dst_stride,
-                               int dst_w, int dst_h,
-                               int swap_rb) {
-    if (!zbuf || zlen == 0) return 2;
-    size_t cap = 16*1024*1024;
-    uint8_t* raw = (uint8_t*)malloc(cap);
-    if (!raw) return 6;
-    uLongf raw_len = (uLongf)cap;
-    int zr = uncompress(raw, &raw_len, zbuf, (uLong)zlen);
-    if (zr != Z_OK) { free(raw); return 7; }
-
-    if (raw_len < 0x18 || memcmp(raw, "ANIM1", 5) != 0) { free(raw); return 8; }
-    uint32_t cmdblock_len;
-    memcpy(&cmdblock_len, raw + 0x10, 4);
-
-    uint32_t cmd_code = 0, img_w = 0, img_h = 0, bpp = 0, data_start = 0;
-    size_t cmd_off = 0;
-    for (size_t try_off = 24; try_off < 24 + 240 && try_off + 32 <= raw_len; try_off += 120) {
-        memcpy(&cmd_code, raw + try_off, 4);
-        if (cmd_code == 0x11) { cmd_off = try_off; break; }
-    }
-    if (cmd_code != 0x11) { free(raw); return 9; }
-    memcpy(&img_w,      raw + cmd_off + 8,  4);
-    memcpy(&img_h,      raw + cmd_off + 12, 4);
-    memcpy(&bpp,        raw + cmd_off + 16, 4);
-    memcpy(&data_start, raw + cmd_off + 20, 4);
-    if ((bpp != 3 && bpp != 4) || img_w == 0 || img_h == 0) { free(raw); return 10; }
-    size_t pix_off = 0x20 + (size_t)cmdblock_len + (size_t)data_start;
-    size_t pix_len = (size_t)img_w * (size_t)img_h * (size_t)bpp;
-    if (pix_off + pix_len > raw_len) { free(raw); return 11; }
-
-    /* Black-fill dst first (covers the pad area). */
-    for (int row = 0; row < dst_h; row++) {
-        memset(dst + (size_t)row * dst_stride, 0, (size_t)dst_w * 4);
-    }
-
-    /* Center-crop horizontally, center-pad vertically. */
-    int src_w = (int)img_w, src_h = (int)img_h;
-    int crop_w = src_w < dst_w ? src_w : dst_w;
-    int crop_h = src_h < dst_h ? src_h : dst_h;
-    int src_x0 = (src_w - crop_w) / 2;
-    int src_y0 = (src_h - crop_h) / 2;
-    int dst_x0 = (dst_w - crop_w) / 2;
-    int dst_y0 = (dst_h - crop_h) / 2;
-    int src_stride = src_w * (int)bpp;
-
-    for (int row = 0; row < crop_h; row++) {
-        const uint8_t* src = raw + pix_off + (size_t)(src_y0 + row) * src_stride
-                                          + (size_t)src_x0 * bpp;
-        uint8_t* d = dst + (size_t)(dst_y0 + row) * dst_stride + (size_t)dst_x0 * 4;
-        for (int col = 0; col < crop_w; col++) {
-            uint8_t sr = src[0], sg = src[1], sb = src[2];
-            if (swap_rb) {
-                d[0] = sb; d[1] = sg; d[2] = sr; d[3] = 0xFF;
-            } else {
-                d[0] = sr; d[1] = sg; d[2] = sb; d[3] = 0xFF;
-            }
-            src += bpp;
-            d += 4;
-        }
-    }
-
-    free(raw);
-    LOG("canim_load: %ux%u → dst %dx%d (swap_rb=%d) OK\n", img_w, img_h, dst_w, dst_h, swap_rb);
-    return 0;
-}
-
-/* File-loaded variant — slurp the .canim into memory, hand off to
- * canim_load_from_mem for parse+decompress. */
-static int canim_load_into_buf(const char* path,
-                               uint8_t* dst, int dst_stride,
-                               int dst_w, int dst_h,
-                               int swap_rb) {
-    FILE* f = fopen(path, "rb");
-    if (!f) { LOG("canim_load: open %s failed errno=%d\n", path, errno); return 2; }
-    fseek(f, 0, SEEK_END);
-    long fsz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (fsz <= 0 || fsz > 16*1024*1024) { fclose(f); return 3; }
-    uint8_t* zbuf = (uint8_t*)malloc((size_t)fsz);
-    if (!zbuf) { fclose(f); return 4; }
-    if (fread(zbuf, 1, (size_t)fsz, f) != (size_t)fsz) { free(zbuf); fclose(f); return 5; }
-    fclose(f);
-    int rc = canim_load_from_mem(zbuf, (size_t)fsz, dst, dst_stride, dst_w, dst_h, swap_rb);
-    free(zbuf);
-    return rc;
-}
-
-int run_canim_splash(int argc, char **argv, int default_duration_s) {
-    int rc;
-    int xres = DISP_W, yres = DISP_H;
-    int duration_s = (int)get_arg_f(argc, argv, "duration_s", (float)default_duration_s);
-    const char* path = get_arg_s(argc, argv, "path", CANIM_DEFAULT_PATH);
-
-    LOG("canim_splash: %dx%d duration_s=%d path=%s\n", xres, yres, duration_s, path);
-
-    /* ---- Standard EGL + pixmap setup ---- */
-    screen_context_t ctx_app = NULL;
-    rc = screen_create_context(&ctx_app, SCREEN_APPLICATION_CONTEXT);
-    if (rc) return 12;
-
-    int fmt   = SCREEN_FORMAT_RGBX8888;
-    int usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
-    int bsz[2] = { xres, yres };
-
-    screen_pixmap_t cap_pixmap = NULL;
-    if (screen_create_pixmap(&cap_pixmap, ctx_app)) return 13;
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_FORMAT,      &fmt);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_USAGE,       &usage);
-    screen_set_pixmap_property_iv(cap_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, bsz);
-    if (screen_create_pixmap_buffer(cap_pixmap)) return 14;
-
-    screen_buffer_t cap_buf = NULL;
-    void *cap_ptr = NULL;
-    int   cap_stride = 0;
-    screen_get_pixmap_property_pv(cap_pixmap, SCREEN_PROPERTY_RENDER_BUFFERS, (void**)&cap_buf);
-    screen_get_buffer_property_pv(cap_buf, SCREEN_PROPERTY_POINTER, &cap_ptr);
-    screen_get_buffer_property_iv(cap_buf, SCREEN_PROPERTY_STRIDE,  &cap_stride);
-    if (!cap_ptr) return 15;
-
-    screen_window_t cl_win = NULL;
-    if (screen_create_window(&cl_win, ctx_app)) return 16;
-    screen_set_window_property_cv(cl_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(cl_disp_id()), cl_disp_id());
-    int cl_size[2] = { DISP_W, DISP_H };
-    int cl_fmt   = SCREEN_FORMAT_RGBX8888;
-    int cl_usage = SCREEN_USAGE_OPENGL_ES2;
-    int cl_vis   = 0;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_SIZE,        cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_BUFFER_SIZE, cl_size);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_FORMAT,      &cl_fmt);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_USAGE,       &cl_usage);
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE,     &cl_vis);
-    screen_flush_context(ctx_app, 0);
-    if (screen_create_window_buffers(cl_win, 2)) return 17;
-
-    /* Load canim into the pixmap via the shared helper. swap_rb=1 because
-     * the GL shader (fs_src) does an R/B swap, so pixmap bytes are stored
-     * as BGRA to come out as RGB on screen. */
-    if (canim_load_into_buf(path, (uint8_t*)cap_ptr, cap_stride, xres, yres, 1) != 0) {
-        LOG("canim_splash: canim_load_into_buf failed\n");
-        return 18;
-    }
-
-    /* ---- EGL + GL upload + draw, same path as run_idle_logo ---- */
-    EGLDisplay egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    eglInitialize(egl_dpy, NULL, NULL);
-    eglBindAPI(EGL_OPENGL_ES_API);
-
-    EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_NONE
-    };
-    EGLConfig egl_cfg; EGLint ncfg;
-    eglChooseConfig(egl_dpy, cfg_attr, &egl_cfg, 1, &ncfg);
-
-    EGLSurface egl_surf = eglCreateWindowSurface(egl_dpy, egl_cfg,
-                                                 (EGLNativeWindowType)cl_win, NULL);
-    if (egl_surf == EGL_NO_SURFACE) return 18;
-    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLContext egl_ctx = eglCreateContext(egl_dpy, egl_cfg, EGL_NO_CONTEXT, ctx_attr);
-    if (egl_ctx == EGL_NO_CONTEXT) return 19;
-    eglMakeCurrent(egl_dpy, egl_surf, egl_surf, egl_ctx);
-
-    while (eglGetError() != EGL_SUCCESS) {}
-    load_gl();
-
-    uint8_t *upload_buf = NULL;
-    const void *px = cap_ptr;
-    if (cap_stride != xres * 4) {
-        upload_buf = malloc((size_t)xres * (size_t)yres * 4);
-        if (!upload_buf) return 20;
-        for (int r = 0; r < yres; r++)
-            memcpy(upload_buf + (size_t)r * xres * 4,
-                   (uint8_t*)cap_ptr + (size_t)r * cap_stride,
-                   (size_t)xres * 4);
-        px = upload_buf;
-    }
-
-    GLuint tex = 0;
-    gl_GenTextures(1, &tex);
-    gl_ActiveTexture(GL_TEXTURE0);
-    gl_BindTexture(GL_TEXTURE_2D, tex);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,     GL_CLAMP_TO_EDGE);
-    gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,     GL_CLAMP_TO_EDGE);
-    gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, xres, yres, 0,
-                  GL_RGBA, GL_UNSIGNED_BYTE, px);
-
-    GLuint vs = gl_CreateShader(GL_VERTEX_SHADER);
-    gl_ShaderSource(vs, 1, &vs_src, NULL); gl_CompileShader(vs);
-    GLuint fs2 = gl_CreateShader(GL_FRAGMENT_SHADER);
-    gl_ShaderSource(fs2, 1, &fs_src, NULL); gl_CompileShader(fs2);
-    GLuint prog = gl_CreateProgram();
-    gl_AttachShader(prog, vs); gl_AttachShader(prog, fs2);
-    gl_LinkProgram(prog); gl_UseProgram(prog);
-    gl_Uniform1i(gl_GetUniformLocation(prog, "tex"), 0);
-
-    float verts[24];
-    build_quad_xy(verts, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f);
-    GLint pos_loc = gl_GetAttribLocation(prog, "pos");
-    GLint uv_loc  = gl_GetAttribLocation(prog, "uv");
-    gl_EnableVertexAttribArray(pos_loc);
-    gl_EnableVertexAttribArray(uv_loc);
-    gl_VertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts);
-    gl_VertexAttribPointer(uv_loc,  2, GL_FLOAT, GL_FALSE, 4*sizeof(float), verts+2);
-
-    cl_vis = 1;
-    screen_set_window_property_iv(cl_win, SCREEN_PROPERTY_VISIBLE, &cl_vis);
-    screen_flush_context(ctx_app, 0);
-
-    gl_Viewport(0, 0, DISP_W, DISP_H);
-    gl_ClearColor(0.f, 0.f, 0.f, 1.f);
-    for (int i = 0; i < 3; i++) {
-        gl_Clear(GL_COLOR_BUFFER_BIT);
-        gl_DrawArrays(GL_TRIANGLES, 0, 6);
-        eglSwapBuffers(egl_dpy, egl_surf);
-    }
-
-    LOG("canim_splash: posted to displayable 33.\n");
-
-    if (duration_s > 0) {
-        sleep(duration_s);
-        LOG("canim_splash: duration_s=%d elapsed, exiting.\n", duration_s);
-    } else {
-        while (1) sleep(60);
-    }
-    return 0;
-}
-
 #ifdef USE_DASH
-#include "gles60.c"
 #include "v23_gles.c"
 #endif
 

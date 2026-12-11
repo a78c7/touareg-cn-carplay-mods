@@ -78,7 +78,7 @@
  *    - 【重要】全总线仅有 3 个 *Raw 字段：rpmRaw、speedRaw、realSpeedRaw；其余字段一律无 *Raw 后缀，严禁编造！
  *    - 动力速度：rpm, rpmRaw, rpmPeak, speed(表显), speedRaw, realSpeed(真实无虚高车速), realSpeedRaw,
  *      power(kW), torque(Nm), pedal(%), brake(bar), gear("D4"/"S1"/"E4"/"P"), gearNum, steer(°), yaw(°/s)
- *    - 车身动态：g(合G), glong(纵G), glat(横G), pitch(俯仰°), roll(侧倾°), alt(海拔m), wfl, wfr, wrl, wrr(四轮轮速 km/h)
+ *    - 车身动态：g(合G), glong(纵G), glat(横G), pitch(俯仰°), roll(侧倾°), alt(海拔m), heading(GNSS真航向角0..359°), wfl, wfr, wrl, wrr(四轮轮速 km/h)
  *    - 温度油量：oil(机油°C), gearbox(波箱°C), coolant(水温°C), cabin(车内温度°C), outside(车外°C), cons(L/100km), fuel(L或%), range(km)
  *    - 胎压极值：tpfl, tpfr, tprl, tprr(bar), tires, t100(0-100秒), t100Running, pmax, tqmax, gmax
  *    - 行车电脑：trip, tripdist, tripspeed, triptime, refuel, refueldist, refuelspeed, refueltime, total, totaldist, totalspeed, totaltime, tripkm
@@ -90,8 +90,8 @@
  *    - 系统状态：sys.{ mapLive, night, acc, time, dt, fps, mapFps, width, height }
  *    - 用户配置：conf.{ show, r_show, bars, alpha, nav_box, tank_l, nav_side, accent }
  *      * 严禁访问不存在的 conf.items / conf.r_items / conf.smooth！
- *    - 传感器就绪标志：ready.{ power, torque, oil, gearbox, tires, alt, t100, cabin, wheels }（车机保证所有数值字段永远为有限数字、
- *      不会是 null/NaN，可直接安全调用 .toFixed()；部分车型不上报功率/扭矩时 ready.power/torque 为 false，皮肤可自动隐藏或替补显示）
+ *    - 传感器就绪标志：ready.{ power, torque, oil, gearbox, tires, alt, t100, cabin, wheels, heading, incline }（车机保证所有数值字段永远为有限数字、
+ *      不会是 null/NaN，可直接安全调用 .toFixed()；部分车型不上报功率/扭矩时 ready.power/torque 为 false，无空悬车型 ready.incline 为 false，皮肤可自动隐藏或替补显示）
  *
  * 5. 安全红线（车机端强制校验，违者自动熔断回退内置默认皮肤并在 y = 200 弹报错横幅）：
  *    - 禁止使用 window / document / fetch / XMLHttpRequest / WebSocket / localStorage / sessionStorage / eval / Function / importScripts / setTimeout / setInterval

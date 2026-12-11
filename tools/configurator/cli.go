@@ -15,17 +15,19 @@ import (
 )
 
 type verifyReport struct {
-	OK       bool              `json:"ok"`
-	Root     string            `json:"root"`
-	UsbMode  string            `json:"usbMode"`
-	Vol      volInfo           `json:"vol"`
-	States   map[string]string `json:"states"`
-	V23      v23State          `json:"v23"`
-	MacJunk  int               `json:"macJunk"`
-	Logs     []string          `json:"logs,omitempty"`
-	Errors   []string          `json:"errors,omitempty"`
-	Warnings []string          `json:"warnings,omitempty"`
-	Ejected  string            `json:"ejected,omitempty"`
+	OK        bool              `json:"ok"`
+	Root      string            `json:"root"`
+	UsbMode   string            `json:"usbMode"`
+	Vol       volInfo           `json:"vol"`
+	States    map[string]string `json:"states"`
+	V23       v23State          `json:"v23"`
+	AutoSSOff bool              `json:"autoSSOff"`
+	Turn360On bool              `json:"turn360On"`
+	MacJunk   int               `json:"macJunk"`
+	Logs      []string          `json:"logs,omitempty"`
+	Errors    []string          `json:"errors,omitempty"`
+	Warnings  []string          `json:"warnings,omitempty"`
+	Ejected   string            `json:"ejected,omitempty"`
 }
 
 func hasCLIFlags(args []string) bool {
@@ -137,14 +139,17 @@ func (p pkg) setFeatureStates(want map[string]string) ([]string, error) {
 }
 
 func (p pkg) verify() verifyReport {
+	dash, _ := p.readDash()
 	rep := verifyReport{
-		OK:      true,
-		Root:    p.Root,
-		UsbMode: p.usbMode(),
-		Vol:     volumeInfo(p.Root),
-		States:  map[string]string{},
-		V23:     p.readV23(),
-		MacJunk: len(p.macJunk()),
+		OK:        true,
+		Root:      p.Root,
+		UsbMode:   p.usbMode(),
+		Vol:       volumeInfo(p.Root),
+		States:    map[string]string{},
+		V23:       p.readV23(),
+		AutoSSOff: dash.AutoSSOff,
+		Turn360On: dash.Turn360On,
+		MacJunk:   len(p.macJunk()),
 	}
 
 	if rep.UsbMode != "flash" {
@@ -250,7 +255,10 @@ func printCLIUsage(w io.Writer) {
   --uninstall <ID列表>   逗号分隔功能 ID 设为卸载
   --skip <ID列表>        逗号分隔功能 ID 设为不处理
   --ok-mode <smart|focus> 方向盘 OK 键二态：smart（默认智能切换）| focus（专注切皮肤，禁用 OK 切原车）
-  --deploy-theme <路径>  校验并写入 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
+  --auto-ss-off <on|off> 开机自动关闭自动启停（冷启静默关闭一次，无启停车型自动跳过，默认关闭）
+  --turn-360 <on|off>    低速转向联动原厂 360 全景（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过，默认关闭）
+  --vinyl-skin <on|off>  选装公开版黑胶音乐皮肤（默认关闭保持经典全屏导航+原版左右框；开启自动装入 vinyl_music_theme.js 并启用 v23_mode，注意：CarPlay 歌词存在约 0.5 秒延迟）
+  --deploy-theme <路径>  校验并写入自定义 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
   --v23 <on|off>         显式开启或关闭 v23 自定义皮肤引擎
   --clear-theme          清除 U 盘自定义皮肤 themes_user/my_theme.js
   --clean                清理 Mac 隐藏文件（._* / .DS_Store）并强制刷盘
@@ -273,6 +281,9 @@ func runCLI(args []string) int {
 		uninstallFlag string
 		skipFlag      string
 		okModeFlag    string
+		autoSSFlag    string
+		turn360Flag   string
+		vinylSkinFlag string
 		deployTheme   string
 		v23Flag       string
 		clearTheme    bool
@@ -289,6 +300,9 @@ func runCLI(args []string) int {
 	fs.StringVar(&uninstallFlag, "uninstall", "", "要卸载的功能 ID（逗号分隔）")
 	fs.StringVar(&skipFlag, "skip", "", "设为不处理的功能 ID（逗号分隔）")
 	fs.StringVar(&okModeFlag, "ok-mode", "", "方向盘 OK 键手势模式：smart | focus")
+	fs.StringVar(&autoSSFlag, "auto-ss-off", "", "开机自动关闭自动启停：on | off")
+	fs.StringVar(&turn360Flag, "turn-360", "", "低速转向联动原厂 360 全景：on | off")
+	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
 	fs.StringVar(&v23Flag, "v23", "", "开启或关闭 v23：on | off")
 	fs.BoolVar(&clearTheme, "clear-theme", false, "清除 U 盘自定义皮肤")
@@ -329,7 +343,39 @@ func runCLI(args []string) int {
 	var logs []string
 	mutated := false
 
-	// 1. 先预读并校验待部署皮肤（校验不通过时不改 U 盘任何文件）
+	// 1. 先预读并校验待部署皮肤与开关参数（校验不通过时不改 U 盘任何文件）
+	parseOnOff := func(flagName, raw string) (bool, bool, error) {
+		if raw == "" {
+			return false, false, nil
+		}
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "on", "1", "true":
+			return true, true, nil
+		case "off", "0", "false":
+			return false, true, nil
+		default:
+			return false, false, fmt.Errorf("无效的 %s 值（仅支持 on / off）：%s", flagName, raw)
+		}
+	}
+	autoSSVal, hasAutoSS, perr := parseOnOff("--auto-ss-off", autoSSFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	turn360Val, hasTurn360, perr := parseOnOff("--turn-360", turn360Flag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	vinylVal, hasVinyl, perr := parseOnOff("--vinyl-skin", vinylSkinFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	if hasVinyl && vinylVal && deployTheme != "" {
+		emitCLIError(jsonFlag, "--vinyl-skin on 与 --deploy-theme 不能同时指定，请二选一")
+		return 1
+	}
 	var themeCode string
 	if deployTheme != "" {
 		b, rerr := os.ReadFile(deployTheme)
@@ -398,8 +444,8 @@ func runCLI(args []string) int {
 		return 1
 	}
 
-	// 部署皮肤时，自动确保 hud + cluster 在 Mods/ 中
-	if deployTheme != "" {
+	// 部署自定义皮肤或选装黑胶音乐皮肤时，自动确保 hud + cluster 在 Mods/ 中
+	if deployTheme != "" || (hasVinyl && vinylVal) {
 		want["hud"] = "install"
 		want["cluster"] = "install"
 	}
@@ -469,19 +515,80 @@ func runCLI(args []string) int {
 		mutated = true
 	}
 
-	// 3. 处理 v23 开关与自定义皮肤写入
-	if deployTheme != "" || v23Flag != "" || clearTheme {
+	// 2.6. 原车便利增强开关（--auto-ss-off / --turn-360，显式写 on/off 标志文件）
+	if hasAutoSS {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --auto-ss-off")
+			return 1
+		}
+		if autoSSVal {
+			_ = os.Remove(p.autoSSOnPath())
+			if err := writeFileSync(p.autoSSOffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 auto_ss_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "开机自动关闭自动启停（auto_ss_off）：开启（冷启静默关闭一次，无启停车型自动跳过）")
+		} else {
+			_ = os.Remove(p.autoSSOffPath())
+			if err := writeFileSync(p.autoSSOnPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 auto_ss_on 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "开机自动关闭自动启停（auto_ss_off）：关闭（保持原车默认）")
+		}
+		mutated = true
+	}
+	if hasTurn360 {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --turn-360")
+			return 1
+		}
+		if turn360Val {
+			_ = os.Remove(p.turn360OffPath())
+			if err := writeFileSync(p.turn360OnPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 turn_360_on 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过）")
+		} else {
+			_ = os.Remove(p.turn360OnPath())
+			if err := writeFileSync(p.turn360OffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 turn_360_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "低速转向联动原厂 360 全景（turn_360_on）：关闭（保持原车默认）")
+		}
+		mutated = true
+	}
+
+	// 3. 处理 v23 开关、黑胶音乐皮肤选装与自定义皮肤写入
+	if deployTheme != "" || v23Flag != "" || clearTheme || hasVinyl {
 		curV23 := p.readV23()
 		req := v23ApplyReq{
 			Enabled:     curV23.Enabled,
 			ThemeAction: "keep",
 		}
+		if hasVinyl {
+			if vinylVal {
+				req.Enabled = true
+				req.VinylSkin = true
+				req.ThemeAction = "vinyl"
+			} else {
+				req.Enabled = false
+				req.VinylSkin = false
+				if curV23.VinylSkin || curV23.HasTheme {
+					req.ThemeAction = "clear"
+				}
+			}
+		}
 		if deployTheme != "" {
 			req.Enabled = true
+			req.VinylSkin = false
 			req.ThemeAction = "set"
 			req.ThemeCode = themeCode
 		}
 		if clearTheme {
+			req.VinylSkin = false
 			req.ThemeAction = "clear"
 			req.ThemeCode = ""
 		}
@@ -589,14 +696,19 @@ func printVerifyText(rep verifyReport) {
 			fmt.Printf("  待卸载模块（Mods/）：%s\n", strings.Join(uninst, ", "))
 		}
 	}
-	if rep.V23.Enabled {
+	if rep.V23.VinylSkin {
+		fmt.Printf("  黑胶音乐皮肤（选装）：已启用（公开版双主题，约 0.5 秒歌词延迟，%.1f KB）\n", float64(rep.V23.ThemeSize)/1024.0)
+	} else if rep.V23.Enabled {
 		if rep.V23.HasTheme {
 			fmt.Printf("  v23 自定义皮肤引擎：已启用 · 自定义皮肤「%s」（%.1f KB）\n", rep.V23.ThemeName, float64(rep.V23.ThemeSize)/1024.0)
 		} else {
 			fmt.Println("  v23 自定义皮肤引擎：已启用 · 内置默认经典版")
 		}
 	} else {
-		fmt.Println("  v23 自定义皮肤引擎：未启用（稳跑 v22.1 经典通道）")
+		fmt.Println("  v23 自定义皮肤引擎：未启用（默认保持经典全屏导航 + 原版左右信息框）")
+	}
+	if rep.AutoSSOff || rep.Turn360On {
+		fmt.Printf("  原车便利增强：开机自动关启停=%v · 低速转向360=%v\n", rep.AutoSSOff, rep.Turn360On)
 	}
 	if len(rep.Warnings) > 0 {
 		fmt.Println("【提示】")

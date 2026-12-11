@@ -1,5 +1,5 @@
 #!/bin/ksh
-# VW_WiFi_Dev v24.3.3 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/SSH 版）
+# VW_WiFi_Dev v25.0 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/隔离 SSH 版）
 # 核心改进：
 #   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
 #      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
@@ -34,7 +34,7 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot (v24.3.3 CarPlay-clean zero-kill) ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (v25.0 CarPlay-clean zero-kill) ===" > "$LOG"
 
 # 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
@@ -46,30 +46,51 @@ if [ -f "$D/iopkt_base_cores" ]; then
     fi
 fi
 
+SSHD_PID=/tmp/wifi_dev_sshd.pid
+SSHD_IP_FILE=/tmp/wifi_dev_sshd.ip
+PF_SNAP=/tmp/pf_before_bcm2.conf
+
 ensure_sshd() {
     [ -e "$D/no_ssh" ] && return 0
-    if [ -f "$ED_KEY" ]; then
-        if pidin arg 2>/dev/null | grep "[/]usr/sbin/sshd" | grep -q "ssh_host_ed25519_key"; then
+    bind_ip="${1:-}"
+    if [ -z "$bind_ip" ]; then
+        bind_ip=$(ifconfig bcm2 2>/dev/null | awk '/inet / && !/inet6/ {print $2; exit}')
+    fi
+    if [ -z "$bind_ip" ] || [ "$bind_ip" = "0.0.0.0" ]; then
+        return 0
+    fi
+    if [ -f "$SSHD_PID" ]; then
+        sp=$(cat "$SSHD_PID" 2>/dev/null)
+        old_bip=$(cat "$SSHD_IP_FILE" 2>/dev/null)
+        if [ -n "$sp" ] && kill -0 "$sp" 2>/dev/null && [ "$old_bip" = "$bind_ip" ]; then
             return 0
         fi
-        for p in $(pidin arg 2>/dev/null | awk '/\/usr\/sbin\/sshd/ && !/-R/ {print $1}'); do
-            kill "$p" 2>/dev/null
-        done
-        sleep 1
-        /usr/sbin/sshd -p 2012 -h "$ED_KEY" -o ListenAddress=0.0.0.0 -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
-        echo "sshd started (ed25519 key-only, port 2012)" >> "$LOG"
+        [ -n "$sp" ] && kill "$sp" 2>/dev/null
+        rm -f "$SSHD_PID" "$SSHD_IP_FILE"
+    fi
+    # 优先使用隔离公钥文件 $D/authorized_keys（严防继承二手车遗留陌生公钥）；仅兼容旧版 OTA 未迁移时回退
+    ak_opt=""
+    if [ -s "$D/authorized_keys" ]; then
+        ak_opt="-o AuthorizedKeysFile=$D/authorized_keys"
+    fi
+    # 仅监听 bcm2 本机 IP + 独立 PidFile，绝不触碰有线网卡(172.16.250.248)原厂 sshd
+    if [ -f "$ED_KEY" ]; then
+        /usr/sbin/sshd -p 2012 -h "$ED_KEY" -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
+        echo "$bind_ip" > "$SSHD_IP_FILE"
+        echo "sshd started on $bind_ip:2012 (ed25519 isolated key-only)" >> "$LOG"
     else
-        if ! pidin arg 2>/dev/null | grep -q "[/]usr/sbin/sshd"; then
-            /usr/sbin/sshd -p 2012 -o ListenAddress=0.0.0.0 -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
-            echo "sshd started (port 2012)" >> "$LOG"
-        fi
+        /usr/sbin/sshd -p 2012 -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
+        echo "$bind_ip" > "$SSHD_IP_FILE"
+        echo "sshd started on $bind_ip:2012" >> "$LOG"
     fi
 }
 
 stop_sshd_listener() {
-    for p in $(pidin arg 2>/dev/null | awk '/\/usr\/sbin\/sshd/ && !/-R/ {print $1}'); do
-        kill "$p" 2>/dev/null
-    done
+    if [ -f "$SSHD_PID" ]; then
+        sp=$(cat "$SSHD_PID" 2>/dev/null)
+        [ -n "$sp" ] && kill "$sp" 2>/dev/null
+        rm -f "$SSHD_PID" "$SSHD_IP_FILE"
+    fi
 }
 
 pf_tries=0
@@ -82,6 +103,15 @@ ensure_pf_bcm2() {
     fi
     if [ "$pf_tries" -ge 3 ]; then
         return 1
+    fi
+    # 首次改写 pf 前先保存原厂规则快照（按 scrub -> nat -> queue -> filter 顺序），退出临时模式时精确还原
+    if [ ! -s "$PF_SNAP" ]; then
+        {
+            "$PFCTL" -sr 2>/dev/null | grep "^scrub"
+            "$PFCTL" -sn 2>/dev/null
+            "$PFCTL" -sq 2>/dev/null
+            "$PFCTL" -sr 2>/dev/null | grep -v "^scrub"
+        } > "$PF_SNAP" 2>/dev/null
     fi
     if ifconfig ecm0 >/dev/null 2>&1; then
         pf_candidates="/etc/pf.ecm0.conf /etc/pf.conf /etc/pf.mlan0.conf"
@@ -216,6 +246,12 @@ stop_temp_dev() {
     fi
     our_bcm2_dhcp=0
     stop_sshd_listener
+    if [ -s "${PF_SNAP:-/tmp/pf_before_bcm2.conf}" ] && [ -x "${PFCTL:-}" ]; then
+        if "$PFCTL" -nf "${PF_SNAP:-/tmp/pf_before_bcm2.conf}" >/dev/null 2>&1; then
+            "$PFCTL" -f "${PF_SNAP:-/tmp/pf_before_bcm2.conf}" >> "$LOG" 2>&1 && echo "temp_dev: pf restored from snapshot" >> "$LOG"
+        fi
+        rm -f "${PF_SNAP:-/tmp/pf_before_bcm2.conf}"
+    fi
     rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN" /tmp/wpa_bcm2_ctrl_state
     if [ "$had_our_wpa" -eq 1 ]; then
         sleep 1
@@ -325,9 +361,15 @@ stop_temp_dev() {
                 ensure_pf_bcm2
             fi
 
+            # 无论自管 wpa.conf 还是原厂中控 WLAN 托管热点，只要 want_dev=1 且 bcm2 已拿到有效 IP 即确保无线 sshd 监听在该 IP（绝不碰有线 sshd）
+            ifout=$(ifconfig bcm2 2>/dev/null)
+            cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
+            if [ -n "$cur_ip" ] && [ "$cur_ip" != "0.0.0.0" ]; then
+                ensure_sshd "$cur_ip"
+            fi
+
             # 仅当存在自管 wpa.conf 时才代管 bcm2 DHCP；原厂中控 WLAN 托管热点时绝不干预其 DHCP 或摘除其 IP（Discussion #35）
             if [ -s "$D/wpa.conf" ]; then
-                ifout=$(ifconfig bcm2 2>/dev/null)
                 bcm2_linked=0
                 if echo "$ifout" | grep -q "status: active"; then
                     bcm2_linked=1
@@ -340,7 +382,6 @@ stop_temp_dev() {
                     esac
                 fi
                 if [ "$bcm2_linked" -eq 1 ]; then
-                    cur_ip=$(echo "$ifout" | awk '/inet / && !/inet6/ {print $2; exit}')
                     if [ "$was_bcm2_up" -eq 0 ] || [ -z "$cur_ip" ] || [ "$cur_ip" = "0.0.0.0" ]; then
                         now_t=$((tick * 4))
                         if [ $((now_t - last_dhcp_ts)) -ge 15 ] || [ "$was_bcm2_up" -eq 0 ]; then
@@ -390,4 +431,4 @@ stop_temp_dev() {
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev v24.3.3 guard spawned (default CarPlay-clean zero-kill)"
+echo "VW_WiFi_Dev v25.0 guard spawned (default CarPlay-clean zero-kill)"

@@ -13,7 +13,7 @@
 #   -> SHA256SUMS.txt
 set -e
 cd "$(dirname "$0")/.."
-V=${1:?usage: make_release.sh <version> [--unsigned-dev]}
+V=${1:-$(tr -d '\r\n' < VERSION)}
 MODE=${2:-}
 python3 - "$V" "$MODE" <<'PY'
 import hashlib, io, os, re, shutil, subprocess, sys, tarfile, tempfile, zipfile
@@ -191,6 +191,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for src_p, arc_p in (
         ('tools/preview/index.html', 'v23皮肤模板/preview.html'),
         ('tools/preview/my_theme.js', 'v23皮肤模板/my_theme.js'),
+        ('tools/preview/vinyl_music_theme.js', 'v23皮肤模板/vinyl_music_theme.js'),
         ('tools/preview/apple_music_demo.js', 'v23皮肤模板/apple_music_demo.js'),
         ('tools/preview/THEME_API_SPEC.md', 'v23皮肤模板/THEME_API_SPEC.md'),
         ('docs/reference/CLUSTER_LAYOUT_SPEC.md', 'v23皮肤模板/CLUSTER_LAYOUT_SPEC.md'),

@@ -18,18 +18,16 @@ const THEME = {
   id: "apple_carplay_music_demo",
   name: "苹果毛玻璃音乐模式 (独立示例)",
   author: "Community Contribution (for touareg-cn-carplay-mods)",
-  version: "1.1",
-  desc: "苹果 CarPlay 风格毛玻璃播放页：实时专辑封面模糊底 + 实时歌词 + 胶囊进度条",
+  version: "1.2",
+  desc: "苹果 CarPlay 风格毛玻璃播放页：实时专辑封面恒定模糊底 + 实时歌词 + 胶囊进度条（无暂停明暗闪烁）",
   shader: ""
 };
 
-/* 预分配样式对象（零每帧 GC 分配） */
+/* 预分配样式对象（零每帧 GC 分配；恒定毛玻璃与封面透明度，杜绝播放/暂停切换亮度闪烁） */
 const MUSIC_STYLES = {
   blurOpt:      { alpha: 1.0, darken: 0.24, vignette: 0.22 },
-  blurPaused:   { alpha: 1.0, darken: 0.34, vignette: 0.28 },
   coverShadow:  { fill: "rgba(0,0,0,0.42)", radius: 24, glow: 28, glowColor: "rgba(0,0,0,0.52)" },
   coverOpt:     { radius: 22, alpha: 1.0, borderWidth: 1.2, borderColor: "rgba(255,255,255,0.18)" },
-  coverPaused:  { radius: 22, alpha: 0.88, borderWidth: 1.2, borderColor: "rgba(255,255,255,0.14)" },
   coverEmpty:   { fill: "rgba(255,255,255,0.08)", fill2: "rgba(255,255,255,0.04)", gradDir: "v", stroke: "rgba(255,255,255,0.16)", lineWidth: 1.2, radius: 22 },
   noteHead:     { fill: "rgba(255,255,255,0.34)" },
   noteStem:     { color: "rgba(255,255,255,0.34)", lineWidth: 7 },
@@ -82,16 +80,16 @@ function render(ctx, bus, state) {
 
   ctx.clear(10, 12, 18, 1);
 
-  // 1) 全屏苹果光学毛玻璃封面背景（自带 0.65s 切歌叠化 + 左侧柔暗可读性蒙版）
+  // 1) 全屏苹果光学毛玻璃封面背景（恒定 blurOpt，杜绝播放/暂停亮度突变）
   if (typeof ctx.drawCoverBlur === "function") {
-    ctx.drawCoverBlur((active && !playing) ? MUSIC_STYLES.blurPaused : MUSIC_STYLES.blurOpt);
+    ctx.drawCoverBlur(MUSIC_STYLES.blurOpt);
   }
 
   // 2) 右侧高清圆角方形专辑封面（x=1236, y=200, 308x308：严格落在全天候安全区 y=200..508，避开顶栏/车道扩展带与底右斜梯形）
   var covX = 1236, covY = 200, covS = 308;
   ctx.rect(covX, covY + 8, covS, covS, MUSIC_STYLES.coverShadow);
   if (hasCover && typeof ctx.drawCover === "function") {
-    ctx.drawCover(covX, covY, covS, covS, (active && !playing) ? MUSIC_STYLES.coverPaused : MUSIC_STYLES.coverOpt);
+    ctx.drawCover(covX, covY, covS, covS, MUSIC_STYLES.coverOpt);
   } else {
     ctx.rect(covX, covY, covS, covS, MUSIC_STYLES.coverEmpty);
     var nx = covX + covS * 0.5, ny = covY + covS * 0.5;

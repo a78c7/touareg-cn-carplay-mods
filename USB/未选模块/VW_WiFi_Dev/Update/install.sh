@@ -259,6 +259,16 @@ if [ "$SSH_MODE" -eq 1 ]; then
     else
         echo "keep existing host key"
     fi
+    # 同步写入隔离公钥文件 $D/authorized_keys（仅供无线临时 SSH 专用，彻底隔离二手车可能残留的陌生公钥）
+    awk '{
+        sub(/\r$/, "")
+        if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) next
+        if ($0 ~ /VW_WiFi_Dev_Managed/) print $0
+        else print $0 " VW_WiFi_Dev_Managed"
+    }' "$MOD_PATH/authorized_keys" > "$D/authorized_keys.new"
+    chmod 600 "$D/authorized_keys.new"
+    mv -f "$D/authorized_keys.new" "$D/authorized_keys"
+    # 兼容保留 /mnt/app/root/.ssh/authorized_keys 同步（确保既有有线/回滚链路零中断）
     mkdir -p "$SSH_DIR"
     chmod 700 "$SSH_DIR"
     mkdir -p "$MOD_PATH/Backup"
@@ -270,19 +280,14 @@ if [ "$SSH_MODE" -eq 1 ]; then
     else
         : > "$AK.new"
     fi
-    # QNX 6.6 固件无 tr 命令，统一使用原生 awk 去 \r、跳空行与注释并写入公钥
-    awk '{
-        sub(/\r$/, "")
-        if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) next
-        if ($0 ~ /VW_WiFi_Dev_Managed/) print $0
-        else print $0 " VW_WiFi_Dev_Managed"
-    }' "$MOD_PATH/authorized_keys" >> "$AK.new"
+    cat "$D/authorized_keys" >> "$AK.new"
     chmod 600 "$AK.new"
     mv -f "$AK.new" "$AK"
-    ak_n=$(awk 'END{print NR+0}' "$AK")
-    echo "ssh authorized_keys installed (lines=$ak_n)"
+    ak_n=$(awk 'END{print NR+0}' "$D/authorized_keys")
+    echo "ssh authorized_keys installed (isolated lines=$ak_n)"
 else
     : > "$D/no_ssh"
+    rm -f "$D/authorized_keys"
     if [ -f "$AK" ]; then
         grep -v "VW_WiFi_Dev_Managed" "$AK" > "$AK.new" 2>/dev/null || : > "$AK.new"
         chmod 600 "$AK.new"
@@ -292,7 +297,7 @@ else
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v24.3.3" > "$D/ota_version"
+echo "v25.0" > "$D/ota_version"
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh

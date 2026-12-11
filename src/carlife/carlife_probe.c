@@ -14,12 +14,8 @@
  *      独立守护子进程监控父进程退出，配合 /proc/self/exefile 进程名门禁。
  *   6. 触控坐标默认直通 + 屏蔽原厂仪表「导航已在移动设备上激活」弹窗。
  *
- * 阶段二新增能力（v3.0，默认安全关闭）：
- *   7. 独立 /carlife_h264_shm 仪表 3D 地图输出（与 CarPlay /cluster_h264_shm 彻底物理隔离）：
- *      受 cluster_3d.conf（默认 mode=off）与热开关门控；mode=off 时零扫描零拷贝零开销；
- *      开启后按 IDR+SPS/PPS 对齐写入 2MB 环缓，同步更新 owner_pid、src_w/src_h、
- *      nav_active 与中控触控时间戳 touch_active_ms，供 carlife_clusterd 低载渲染与避让。
- *   8. 支线 C2（防蓝牙抢焦点开关 bt_audio_lock，默认关闭）：
+ * 附加能力（默认关闭）：
+ *   7. 防蓝牙抢焦点开关 bt_audio_lock（默认关闭）：
  *      存在 /mnt/app/eso/bin/apps/carlife_mod/bt_audio_lock 或 /tmp/carlife_bt_audio_lock 时，
  *      掩码 ModuleStatus(moduleID=3, statusID=1 -> 0) 并拦截 mediaRegisterInit/mediaRegisterResume
  *      回调，阻止 CarLife 抢占 RESOURCE_AUDIO_MEDIA 顶掉蓝牙听歌（VW BT），同时保持 USB PCM
@@ -40,7 +36,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -49,13 +44,15 @@
 #include "aeabi_shim.h"
 #endif
 
-#include "carlife_shm.h"
+#ifndef TOUAREG_VERSION
+#define TOUAREG_VERSION "v25.0"
+#endif
 
 #define EXPORT __attribute__((visibility("default")))
 
 /* ---- 路径与热调开关（支持 HOST_PROBE_TEST 覆写以便本机单元测试）---- */
 #ifndef MOD_DIR
-#define MOD_DIR                 CARLIFE_MOD_DIR
+#define MOD_DIR                 "/mnt/app/eso/bin/apps/carlife_mod"
 #endif
 #ifndef DISABLE_PERM
 #define DISABLE_PERM            MOD_DIR "/disable"
@@ -88,28 +85,10 @@
 #define FPS_REQ_TMP             "/tmp/carlife_fps_req"
 #endif
 #ifndef BT_LOCK_PERM
-#define BT_LOCK_PERM            CARLIFE_BT_LOCK_PERM
+#define BT_LOCK_PERM            MOD_DIR "/bt_audio_lock"
 #endif
 #ifndef BT_LOCK_TMP
-#define BT_LOCK_TMP             CARLIFE_BT_LOCK_TMP
-#endif
-#ifndef C3D_CONF_PERM
-#define C3D_CONF_PERM           CARLIFE_CLUSTER_CONF_PERM
-#endif
-#ifndef C3D_CONF_TMP
-#define C3D_CONF_TMP            CARLIFE_CLUSTER_CONF_TMP
-#endif
-#ifndef C3D_ON_PERM
-#define C3D_ON_PERM             CARLIFE_CLUSTER_ON_PERM
-#endif
-#ifndef C3D_ON_TMP
-#define C3D_ON_TMP              CARLIFE_CLUSTER_ON_TMP
-#endif
-#ifndef C3D_OFF_TMP
-#define C3D_OFF_TMP             CARLIFE_CLUSTER_OFF_TMP
-#endif
-#ifndef C3D_FUSED_TMP
-#define C3D_FUSED_TMP           CARLIFE_CLUSTER_FUSED_TMP
+#define BT_LOCK_TMP             "/tmp/carlife_bt_audio_lock"
 #endif
 #ifndef SKIN3_INFO_PATH
 #define SKIN3_INFO_PATH         "/mnt/app/eso/hmi/lsd/Resources/skin3/info.txt"
@@ -123,6 +102,7 @@
 #ifndef LOG_PATH
 #define LOG_PATH                "/tmp/carlife_probe.log"
 #endif
+#define LOG_MAX_BYTES           (256u * 1024u)
 
 /* CarLife 控制通道消息号（大端 8B 帧头: [len_hi, len_lo, 0, 0, type_b3..b0]） */
 #define MSG_CMD_VIDEO_ENCODER_FRAME_RATE_CHANGE 0x0001800Cu
@@ -239,6 +219,7 @@ typedef struct {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static volatile uint32_t g_win_w = 1673u;
 static volatile uint32_t g_win_h = 748u;
@@ -251,11 +232,8 @@ static volatile uint32_t g_enc_fps = 0u;
 
 static volatile int g_inited = 0;
 static volatile int g_we_own_state = 0;
-static volatile int g_reaper_spawned = 0;
 static volatile int g_nav_active = 0;
 static volatile uint64_t g_last_navi_ms = 0;
-static volatile uint64_t g_last_touch_ms = 0;
-static volatile int g_we_own_shm = 0;
 static volatile int g_feat_sent_passthrough = 0;
 static volatile int g_worker_started = 0;
 static volatile int g_session_gen = 0;
@@ -263,14 +241,9 @@ static volatile int g_sub_done_received = 0;
 static volatile uint32_t g_sub_supported_mask = 0x1u; /* 默认只订 module 0 (NaviNextTurnInfo) */
 static volatile int g_reinit_done = 0;
 
-/* cluster_3d 模式缓存（避免 20fps 视频回调每帧读盘；每 1s 刷新） */
-static volatile int g_c3d_cached_mode = CARLIFE_C3D_OFF;
-static uint64_t g_c3d_last_check_ms = 0;
-
-/* H.264 SPS/PPS 缓存（供仪表 3D 地图在任意时刻热开启后 1 秒内秒出画面） */
-static uint8_t  g_sps_pps_buf[512];
-static uint32_t g_sps_pps_len = 0;
-static volatile int g_shm_need_idr = 1;
+/* is_disabled() 1 秒单调缓存，避免高频视频/触控回调每帧触发两次 VFS stat */
+static volatile int g_disabled_cache = -1;
+static volatile uint64_t g_disabled_last_ms = 0;
 
 /* readCmdData 防崩护盾状态（仅由单线程 cmdReceiveThread 访问） */
 static uint32_t g_pass_body_rem = 0;
@@ -299,8 +272,6 @@ static void (*g_orig_media_init_cb)(cl_audio_init_t *) = NULL;
 static void (*g_orig_media_resume_cb)(void) = NULL;
 static void *g_carlife_lib_self = NULL;
 
-static carlife_h264_shm_t *g_shm = NULL;
-
 typedef int (*fn_enc_init_t)(void *, cl_video_enc_t *);
 typedef void *(*fn_get_inst_t)(void);
 typedef int (*fn_rw_cmd_t)(void *, unsigned char *, unsigned int);
@@ -325,7 +296,16 @@ static int file_exists(const char *p) {
 }
 
 static int is_disabled(void) {
-    return file_exists(DISABLE_PERM) || file_exists(DISABLE_TMP);
+    uint64_t now = mono_ms();
+    int cached = g_disabled_cache;
+    uint64_t last = g_disabled_last_ms;
+    if (cached >= 0 && now < last + 1000ULL) {
+        return cached;
+    }
+    int d = (file_exists(DISABLE_PERM) || file_exists(DISABLE_TMP)) ? 1 : 0;
+    g_disabled_last_ms = now;
+    g_disabled_cache = d;
+    return d;
 }
 
 static int is_bt_audio_locked(void) {
@@ -349,12 +329,20 @@ static void plog(const char *fmt, ...) {
     buf[n++] = '\n';
     buf[n] = '\0';
 
-    int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    pthread_mutex_lock(&g_log_lock);
+    struct stat st;
+    int flags = O_WRONLY | O_CREAT | O_APPEND;
+    /* QNX /tmp 位于 /dev/shmem RAMFS：满 256 KB 原地 O_TRUNC 滚动截断，绝不调用 rename() */
+    if (stat(LOG_PATH, &st) == 0 && st.st_size >= (off_t)LOG_MAX_BYTES) {
+        flags = O_WRONLY | O_CREAT | O_TRUNC;
+    }
+    int fd = open(LOG_PATH, flags, 0666);
     if (fd >= 0) {
         fchmod(fd, 0666);
         if (write(fd, buf, (size_t)n) < 0) {}
         close(fd);
     }
+    pthread_mutex_unlock(&g_log_lock);
 }
 
 static void sanitize_str(char *dst, size_t cap, const char *src, size_t max_in) {
@@ -424,87 +412,6 @@ static void load_res_conf(void) {
     }
 }
 
-/* 解析 cluster_3d.conf（默认 CARLIFE_C3D_OFF），优先级与 carlife_clusterd.c 完全一致 */
-static int parse_cluster_3d_conf_file(const char *path, int *out_mode) {
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[256];
-    int found = 0;
-    while (fgets(line, sizeof(line), f)) {
-        char *p = line;
-        while (*p == ' ' || *p == '\t') p++;
-        if (*p == '#' || *p == '\0' || *p == '\r' || *p == '\n') continue;
-        if (strncmp(p, "mode=", 5) == 0) {
-            char val[32];
-            size_t i = 0;
-            const char *v = p + 5;
-            while (*v == ' ' || *v == '\t') v++;
-            while (*v && *v != '\r' && *v != '\n' && *v != ' ' && *v != '\t' && *v != '#' && i + 1 < sizeof(val)) {
-                val[i++] = *v++;
-            }
-            val[i] = '\0';
-            if (strcmp(val, "off") == 0 || strcmp(val, "0") == 0) {
-                *out_mode = CARLIFE_C3D_OFF;
-                found = 1;
-            } else if (strcmp(val, "nav") == 0 || strcmp(val, "nav_only") == 0 || strcmp(val, "1") == 0) {
-                *out_mode = CARLIFE_C3D_NAV_ONLY;
-                found = 1;
-            } else if (strcmp(val, "always") == 0 || strcmp(val, "on") == 0 || strcmp(val, "2") == 0) {
-                *out_mode = CARLIFE_C3D_ALWAYS;
-                found = 1;
-            }
-        }
-    }
-    fclose(f);
-    return found;
-}
-
-static int parse_cluster_3d_on_file(const char *path) {
-    FILE *f = fopen(path, "r");
-    if (!f) return CARLIFE_C3D_ALWAYS;
-    char buf[64];
-    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
-    fclose(f);
-    buf[n] = '\0';
-    if (strstr(buf, "nav") != NULL || strstr(buf, "NAV") != NULL) {
-        return CARLIFE_C3D_NAV_ONLY;
-    }
-    return CARLIFE_C3D_ALWAYS;
-}
-
-static int query_cluster_3d_mode(int force_refresh) {
-    uint64_t now = mono_ms();
-    if (!force_refresh && g_c3d_last_check_ms > 0 && now < g_c3d_last_check_ms + 1000ULL) {
-        return g_c3d_cached_mode;
-    }
-    g_c3d_last_check_ms = now;
-
-    int mode = CARLIFE_C3D_OFF;
-    if (file_exists(C3D_OFF_TMP) || file_exists(C3D_FUSED_TMP)) {
-        mode = CARLIFE_C3D_OFF;
-    } else if (file_exists(C3D_ON_TMP)) {
-        mode = parse_cluster_3d_on_file(C3D_ON_TMP);
-    } else if (file_exists(C3D_ON_PERM)) {
-        mode = parse_cluster_3d_on_file(C3D_ON_PERM);
-    } else {
-        int m = CARLIFE_C3D_OFF;
-        if (parse_cluster_3d_conf_file(C3D_CONF_TMP, &m) ||
-            parse_cluster_3d_conf_file(C3D_CONF_PERM, &m)) {
-            mode = m;
-        }
-    }
-    g_c3d_cached_mode = mode;
-    return mode;
-}
-
-static void sync_nav_active_to_shm(int active) {
-    g_nav_active = active ? 1 : 0;
-    if (g_shm) {
-        g_shm->nav_active = (uint32_t)g_nav_active;
-        carlife_shm_mb();
-    }
-}
-
 /* ---- 底层控制通道发送（大端 8B 帧头 + Protobuf 载荷）---- */
 
 static int send_raw_cmd(uint32_t msg_type, const uint8_t *payload, uint32_t len) {
@@ -557,7 +464,7 @@ static size_t pb_append_feature_kv(uint8_t *dst, size_t cap, const char *key, ui
     inner[il++] = 0x10u;
     il += pb_varint(inner + il, val);
 
-    if (il + 4u > cap) return 0;
+    if (il > sizeof(inner) || il + 4u > cap) return 0;
     size_t ol = 0;
     dst[ol++] = 0x12u;
     ol += pb_varint(dst + ol, (uint32_t)il);
@@ -654,10 +561,23 @@ static void map_carlife_turn_to_iap2(uint32_t raw, uint32_t *out_type, uint32_t 
 }
 
 static void write_state_atomic(const char *path, const char *buf, size_t len) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    /* QNX /tmp (/dev/shmem) 不支持 rename()；禁止先 O_TRUNC 清零，循环写满后再 ftruncate() 防短写截断 */
+    int fd = open(path, O_WRONLY | O_CREAT, 0666);
     if (fd >= 0) {
         fchmod(fd, 0666);
-        if (write(fd, buf, len) < 0) {}
+        size_t off = 0;
+        while (off < len) {
+            ssize_t wn = write(fd, buf + off, len - off);
+            if (wn < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (wn == 0) break;
+            off += (size_t)wn;
+        }
+        if (off == len) {
+            if (ftruncate(fd, (off_t)len) < 0) {}
+        }
         close(fd);
     }
 }
@@ -667,6 +587,7 @@ static void write_state_atomic(const char *path, const char *buf, size_t len) {
  * 仅使用 QNX 内置 kill/sleep/grep/echo，剥离 LD_PRELOAD 避免子进程递归注入。 */
 static void ensure_exit_reaper(void) {
 #ifdef __QNXNTO__
+    static int g_reaper_spawned = 0;
     if (g_reaper_spawned) return;
     g_reaper_spawned = 1;
     char cmd[512];
@@ -692,8 +613,7 @@ static void ensure_exit_reaper(void) {
 static void publish_carlife_nav(int active, uint32_t iap_type, uint32_t jtype,
                                 const char *desc, const char *road,
                                 uint32_t dist_to_man, uint32_t dist_rem, uint32_t time_rem) {
-    /* 无论是否关闭 HUD，均同步导航状态给独立 /carlife_h264_shm（供 mode=nav 判定） */
-    sync_nav_active_to_shm(active);
+    g_nav_active = active ? 1 : 0;
     if (file_exists(HUD_OFF_TMP)) return;
     if (active) ensure_exit_reaper();
     char buf[2048];
@@ -833,21 +753,12 @@ static void handle_raw_navi_next_turn(const uint8_t *buf, uint32_t len) {
     }
 }
 
-/* 断线/退导航时立即清空本库写入的 HUD 导航状态与独立 /carlife_h264_shm 活跃位 */
+/* 断线/退导航时立即清空本库写入的 HUD 导航状态 */
 static void clear_owned_outputs(const char *reason) {
     if (g_we_own_state || g_nav_active) {
         publish_carlife_nav(0, 0, 0, "", "", 0, 0, 0);
         g_last_navi_ms = 0;
         plog("cleared HUD/cluster nav state (%s)", reason);
-    }
-    if (g_we_own_shm && g_shm) {
-        g_shm->nav_active = 0u;
-        carlife_shm_mb();
-        g_shm->flags &= ~CARLIFE_SHM_FLAG_ACTIVE;
-        carlife_shm_mb();
-        g_we_own_shm = 0;
-        g_shm_need_idr = 1;
-        plog("cleared carlife_h264_shm active flag (%s)", reason);
     }
 }
 
@@ -980,135 +891,6 @@ EXPORT int _ZN15CConnectManager11readCmdDataEPhj(void *self, unsigned char *buf,
                  sz > 2 ? g_cmd_scratch[2] : 0, sz > 3 ? g_cmd_scratch[3] : 0);
         }
     }
-}
-
-/* ---- 阶段二：独立 /carlife_h264_shm 写入（默认 mode=off 零额外开销）---- */
-
-/* 从 Annex-B 数据包中提取并缓存 SPS(7)/PPS(8)，并检测是否含 SPS 或 IDR(5) */
-static void h264_inspect_and_cache_sps_pps(const unsigned char *data, unsigned int len,
-                                           int *has_sps, int *has_idr) {
-    *has_sps = 0;
-    *has_idr = 0;
-    unsigned int scan = (len < 1024u) ? len : 1024u;
-    int sps_start = -1;
-    unsigned int sps_pps_end = 0;
-    for (unsigned int i = 0; i + 4u < scan; i++) {
-        unsigned int sc_len = 0;
-        if (data[i] == 0x00u && data[i + 1] == 0x00u) {
-            if (data[i + 2] == 0x01u) sc_len = 3u;
-            else if (data[i + 2] == 0x00u && data[i + 3] == 0x01u) sc_len = 4u;
-        }
-        if (sc_len == 0u || i + sc_len >= len) continue;
-        uint8_t nt = data[i + sc_len] & 0x1Fu;
-        if (nt == 7u) {
-            *has_sps = 1;
-            if (sps_start < 0) sps_start = (int)i;
-        } else if (nt == 8u) {
-            /* PPS 紧跟在 SPS 之后，继续向后找下一个 NAL 起点作为结束位置 */
-        } else {
-            if (sps_start >= 0 && sps_pps_end == 0u) {
-                sps_pps_end = i;
-            }
-            if (nt == 5u) *has_idr = 1;
-        }
-        i += sc_len;
-    }
-    if (sps_start >= 0) {
-        if (sps_pps_end == 0u) sps_pps_end = len;
-        unsigned int clen = sps_pps_end - (unsigned int)sps_start;
-        if (clen >= 8u && clen <= sizeof(g_sps_pps_buf)) {
-            memcpy(g_sps_pps_buf, data + sps_start, clen);
-            g_sps_pps_len = clen;
-        }
-    }
-}
-
-static void shm_write_h264(const unsigned char *data, unsigned int len) {
-    if (!data || len == 0 || len > (CARLIFE_SHM_RING_SIZE / 2u)) return;
-
-    /* 只要尚未缓存本会话 SPS/PPS，先做一次轻量包头扫描，确保运行中热开 cluster_3d 可秒出画面 */
-    if (g_sps_pps_len == 0u) {
-        int tmp_sps = 0, tmp_idr = 0;
-        h264_inspect_and_cache_sps_pps(data, len, &tmp_sps, &tmp_idr);
-    }
-
-    int mode = query_cluster_3d_mode(0);
-    /* 默认 mode=off 时直接早退：零 SHM 映射、零拷贝 */
-    if (mode == CARLIFE_C3D_OFF) {
-        if (g_we_own_shm && g_shm) {
-            g_shm->flags &= ~CARLIFE_SHM_FLAG_ACTIVE;
-            carlife_shm_mb();
-            g_we_own_shm = 0;
-        }
-        g_shm_need_idr = 1;
-        return;
-    }
-
-    int has_sps = 0, has_idr = 0;
-    h264_inspect_and_cache_sps_pps(data, len, &has_sps, &has_idr);
-
-    /* mode=nav 且当前未导航：只缓存 SPS/PPS 并保持 ACTIVE=0，不推送视频帧，零额外负载 */
-    if (mode == CARLIFE_C3D_NAV_ONLY && !g_nav_active) {
-        if (g_we_own_shm && g_shm) {
-            g_shm->nav_active = 0u;
-            g_shm->flags &= ~CARLIFE_SHM_FLAG_ACTIVE;
-            carlife_shm_mb();
-            g_we_own_shm = 0;
-        }
-        g_shm_need_idr = 1;
-        return;
-    }
-
-    if (!g_shm) {
-#ifndef HOST_PROBE_TEST
-        int fd = shm_open(CARLIFE_SHM_NAME, O_RDWR | O_CREAT, 0666);
-        if (fd < 0) return;
-        fchmod(fd, 0666);
-        if (ftruncate(fd, (off_t)sizeof(carlife_h264_shm_t)) != 0) {
-            close(fd);
-            return;
-        }
-        void *m = mmap(NULL, sizeof(carlife_h264_shm_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        close(fd);
-        if (m == MAP_FAILED) return;
-        g_shm = (carlife_h264_shm_t *)m;
-        if (g_shm->magic != CARLIFE_SHM_MAGIC || g_shm->version != CARLIFE_SHM_VERSION) {
-            carlife_shm_init_header(g_shm, (uint32_t)getpid());
-        }
-        g_shm_need_idr = 1;
-#else
-        return;
-#endif
-    }
-
-    /* 刷新元数据头：PID（抗 SIGKILL）、编码宽高、导航标志、最新触控时间戳 */
-    g_shm->owner_pid       = (uint32_t)getpid();
-    g_shm->src_w           = g_enc_w ? g_enc_w : g_req_w;
-    g_shm->src_h           = g_enc_h ? g_enc_h : g_req_h;
-    g_shm->nav_active      = (uint32_t)g_nav_active;
-    g_shm->touch_active_ms = g_last_touch_ms;
-
-    /* 热开启或刚进导航时等第一个 IDR/SPS 帧，并自动前置缓存 SPS/PPS 以便秒出画面 */
-    if (g_shm_need_idr) {
-        if (has_idr || has_sps) {
-            if (!has_sps && g_sps_pps_len > 0u) {
-                carlife_shm_ring_write(g_shm, g_sps_pps_buf, g_sps_pps_len);
-            }
-            carlife_shm_ring_write(g_shm, data, len);
-            g_shm_need_idr = 0;
-            plog("Cluster3D SHM synced on %s (mode=%d sps=%uB pkt=%uB src=%ux%u)",
-                 has_idr ? "IDR" : "SPS", mode, g_sps_pps_len, len,
-                 (unsigned)g_shm->src_w, (unsigned)g_shm->src_h);
-        }
-    } else {
-        if (has_idr && !has_sps && g_sps_pps_len > 0u) {
-            carlife_shm_ring_write(g_shm, g_sps_pps_buf, g_sps_pps_len);
-        }
-        carlife_shm_ring_write(g_shm, data, len);
-    }
-
-    carlife_shm_bump_heartbeat(g_shm, 1, mode == CARLIFE_C3D_NAV_ONLY);
-    g_we_own_shm = 1;
 }
 
 /* ---- 后台会话辅助线程：帧率解锁 + HUD 订阅 + 热调监控 ---- */
@@ -1266,11 +1048,6 @@ static void wrapped_enc_done(cl_video_enc_t *p) {
         g_enc_w = p->width;
         g_enc_h = p->height;
         g_enc_fps = p->frameRate;
-        g_sps_pps_len = 0u;
-        if (g_shm) {
-            g_shm->src_w = p->width;
-            g_shm->src_h = p->height;
-        }
         plog("VideoEncoderInitDone from phone: %ux%u@%ufps (HMI win=%ux%u)",
              p->width, p->height, p->frameRate, g_win_w, g_win_h);
     }
@@ -1317,8 +1094,7 @@ static void wrapped_mod_status(cl_mod_status_list_t *list) {
                     plog("ModuleStatus: NAVI=0 -> cleared HUD/cluster nav state");
                 }
             } else if (cur->moduleID == 2u && cur->statusID == 1u) {
-                /* 无论是否掩码原厂弹窗，均记录真实导航激活状态供仪表 3D 地图门控使用 */
-                sync_nav_active_to_shm(1);
+                g_nav_active = 1;
                 if (!file_exists(ALLOW_NAVI_POPUP_TMP)) {
                     cur->statusID = 0u;
                     plog("ModuleStatus: masked NAVI=1 -> 0 to suppress OEM cluster popup");
@@ -1421,23 +1197,14 @@ static void wrapped_video_data(unsigned char *data, unsigned int len) {
                  fps10 / 10u, fps10 % 10u, pkt10 / 10u, pkt10 % 10u,
                  kbps, g_enc_w, g_enc_h, g_enc_fps, mv10 / 10u, mv10 % 10u);
         }
-
-        shm_write_h264(data, len);
     }
     if (g_orig_video_cb) g_orig_video_cb(data, len);
 }
 
-/* ---- 触控坐标（默认直通，同时向 /carlife_h264_shm 写入触控活跃时间戳）---- */
+/* ---- 触控坐标（默认直通，按开关可选缩放）---- */
 
 static void scale_touch_xy(const char *tag, uint32_t *px, uint32_t *py) {
     if (tag[0] == 'M') g_stat_moves++;
-    if (!is_disabled()) {
-        uint64_t now = mono_ms();
-        g_last_touch_ms = now;
-        if (g_shm) {
-            g_shm->touch_active_ms = now;
-        }
-    }
     if (is_disabled() || !file_exists(FORCE_TOUCH_SCALE_TMP)) return;
     uint32_t ew = g_enc_w, eh = g_enc_h;
     uint32_t ww = g_win_w, wh = g_win_h;
@@ -1690,10 +1457,9 @@ static void carlife_probe_init(void) {
         load_skin_win_size();
         load_res_conf();
         clear_stale_carlife_state_on_boot();
-        int c3d = query_cluster_3d_mode(1);
-        plog("carlife_probe v3.0 loaded (pid=%d disabled=%d win=%ux%u req=%ux%u@%u c3d=%d bt_lock=%d shield=1)",
-             (int)getpid(), is_disabled(), g_win_w, g_win_h, g_req_w, g_req_h, g_req_fps,
-             c3d, is_bt_audio_locked());
+        plog("carlife_probe %s loaded (pid=%d disabled=%d win=%ux%u req=%ux%u@%u bt_lock=%d shield=1)",
+             TOUAREG_VERSION, (int)getpid(), is_disabled(), g_win_w, g_win_h,
+             g_req_w, g_req_h, g_req_fps, is_bt_audio_locked());
     }
     pthread_mutex_unlock(&g_lock);
 }
