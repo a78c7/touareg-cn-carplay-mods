@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "cluster_h264_shm.h"
+#include "cl_conf_parse.h"
 #include "clusterd_wd.h"
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
@@ -1230,6 +1231,164 @@ static void test_clusterd_wd_and_carpos_prio(void) {
     printf("  [PASS] Issue #14: clusterd_wd (<120kbps x12s, 60s cooldown, idr->wake 1), carpos prio-2 & cl_probe/wired teardown guard\n");
 }
 
+/* ---------------- 10. Issue #44 cl.conf / dash.conf 零截断流式解析回归 ---------------- */
+
+static void test_issue44_cl_dash_conf_streaming(void) {
+    static const int builtin_va[2][4] = {
+        { 520, 70, 920, 380 },
+        { 0, 0, 1920, 0 }
+    };
+    const char *repo_cl = "USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl.conf";
+    const char *repo_dash = "USB/未选模块/VW_HUD_3_CarPlayCluster/Update/dash.conf";
+    const char *cl_paths[1] = { repo_cl };
+
+    /* 10a. 官方默认 cl.conf（2089 B > 旧 2048 B 上限）必须 100% 完整解析全部 15 个 area 与末尾规则 */
+    cl_probe_conf_t pcfg;
+    assert(cl_conf_read_probe(cl_paths, 1, builtin_va, 2, 4, &pcfg) == 1);
+    assert(pcfg.line_truncated == 0);
+    assert(pcfg.va == 1);
+    assert(pcfg.tall == 960);
+    assert(pcfg.wide == 1920);
+    assert(pcfg.ui == -1);
+    assert(pcfg.va_n == 15);
+    assert(pcfg.va_rects[3][0] == 394 && pcfg.va_rects[3][2] == 800);
+    assert(pcfg.va_rects[13][0] == 449 && pcfg.va_rects[13][2] == 1440);
+    assert(pcfg.va_rects[14][0] == 0 && pcfg.va_rects[14][2] == 1498);
+
+    int trunc = 0;
+    /* 高德导航 -> rule=高德,1,0；开启 turn 补偿 -> 13/14 */
+    assert(cl_conf_pick_va(cl_paths, 1, "高德地图", 1, 0, 0, &trunc) == 0);
+    assert(cl_conf_pick_va(cl_paths, 1, "高德地图", 1, -1, 1, &trunc) == 13);
+    assert(cl_conf_pick_va(cl_paths, 1, "高德地图", 1, 1, 1, &trunc) == 14);
+    /* 百度导航 -> rule=百度,1,3（旧 2048 B 缓冲必截断丢失！） */
+    assert(cl_conf_pick_va(cl_paths, 1, "百度地图", 1, 0, 0, &trunc) == 3);
+    /* Apple 地图 -> rule=Apple,*,2（旧 2048 B 缓冲必截断丢失！） */
+    assert(cl_conf_pick_va(cl_paths, 1, "Apple", 0, 0, 0, &trunc) == 2);
+    assert(cl_conf_pick_va(cl_paths, 1, "Apple", 1, 0, 0, &trunc) == 2);
+    /* 通用兜底 -> rule=*,*,1（旧 2048 B 缓冲必截断丢失！） */
+    assert(cl_conf_pick_va(cl_paths, 1, "高德地图", 0, 0, 0, &trunc) == 1);
+    assert(cl_conf_pick_va(cl_paths, 1, "未知导航", 1, 0, 0, &trunc) == 1);
+    assert(trunc == 0);
+
+    assert(cl_conf_area_centre(cl_paths, 1, 0, NULL) == 4 + 1910 / 2);
+    assert(cl_conf_area_centre(cl_paths, 1, 3, NULL) == 394 + 800 / 2);
+    assert(cl_conf_area_centre(cl_paths, 1, 13, NULL) == 449 + 1440 / 2);
+    assert(cl_conf_area_centre(cl_paths, 1, 14, NULL) == 0 + 1498 / 2);
+    int tL = -1, tR = -1;
+    assert(cl_conf_turn_areas(cl_paths, 1, "高德地图", &tL, &tR, NULL) == 1);
+    assert(tL == 13 && tR == 14);
+
+    /* 10b. 官方默认 dash.conf（8576 B > 旧 8192 B 上限）必须 100% 解析出 amap_turn=3 */
+    int amap_mode = -1;
+    assert(cl_conf_read_amap_turn(repo_dash, &amap_mode, &trunc) == 1);
+    assert(amap_mode == 3 && trunc == 0);
+
+    /* 10c. 合成 >32 KB 超大配置文件 + >800 B 超长注释含伪键 + CRLF + 空临时文件回退 + 超长非注释行告警 */
+    char dir_tmpl[] = "/tmp/touareg_conf_t44_XXXXXX";
+    char *tdir = mkdtemp(dir_tmpl);
+    assert(tdir != NULL);
+    char p_empty[256], p_big_cl[256], p_big_dash[256], p_line1_dash[256], p_over_nonc[256];
+    snprintf(p_empty, sizeof p_empty, "%s/empty.conf", tdir);
+    snprintf(p_big_cl, sizeof p_big_cl, "%s/big_cl.conf", tdir);
+    snprintf(p_big_dash, sizeof p_big_dash, "%s/big_dash.conf", tdir);
+    snprintf(p_line1_dash, sizeof p_line1_dash, "%s/line1_dash.conf", tdir);
+    snprintf(p_over_nonc, sizeof p_over_nonc, "%s/over_nonc.conf", tdir);
+
+    FILE *fe = fopen(p_empty, "wb"); assert(fe != NULL); fclose(fe);
+
+    /* >32 KB cl.conf：前 34 KB 全是含超长注释与伪规则的注释行，末尾才是真实 area/turn/rule（带 CRLF） */
+    FILE *fc = fopen(p_big_cl, "wb");
+    assert(fc != NULL);
+    for (int i = 0; i < 40; i++) {
+        fputs("# ", fc);
+        for (int j = 0; j < 600; j++) fputc('x', fc);
+        fputs(" rule=百度,1,9 amap_turn=0 area=1,1,1,1\r\n", fc);
+    }
+    fputs("va = 1\r\ntall = 960\r\nwide = 2688\r\nui = 2\r\n", fc);
+    fputs("area=10,0,1900,960\r\narea=559,706,800,160\r\narea=394,706,800,160\r\n", fc);
+    fputs("turn=高德,1,2\r\nrule=高德,1,0\r\nrule=百度,1,2\r\nrule=Apple,*,1\r\nrule=*,*,0\r\n", fc);
+    fclose(fc);
+
+    /* 空优先文件应自动跳过并回退至 p_big_cl */
+    const char *pair[2] = { p_empty, p_big_cl };
+    cl_probe_conf_t big_cfg;
+    assert(cl_conf_read_probe(pair, 2, builtin_va, 2, 4, &big_cfg) == 1);
+    assert(big_cfg.line_truncated == 0);
+    assert(big_cfg.va == 1 && big_cfg.tall == 960 && big_cfg.wide == 2688 && big_cfg.ui == 2 && big_cfg.va_n == 3);
+    assert(strcmp(big_cfg.loaded_path, p_big_cl) == 0);
+    trunc = 0;
+    assert(cl_conf_pick_va(pair, 2, "百度地图", 1, 0, 0, &trunc) == 2);
+    assert(cl_conf_pick_va(pair, 2, "Apple", 0, 0, 0, &trunc) == 1);
+    assert(cl_conf_pick_va(pair, 2, "高德地图", 1, -1, 1, &trunc) == 1);
+    assert(cl_conf_area_centre(pair, 2, 2, &trunc) == 394 + 800 / 2);
+    assert(cl_conf_turn_areas(pair, 2, "高德地图", &tL, &tR, &trunc) == 1 && tL == 1 && tR == 2);
+    assert(trunc == 0);
+
+    /* >32 KB dash.conf：前 34 KB 含超长注释与伪 amap_turn=0，末尾才是 amap_turn=3（带 CRLF） */
+    FILE *fd = fopen(p_big_dash, "wb");
+    assert(fd != NULL);
+    for (int i = 0; i < 40; i++) {
+        fputs("# ", fd);
+        for (int j = 0; j < 600; j++) fputc('y', fd);
+        fputs(" amap_turn=0\r\n", fd);
+    }
+    fputs("amap_turn_extra=0\r\n  amap_turn = 3\r\n", fd);
+    fclose(fd);
+    amap_mode = 0; trunc = 0;
+    assert(cl_conf_read_amap_turn(p_big_dash, &amap_mode, &trunc) == 1);
+    assert(amap_mode == 3 && trunc == 0);
+
+    /* 首行无前导换行也必须命中 amap_turn=3（旧 strstr("\namap_turn=") 漏检） */
+    FILE *f1 = fopen(p_line1_dash, "wb");
+    assert(f1 != NULL);
+    fputs("amap_turn=3\n", f1);
+    fclose(f1);
+    amap_mode = 0;
+    assert(cl_conf_read_amap_turn(p_line1_dash, &amap_mode, NULL) == 1 && amap_mode == 3);
+
+    /* 非注释行超 511 B 必须上报截断告警 */
+    FILE *fo = fopen(p_over_nonc, "wb");
+    assert(fo != NULL);
+    fputs("items=", fo);
+    for (int j = 0; j < 600; j++) fputc('a', fo);
+    fputs("\namap_turn=3\n", fo);
+    fclose(fo);
+    amap_mode = 0; trunc = 0;
+    assert(cl_conf_read_amap_turn(p_over_nonc, &amap_mode, &trunc) == 1);
+    assert(amap_mode == 3 && trunc == 1);
+
+    unlink(p_empty); unlink(p_big_cl); unlink(p_big_dash); unlink(p_line1_dash); unlink(p_over_nonc);
+    rmdir(tdir);
+
+    /* 10d. 静态防回归守卫：确认 clusterd.c / cl_probe.c 已彻底清除 2048/8192 固定配置缓冲并引用 cl_conf_parse.h */
+    {
+        FILE *f = fopen("src/clusterd/clusterd.c", "rb");
+        assert(f != NULL);
+        int has_inc = 0;
+        char ln[512];
+        while (fgets(ln, sizeof ln, f)) {
+            if (strstr(ln, "cl_conf_parse.h")) has_inc = 1;
+            assert(strstr(ln, "cf[2048]") == NULL);
+            assert(strstr(ln, "dc[8192]") == NULL);
+        }
+        fclose(f);
+        assert(has_inc == 1);
+    }
+    {
+        FILE *f = fopen("src/cluster-probe/cl_probe.c", "rb");
+        assert(f != NULL);
+        int has_inc = 0;
+        char ln[512];
+        while (fgets(ln, sizeof ln, f)) {
+            if (strstr(ln, "cl_conf_parse.h")) has_inc = 1;
+            assert(strstr(ln, "char b[2048]") == NULL);
+        }
+        fclose(f);
+        assert(has_inc == 1);
+    }
+    printf("  [PASS] Issue #44: cl.conf (2089B) & dash.conf (8576B) & >32KB streaming parser + long-comment drain + regression guard\n");
+}
+
 int main(void) {
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
@@ -1241,6 +1400,7 @@ int main(void) {
     test_v23_media_hardening();
     test_v23_theme_reload_hardening();
     test_clusterd_wd_and_carpos_prio();
+    test_issue44_cl_dash_conf_streaming();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

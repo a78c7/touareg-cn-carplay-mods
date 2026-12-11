@@ -59,6 +59,7 @@ static const char *cl_disp_id(void) { const char *e = getenv("CL_DISPID"); retur
 #include <unistd.h>
 #include <stdint.h>
 #include <time.h>
+#include "cl_conf_parse.h"
 
 #ifdef USE_DASH
 #include "dash.c"                 /* v16/v21: cluster info box, items chosen in dash.conf */
@@ -1427,12 +1428,14 @@ static void read_crop_conf(void) {
     static const char *paths[] = { "/tmp/cl.conf", "/mnt/app/eso/bin/apps/cluster/cl.conf" };
     for (unsigned i = 0; i < 2; i++) {
         FILE *f = fopen(paths[i], "r"); if (!f) continue;
-        char l[128]; int v;
-        while (fgets(l, sizeof l, f)) {
-            if (sscanf(l, " croptop = %d", &v) == 1) g_crop_top = v;
-            else if (sscanf(l, " view = %d", &v) == 1) g_view = v < 60 ? 60 : v > 100 ? 100 : v;
-            else if (sscanf(l, " anchor_y = %d", &v) == 1) g_anchor_y = v < 100 ? 100 : v > 630 ? 630 : v;
-            else if (sscanf(l, " acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
+        char l[CL_CONF_LINE_MAX]; int v;
+        while (cl_conf_fgets_line(f, l, sizeof l, NULL)) {
+            char *p = cl_conf_ltrim(l);
+            if (*p == '\0' || *p == '#') continue;
+            if (sscanf(p, "croptop = %d", &v) == 1) g_crop_top = v;
+            else if (sscanf(p, "view = %d", &v) == 1) g_view = v < 60 ? 60 : v > 100 ? 100 : v;
+            else if (sscanf(p, "anchor_y = %d", &v) == 1) g_anchor_y = v < 100 ? 100 : v > 630 ? 630 : v;
+            else if (sscanf(p, "acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
         }
         fclose(f);
         break;
@@ -1440,10 +1443,12 @@ static void read_crop_conf(void) {
     /* v19.2: dash.conf (refreshed by every USB install, edited by 改装设置) wins: car_up = always, acc_up = with ACC */
     FILE *f = fopen("/mnt/app/eso/bin/apps/cluster/dash.conf", "r");
     if (f) {
-        char l[128]; int v;
-        while (fgets(l, sizeof l, f)) {
-            if (sscanf(l, " car_up = %d", &v) == 1) g_car_up = v < 0 ? 0 : v;
-            else if (sscanf(l, " acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
+        char l[CL_CONF_LINE_MAX]; int v;
+        while (cl_conf_fgets_line(f, l, sizeof l, NULL)) {
+            char *p = cl_conf_ltrim(l);
+            if (*p == '\0' || *p == '#') continue;
+            if (sscanf(p, "car_up = %d", &v) == 1) g_car_up = v < 0 ? 0 : v;
+            else if (sscanf(p, "acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
         }
         fclose(f);
     }
@@ -2386,8 +2391,8 @@ static uint64_t        g_dash_poll_ms;
 static int dash_read_conf_file(const char *const *paths) {
     for (unsigned i = 0; i < 2; i++) {
         FILE *f = fopen(paths[i], "r"); if (!f) continue;
-        char l[512];
-        while (fgets(l, sizeof l, f)) {
+        char l[CL_CONF_LINE_MAX];
+        while (cl_conf_fgets_line(f, l, sizeof l, NULL)) {
             if (!nav_read_conf_line(l)) dash_read_conf_line(l);
         }
         fclose(f);

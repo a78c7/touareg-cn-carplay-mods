@@ -24,6 +24,7 @@ typedef struct {
     int ticks_n, needle_n, seg_n, bi_n, range_n, text_n, dash_n, nav_n, arrow_n;
     int cover_blur_n, cover_n, media_text_n;
     int dash_left_n, dash_right_n, nav_left_n, nav_right_n;
+    int sleep_ms_on_clear;
     float last_r, last_g, last_b, last_a;
     float cover_rots[16];
     int   cover_rot_n;
@@ -31,7 +32,16 @@ typedef struct {
     char last_arrow[32];
 } mock_rec_t;
 
-static void m_clear(void *u, float r, float g, float b, float a) { mock_rec_t *m = (mock_rec_t *)u; m->clear_n++; m->last_r = r; m->last_g = g; m->last_b = b; m->last_a = a; }
+static void m_clear(void *u, float r, float g, float b, float a) {
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->clear_n++; m->last_r = r; m->last_g = g; m->last_b = b; m->last_a = a;
+    if (m->sleep_ms_on_clear > 0) {
+        struct timespec ts;
+        ts.tv_sec = m->sleep_ms_on_clear / 1000;
+        ts.tv_nsec = (long)(m->sleep_ms_on_clear % 1000) * 1000000L;
+        nanosleep(&ts, NULL);
+    }
+}
 static void m_map(void *u, float x, float y, float w, float h, const v23_map_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)o; ((mock_rec_t *)u)->map_n++; }
 static void m_shader(void *u, const v23_shader_opts_t *o) { (void)o; ((mock_rec_t *)u)->shader_n++; }
 static void m_rect(void *u, float x, float y, float w, float h, const v23_rect_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)o; ((mock_rec_t *)u)->rect_n++; }
@@ -647,6 +657,83 @@ int main(void) {
         v23_sandbox_destroy(&sb);
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
+    /* 14. Issue #14: cold-start load timeout (>=800ms + distinct message) + thread CPU time preemption immunity + wall cap */
+    {
+        if (V23_LOAD_TIMEOUT_US < 800000ULL || V23_LOAD_TIMEOUT_US > 2000000ULL ||
+            V23_FRAME_TIMEOUT_US != 80000ULL || V23_FRAME_WALL_TIMEOUT_US < 400000ULL) {
+            fprintf(stderr, "FAIL Issue #14 timeout constants out of expected range\n");
+            fails++;
+        }
+
+        /* 14a. 冷启动顶层死循环必须报「加载编译超时 (>1000ms...)」，绝不与单帧 >80ms 混用误导文案 */
+        {
+            mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+            v23_draw_ops_t ops = make_ops(&rec);
+            v23_sandbox_t sb;
+            v23_sandbox_init(&sb, &ops);
+            const char *load_loop = "while(true){}\nconst THEME={id:'x'}; function render(){}\n";
+            int lrc = v23_sandbox_load_code(&sb, "load_loop.js", load_loop, strlen(load_loop));
+            if (lrc == 0 || sb.guard.timed_out != 1 || sb.guard.phase != V23_PHASE_LOAD ||
+                strstr(sb.last_err, "加载") == NULL || strstr(sb.last_err, ">1000ms") == NULL ||
+                strstr(sb.last_err, "单帧") != NULL || strstr(sb.last_err, ">80ms") != NULL) {
+                fprintf(stderr, "FAIL Issue #14 load timeout distinct message: rc=%d to=%d ph=%d err='%s'\n",
+                        lrc, sb.guard.timed_out, sb.guard.phase, sb.last_err);
+                fails++;
+            }
+            v23_sandbox_destroy(&sb);
+        }
+
+        /* 14b. 模拟原厂 5.000s 高优进程抢占 150ms（挂钟 >80ms，但线程 CPU <50ms）：
+         *      回调内 nanosleep(150ms) 后继续执行 >15000 次 JS 迭代必触发 QuickJS interrupt_cb，绝不能误杀！ */
+        {
+            uint64_t cpu_probe = 0;
+            if (v23_thread_cpu_us(&cpu_probe)) {
+                mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+                rec.sleep_ms_on_clear = 150;
+                v23_draw_ops_t ops = make_ops(&rec);
+                v23_sandbox_t sb;
+                v23_sandbox_init(&sb, &ops);
+                const char *preempt_js =
+                    "const THEME={id:'preempt_ok',name:'抗抢占验证'};\n"
+                    "function render(ctx, bus) {\n"
+                    "  ctx.clear(0,0,0,1);\n"
+                    "  var s = 0; for (var i = 0; i < 20000; i++) s += (i & 3);\n"
+                    "  ctx.text(String(s), 100, 100);\n"
+                    "}\n";
+                v23_bus_t bus = make_bus(1, 0);
+                uint64_t out_us = 0;
+                if (v23_sandbox_load_code(&sb, "preempt_ok.js", preempt_js, strlen(preempt_js)) != 0 ||
+                    v23_sandbox_render_frame(&sb, &bus, &out_us, NULL) != 0 ||
+                    sb.guard.timed_out != 0 ||
+                    sb.guard.last_wall_us < 140000ULL ||
+                    sb.guard.last_cpu_us >= 80000ULL ||
+                    out_us >= 80000ULL) {
+                    fprintf(stderr, "FAIL Issue #14 preemption immunity: to=%d wall=%llu cpu=%llu out=%llu err='%s'\n",
+                            sb.guard.timed_out, (unsigned long long)sb.guard.last_wall_us,
+                            (unsigned long long)sb.guard.last_cpu_us, (unsigned long long)out_us, sb.last_err);
+                    fails++;
+                }
+                v23_sandbox_destroy(&sb);
+
+                /* 14c. 挂钟硬兜底上限（>500ms 阻塞后进入 JS 迭代）：必须触发 timed_out=2 并输出挂钟超时文案 */
+                memset(&rec, 0, sizeof(rec));
+                rec.sleep_ms_on_clear = 530;
+                v23_draw_ops_t ops2 = make_ops(&rec);
+                v23_sandbox_init(&sb, &ops2);
+                if (v23_sandbox_load_code(&sb, "wall_cap.js", preempt_js, strlen(preempt_js)) != 0 ||
+                    v23_sandbox_render_frame(&sb, &bus, NULL, NULL) == 0 ||
+                    sb.guard.timed_out != 2 ||
+                    strstr(sb.last_err, "挂钟超时") == NULL || strstr(sb.last_err, ">500ms") == NULL) {
+                    fprintf(stderr, "FAIL Issue #14 wall-cap fallback: to=%d wall=%llu cpu=%llu err='%s'\n",
+                            sb.guard.timed_out, (unsigned long long)sb.guard.last_wall_us,
+                            (unsigned long long)sb.guard.last_cpu_us, sb.last_err);
+                    fails++;
+                }
+                v23_sandbox_destroy(&sb);
+            }
+        }
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + cold-start + 72KB/140KB + night + gear/iAP2/fuel/13-BC/ETA/tires + v23.5 + music_demo)\n");
     return fails;
 }

@@ -3119,11 +3119,14 @@ static int v23_run_gl_loop(int with_carplay_map) {
                             fallback_active = 1;
                             if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                             snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err[0] ? user_sb->last_err : "皮肤加载失败");
+                            double load_cpu_ms = (double)user_sb->guard.last_cpu_us / 1000.0;
+                            double load_wall_ms = (double)user_sb->guard.last_wall_us / 1000.0;
                             v23_sandbox_destroy(user_sb);
                             char bm[320];
                             snprintf(bm, sizeof(bm), "AI 皮肤加载报错（%.180s）· 已自动回退内置默认皮肤", cur_err);
                             v23_set_banner(gc, bm, 2, 8);
-                            v23_diag("theme load error: %s", cur_err);
+                            v23_diag("theme load error (cpu=%.1fms wall=%.1fms): %s",
+                                     load_cpu_ms, load_wall_ms, cur_err);
                         } else {
                             const v23_file_sig_t *lsig = (act == V23_WATCH_LOAD_LIVE) ? &live_sig : &saved_sig;
                             using_user = 1;
@@ -3133,8 +3136,10 @@ static int v23_run_gl_loop(int with_carplay_map) {
                             char bm[200];
                             snprintf(bm, sizeof(bm), "已热加载 60fps 皮肤：%s（共 %d 套）", user_sb->metas[0].name, user_sb->entry_count);
                             v23_set_banner(gc, bm, 0, 3);
-                            v23_diag("theme loaded ok: %s (%d entries, src=%s mt=%lld sz=%llu ino=%llu)",
-                                     user_sb->metas[0].name, user_sb->entry_count, load_src,
+                            v23_diag("theme loaded ok: %s (%d entries, cpu=%.1fms wall=%.1fms, src=%s mt=%lld sz=%llu ino=%llu)",
+                                     user_sb->metas[0].name, user_sb->entry_count,
+                                     (double)user_sb->guard.last_cpu_us / 1000.0,
+                                     (double)user_sb->guard.last_wall_us / 1000.0, load_src,
                                      (long long)lsig->mtime, (unsigned long long)flen, (unsigned long long)lsig->ino);
                         }
                         if (fcode) free(fcode);
@@ -3336,12 +3341,16 @@ static int v23_run_gl_loop(int with_carplay_map) {
                     /* 偶发 1~2 帧超 80ms（如 QNX 调度/GC/字形首次光栅化毛刺）：
                      * 首帧已上屏后直接跳过本帧 eglSwapBuffers 保持上一帧用户皮肤不变，并设 force_clear_next=1 强制下帧清黑 */
                     if (ready_written) {
-                        v23_diag("theme timeout spike (%d/3, %.1fms), holding previous frame", timeout_streak, (double)js_us / 1000.0);
+                        v23_diag("theme timeout spike (%d/3, cpu=%.1fms wall=%.1fms), holding previous frame",
+                                 timeout_streak, (double)user_sb->guard.last_cpu_us / 1000.0,
+                                 (double)user_sb->guard.last_wall_us / 1000.0);
                         gc->pending_clear = 0;
                         gc->force_clear_next = 1;
                         skip_swap = 1;
                     } else {
-                        v23_diag("theme timeout spike (%d/3, %.1fms) before first frame, drawing fallback", timeout_streak, (double)js_us / 1000.0);
+                        v23_diag("theme timeout spike (%d/3, cpu=%.1fms wall=%.1fms) before first frame, drawing fallback",
+                                 timeout_streak, (double)user_sb->guard.last_cpu_us / 1000.0,
+                                 (double)user_sb->guard.last_wall_us / 1000.0);
                         gl_ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                         gl_Clear(GL_COLOR_BUFFER_BIT);
                         gc->pending_clear = 0;

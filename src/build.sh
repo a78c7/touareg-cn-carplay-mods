@@ -17,6 +17,35 @@ EXE_START="--dynamic-linker=/usr/lib/ldqnx.so.2 $L/crt1.o $L/crti.o $L/crtbegin.
 EXE_END="$L/crtend.o $L/crtn.o"
 cd "$(dirname "$0")"; mkdir -p out
 
+# 0) Build-time assertion (Issue #44): verify streaming config parser & default cl.conf / dash.conf completeness
+if ! grep -q "cl_conf_parse.h" clusterd/clusterd.c || ! grep -q "cl_conf_parse.h" cluster-probe/cl_probe.c; then
+    echo "ERROR: clusterd.c / cl_probe.c must use common/cl_conf_parse.h streaming parser" >&2
+    exit 1
+fi
+USB_CL_CONF="../USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl.conf"
+USB_DASH_CONF="../USB/未选模块/VW_HUD_3_CarPlayCluster/Update/dash.conf"
+if [ -f "$USB_CL_CONF" ] && [ -f "$USB_DASH_CONF" ] && command -v cc >/dev/null 2>&1; then
+    cat > out/.check_conf.c <<'EOF'
+#include <assert.h>
+#include "cl_conf_parse.h"
+int main(int argc, char **argv) {
+    static const int def_va[1][4] = {{0,0,1920,0}};
+    const char *p[1] = { argv[1] };
+    cl_probe_conf_t pc; int amap = -1, tr = 0;
+    assert(argc >= 3);
+    assert(cl_conf_read_probe(p, 1, def_va, 1, 4, &pc) == 1 && pc.va_n >= 15 && pc.line_truncated == 0);
+    assert(cl_conf_pick_va(p, 1, "高德地图", 1, 0, 0, &tr) == 0);
+    assert(cl_conf_pick_va(p, 1, "百度地图", 1, 0, 0, &tr) == 3);
+    assert(cl_conf_pick_va(p, 1, "Apple", 0, 0, 0, &tr) == 2);
+    assert(cl_conf_pick_va(p, 1, "其他", 0, 0, 0, &tr) == 1);
+    assert(cl_conf_read_amap_turn(argv[2], &amap, &tr) == 1 && amap == 3 && tr == 0);
+    return 0;
+}
+EOF
+    cc -Icommon out/.check_conf.c -o out/.check_conf && ./out/.check_conf "$USB_CL_CONF" "$USB_DASH_CONF"
+    rm -f out/.check_conf.c out/.check_conf
+fi
+
 # 1) cl_probe.so - LD_PRELOAD into dio_manager (100% clean-room PolyForm Noncommercial 1.0.0)
 #    + wired/cl_wired_rg.c & cl_wired.c: clean-room iAP2 Route Guidance for wired CarPlay (Cinemo stack)
 WI="-Icluster-probe/wired"

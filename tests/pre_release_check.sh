@@ -100,6 +100,24 @@ if not tpl_m or json.loads(tpl_m.group(1)) != read('tools/preview/my_theme.js'):
 if not os.path.isfile('LICENSE.ADDITIONAL-TERMS.md'):
     errors.append('missing LICENSE.ADDITIONAL-TERMS.md')
 
+# Issue #44: verify default cl.conf / dash.conf rules & streaming parser guards
+cl_txt = read('USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl.conf')
+dash_txt = read('USB/未选模块/VW_HUD_3_CarPlayCluster/Update/dash.conf')
+for req in ['turn=高德,13,14', 'rule=高德,1,0', 'rule=百度,1,3', 'rule=Apple,*,2', 'rule=*,*,1']:
+    if req not in cl_txt:
+        errors.append(f'cl.conf missing required rule: {req}')
+if len(re.findall(r'^area=', cl_txt, re.M)) < 15:
+    errors.append('cl.conf has fewer than 15 area= entries')
+if not re.search(r'^amap_turn=3\s*$', dash_txt, re.M):
+    errors.append('dash.conf missing amap_turn=3')
+for src_p, bad_tok in [
+    ('src/clusterd/clusterd.c', 'cf[2048]'),
+    ('src/clusterd/clusterd.c', 'dc[8192]'),
+    ('src/cluster-probe/cl_probe.c', 'char b[2048]'),
+]:
+    if bad_tok in read(src_p):
+        errors.append(f'{src_p}: regressed fixed config buffer {bad_tok}')
+
 if errors:
     print('PRE-RELEASE CHECK FAILED:')
     for e in errors:

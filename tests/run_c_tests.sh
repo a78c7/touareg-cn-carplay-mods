@@ -38,8 +38,8 @@ $CC -fsanitize=address,undefined \
     -lm -o "$TMPDIR_TESTS/test_v23_theme"
 "$TMPDIR_TESTS/test_v23_theme"
 
-echo "[5/5] test_glitch_fixes (SHM V2 ABI + cl_probe NAL/AEAD + v23 3-slot/shield/atlas, ASan + UBSan)..."
-$CC $SAN_FLAGS -fno-sanitize-recover=all -Isrc/cl_render -Isrc/cluster-probe -Isrc/clusterd \
+echo "[5/5] test_glitch_fixes (SHM V2 ABI + cl_probe NAL/AEAD + v23 3-slot/shield/atlas + Issue #44 streaming conf, ASan + UBSan)..."
+$CC $SAN_FLAGS -fno-sanitize-recover=all -Isrc/common -Isrc/cl_render -Isrc/cluster-probe -Isrc/clusterd \
     tests/test_glitch_fixes.c -lpthread -o "$TMPDIR_TESTS/test_glitch_fixes"
 "$TMPDIR_TESTS/test_glitch_fixes"
 

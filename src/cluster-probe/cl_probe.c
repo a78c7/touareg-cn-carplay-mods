@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include "cl_chacha.h"
 #include "aeabi_shim.h"
+#include "cl_conf_parse.h"
 #include "cl_nal_pack.h"
 #include "../cl_render/cluster_h264_shm.h"
 
@@ -80,38 +81,28 @@ static const char *UI_URLS[] = {
 #define UI_N ((int)(sizeof UI_URLS / sizeof UI_URLS[0]))
 static void plog(const char *fmt, ...);
 static void read_conf(void) {
-    static const char *paths[] = { "/tmp/cl.conf", "/mnt/app/eso/bin/apps/cluster/cl.conf" };
-    g_cfg_va = 0; g_cfg_tall = CLUSTER_H_STD; g_cfg_ui = -1; g_cfg_wide = CLUSTER_W;
-    g_va_n = VA_BUILTIN; memcpy(g_va, VA, sizeof VA);
-    for (unsigned i = 0; i < 2; i++) {
-        int fd = open(paths[i], O_RDONLY); if (fd < 0) continue;
-        char b[2048]; int n = read(fd, b, sizeof b - 1); close(fd);
-        if (n <= 0) continue;
-        b[n] = 0;
-        int own = 0;
-        for (char *l = strtok(b, "\n"); l; l = strtok(NULL, "\n")) {
-            int v;
-            if (sscanf(l, " va = %d", &v) == 1) g_cfg_va = v;
-            else if (sscanf(l, " tall = %d", &v) == 1) g_cfg_tall = v;
-            else if (sscanf(l, " ui = %d", &v) == 1) g_cfg_ui = v;
-            else if (sscanf(l, " wide = %d", &v) == 1) g_cfg_wide = v;
-            else {
-                int a[4];
-                if (sscanf(l, " area = %d , %d , %d , %d", &a[0], &a[1], &a[2], &a[3]) == 4) {
-                    if (!own) { own = 1; g_va_n = 0; }
-                    if (g_va_n < VA_MAX) { memcpy(g_va[g_va_n], a, sizeof a); g_va_n++; }
-                }
-            }
+    static const char *paths[2] = { "/tmp/cl.conf", "/mnt/app/eso/bin/apps/cluster/cl.conf" };
+    cl_probe_conf_t cfg;
+    if (cl_conf_read_probe(paths, 2, VA, VA_BUILTIN, UI_N, &cfg)) {
+        g_cfg_va = cfg.va;
+        g_cfg_tall = cfg.tall;
+        g_cfg_ui = cfg.ui;
+        g_cfg_wide = cfg.wide;
+        g_va_n = cfg.va_n;
+        memcpy(g_va, cfg.va_rects, (size_t)cfg.va_n * sizeof(g_va[0]));
+        if (cfg.line_truncated) {
+            plog("conf %s: WARNING overlong non-comment line (>511B) truncated", cfg.loaded_path);
         }
-        if (g_cfg_va < 0 || g_cfg_va >= VA_N) g_cfg_va = 0;
-        if (g_cfg_tall < CLUSTER_H_STD || g_cfg_tall > 1080) g_cfg_tall = CLUSTER_H_STD;
-        g_cfg_tall &= ~15;
-        if (g_cfg_wide < CLUSTER_W || g_cfg_wide > 2880) g_cfg_wide = CLUSTER_W;
-        g_cfg_wide &= ~15;
-        if (g_cfg_ui >= UI_N) g_cfg_ui = -1;
-        plog("conf %s: va=%d tall=%d wide=%d ui=%d areas=%d", paths[i], g_cfg_va, g_cfg_tall, g_cfg_wide, g_cfg_ui, g_va_n);
+        plog("conf %s: va=%d tall=%d wide=%d ui=%d areas=%d",
+             cfg.loaded_path, g_cfg_va, g_cfg_tall, g_cfg_wide, g_cfg_ui, g_va_n);
         return;
     }
+    g_cfg_va = cfg.va;
+    g_cfg_tall = cfg.tall;
+    g_cfg_ui = cfg.ui;
+    g_cfg_wide = cfg.wide;
+    g_va_n = cfg.va_n;
+    memcpy(g_va, cfg.va_rects, (size_t)cfg.va_n * sizeof(g_va[0]));
     plog("conf: none, defaults va=0 tall=640 ui=-1");
 }
 #define CLUSTER_UUID "C1057E12-A0D1-4E20-B0C0-1057E12A0D10"

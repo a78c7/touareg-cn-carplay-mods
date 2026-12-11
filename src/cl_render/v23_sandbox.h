@@ -5,7 +5,8 @@
  *   - 零 QNX / EGL / Screen 平台依赖，既可由 cl_render (v23_gles.c) 直接包含运行在车机 Tegra K1 上，
  *     也可在主机/CI 直接编译并用 ASan + UBSan 进行全量单元测试。
  *   - 安全三防线：128 KB 单文件上限 + 4 MB 精确字节内存封顶（JS_NewRuntime2 16B 对齐追踪分配器，
- *     零 malloc_usable_size 依赖）+ 256 KB 栈上限 + 单帧 80 ms 硬中断掐断 + 物理移除 eval / Function。
+ *     零 malloc_usable_size 依赖）+ 256 KB 栈上限 + 单帧 80 ms 线程 CPU 硬中断（配合 500 ms 挂钟兜底，
+ *     免疫 QNX 5.000s 高优进程抢占误杀）+ 冷启动 1000 ms CPU / 5000 ms 挂钟加载守卫 + 物理移除 eval / Function。
  *   - 兼容单皮肤 (THEME + render) 与单文件多皮肤包 (const THEMES = [ ... ]，最多 8 套)。
  *   - 所有冷车未就绪信号（NaN / -999）强制兜底为有限数字 0 并提供 bus.ready.*，杜绝 .toFixed() 崩溃。
  *
@@ -24,6 +25,9 @@
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
+#if defined(__QNX__) || defined(__QNXNTO__)
+#include <pthread.h>
+#endif
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -33,11 +37,13 @@
 #pragma GCC diagnostic pop
 #endif
 
-#define V23_JS_MEM_LIMIT_BYTES   (4u * 1024u * 1024u)  /* 4 MB 严格内存封顶 */
-#define V23_JS_STACK_LIMIT_BYTES (256u * 1024u)        /* 256 KB 递归栈上限 */
-#define V23_FRAME_TIMEOUT_US     80000ULL              /* 80 ms 单帧硬中断（防死循环，同时充分容忍 ARMv7 偶发 QNX 调度/GC/字形光栅化抖动） */
-#define V23_LOAD_TIMEOUT_US      120000ULL             /* 120 ms 编译加载超时 */
-#define V23_MAX_THEME_BYTES      (128u * 1024u)        /* 128 KB 单文件上限 */
+#define V23_JS_MEM_LIMIT_BYTES     (4u * 1024u * 1024u)  /* 4 MB 严格内存封顶 */
+#define V23_JS_STACK_LIMIT_BYTES   (256u * 1024u)        /* 256 KB 递归栈上限 */
+#define V23_FRAME_TIMEOUT_US       80000ULL              /* 80 ms 单帧线程 CPU 硬中断（防死循环，免疫原厂 5.000s 高优进程抢占误杀，#14） */
+#define V23_FRAME_WALL_TIMEOUT_US  500000ULL             /* 500 ms 单帧挂钟硬兜底（防长时间阻塞/死等，完整容忍 >150ms 原厂抢占尖峰） */
+#define V23_LOAD_TIMEOUT_US        1000000ULL            /* 1000 ms 冷启动编译加载线程 CPU 超时（兼容 115KB 多皮肤包冷启字库加载期，#14） */
+#define V23_LOAD_WALL_TIMEOUT_US   5000000ULL            /* 5000 ms 冷启动加载挂钟硬兜底 */
+#define V23_MAX_THEME_BYTES        (128u * 1024u)        /* 128 KB 单文件上限 */
 #define V23_MAX_SHADER_BYTES     8192u                 /* 8 KB 自定义 GLSL 上限 */
 #define V23_MAX_THEMES_PER_FILE  8
 #define V23_MAX_POLY_PTS         64
@@ -212,9 +218,20 @@ typedef struct {
     int  has_shader;
 } v23_theme_meta_t;
 
+#define V23_PHASE_NONE  0
+#define V23_PHASE_LOAD  1
+#define V23_PHASE_FRAME 2
+
 typedef struct {
-    uint64_t deadline_us;
-    int      timed_out;
+    uint64_t wall_start_us;
+    uint64_t wall_deadline_us;   /* 挂钟硬兜底截止时刻（0 表示未启用守卫） */
+    uint64_t cpu_start_us;
+    uint64_t cpu_budget_us;      /* 线程真实 CPU 预算（单帧 80ms / 冷启加载 1000ms） */
+    int      have_cpu_clock;     /* 本次执行是否成功采样线程 CPU 时钟 */
+    int      phase;              /* V23_PHASE_LOAD / V23_PHASE_FRAME */
+    int      timed_out;          /* 0=未超时, 1=CPU(或无CPU时钟时的挂钟)超时, 2=挂钟硬兜底超时 */
+    uint64_t last_wall_us;       /* 最近一次加载/渲染的挂钟耗时 (us) */
+    uint64_t last_cpu_us;        /* 最近一次加载/渲染的线程 CPU 耗时 (us) */
     uint32_t draw_calls;
     const v23_draw_ops_t *ops;
 } v23_guard_t;
@@ -275,6 +292,30 @@ static inline uint64_t v23_now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+}
+
+/* 读取当前线程累计 CPU 执行时间（us）：优先标准 POSIX CLOCK_THREAD_CPUTIME_ID，
+ * QNX 6.6 下若直接传 CLOCK_THREAD_CPUTIME_ID 失败则自动回退 pthread_getcpuclockid(pthread_self())；
+ * 被高优系统守护进程抢占切出期间不累加，彻底避免误杀正常皮肤（Issue #14）。 */
+static inline int v23_thread_cpu_us(uint64_t *out_us) {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+        if (out_us) *out_us = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+        return 1;
+    }
+#endif
+#if defined(__QNX__) || defined(__QNXNTO__)
+    {
+        clockid_t cid;
+        struct timespec ts;
+        if (pthread_getcpuclockid(pthread_self(), &cid) == 0 && clock_gettime(cid, &ts) == 0) {
+            if (out_us) *out_us = (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
+            return 1;
+        }
+    }
+#endif
+    return 0;
 }
 
 static inline double v23_sanitize_num(double v, int *ready_out) {
@@ -552,11 +593,30 @@ static const JSMallocFunctions g_v23_mf = {
 static int v23_interrupt_cb(JSRuntime *rt, void *opaque) {
     (void)rt;
     v23_guard_t *g = (v23_guard_t *)opaque;
-    if (g && g->deadline_us > 0 && v23_now_us() >= g->deadline_us) {
-        g->timed_out = 1;
+    if (!g || g->wall_deadline_us == 0) return 0;
+    uint64_t now_wall = v23_now_us();
+    uint64_t wall_elapsed = (now_wall >= g->wall_start_us) ? (now_wall - g->wall_start_us) : 0ULL;
+    /* 快路径：线程 CPU 时间绝不会超过挂钟时间；99.99% 正常帧直接经无 syscall 的 CLOCK_MONOTONIC 放行 */
+    if (wall_elapsed < g->cpu_budget_us) return 0;
+    /* 挂钟硬兜底上限：防止异常阻塞或时钟不可用导致死等 */
+    if (now_wall >= g->wall_deadline_us) {
+        g->timed_out = g->have_cpu_clock ? 2 : 1;
         return 1;
     }
-    return 0;
+    /* 挂钟已跨过 CPU 预算（如被原厂 5.000s 高优进程抢占）：按线程真实 CPU 耗时精确裁决 */
+    if (g->have_cpu_clock) {
+        uint64_t now_cpu = 0;
+        if (v23_thread_cpu_us(&now_cpu)) {
+            uint64_t cpu_elapsed = (now_cpu >= g->cpu_start_us) ? (now_cpu - g->cpu_start_us) : 0ULL;
+            if (cpu_elapsed >= g->cpu_budget_us) {
+                g->timed_out = 1;
+                return 1;
+            }
+            return 0;
+        }
+    }
+    g->timed_out = 1;
+    return 1;
 }
 
 /* ---- JS 参数读取辅助 ---- */
@@ -1289,7 +1349,23 @@ static JSValue v23_marshal_bus(JSContext *ctx, const v23_bus_t *in) {
 
 static void v23_extract_js_error(JSContext *ctx, v23_guard_t *g, char *out, size_t cap) {
     if (g && g->timed_out) {
-        snprintf(out, cap, "单帧执行超时 (>80ms / 死循环)，已被 QuickJS 安全中断");
+        if (g->phase == V23_PHASE_LOAD) {
+            if (g->timed_out == 2) {
+                snprintf(out, cap, "皮肤冷启动加载挂钟超时 (>%llums / 系统阻塞)，已被 QuickJS 安全中断",
+                         (unsigned long long)(V23_LOAD_WALL_TIMEOUT_US / 1000ULL));
+            } else {
+                snprintf(out, cap, "皮肤加载编译超时 (CPU >%llums / 初始化死循环)，已被 QuickJS 安全中断",
+                         (unsigned long long)(V23_LOAD_TIMEOUT_US / 1000ULL));
+            }
+        } else {
+            if (g->timed_out == 2) {
+                snprintf(out, cap, "单帧执行挂钟超时 (>%llums / 系统长时间阻塞)，已被 QuickJS 安全中断",
+                         (unsigned long long)(V23_FRAME_WALL_TIMEOUT_US / 1000ULL));
+            } else {
+                snprintf(out, cap, "单帧执行超时 (CPU >%llums / 死循环)，已被 QuickJS 安全中断",
+                         (unsigned long long)(V23_FRAME_TIMEOUT_US / 1000ULL));
+            }
+        }
         JSValue exc = JS_GetException(ctx);
         JS_FreeValue(ctx, exc);
         return;
@@ -1389,12 +1465,27 @@ static int v23_sandbox_load_code(v23_sandbox_t *sb, const char *filename, const 
     memcpy(wrapped, code, clen);
     memcpy(wrapped + clen, tail, sizeof(tail));
 
-    uint64_t t0 = v23_now_us();
+    uint64_t wall_t0 = v23_now_us();
+    uint64_t cpu_t0 = 0;
+    int has_cpu = v23_thread_cpu_us(&cpu_t0);
+    sb->guard.phase = V23_PHASE_LOAD;
     sb->guard.timed_out = 0;
-    sb->guard.deadline_us = t0 + V23_LOAD_TIMEOUT_US;
+    sb->guard.wall_start_us = wall_t0;
+    sb->guard.cpu_budget_us = V23_LOAD_TIMEOUT_US;
+    sb->guard.wall_deadline_us = wall_t0 + (has_cpu ? V23_LOAD_WALL_TIMEOUT_US : V23_LOAD_TIMEOUT_US);
+    sb->guard.cpu_start_us = cpu_t0;
+    sb->guard.have_cpu_clock = has_cpu;
     JSValue val = JS_Eval(sb->ctx, wrapped, total, filename ? filename : "theme.js", JS_EVAL_TYPE_GLOBAL);
-    sb->guard.deadline_us = 0;
-    sb->last_compile_ms = (double)(v23_now_us() - t0) / 1000.0;
+    uint64_t wall_elapsed = v23_now_us() - wall_t0;
+    uint64_t cpu_elapsed = wall_elapsed;
+    if (has_cpu) {
+        uint64_t cpu_t1 = 0;
+        if (v23_thread_cpu_us(&cpu_t1) && cpu_t1 >= cpu_t0) cpu_elapsed = cpu_t1 - cpu_t0;
+    }
+    sb->guard.wall_deadline_us = 0;
+    sb->guard.last_wall_us = wall_elapsed;
+    sb->guard.last_cpu_us = cpu_elapsed;
+    sb->last_compile_ms = (double)wall_elapsed / 1000.0;
     free(wrapped);
 
     if (JS_IsException(val)) {
@@ -1437,19 +1528,33 @@ static int v23_sandbox_render_frame(v23_sandbox_t *sb, const v23_bus_t *bus_data
     JSValue argv[3] = { sb->draw_ctx, bus, sb->theme_state };
 
     sb->guard.draw_calls = 0;
+    sb->guard.phase = V23_PHASE_FRAME;
     sb->guard.timed_out = 0;
-    uint64_t t0 = v23_now_us();
-    sb->guard.deadline_us = t0 + V23_FRAME_TIMEOUT_US;
+    uint64_t wall_t0 = v23_now_us();
+    uint64_t cpu_t0 = 0;
+    int has_cpu = v23_thread_cpu_us(&cpu_t0);
+    sb->guard.wall_start_us = wall_t0;
+    sb->guard.cpu_budget_us = V23_FRAME_TIMEOUT_US;
+    sb->guard.wall_deadline_us = wall_t0 + (has_cpu ? V23_FRAME_WALL_TIMEOUT_US : V23_FRAME_TIMEOUT_US);
+    sb->guard.cpu_start_us = cpu_t0;
+    sb->guard.have_cpu_clock = has_cpu;
 
     JSValue ret = JS_Call(sb->ctx, fn, ent, 3, argv);
-    uint64_t elapsed = v23_now_us() - t0;
-    sb->guard.deadline_us = 0;
+    uint64_t wall_elapsed = v23_now_us() - wall_t0;
+    uint64_t cpu_elapsed = wall_elapsed;
+    if (has_cpu && (wall_elapsed > 32000ULL || sb->guard.timed_out)) {
+        uint64_t cpu_t1 = 0;
+        if (v23_thread_cpu_us(&cpu_t1) && cpu_t1 >= cpu_t0) cpu_elapsed = cpu_t1 - cpu_t0;
+    }
+    sb->guard.wall_deadline_us = 0;
+    sb->guard.last_wall_us = wall_elapsed;
+    sb->guard.last_cpu_us = cpu_elapsed;
 
     JS_FreeValue(sb->ctx, bus);
     JS_FreeValue(sb->ctx, fn);
     JS_FreeValue(sb->ctx, ent);
 
-    if (out_us) *out_us = elapsed;
+    if (out_us) *out_us = cpu_elapsed;
     if (out_calls) *out_calls = sb->guard.draw_calls;
 
     if (JS_IsException(ret)) {

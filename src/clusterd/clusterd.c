@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include "aeabi_shim.h"
+#include "cl_conf_parse.h"
 #include "clusterd_wd.h"
 
 typedef struct { volatile uint32_t magic, write_pos, total_bytes, flags; } shm_head_t;
@@ -71,8 +72,12 @@ static int g_fresh = -1;         /* -1 no guidance yet, 0 guidance was already r
 static int g_prev_nav;
 static char g_last_road[96];
 static int g_mode;               /* amap_turn from dash.conf, read by pick_va */
+static const char *const CL_CONF_PATHS[2] = {
+    "/tmp/cl.conf",
+    "/mnt/app/eso/bin/apps/cluster/cl.conf"
+};
 static int pick_va(char *app, int appcap, int *nav) {
-    char st[4096], cf[2048];
+    char st[4096];
     int side = 0, lanes = 0;
     app[0] = 0; *nav = 0;
     if (read_file("/tmp/cluster_cp.state", st, sizeof st) > 0) {
@@ -119,8 +124,8 @@ static int pick_va(char *app, int appcap, int *nav) {
         if (fd >= 0) { write(fd, last_app, strlen(last_app)); close(fd); }
     }
     else if (last_app[0]) { strncpy(app, last_app, appcap - 1); app[appcap - 1] = 0; }
-    if (read_file("/tmp/cl.conf", cf, sizeof cf) < 0 && read_file("/mnt/app/eso/bin/apps/cluster/cl.conf", cf, sizeof cf) < 0) return -1;
-    int def = -1;
+    FILE *cf_fp = cl_conf_open_first(CL_CONF_PATHS, 2, 1, NULL);
+    if (!cf_fp) return -1;
     /* v19.4: 3 = look at the picture (vision_va). Default 0 (off). 53 cluster screenshots from one drive: AMap puts the car at the centre of the safe area or
      * exactly ~213 px left/right of it, and the side follows the direction of the destination (the red line from the car),
      * not the next maneuver; after a reconnect it often does not shift at all. The head unit does not get the destination
@@ -128,36 +133,23 @@ static int pick_va(char *app, int appcap, int *nav) {
      * v19.2: amap_turn in dash.conf (改装设置): 0 off, 1 on, 2 auto. AMap lane-level guidance does not move the
      * car toward the next turn, so the compensation would push it off-centre. The phone does not tell us that setting;
      * the clue is lane guidance data: two cars so far, the AMap that sends lanes is the one that does not shift the car.
-     * Auto: once lanes were seen during the current guidance, compensation stays off until guidance ends. */
-    char dc[8192];
-    int mode = 0;
-    if (read_file("/mnt/app/eso/bin/apps/cluster/dash.conf", dc, sizeof dc) > 0) {
-        char *m = strstr(dc, "\namap_turn="); if (m) mode = atoi(m + 11);
-    }
+     * Auto: once lanes were seen during the current guidance, compensation stays off until guidance ends.
+     * Issue #44: stream dash.conf & cl.conf line-by-line via fgets (zero 2KB/8KB file-size truncation). */
+    static int conf_trunc_logged = 0;
+    int mode = 0, trunc_warn = 0;
+    cl_conf_read_amap_turn("/mnt/app/eso/bin/apps/cluster/dash.conf", &mode, &trunc_warn);
     static int lanes_seen = 0;
     if (!*nav) lanes_seen = 0;
     else if (lanes && !lanes_seen) { lanes_seen = 1; FILE *lf = fopen("/tmp/clusterd.log", "a"); if (lf) { fprintf(lf, "[%ld] lane data in this guidance (amap_turn=%d): turn compensation %s\n", (long)time(NULL), mode, mode == 2 ? "off" : "unchanged"); fclose(lf); } }
     g_mode = mode;
     int turn_on = mode == 1 || (mode == 2 && !lanes_seen && g_fresh == 1);
-    for (char *l = strtok(cf, "\n"); l; l = strtok(NULL, "\n")) {
-        while (*l == ' ') l++;
-        if (!strncmp(l, "va=", 3)) { def = atoi(l + 3); continue; }
-        if (!strncmp(l, "turn=", 5) && *nav && side && turn_on) {
-            char *a = l + 5, *c1 = strchr(a, ','); if (!c1) continue;
-            char *c2 = strchr(c1 + 1, ','); if (!c2) continue;
-            *c1 = 0;
-            if (app[0] && strstr(app, a)) return side < 0 ? atoi(c1 + 1) : atoi(c2 + 1);
-            continue;
-        }
-        if (strncmp(l, "rule=", 5)) continue;
-        char *a = l + 5, *c1 = strchr(a, ','); if (!c1) continue;
-        char *c2 = strchr(c1 + 1, ','); if (!c2) continue;
-        *c1 = 0;
-        int nv = (c1[1] == '*') ? -1 : atoi(c1 + 1);
-        int ok_app = !strcmp(a, "*") || (app[0] && strstr(app, a));
-        if (ok_app && (nv < 0 || nv == *nav)) return atoi(c2 + 1);
+    int res = cl_conf_pick_va_fp(cf_fp, app, *nav, side, turn_on, &trunc_warn);
+    fclose(cf_fp);
+    if (trunc_warn && !conf_trunc_logged) {
+        conf_trunc_logged = 1;
+        logs("WARNING: overlong non-comment line (>511B) truncated while reading cl.conf/dash.conf");
     }
-    return def;
+    return res;
 }
 
 /* v19.4 amap_turn=3: put AMap's car under the clock by looking at the picture. The renderer finds the car icon once a
@@ -169,27 +161,10 @@ static int pick_va(char *app, int appcap, int *nav) {
  * Switch only after 3 matching results in a row, ignore 4 s after a switch (the phone redraws), and stop for the rest
  * of the guidance after 6 switches within 90 s (would mean AMap reacts to the area change itself). */
 static int area_centre(int idx) {
-    char cf[2048]; int i = 0;
-    if (read_file("/tmp/cl.conf", cf, sizeof cf) < 0 && read_file("/mnt/app/eso/bin/apps/cluster/cl.conf", cf, sizeof cf) < 0) return -1;
-    for (char *l = strtok(cf, "\n"); l; l = strtok(NULL, "\n")) {
-        while (*l == ' ') l++;
-        if (strncmp(l, "area=", 5)) continue;
-        if (i++ == idx) { int x, y, w, h; if (sscanf(l + 5, "%d,%d,%d,%d", &x, &y, &w, &h) == 4) return x + w / 2; return -1; }
-    }
-    return -1;
+    return cl_conf_area_centre(CL_CONF_PATHS, 2, idx, NULL);
 }
 static int turn_areas(const char *app, int *left, int *right) {
-    char cf[2048];
-    if (!app[0]) return 0;
-    if (read_file("/tmp/cl.conf", cf, sizeof cf) < 0 && read_file("/mnt/app/eso/bin/apps/cluster/cl.conf", cf, sizeof cf) < 0) return 0;
-    for (char *l = strtok(cf, "\n"); l; l = strtok(NULL, "\n")) {
-        while (*l == ' ') l++;
-        if (strncmp(l, "turn=", 5)) continue;
-        char *a = l + 5, *c1 = strchr(a, ','); if (!c1) continue;
-        *c1 = 0;
-        if (strstr(app, a) && sscanf(c1 + 1, "%d,%d", left, right) == 2) return 1;
-    }
-    return 0;
+    return cl_conf_turn_areas(CL_CONF_PATHS, 2, app, left, right, NULL);
 }
 static void write_det_state(char mode_ch) {
     static char cur_mode = 0;
