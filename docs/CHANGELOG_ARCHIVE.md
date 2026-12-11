@@ -1,6 +1,104 @@
-# 历史版本说明归档（v18 ～ v23.6）
+# 历史版本说明归档（v18 ～ v24.2）
 
-[← 返回近期版本说明（v23.7+）](../RELEASE_NOTES.md)
+[← 返回近期版本说明（v24.3+）](../RELEASE_NOTES.md)
+
+## v24.2
+> **手机无线控制台重构为「CarPlay 零干扰 + 按需临时热点/SSH」模式 + `v23` 零闪屏仪表引擎 `RGB565`/动态 ROI 提帧与 CarPlay 音乐封面歌词桥接 + `cl_probe.so` 非阻塞防卡死诊断增强 + 去除默认 `vis0` 防黑屏全套对齐**：`VW_WiFi_Dev v24.2` 开机默认不再扫描 `bcm2` 热点、不再改写原厂 `pf` 防火墙、不再常驻 `sshd`，彻底消除博通单芯片后台扫频对无线 CarPlay（`bcm0`）的干扰；手机连无线 CarPlay 直接打开 `http://10.174.189.1:8080`（HTTP/1.1 Keep-Alive 长连接复用）即可调表与升级，仅在需要电脑 SSH 调试时点击网页「临时开启热点 / SSH（30 分钟）」按需拉起并自动回收。同时 `cl_render` 在 `v24.1` 零黑闪双纹理基础上升级 `RGB565` 上传、动态可见区 ROI 裁剪、智能 `glFinish` 及 CarPlay 音乐封面/歌名/歌词主题接口；`cl_probe.so` 接收循环改非阻塞 `poll(200ms)` 防止静默期阻塞唤醒命令；`clusterd` 与 `VWClusterNav_v6.jar` 同步去除默认 `vis0` 强制切屏。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.2.tar` 并点「软重启车机」即可完成核心组件离线升级；若要同时启用新版零干扰开机守护脚本，推荐通过 U 盘覆盖刷入 `VW_WiFi_Dev` 一次。
+
+- **手机无线控制台重构为「CarPlay 零干扰 + 按需临时热点/SSH」（`src/touareg_netd/` + `USB/未选模块/VW_WiFi_Dev/`）**：
+  - **开机默认零 `bcm2` 扫频、零 `pfctl` 改写、零 `sshd`**：`touareg_netd v24.2` 主监听 CarPlay 无线网卡 `bcm0`（`10.174.189.1:8080`，6 槽 HTTP/1.1 Keep-Alive 池，不触碰原厂 `pf` `max-src-conn 8` 限流），无需开手机热点即可直接调仪表与传皮肤；无 `wpa.conf` 时亦允许直接刷入安装，热点配置可在 8080 网页后补；
+  - **按需临时开启热点 / SSH（30 分钟自动回收）**：在 8080 网页「开发 / SSH」页点一下按钮即按需拉起 `sshd`（端口 2012）、`pf bcm2` 规则与 `wpa_supplicant`（纯 `ksh` 算术倒计时，不依赖墙上时钟），点击「立即关闭」、倒计时结束或车机重启后自动彻底清理回到零干扰状态（兼容老用户建 `auto_bcm2` 保持开机常开热点）；
+  - **跨固件与可靠性加固**：`Persist/install.sh` 补充 `P2497` 固件通过 `/tmp/wpa_bcm2.log`（`CTRL-EVENT-CONNECTED`）判定热点联机的兜底逻辑；`touareg_netd` 加固 `/dev/shmem` 倒计时文件读取防止并发截断闪烁。
+- **`v23` 仪表渲染引擎提帧与 CarPlay 音乐封面/歌词桥接（`src/cl_render/` + `src/hud-java/vwcn/MediaBridge.java` + `tools/preview/`）**：
+  - **零闪屏提帧通道（`RGB565` + 动态 ROI + 智能 `glFinish`）**：在 `v24.1` 纯 Pitch-Linear + 双私有纹理乒乓零闪屏基础上，自动探测 Tegra VIC `YV12 -> RGB565` 硬件转换（带宽减半）并结合主题实际可见区域动态裁剪 ROI + 缓存 RAM Pack，全屏不透明地图跳过阻塞式 `glFinish`（仅局部透明/清屏帧自动同步），在保持 30fps 零闪屏的同时显著降低 GPU 负载；
+  - **CarPlay 音乐封面与歌词主题接口**：新增 `MediaBridge.java` 监听原车媒体信息并通过 `/tmp/media_cp.state` 与 `v23_media.h`（内置公有领域 `stb_image.h` 解码）向自定义主题暴露歌名、歌手、专辑、进度与封面纹理，配套 `tools/preview/apple_music_demo.js` 范例与预览器/文档更新。
+- **`cl_probe.so v24.2` 接收防阻塞与断链诊断增强（`src/cluster-probe/cl_probe.c`）**：
+  - 将流 111 接收主循环改为 `poll(200 ms)` 非阻塞轮询，流静默期间仍及时处理 `/tmp/cl_alt_cmd`（使 `clusterd` 看门狗发送的 `wake` 唤醒命令真正生效），并在静默期输出每 2 秒心跳与慢写耗时诊断日志；端口优选列表调整为 `6200 / 6100 / 5010 / 6000`（避开 `7100` 等其它本机端口）。
+- **`clusterd v24.2` + `VWClusterNav_v6.jar` 防黑屏全套对齐（`src/clusterd/clusterd.c` + `src/hud-java/vwcn/Rebind.java`）**：
+  - 统一去除默认 `vis0` 强制切屏并增加 `clusterd` `LD_LIBRARY_PATH` 自愈，降低切屏黑屏概率。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
+  - `cl_probe.so`（`56,940 B`）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
+  - `cl_render`（`1,522,308 B`）：`0830f71e579cc054be702f227c4701377f274525e418ade5a4f7403f7b8eb6e0`
+  - `clusterd`（`28,532 B`）：`bc70fbd5881aec2ddcbed5df9bd3e2df88156e60575379a0c6069436b9335174`
+  - `VWClusterNav_v6.jar`（`85,194 B`）：`d2d3b7f72c6fbb23f456475ce3999563cc223202cd3638e611f83d64d327aa39`
+  - `touareg_netd`（`145,268 B`）：`bbfb1efc17dfe4351e70288ba22f82de8fe3566a2d7ce15cf03d9100dffa0b94`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.1` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
+## v24.1
+> **彻底根治 `v23` 皮肤引擎偶发单帧黑闪（#14 经 9 轮实车 A/B 对照 100% 锁定根因）+ 双私有纹理乒乓缓冲优化帧率 + 修复偶发 44~54 ms 调度抖动导致的 1 帧换肤变形闪动**：通过国行 `P2869` 实车 9 轮严谨对照（含同开机开关翻转与 `glFinish()` 复测），100% 坐实 Tegra K1 上跨上下文 `EGL_KHR_image_pixmap` 硬件零拷贝是引起偶发单帧黑闪的唯一根因，而纯 Pitch-Linear + `glTexSubImage2D` 路径全程 0 闪屏。`v24.1` 默认切回 0 闪屏的 `glTexSubImage2D` 路径并升级为**双私有纹理交替上传（`map_tex_fb[2]`）**解除单纹理 CPU/GPU 互等掉帧；同时将单帧脚本硬中断阈值从 `35 ms` 放宽至 `80 ms`，并将偶发 1~2 帧超时改为**直接跳过本帧送显稳住上一帧用户皮肤**，彻底消除临时切画默认皮肤造成的 1 帧变形闪动。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 `touareg-ota-v24.1.tar` 并点「软重启车机」即可完成升级。
+
+- **彻底根治 `v23` 自定义皮肤偶发单帧黑闪（`src/cl_render/v23_gles.c`，[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：
+  - **默认切换至 0 闪屏 Pitch-Linear + `glTexSubImage2D` 路径**：9 轮实车对照（含同开机 `v23_no_zerocopy` 开关翻转与 `v23_gl_finish` 强同步复测）全部吻合——开启 `EGL_KHR_image_pixmap` 硬件零拷贝必闪、关闭零拷贝 0 闪。本版默认彻底关闭 `EGLImage` 跨上下文零拷贝（旧 `v23_no_zerocopy` / `v23_gl_finish` 残留标志无副作用，仅显式新建 `v23_force_zerocopy` 才启用实验零拷贝）；
+  - **升级为双私有 GL 纹理乒乓缓冲（`map_tex_fb[2]`）**：由原单纹理 `map_tex_fb` 升级为 2 张纯内部私有 GLES2 纹理交替调用 `glTexSubImage2D` 上传（绝不引入 `EGLImage` 或跨上下文共享），避免写入与上一帧 GPU 采样互等，提升非零拷贝模式帧率流畅度；`/tmp/theme_status.json` 新增 `map_fb_bufs` 字段与 `engine_ver: "v24.1"`。
+- **彻底消灭偶发调度抖动引起的“1 帧画面变形闪动”（`src/cl_render/v23_sandbox.h` + `v23_gles.c`）**：
+  - **放宽单帧硬中断阈值与掉帧看门狗**：单帧硬中断 `V23_FRAME_TIMEOUT_US` 由 `35 ms` 放宽至 `80 ms`（30fps 稳态看门狗同步调整为 `>32 ms × 60 帧`），充分容忍 ARMv7/QNX 偶发调度、GC 与首次字形光栅化毛刺，同时保持对真实死循环的毫秒级熔断保护；
+  - **偶发单帧超时稳帧不换肤**：首帧上屏后若偶发 1~2 帧超时，不再临时切画排版完全不同的内置默认皮肤 `fb_sb` 造成“1 帧变形闪动”，而是清理半成品后备缓冲并跳过本次 `eglSwapBuffers`，无缝保持上一帧用户皮肤画面（仅连续 3 帧死循环或脚本报错时立即回退内置默认经典版并弹红条）。
+- **`8080` 无线控制台与版本号同步（`src/touareg_netd/` + `VW_WiFi_Dev/Update/install.sh`）**：
+  - 清理 `v24.1-test1` 临时排障开关（`v23_no_zerocopy` / `v23_gl_finish`），`touareg_netd` 与 `install.sh` 写入版本号同步更新至 `v24.1`。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH` 与 ABI 校验）**：
+  - `cl_render`（`1,473,128 B`）：`db98eee76e0179d1c9f0fd0c285164385e83dddbe550993812c8cf566be22bae`
+  - `touareg_netd`（`141,168 B`）：`fe889460d32f8057a0deecc3256a7afe53af2c961648934c1a7b8e19ba45c34f`
+  - `clusterd`（`22,088 B`，与 `v24.0` 一致）：`633b35c11878e197c33ed9c7d97f7594d5f4c2837b5b41d3303cb3528791d512`
+  - `cl_probe.so`（`56,752 B`，与 `v24.0` 一致）：`6644a2e62e8534ba2648ea3116453a99431d88003e18ff97903f5b72ce4fdb99`
+  - `VWClusterNav_v6.jar`（`76,551 B`，与 `v24.0` 一致）：`3e4eba1e8d2b6a1320cad805216132e0e802462536f473877a25b0f68c696073`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.0` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+
+## v24.0
+> **首次新增「全屏百度 CarLife 原生增强」模块（15 寸点对点满屏 + 现代 CarLife+ 防崩护盾 + 挡风 HUD 转向箭头 + 蓝牙防抢焦点，默认关闭按需勾选、与 CarPlay 100% 独立共存）+ 根治仪表单帧黑闪（`30fps/rate30` 133ms 安全环深 & 恢复原厂 `NVWSI=0`，#14）+ CarPlay 期 `bcm2` 扫描节流 / MH2p GNSS 海拔 DSI 修复 / 多帧白闪黑匣子 + `#17` 商业改装暗桩变体 A 安全绕过与审计工具箱升级**：正式将实车验通的有线百度 CarLife 原生增强集成进主仓库（`VW_FullScreenCarLife`、`src/carlife/`、`docs/08` 及桌面「改装设置」独立勾选项）；同步合入仪表单帧整屏黑闪根治（#14）、CarPlay 期间降低 `bcm2` 后台扫频干扰、修复途锐 MH2p GNSS 海拔读取、增强白天多帧白闪自动抓拍，以及 `#17` `VW_ShopAudit v2~v4` 与变体 A 零损绕过/回滚工具箱。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 `touareg-ota-v24.0.tar` 并点「软重启车机」即可完成核心组件离线升级；如需首次安装「全屏百度 CarLife 增强」，请下载本版 U 盘 `zip` 包通过桌面「改装设置」按需勾选刷入。
+
+- **首次新增「全屏百度 CarLife 原生增强」独立模块（`VW_FullScreenCarLife` + `src/carlife/` + `tools/configurator/` + `docs/08-全屏百度CarLife增强.md`）**：
+  - **15 寸点对点满屏与真帧率控制**：`vhpatch_carlife` 在车机本地原地修补 `skin3/viewhandler.zip` 内 `Cm_429C.jxe`（19 字节，`P2878` 精确表核对 + 其余国行 15 寸 `P` 版 `CARLIFE_MAIN` J9 字节码唯一指纹兜底，绝不触碰 CarPlay `Am.jxe`/`Cm_0409.jxe`），`skin3/info.txt` 画布扩至 `1673×748`（保留 CRLF），`carlife_probe.so` 协商 `1664×736@20fps`（16px 宏块对齐，`0x0001800C` 真帧率控制，支持 `res.conf` 持久化与 `/tmp/carlife_fps_req` 热切）；
+  - **2016 原厂 SDK 防崩护盾、SPS/PPS 缓存与蓝牙防抢焦点**：Hook `CConnectManager::readCmdData` 在包头层安全吸收新版未知指令与 `13–19 KB` PNG 转向图包（`0x10031/33/34`），原生零崩溃 protobuf wire 解析 `0x00010030`；持续提取缓存 H.264 SPS/PPS 参数集；掩码 `ModuleStatus(NAVI=1 -> 0)` 消除原厂仪表「导航已在移动设备上激活」弹窗；内置可选 `bt_audio_lock` 开关屏蔽 CarLife 抢占 `RESOURCE_AUDIO_MEDIA`，稳住 `VW BT` 蓝牙听歌同时保持 USB PCM 导航语音直通；
+  - **挡风 HUD 转向箭头与 1 秒自动清屏（与 CarPlay 100% 独立共存）**：主动完成 `0x00018043 -> 0x00010044 -> 0x00018045` 订阅握手并将 74 项转向码映射至 `/tmp/cluster_cp.state`（勾选「导航上 HUD」即同步点亮挡风 HUD），通过 `SPAWN_SETSID | SPAWN_NOZOMBIE` 独立守护子进程抗 `SIGKILL` 实现拔线约 1 秒自动清 HUD；仅改 `"carlife"` 块且在桌面「改装设置」中默认关闭按需勾选（仅支持有线 USB，原厂无线 CarLife 为空壳；协议仅单路视频，不支持 12 寸仪表第二屏地图）。
+- **根治 CarPlay 仪表单帧整屏黑闪（`src/cl_render/cluster.c` + `v23_gles.c` + `src/clusterd/clusterd.c`，`02f3ddb`，[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：
+  - **Display 4 帧率网格对齐 `30fps / rate30`（`133.3 ms` 安全环深）**：投屏激活期默认将 Display 4 合成器设为 `rate30`（`33.3 ms`/帧，与 iPhone CarPlay 仪表流 1:1 同步且较 `rate10` 仍丝滑 3 倍），配合 4 缓冲把安全环深从 `66.7 ms` 翻倍至 `133.3 ms`，彻底覆盖主屏整分唤醒 `WFD_COMMIT_ENTIRE_DEVICE` 的 `70~100 ms` 阻塞窗（建 `v23_rate60` / `v23_rate10` 可按需切换，断开仍恢复原厂 `rate10`）；
+  - **恢复原厂默认 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=0`**：避免对 `displaymanager` 接管窗口 `58` 注入非原厂 `SCREEN_MODE_FIFO` 引发单帧整屏黑闪（建 `v23_nvwsi_fifo` 可实验开启）；`theme_status.json` 同步上报 `target_fps` 与 `nvwsi_fifo` 实时状态。
+- **CarPlay 期 `bcm2` Wi-Fi 扫描节流 + MH2p GNSS 海拔 DSI 修复 + 多帧白闪黑匣子（`8ef7886`）**：
+  - **`bcm2` 动态 `SCAN_INTERVAL` 节流（`src/touareg_netd/touareg_netd.c`）**：当 `bcm2` 热点客户端未关联超过 `45 s` 时，通过控制套接字动态调大 `wpa_supplicant` 扫描间隔（CarPlay 推流或车速 `>= 5 km/h` 时拉长至 `180 s`，驻车空闲 `20 s`，关联或断开恢复 `5 s`），降低后台扫频对同片博通 RSDB 无线 CarPlay 链路的瞬时干扰；
+  - **修复 MH2p GNSS 海拔（`alt`）无上报（`src/hud-java/vwcn/ExtraDSI.java` + `docs/reference/R3-车辆数据接口.md`）**：优先订阅途锐 MH2p 原厂实际推送的 `de.vw.mib.dsi.nav.DSIPositionInformation` / `org.dsi.ifc.nav.DSIPositionInformation`（`ATTR_SOPOSPOSITION = 1`），仅在旧版 MIB2 回退 `org.dsi.ifc.navigation.DSINavigation`（`28`），并过滤冷车无卫星时的初始 `0` 值；
+  - **多帧瞬态白闪黑匣子抓拍（`src/cl_render/v23_gles.c`）**：在既有单帧脉冲检测之外新增 `luma_hist` / `white_pct` 连续帧监测，覆盖白天浅底高德地图下 `1~5` 帧（`0.05~0.25 s`）瞬态全屏白闪回落并自动保存 4 帧用于定位。
+- **`#17` 商业改装暗桩工具箱升级（`tools/shop-recovery/`：`VW_ShopAudit v2~v4` + `VW_ShopBypassA` / `VW_ShopBypassARollback`）**：
+  - **`VW_ShopAudit v2~v4` 只读深度体检**：提速约 `20×` 避免 SWDL 超时、修正 `file_size_bytes`，全面扩展只读扫描范围至 `/mnt/app/eso/bin` 全目录、`.pers` / `lsd.sh`、`/mnt/system/etc/autorunner`、`/mnt/app/etc/scripts`、`/mnt/ota/{app,system,ot,.boot}`、自定义 JAR 与非原厂文件；
+  - **变体 A 零损绕过与一键回滚（`VW_ShopBypassA` / `VW_ShopBypassARollback`）**：针对 `#10` / `#17` 变体 A（109B `servicemgrmibhigh` 被底层定时覆写，但 `servicemgrmibhigh0` 与 `dio_manager` 均为纯原厂 ELF），先强校验拒绝变体 B 并备份清单至 `ShopBackupA/orig/MANIFEST.txt`，再将原厂 `servicemgrmibhigh0` 原子备份为 `servicemgrmibhigh0.real` 并部署轻量防重入 wrapper 拉起 `modkit_persist.sh`；配套 `VW_ShopBypassARollback` 验明原厂 ELF 及清单后 30 秒原子还原恢复标准 ModKit U 盘刷机兼容；沙盒测试 `test_shop_recovery.sh` 扩展至 13 个场景全部通过。
+- **U 盘安装脚本版本号同步**：
+  - `VW_WiFi_Dev/Update/install.sh` 写入的 `ota_version` 同步更新至 `v24.0`。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
+  - `carlife_probe.so`（`29,992 B`，新增 CarLife U 盘模块）：`005b55df68e83712124c65166d18a2ee3918b45fa3c96ecda65f8e3df5bb5b33`
+  - `vhpatch_carlife`（`63,036 B`，新增 CarLife U 盘模块）：`30316208a309a94b410d144fa84256478646e3bf5817d73105e0be338a469757`
+  - `VWClusterNav_v6.jar`（`76,551 B`）：`3e4eba1e8d2b6a1320cad805216132e0e802462536f473877a25b0f68c696073`
+  - `cl_render`（`1,473,128 B`）：`06ffad3c9d6599e003e6b8031c44ce21120f13c303d14bcf14918425684ea831`
+  - `clusterd`（`22,088 B`）：`633b35c11878e197c33ed9c7d97f7594d5f4c2837b5b41d3303cb3528791d512`
+  - `touareg_netd`（`145,264 B`）：`33640ce1a5a9a95e57191f38e5729fe328718771a534e5d2e969528b202da456`
+  - `cl_probe.so`（`56,752 B`，与 `v23.7` 一致）：`6644a2e62e8534ba2648ea3116453a99431d88003e18ff97903f5b72ce4fdb99`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v23.7` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
+  - `vhpatch`（`73,116 B`，全屏 CarPlay U 盘模块，与 `v23.4` 一致）：`111c01c29cd9b5e3201f516df7dcae38bfbfda5a15a17c6e0bd1ec96804057c8`
+
+## v23.7
+> **指令级终极根治 0.1 秒大面积花屏与驻车快闪 + 恢复纯硬件零拷贝满血 60fps（~5% CPU、0 驱动报错）+ 合并 `#16` 商业双件套体检与零损接管工具箱**：通过对原厂固件（`gal`、`libairplay.so`、`displaymanager`、`/sbin/screen`、`screen-nvidia.so`、`libqnx-nvutil.so.1`、`libWFDnvidia.so`、`libnvwsi.so`）的完整指令级反汇编与实车毫秒级日志取证，一次性拔除造成“精确 0.1 秒”大面积红绿宏块花屏与原地驻车快闪的两类独立底层根因，同时修复 `v23.6` 因未缓存内存导致的 `glTexSubImage2D` 掉帧问题、恢复 5 槽纯 `SCREEN_USAGE_OPENGL_ES2` 零报错硬件零拷贝满血 60fps，并随本版正式打包 `v23.6` 之后合并入主干的 `#16` 商业改装暗桩只读检测与 `tools/shop-recovery` 零损接管/回滚工具箱。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 `touareg-ota-v23.7.tar` 并点「软重启车机」即可完成升级。
+
+- **根治行车 0.1 秒大面积红绿/宏块花屏（`src/cl_render/cluster.c`，经典模式与 `v23` 模式共用）**：
+  - **修正 `_NVDSequenceInfo` 偏移误读**：原厂 `gal`（`0x107db0`）与 `libairplay.so`（`0xbac1e`–`0xbacee`）中 `si[4]` 为 `nDecodeBuffers`（iPhone 高德流为 `5`）、`si[5]` 为 `bProgSeq (= 1)`；此前误读 `si[5]` 导致 `NvMediaVideoDecoderCreateEx` 长期以 `maxReferences = 1` 运行，当 iPhone High Profile（稳态持有 4 参考帧）使用 `ref_idx_l0 >= 1` 时触发硬件参考槽越界单帧花屏。现按 `si[4]` 分配 `max_refs >= 8`、补传 `DecoderSetAttr(dec, 1, &prog_seq)` 并支持运行期动态重建；
+  - **12 槽硬解池 + YV12 显存对齐 + 硬件栅栏补齐**：将 YV12 `BUFFER_SIZE` 修正为 `{W, align16(H)}`（消除驱动二次 `×1.5` 显存浪费），硬解池扩至 `12` 槽并禁止 `cb_alloc_picture` 强抢在显槽；针对 `screen-nvidia.so` `nv_blit` 仅识别 VIC 栅栏魔数而对 NVDEC 栅栏失明的问题，在 `cb_display_picture` 显式执行 `SurfaceWait` + `SurfaceLock/Unlock` 排空硬解 DMA；
+  - **零扣帧显示与经典模式 8 槽 FIFO**：启用 `ParserSetAttr(parser, 4, 1, &zero_disp_delay)` + `parse_data[3] = 1` 消除驻车 1 帧扣留延迟；SHM 读游标改为单原子字 `total_bytes & (RING_SIZE - 1)` 派生；经典模式 `cl_pick_render_buf` 升级为 8 槽严格 FIFO 轮转，避免 `/sbin/screen` Mailbox 退化为 2 槽乒乓覆写。
+- **根治驻车也出现的“精确 0.1 秒”快闪/露底（`src/clusterd/clusterd.c` + `src/cl_render/cluster.c`）**：
+  - **解除 Display 4 的 10 Hz（100 ms = 0.1 s）合成限频**：反汇编 `displaymanager`（`0x5f2e4`–`0x5f740`）证实，此前 `clusterd` 下发 `hold58,33;rate10;st` 将仪表合成器锁在 10 Hz，导致 83% 渲染帧被丢弃且任何跨进程瞬态竞争都在屏上滞留整整 0.1 秒；现投屏激活期升为 **`hold58,33;rate60;st`** 释放真 60fps 上屏（断开 CarPlay 仍自动恢复原厂 `rate10`）；
+  - **开启 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1`**：在 `clusterd` 拉起子进程与 `cl_render` 入口最早阶段注入该环境变量，开启 `libnvwsi.so` 原生 FIFO 保序缓冲区同步（建 `v23_no_nvwsi_fifo` 可回退），消除中控主屏唤醒并发锁竞争时的乱序回收与跳过顶层 `58` 露底。
+- **恢复 ~5% CPU 满血 60fps 纯硬件零拷贝 + 内置 40 KB 像素黑匣子（`src/cl_render/v23_gles.c`）**：
+  - **零驱动报错纯 `SCREEN_USAGE_OPENGL_ES2` 5 槽两级退役**：反汇编 `libqnx-nvutil.so.1`（`0x0c1c`）与 `libWFDnvidia.so`（`0xb590`）证实，主地图离屏 pixmap 仅设纯 `SCREEN_USAGE_OPENGL_ES2 (0x20)`（不混入 `READ/WRITE/NATIVE` `0x0E`）即可实现 `sloginfo` **0 条报错**、`~5%` CPU、满帧 **60 fps** 硬件零拷贝（彻底解决 `v23.6` 读取 Uncached 显存导致掉至 13–48 fps 的副作用），并扩为 5 槽两级退役（`free / ready / front / retired1 / retired2`，`swaps >= 2 && >= 30 ms`）加首帧未就绪零采样保护；
+  - **伴生 `160×64`（`40 KB`）像素黑匣子**：同 `scr_ctx` 伴生纯 Pitch-Linear 微型画板，共用单次 `cl_flush_blits_idle()` 完成自动昼夜测光及三帧脉冲 `[prev, mid, next]` 异常检测（自动保存 `/tmp/glitch_0..2.ppm`，`/tmp/theme_status.json` 新增 `glitch_traps` 计数）。
+- **`cl_probe.so` 原厂 NEON AEAD 包头验签 + 12B 双哨兵零扣帧 + 停止 30s 强刷 IDR（`src/cluster-probe/cl_probe.c`）**：
+  - 动态调用 `libairplay.so` 导出的 `chacha20_poly1305_decrypt_all_64x64` 执行完整 128B 包头 AAD + 16B Poly1305 Tag 验签（含异构固件首 3 帧自动回退保护）并补齐 `p == n` 尾字节检查；
+  - 每帧末尾追加原厂 12B 双哨兵 `00 00 00 01 09 e0 00 00 00 01 12 ff`，SHM 写入改为单字 `total_bytes & (SHM_RING - 1)` 派生偏移；稳态行车解耦 `6 MB` GOP 水位（改为 300s 温和兜底），停止高码率下每 30 秒强插大 IDR 冲击。
+- **随本版正式打包 `#16` 商业改装暗桩检测增强与独立零损接管工具箱（`VW_HUD_1` / `VW_WiFi_Dev` + `tools/shop-recovery/`）**：
+  - U 盘安装脚本只读体检新增探测缺失 `servicemgrmibhigh0`、商业 `.j` 隐藏载荷及 `dio_manager.org` / 小体积壳脚本（适配 `P2838` 等商业双件套实车场景，[#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)）；
+  - 新增独立仓库工具箱 [`tools/shop-recovery/`](tools/shop-recovery/README.md)（`VW_ShopAudit` 深度只读审计 / `VW_ShopTakeover` 零损定点接管 / `VW_ShopRollback` 一键无损还原，附 8 场景自动化沙盒测试）。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
+  - `cl_render`（`1,473,128 B`）：`bea8be3c763f0151c8b25cff34e96244f511f4b1cb9c2e6892fd58db93becfce`
+  - `clusterd`（`28,396 B`）：`33711d6b1bdfde791b13c06fd56e2aa84897185082ab343c97d89c16554b1467`
+  - `cl_probe.so`（`56,752 B`）：`6644a2e62e8534ba2648ea3116453a99431d88003e18ff97903f5b72ce4fdb99`
+  - `VWClusterNav_v6.jar`（`76,097 B`，与 `v23.6` 一致）：`7d650a2db10d36fde4a8e631eadc4ab355d598e10fe13b68f9e0fb411761a359`
+  - `touareg_netd`（`141,168 B`，与 `v23.6` 一致）：`5e881269083c59f0fb8a1abaf40e8af1a99fd933bd28fee389bb9d4353094f05`
+  - `VWPopupFilter.jar`（`4,536 B`，与 `v23.6` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
 
 ## v23.6
 > **根治 `v23` / 经典模式高码率残余花屏（消除英伟达 Tegra K1 显存属性冲突 + 硬解 8 槽参数同步隔离）+ 修复冷启动 `v23` 超时误退回 `v22`（`15 s` 容错与自动重试，#14）**：综合实车开机首秒显卡驱动日志与高德白天 `2688×960` 高码率（`3–8 Mbps`）实测，定位并拔除两处深层残余花屏根因——默认关闭触发 `/sbin/screen` NVIDIA `Sev 2` 报错的混合属性零拷贝、改为 2D/3D 显存物理隔离的标准纹理上传（仍满帧 60fps），并将硬解参数单按 8 槽独立隔离加落盘同步；同时合并 `clusterd` 冷启动 `15 s` 容错 + `6 s` 补发 `idr` + 1 次自动重试，消除冷车满载时误触发第 2 层保险丝回退旧版的问题。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 `touareg-ota-v23.6.tar` 并点「软重启车机」即可完成升级。
