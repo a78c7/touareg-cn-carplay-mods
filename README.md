@@ -12,7 +12,7 @@
 
 <div align="center">
 
-<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="微信扫码赞赏（自愿请喝杯咖啡）" width="140">适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表）。一根 U 盘免拆直刷，原车系统免升级。</p>
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="微信扫码赞赏（自愿请喝杯咖啡）" width="126">适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表）<br>一根 U 盘免拆直刷，原车系统免升级。</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版</b></a> ·

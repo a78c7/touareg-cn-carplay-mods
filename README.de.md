@@ -12,7 +12,7 @@
 
 <div align="center">
 
-<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="WeChat-Spenden-QR-Code" width="140">USB-Mod-Kit ohne Zerlegen für den chinesischen VW Touareg CR7 Vorfacelift (2019–2023, 15" Discover Premium + 12" Digital Cockpit). Direkt auf Serienfirmware installierbar.</p>
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="WeChat-Spenden-QR-Code" width="126">USB-Mod-Kit ohne Zerlegen für den CN VW Touareg CR7 Vorfacelift (2019–2023, 15" + 12" Digital Cockpit).<br>Direkt auf Serienfirmware installierbar.</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Neueste Version</b></a> ·
