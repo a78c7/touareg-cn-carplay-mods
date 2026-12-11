@@ -8,7 +8,11 @@
 
 # VW Touareg CarPlay & Cockpit Mod Kit
 
-Single-USB, no-disassembly toolkit for pre-facelift CN VW Touareg CR7 (2019–2023, 15" Discover Premium + 12" Digital Cockpit). Installs directly on stock firmware.
+</div>
+
+<div align="center">
+
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional Coffee)" width="140">Single-USB, no-disassembly toolkit for pre-facelift CN VW Touareg CR7 (2019–2023, 15" Discover Premium + 12" Digital Cockpit). Installs directly on stock firmware.</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download Latest</b></a> ·
@@ -25,18 +29,12 @@ Single-USB, no-disassembly toolkit for pre-facelift CN VW Touareg CR7 (2019–20
 
 </div>
 
+<br clear="right">
+
 <div align="center">
   <img src="docs/img/cluster.png" alt="Touareg 12-inch Digital Cockpit CarPlay map, telemetry boxes, and turn card" width="94%">
   <br>
   <sub>12-inch Digital Cockpit layout: centered CarPlay map flanked by real-time vehicle telemetry and turn-by-turn guidance.</sub>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/img/wechat_reward_qr.jpg" alt="WeChat Tip QR Code" width="124">
-  <br>
-  <sub>Found it useful? Scan with WeChat to optionally buy the author a coffee (any amount · 100% free &amp; open source, no 1-on-1 support).</sub>
 </div>
 
 ---

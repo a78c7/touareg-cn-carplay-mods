@@ -8,7 +8,11 @@
 
 # 途锐 CarPlay 仪表改装包
 
-适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表）。一根 U 盘免拆直刷，原车系统免升级。
+</div>
+
+<div align="center">
+
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="微信扫码赞赏（自愿请喝杯咖啡）" width="140">适用于 2019–2023 款中规途锐（15 寸中控 + 12 寸全液晶仪表）。一根 U 盘免拆直刷，原车系统免升级。</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版</b></a> ·
@@ -25,18 +29,12 @@
 
 </div>
 
+<br clear="right">
+
 <div align="center">
   <img src="docs/img/cluster.png" alt="途锐 12 寸全液晶仪表 CarPlay 大地图、行车数据与路口导航卡实测布局" width="94%">
   <br>
   <sub>12 寸全液晶仪表实测布局：CarPlay 地图自动居中，左右对称显示实时行车数据与路口导航卡。</sub>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/img/wechat_reward_qr.jpg" alt="微信赞赏码（自愿请喝杯咖啡）" width="124">
-  <br>
-  <sub>觉得好用？微信扫码自愿请作者喝杯咖啡（金额随心 · 全功能免费开源，不含一对一售后）</sub>
 </div>
 
 ---
