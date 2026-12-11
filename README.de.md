@@ -23,14 +23,20 @@ USB-Mod-Kit ohne Zerlegen für den chinesischen VW Touareg CR7 Vorfacelift (2019
 
 <p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="Downloads"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="Stars"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="Gefällt mir"></a></p>
 
-<p><a href="#unterstuetzung"><img src="docs/img/badges/sponsor.svg" alt="WeChat-Spende: Freiwilliger Kaffee"></a></p>
-
 </div>
 
 <div align="center">
   <img src="docs/img/cluster.png" alt="Touareg 12-Zoll Digital Cockpit CarPlay-Karte, Fahrdaten und Abbiegekarte" width="94%">
   <br>
   <sub>12-Zoll Digital Cockpit: zentrierte CarPlay-Karte mit Echtzeit-Fahrdaten und Abbiegehinweisen.</sub>
+</div>
+
+<br>
+
+<div align="center">
+  <img src="docs/img/wechat_reward.jpg" alt="WeChat-Spenden-QR-Code" width="116">
+  <br>
+  <sub>Hilfreich? Optional per WeChat einen Kaffee ausgeben (Betrag frei · 100 % kostenlos &amp; quelloffen, kein 1:1-Support).</sub>
 </div>
 
 ---
@@ -143,17 +149,3 @@ Nach CarPlay-Verbindung im Cockpit zur Navigationsansicht wechseln, um Karte und
 Kostenlos und quelloffen ausschließlich für private, nicht-kommerzielle Nutzung (**kein Weiterverkauf, kein bezahltes Flashen**). Enthält keine urheberrechtlich geschützten OEM-Dateien; keine Verbindung zu Volkswagen AG, Apple Inc., Google LLC, AMap oder Baidu; Nutzung auf eigenes Risiko (`Volkswagen` und `Touareg` sind eingetragene Marken der Volkswagen AG; `CarPlay` ist eine Marke von Apple Inc.).
 
 Eigenentwicklungen: **[PolyForm Noncommercial 1.0.0](LICENSE) + [Zusatzbedingungen](LICENSE.ADDITIONAL-TERMS.md)**. `src/cl_render/` (`cl_render`) und Upstream-Module: **[CC BY-NC-SA 4.0](LICENSES/CC-BY-NC-SA-4.0.md)** (ohne Zusatzbedingungen). `docs/`-Texte: **CC BY-SA 4.0**. Vollständige Hinweise in **[THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md)**.
-
----
-
-<a id="unterstuetzung"></a>
-
-## Projekt unterstützen
-
-Wenn dir dieses Mod-Kit Zeit oder Umrüstkosten gespart hat, kannst du dem Autor freiwillig per WeChat einen Kaffee ausgeben (Betrag frei wählbar):
-
-<div align="center">
-  <img src="docs/img/wechat_reward.jpg" alt="WeChat-Spenden-QR-Code" width="220">
-  <br>
-  <sub>Alle Funktionen sind vollständig kostenlos und quelloffen ohne Bezahlschranken. Spenden sind rein freiwillig und beinhalten keinen 1:1-Support und keine Gewährleistung.</sub>
-</div>
