@@ -1,14 +1,14 @@
 /*
- * v23_gles.c — 途锐 MH2p v23 统一单画布 60fps OpenGL ES 2.0 + QuickJS 零编译皮肤渲染引擎
+ * v23_gles.c — 途锐 MH2p v23/v25 统一单画布 30fps OpenGL ES 2.0 + QuickJS 零编译皮肤渲染引擎
  *
  * 由 cluster.c 在 #ifdef USE_DASH 下包含，提供两种运行模式：
- *   1. capture=v23      : CarPlay 实时地图（NVDEC 硬解 -> screen_blit 进三缓冲离屏 pixmap
- *                         -> EGL_KHR_image_pixmap 零拷贝纹理，不兼容自动回退 glTexSubImage2D）
- *                         与上层 QuickJS 60fps 仪表/动效/字体/导航卡在同一窗口 58 ([58, 33]) 合成。
- *   2. capture=v23_idle : 断开 CarPlay 且开启 gles60_mode 时的全屏 60fps 自绘仪表模式。
+ *   1. capture=v23      : CarPlay 实时地图（NVDEC 硬解 -> 单离屏 pixmap + 3 槽无锁 CPU 缓冲
+ *                         -> glTexSubImage2D 零黑闪双纹理乒乓）
+ *                         与上层经典 C 渲染 / QuickJS 皮肤、字体、导航卡在同一窗口 58 ([58, 33]) 合成。
+ *   2. capture=v23_idle : 断开 CarPlay 且装有支持驻车展示的自定义皮肤时的自绘仪表模式。
  *
  * 车机硬件安全红线：
- *   - 所有 GLES2 / EGLImage 函数一律动态解析，绝不直链 libGLESv2 桩符号；
+ *   - GLES2 函数一律动态解析；
  *   - 绝不调用 glTexImage2D(NULL)（Tegra K1 驱动会崩溃），一律传入零填充 CPU 缓冲；
  *   - /tmp 下绝不调用 rename()（MH2p QNX RAMFS 不支持），一律原地覆写；
  *   - 自定义 JS 与 GLSL 均受独立保险丝保护：JS 异常/超 80ms/爆 4MB 当帧无缝切回内置 default_classic
@@ -961,7 +961,7 @@ static const char *v23_fs_rrect =
     "    outc = vec4(u_glow_col.rgb, ga);\n"
     "  }\n"
     "  float fill_m = 1.0 - smoothstep(-0.75, 0.75, d);\n"
-    "  if (u_fill1.a > 0.001 && fill_m > 0.001) {\n"
+    "  if ((u_fill1.a > 0.001 || u_fill2.a > 0.001) && fill_m > 0.001) {\n"
     "    float gt = clamp((u_grad_h > 0.5 ? (p.x / max(1.0, u_size.x)) : (p.y / max(1.0, u_size.y))) + 0.5, 0.0, 1.0);\n"
     "    vec4 fc = mix(u_fill1, u_fill2, gt);\n"
     "    outc = mix(outc, fc, fill_m);\n"
@@ -2393,18 +2393,32 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         fallback ? "true" : "false",
         (err_msg && err_msg[0]) ? "\"" : "", (err_msg && err_msg[0]) ? err_e : "null", (err_msg && err_msg[0]) ? "\"" : "",
         gc->shader_err[0] ? "\"" : "", gc->shader_err[0] ? sh_e : "null", gc->shader_err[0] ? "\"" : "");
+    if (o < 0) o = 0;
+    else if ((size_t)o >= sizeof(buf)) o = (int)(sizeof(buf) - 1u);
     if (cur_sb && cur_sb->entry_count > 0) {
-        for (int i = 0; i < cur_sb->entry_count && o < (int)sizeof(buf) - 180; i++) {
+        for (int i = 0; i < cur_sb->entry_count && o < (int)sizeof(buf) - 300; i++) {
             char ei[96], en[144];
             v23_json_escape(cur_sb->metas[i].id, ei, sizeof(ei));
             v23_json_escape(cur_sb->metas[i].name, en, sizeof(en));
-            o += snprintf(buf + o, sizeof(buf) - (size_t)o, "%s{\"id\":\"%s\",\"name\":\"%s\"}",
-                          i > 0 ? "," : "", ei, en);
+            size_t rem = sizeof(buf) - (size_t)o;
+            int n = snprintf(buf + o, rem, "%s{\"id\":\"%s\",\"name\":\"%s\"}",
+                             i > 0 ? "," : "", ei, en);
+            if (n <= 0 || (size_t)n >= rem) {
+                if (n > 0) o = (int)(sizeof(buf) - 1u);
+                break;
+            }
+            o += n;
         }
-    } else {
-        o += snprintf(buf + o, sizeof(buf) - (size_t)o, "{\"id\":\"default_classic\",\"name\":\"内置默认经典版\"}");
+    } else if ((size_t)o < sizeof(buf) - 1u) {
+        size_t rem = sizeof(buf) - (size_t)o;
+        int n = snprintf(buf + o, rem, "{\"id\":\"default_classic\",\"name\":\"内置默认经典版\"}");
+        if (n > 0) o += ((size_t)n < rem) ? n : (int)(rem - 1u);
     }
-    o += snprintf(buf + o, sizeof(buf) - (size_t)o, "]}\n");
+    if ((size_t)o < sizeof(buf) - 1u) {
+        size_t rem = sizeof(buf) - (size_t)o;
+        int n = snprintf(buf + o, rem, "]}\n");
+        if (n > 0) o += ((size_t)n < rem) ? n : (int)(rem - 1u);
+    }
     int fd = open("/tmp/theme_status.json", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd >= 0) {
         (void)write(fd, buf, (size_t)o);

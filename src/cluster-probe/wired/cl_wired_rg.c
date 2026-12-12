@@ -140,7 +140,7 @@ static void strip_amap_goto(char *s) {
     if (!s) return;
     char *p = s;
     while (*p == ' ') p++;
-    if (memcmp(p, prefix, 6) == 0 && p[6] != '\0') {
+    if (strncmp(p, (const char *)prefix, 6) == 0 && p[6] != '\0') {
         p += 6;
         while (*p == ' ') p++;
         if (*p != '\0') memmove(s, p, strlen(p) + 1);

@@ -4,17 +4,17 @@
 
 ### 车主速览
 
-- **车机底层大瘦身，内存更省、运行更稳**：清理了 4,000+ 行与途锐无关的保时捷/历史冗余代码，打通车机本机直连零拷贝内存通道（省下约 30 MB 内存与频繁临时文件读写），并根治左信息框瞬闪、高德留湖泊/浅色城区白闪穿透、高速 1 秒误缩放跳屏与中控切屏高载掉帧；老车主直接升级保留原有 `cl.conf` / `dash.conf` / `web.pin` 与全部个人开关，完全不用重配。
-- **开机自动关闭自动启停（默认关闭，按需开启）**：在「改装设置」或手机 `8080` 控制台勾选即可在冷启动车机就绪后静默关闭一次自动启停，绝不与车主手动重开打架；无启停车型自动隐藏跳过。
-- **原厂 360 影像低速转向自动联动（默认关闭，按需开启）**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360 俯视影像，内置 1.2 秒闪烁防抖、堵车驻车超时保护与手动关屏冷却，退出平滑回 CarPlay 不黑屏；无 360 车型自动隐藏跳过。
-- **越野罗盘新增真航向角（第 52 项遥测）**：仪表左右框与自定义皮肤新增实时真航向角（`0°～359°`），配合已有俯仰/侧倾/海拔组成完整越野罗盘；无空悬车型自动优雅降级不显示误导倾角。
-- **黑胶唱片音乐皮肤收进「改装设置」可选装**：默认仍保持经典全屏导航 + 原版左右信息框；喜欢音乐仪表的车主可一键选装内置黑胶音乐皮肤（已根治播放/暂停毛玻璃亮度闪烁；受车机媒体同步机制限制，歌词约有 **0.5 秒延迟**）。
+- **车机更省内存、画面更稳**：清理了一大批与途锐无关的旧代码，改用更快的车机内部内存通道（省下约 30 MB 内存、减少频繁读写），并修好了左框偶发瞬闪、高德白天城区/湖泊偶发闪白、高速 1 秒误缩放跳屏与切屏掉帧；已装无线控制台的老车主直接在线升级，原有数据框布局、口令和开关全部保留不用重配（用 U 盘重新在电脑配置器保存的，以配置器保存为准）。
+- **开机自动关闭自动启停（默认关闭，按需开启）**：在「改装设置」或手机 `8080` 网页勾选后，每次启动车机就绪时自动静默关掉一次自动启停，之后车主手动重开绝不干涉；无启停车型自动隐藏跳过。
+- **原厂 360 影像低速转向自动联动（默认关闭，按需开启）**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360 俯视影像，带 1.2 秒防闪烁与红灯久停超时保护，退出平滑回 CarPlay 不黑屏；无 360 车型自动隐藏跳过。
+- **越野罗盘新增真航向角（第 52 项数据）**：仪表左右框与自定义皮肤新增实时指南针航向角（`0°～359°`），配合已有俯仰/侧倾/海拔组成完整越野罗盘；无空气悬架车型自动隐藏倾角不误导。
+- **黑胶唱片音乐皮肤收进「改装设置」可选装**：默认仍保持经典全屏导航 + 原版左右信息框；喜欢音乐仪表的车主可一键选装内置黑胶音乐皮肤（已修好播放/暂停亮度闪烁；受车机媒体同步机制限制，歌词约有 **0.5 秒延迟**）。
 - **升级建议**：已装 `v22.1+` 和 `8080` 无线控制台的老用户，直接上传 **`touareg-ota-v25.0.tar`** 并点「软重启车机」即可无缝升级；首次安装或需要新版桌面「改装设置」与 U 盘脚本加固的车主，下载 **`touareg-cn-carplay-mods-v25.0.zip`** 解压到 U 盘使用。
 
 <details>
 <summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
 
-> **第一性原理架构大瘦身（累计清理 12,400+ 行死代码与重复冗余，叠加全部新能力与单测门禁后全仓仍净减 2,700+ 行，车机内存省约 ~30 MB）+ `lo0` UDP + 无锁 Seqlock SHM 零落盘状态总线 + 3 项实车实锤原厂便利能力（开机静默关启停 / 低速转向 360 联动 / 越野罗盘真航向角）+ 可选装零闪烁黑胶音乐皮肤 + 全链路安全与编译/ABI/J9 门禁硬化**：本版以实车底层探测证据（`pfctl -sr` 实锤 `pass quick on lo0 all`、`DSICarEco.setEAStartStop(false)`、`blinkingState` 400ms 脉冲实测、`Dump5_lsd.jxe` 字节码实锤 `ASLCarFactory.getParkingApi().getParkingActivationService().triggerParking(boolean)`、`DSIPositionInformation.directionAngle` 真航向角）为锚，自底向上完成 C 渲染器、守护进程、Java HMI、无线控制台、桌面配置器与 U 盘脚本的全栈重构；老用户 `v24.x` 升级 100% 无损保留现有配置与个人开关（且绝不触碰 HMI 99 号槽位），同时继续保留 `8080` 内 `v23_rate10` / `v23_fps20` 对照开关供白闪排查使用。
+> **第一性原理架构大瘦身（累计清理 12,400+ 行死代码与重复冗余，叠加全部新能力与单测门禁后全仓仍净减 2,700+ 行，车机内存省约 ~30 MB）+ `lo0` UDP + 无锁 Seqlock SHM 零落盘状态总线 + 3 项实车实锤原厂便利能力（开机静默关启停 / 低速转向 360 联动 / 越野罗盘真航向角）+ 可选装零闪烁黑胶音乐皮肤 + 全链路安全与编译/ABI/J9 门禁硬化**：本版以实车底层探测证据（`pfctl -sr` 实锤 `pass quick on lo0 all`、`DSICarEco.setEAStartStop(false)`、`blinkingState` 400ms 脉冲实测、`DSICarParkingSystem.setPDCPLASystemState` / `setVPSSystemState` 主控与 `triggerParking(false)` 3s 超时兜底、`DSIPositionInformation.directionAngle` 真航向角）为锚，自底向上完成 C 渲染器、守护进程、Java HMI、无线控制台、桌面配置器与 U 盘脚本的全栈重构；老用户 OTA 升级 100% 无损保留现有配置与个人开关（且绝不触碰 HMI 99 号槽位），同时继续保留 `8080` 内 `v23_rate10` / `v23_fps20` 对照开关供白闪排查使用。
 
 - **C 渲染引擎与核心进程第一性原理大瘦身（`src/cl_render/` + `src/clusterd/` + `src/cluster-probe/` + `src/vhpatch/` + `src/carlife/`）**：
   - **彻底切除历史死代码与冗余占用**：删除 `gles60.c`、重复 `vhpatch_carlife.c` / `carlife_shm.h` / 重复 `aeabi_shim.h`（统一抽至 `src/common/aeabi_shim.h`）；从 `cluster.c`（4,537 → 2,303 行）彻底切除保时捷 `canim` 开机动画、`<zlib.h>`/`libz.so.2` 依赖、4.9 MB `canim_buf`、Android Auto `cpvc_shm`/`display`/`shmem`、僵尸 `mixer`/`scr_siblings`/`NvMedia2D` 占位与历史 `test`/`idle_logo`；从 `v23_gles.c` 切除已证实必闪的 5 槽 EGLImage 零拷贝与 ROI 状态机；从 `cl_probe.c` 切除 8 MB `g_gop` 死缓冲；将 `vhpatch` 合并为统一多 Profile（`--profile=carplay|carlife` + `argv[0]` 自动识别，均强制类/常量 `tag` 防跨视图误匹配）。
@@ -33,15 +33,15 @@
 - **全套测试、QNX ABI 与 J9 字节码自动化门禁（`tests/` + `tools/check_{qnx_abi,j9_jar}.py` + `.github/workflows/`）**：
   - 新增 `test_vhpatch`（ASan+UBSan，验证双 Profile 独立安装/共存/无损回滚与 `tag` 保护）、多线程 Seqlock SHM 5,000 次并发无损压测、黑胶皮肤 0 闪烁与持久化 `bus` 回归测试、`bundles.properties` 99 号槽位保护沙盒测试；新增 `check_qnx_abi.py` 与 `check_j9_jar.py` 并统一 CI 与本地 `tests/pre_release_check.sh` 唯一门禁。
 - **车机核心产物校验和与验证（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`、`clusterd` `libsocket`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 16 场景商改沙盒全量门禁）**：
-  - `cl_render`（`1,514,060 B`）：`284abff1c0878ec6aa406cfef8ec6cc5c4e652033d4ed90f6cd0fdaa84e37e45`
-  - `touareg_netd`（`186,304 B`）：`408d243ae13bc39bcb602a036a5e5dd973b25cf8ea99a17a24572939f5b0be8f`
-  - `clusterd`（`26,364 B`）：`29f14796b71f2573457dcdb57be392f41ef7cc36c1cdd2569551a1f2f3d4e708`
-  - `cl_probe.so`（`50,984 B`）：`877386a8f07ed93b05d9d1873341f86ee0384fe7b1bfc24d83082cb2e6eb04f1`
+  - `cl_render`（`1,514,060 B`）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
+  - `touareg_netd`（`190,404 B`）：`ddf200796d3f4bdd0a348bdc1e98e8eb65d2732606349c30dd3d4f2e405bcb93`
+  - `clusterd`（`26,364 B`）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
+  - `cl_probe.so`（`50,984 B`）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
   - `vhpatch`（`63,048 B`）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `vhpatch_carlife`（`63,048 B`，与 `vhpatch` 同源码自动按 `argv[0]` 切 Profile）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `carlife_probe.so`（`29,992 B`）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
   - `VWClusterNav_v6.jar`（`113,657 B`）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
-  - `VWPopupFilter.jar`（`5,626 B`）：`e75314ba94f9fc7d4a6ba0568f9e27f0361c4700ce95bcaa5186c419518ddaf6`
+  - `VWPopupFilter.jar`（`6,166 B`）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
   - 发布压缩包（`touareg-cn-carplay-mods-v25.0.zip`、`touareg-ota-v25.0.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
 
 </details>

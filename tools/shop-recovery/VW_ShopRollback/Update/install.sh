@@ -282,4 +282,4 @@ if [ "$_STACKED_TWO_LAYER" = "1" ]; then
 else
     echo "=== VW_ShopRollback done (NOTE: 'error: unknown patch state' at end of _ModKit_Update.log is EXPECTED & protects your rollback) ==="
 fi
-echo "=== Tip: if you previously installed VW_HUD_1~5, also uninstall VW_HUD_1~5 via Configurator to avoid conflict with .j ==="
+echo "=== Tip: if you previously installed VW_HUD_1/2/3/5, also uninstall them via Configurator to avoid conflict with .j ==="

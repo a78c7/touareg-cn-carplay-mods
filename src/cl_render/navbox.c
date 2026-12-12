@@ -205,7 +205,7 @@ static uint64_t nav_mono_ms(void) {
     fallback_ms += 33ULL;
     return fallback_ms;
 }
-static char     g_nav_raw_prev[8192];
+static char     g_nav_raw_prev[16384];
 static int      g_nav_raw_len = -1;
 static int      g_nav_dirty = 0;          /* 像素缓冲已重绘，需同步到 pixmap */
 
@@ -1883,7 +1883,7 @@ static int         g_nav_latest_valid = 0;
 static int nav_read_state_shared(void) {
     uint64_t now_ms = nav_mono_ms();
     FILE *f = fopen(NAV_STATE_PATH, "r");
-    char buf[8192];
+    char buf[16384];
     size_t n = 0;
     if (f) {
         n = fread(buf, 1, sizeof(buf) - 1, f);
@@ -1952,25 +1952,27 @@ static int nav_poll(void) {
         g_nav_dirty = 1;
         return 1;
     }
+    int pin_cleared = 0;
     if (g_nav_mode_cur == 3) {
         g_nav_setup_pin[0] = '\0';
         g_nav_active = 0;
         g_nav_mode_cur = 0;
         g_nav_raw_len = -1;
+        pin_cleared = 1;
         if (!g_nav_conf.enabled) {
             return 1;
         }
     }
 
     if (!g_nav_conf.enabled) {
-        if (g_nav_active) { g_nav_active = 0; g_nav_mode_cur = 0; return 1; }
+        if (g_nav_active || pin_cleared) { g_nav_active = 0; g_nav_mode_cur = 0; return 1; }
         return 0;
     }
     /* 运行时临时关闭开关 /tmp/navbox_off */
     FILE *off = fopen(NAV_OFF_FLAG, "r");
     if (off) {
         fclose(off);
-        if (g_nav_active) { g_nav_active = 0; g_nav_mode_cur = 0; return 1; }
+        if (g_nav_active || pin_cleared) { g_nav_active = 0; g_nav_mode_cur = 0; return 1; }
         return 0;
     }
 
@@ -1978,7 +1980,7 @@ static int nav_poll(void) {
     if (rc < 0) {
         g_nav_latest_valid = 0;
         g_nav_raw_len = -1;
-        return nav_enter_idle("");
+        return nav_enter_idle("") || pin_cleared;
     }
     if (rc == 0) {
         if (g_nav_latest_valid && g_nav_latest.live && g_nav_mode_cur != 2) {
@@ -1988,12 +1990,12 @@ static int nav_poll(void) {
             g_nav_dirty = 1;
             return 1;
         }
-        if (g_nav_conf.enabled >= 2 && !g_nav_active) return nav_enter_idle(g_nav_idle_road);
-        return 0;
+        if (g_nav_conf.enabled >= 2 && !g_nav_active) return nav_enter_idle(g_nav_idle_road) || pin_cleared;
+        return pin_cleared;
     }
 
     if (!g_nav_latest.live) {
-        return nav_enter_idle(g_nav_latest.cur_road);
+        return nav_enter_idle(g_nav_latest.cur_road) || pin_cleared;
     }
 
     nav_render(&g_nav_latest);

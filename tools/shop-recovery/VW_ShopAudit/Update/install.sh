@@ -765,7 +765,7 @@ F2="$OUT/02_restore_hunt.txt"
                 fi
                 # 第三方模块或含可疑词的脚本脱敏输出前 80 行
                 case "$_m" in
-                    VW_HUD_*|VW_WiFi_Dev|VW_FullScreenCarPlay|VW_NoSimPopup|VW_NoBtAuthPopup|VW_Wireless5GHzFix|AppleCarPlay|AndroidAuto)
+                    VW_HUD_*|VW_WiFi_Dev|VW_FullScreenCarPlay|VW_FullScreenCarLife|VW_NoSimPopup|VW_NoBtAuthPopup|VW_Wireless5GHzFix|AppleCarPlay|AndroidAuto)
                         echo "  (known module; sanitized head 25 lines)"
                         dump_sanitized "$_s" 25 ;;
                     *)

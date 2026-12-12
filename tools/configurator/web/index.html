@@ -56,7 +56,7 @@ h1{font-size:18px;margin:0;font-weight:750;letter-spacing:.2px}
 .card h2{font-size:15.5px;margin:0;font-weight:700;display:flex;align-items:center;gap:8px}
 .hint{color:var(--mute);font-size:12.5px;margin:0}
 
-/* 实时模拟途锐 12 寸全液晶仪表盘（默认吸顶固定，往下滚改 51 项/车标/皮肤时始终留在眼前！） */
+/* 实时模拟途锐 12 寸全液晶仪表盘（默认吸顶固定，往下滚改 52 项/车标/皮肤时始终留在眼前！） */
 .cockpit-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:10px 14px 12px;margin:0 0 14px;box-shadow:var(--shadow);transition:box-shadow .16s}
 .cockpit-card.pinned{position:sticky;top:53px;z-index:30;box-shadow:0 10px 28px rgba(15,23,42,.08),0 1px 2px rgba(15,23,42,.04)}
 .cockpit-card.folded .bezel,.cockpit-card.folded .feat-badges{display:none}
@@ -282,7 +282,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
     </div>
   </div>
 
-  <!-- 常驻顶部吸顶：途锐 12 寸全液晶仪表盘实时模拟屏（往下滚改 51 项/车标/皮肤时始终固定在眼前！） -->
+  <!-- 常驻顶部吸顶：途锐 12 寸全液晶仪表盘实时模拟屏（往下滚改 52 项/车标/皮肤时始终固定在眼前！） -->
   <section class="cockpit-card pinned" id="cockpitStage">
     <div class="cockpit-bar">
       <div class="cockpit-title">
@@ -642,7 +642,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
     <section class="card">
       <div class="card-hd"><h2>适用车型与免费开源声明</h2></div>
       <footer style="margin-top:0;border-top:0;padding-top:0">
-        <b>开源免费与非官方关联声明</b>：本项目为独立开源社区技术研究，与大众汽车（Volkswagen）、Apple、Google、百度（Baidu）无任何官方关联或背书；遵循 PolyForm Noncommercial 1.0.0 + 附加条款免费开源于 <code>github.com/a78c7/touareg-cn-carplay-mods</code>，严禁售卖、付费代刷或商业捆绑。<br><br>
+        <b>开源免费与非官方关联声明</b>：本项目为独立开源社区技术研究，与大众汽车（Volkswagen）、Apple、Google、高德（AMap）、百度（Baidu）无任何官方关联或背书；遵循 PolyForm Noncommercial 1.0.0 + 附加条款免费开源于 <code>github.com/a78c7/touareg-cn-carplay-mods</code>，严禁售卖、付费代刷或商业捆绑。<br><br>
         <b>适用车型</b>：第三代途锐改款前（CR7，2019–2023 款中规进口版）配备 <b>15 英寸 Discover Premium（MH2p）+ 12 英寸全液晶数字驾驶舱</b> 的 P 版车机（免升系统直刷）；<b>不适用</b> 9.2 英寸领航（特别）版、欧版 2024+ MIB3 及中规 2025–2026 改款新途锐。无线 CarPlay、Android Auto 与手机无线控制台通用同平台 MH2p。<br><br>
         <b>本地隐私保障</b>：本程序仅运行在 <code>127.0.0.1</code>，绝不联网、绝不上传任何数据，仅读写当前 U 盘目录并自动清理 Mac 隐藏垃圾文件（<code>._*</code> / <code>.DS_Store</code>）。
       </footer>
@@ -1157,7 +1157,15 @@ $('vinylskin').addEventListener('change', e => {
 });
 $('v23mode').addEventListener('change', e => {
   v23Cfg.enabled = e.target.checked;
-  if (!e.target.checked) v23Cfg.vinylSkin = false;
+  if (!e.target.checked) {
+    v23Cfg.vinylSkin = false;
+    if (v23Cfg.themeAction === 'vinyl') {
+      v23Cfg.themeAction = 'clear';
+      v23Cfg.themeCode = '';
+      v23Cfg.hasTheme = false;
+      v23Cfg.themeName = '';
+    }
+  }
   renderV23(); renderCockpitMeta(); renderSummary();
 });
 $('v23pick').addEventListener('click', () => { $('v23file').click(); });
@@ -1165,7 +1173,8 @@ $('v23file').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
   const txt = await f.text();
-  if (!txt || txt.length > 131072) {
+  const byteLen = new TextEncoder().encode(txt).length;
+  if (!txt || byteLen > 131072) {
     showModal('皮肤文件大小超限', '自定义 .js 皮肤文件需在 1 B ～ 128 KB 之间。');
     e.target.value = '';
     return;

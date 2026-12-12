@@ -332,15 +332,15 @@ body.live-fs main{max-width:1200px;padding:10px}
     </div>
     <div id="ctrlToggles" class="card">
       <h2>仪表功能开关</h2>
-      <div class="row cl-only"><label>停用仪表地图 (disable)<span class="sub">勾上后下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" onchange="doToggle('disable',this.checked)"></div>
-      <div class="row cl-only"><label>方向盘缩放键反向 (zoom_flip)<span class="sub">仪表 CarPlay 地图上下键缩放方向反转（苹果/高德/百度均生效）</span></label><input type="checkbox" id="tg_zoom_flip" onchange="doToggle('zoom_flip',this.checked)"></div>
-      <div class="row cl-only"><label>专注切皮肤模式 (switch_off)<span class="sub">默认关闭（智能切换）：有自定义皮肤时双击 OK 切皮肤、三击切原车，无皮肤时 0 延迟双击切原车；开启后禁用 OK 切原车，双击 OK 0 延迟切皮肤</span></label><input type="checkbox" id="tg_switch_off" onchange="doToggle('switch_off',this.checked)"></div>
-      <div class="row cl-only"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" onchange="doToggle('siri_short',this.checked)"></div>
-      <div class="row cl-only"><label>v23 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑经典直贴通道）；开启后支持黑胶音乐皮肤与自定义皮肤（30fps 双纹理稳态），方向盘默认双击 OK 盲切皮肤、三击切原车，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" onchange="doToggle('v23_mode',this.checked)"></div>
-      <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装仪表/弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" onchange="doToggle('no_online_main_user',this.checked)"></div>
-      <div class="row cl-only"><label>白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)<span class="sub">将仪表合成器由 30Hz 切回原厂 10Hz（还原 v23.6 历史零闪配置）；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_rate10" onchange="doToggle('v23_rate10',this.checked)"></div>
-      <div class="row cl-only"><label>白闪 A/B 排查：20fps 刷屏节拍 (v23_fps20)<span class="sub">将 GL 仪表刷屏从 30fps 降为 20fps，排查与原车合成器异步撞帧白闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_fps20" onchange="doToggle('v23_fps20',this.checked)"></div>
-      <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">勾选后下次重启跳过全部改装插件，快速回归纯原厂状态排障</span></label><input type="checkbox" id="tg_safe_mode" onchange="doToggle('safe_mode',this.checked)"></div>
+      <div class="row cl-only"><label>停用仪表地图 (disable)<span class="sub">勾上后下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
+      <div class="row cl-only"><label>方向盘缩放键反向 (zoom_flip)<span class="sub">仪表 CarPlay 地图上下键缩放方向反转（苹果/高德/百度均生效）</span></label><input type="checkbox" id="tg_zoom_flip" class="write-act" onchange="doToggle('zoom_flip',this.checked)"></div>
+      <div class="row cl-only"><label>专注切皮肤模式 (switch_off)<span class="sub">默认关闭（智能切换）：有自定义皮肤时双击 OK 切皮肤、三击切原车，无皮肤时 0 延迟双击切原车；开启后禁用 OK 切原车，双击 OK 0 延迟切皮肤</span></label><input type="checkbox" id="tg_switch_off" class="write-act" onchange="doToggle('switch_off',this.checked)"></div>
+      <div class="row cl-only"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" class="write-act" onchange="doToggle('siri_short',this.checked)"></div>
+      <div class="row cl-only"><label>v23 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑经典直贴通道）；开启后支持黑胶音乐皮肤与自定义皮肤（30fps 双纹理稳态），方向盘默认双击 OK 盲切皮肤、三击切原车，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
+      <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装仪表/弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" class="write-act" onchange="doToggle('no_online_main_user',this.checked)"></div>
+      <div class="row cl-only"><label>白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)<span class="sub">将仪表合成器由 30Hz 切回原厂 10Hz（还原 v23.6 历史零闪配置）；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
+      <div class="row cl-only"><label>白闪 A/B 排查：20fps 刷屏节拍 (v23_fps20)<span class="sub">将 GL 仪表刷屏从 30fps 降为 20fps，排查与原车合成器异步撞帧白闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
+      <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">勾选后下次重启跳过全部改装插件，快速回归纯原厂状态排障</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
     </div>
     <div class="card">
       <h2>黑胶音乐皮肤选装 &amp; 自定义皮肤热调试</h2>
@@ -388,7 +388,8 @@ body.live-fs main{max-width:1200px;padding:10px}
       </div>
     </div>
     <div class="card">
-      <h2>车机排障日志（/tmp）</h2>
+      <h2>车机排障日志（/tmp，原始未脱敏）</h2>
+      <div class="warn-box soft" style="display:block;margin-top:0"><b>隐私提醒</b>：下方单文件为车机原始日志，<b>未经脱敏</b>，可能包含当前路名、导航目的地、手机名称或设备 MAC 地址，仅限本人本地查看，<b>请勿直接发到车友群或 GitHub</b>；公开反馈请使用上方「一键脱敏排障诊断包」。</div>
       <div id="logList" class="sub">加载中...</div>
     </div>
     <details class="opt-card">
@@ -422,7 +423,7 @@ body.live-fs main{max-width:1200px;padding:10px}
     <div class="card">
       <h2>SSH 连接信息</h2>
       <div id="sshHint" class="sub" style="margin-bottom:8px">使用「改装设置」导出的本车专属 Ed25519 私钥连接（开启上方临时热点/SSH 后生效）：</div>
-      <div id="sshBox" class="code">ssh -p 2012 root@touareg.local</div>
+      <div id="sshBox" class="code">ssh -i touareg_ed25519 -p 2012 root@touareg.local</div>
       <div class="actions">
         <button class="btn sm" type="button" onclick="copyText(document.getElementById('sshBox').textContent)">复制 SSH 命令</button>
         <button class="btn sm" type="button" onclick="resetPin()">重新输入管理口令</button>
@@ -1085,6 +1086,7 @@ async function uploadV23Theme(endpoint,label){
       body:f
     });
     const j=await r.json().catch(()=>({ok:false,msg:'HTTP '+r.status}));
+    if(r.status===401||j.need_pin){openPinModal(j.msg||'请输入管理口令');throw new Error(j.msg||'需要输入管理口令');}
     if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
     msgEl.textContent='✓ '+(j.msg||'成功');
     toast(j.msg||'操作成功');

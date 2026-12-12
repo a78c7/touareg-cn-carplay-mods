@@ -1109,11 +1109,11 @@ static void *mock_wpa_thread(void *arg) {
             snprintf(rep, sizeof(rep), "%d\n", nid);
         } else if (strncmp(buf, "GET_NETWORK 1 ssid", 18) == 0) {
             /* 模拟 wpa_supplicant-2.5-wapi 误把十六进制当成字面量字符串返回，验证自动回退引号 ASCII */
-            snprintf(rep, sizeof(rep), "\"41495f5a54455f4d494649\"\n");
+            snprintf(rep, sizeof(rep), "\"544553545f44454d4f5f4d494649\"\n");
         } else if (strncmp(buf, "GET_NETWORK 2 ssid", 18) == 0) {
             snprintf(rep, sizeof(rep), "\"PhoneHotspot\"\n");
         } else if (strncmp(buf, "SET_NETWORK ", 12) == 0) {
-            if (strstr(buf, "1 ssid \"AI_ZTE_MIFI\"") != NULL) s->ssid_quoted_fix_cnt++;
+            if (strstr(buf, "1 ssid \"TEST_DEMO_MIFI\"") != NULL) s->ssid_quoted_fix_cnt++;
             if (strstr(buf, " proto RSN WPA") != NULL) s->wpa2_proto_cnt++;
             if (strstr(buf, " ieee80211w 0") != NULL) s->wpa2_pmf0_cnt++;
             snprintf(rep, sizeof(rep), "OK\n");
@@ -1139,7 +1139,7 @@ static void *mock_wpa_thread(void *arg) {
             s->reassociate_cnt++;
             snprintf(rep, sizeof(rep), "OK\n");
             if (s->has_mon) {
-                const char *ev1 = "<3>Trying to associate with aa:bb:cc:dd:ee:ff (SSID='AI_ZTE_MIFI' freq=2462 MHz)";
+                const char *ev1 = "<3>Trying to associate with aa:bb:cc:dd:ee:ff (SSID='TEST_DEMO_MIFI' freq=2462 MHz)";
                 const char *ev2 = "<3>CTRL-EVENT-ASSOC-REJECT bssid=aa:bb:cc:dd:ee:ff status_code=1";
                 const char *ev3 = "<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed [id=1]";
                 (void)sendto(s->fd, ev1, strlen(ev1), 0, (struct sockaddr *)&s->mon_peer, s->mon_plen);
@@ -1164,9 +1164,9 @@ static void *mock_wpa_thread(void *arg) {
         } else if (strcmp(buf, "STATUS") == 0) {
             s->status_calls++;
             if (s->status_calls == 1) {
-                snprintf(rep, sizeof(rep), "wpa_state=SCANNING\naddress=ce:30:79:ef:db:b6\n");
+                snprintf(rep, sizeof(rep), "wpa_state=SCANNING\naddress=02:00:00:00:01:11\n");
             } else {
-                snprintf(rep, sizeof(rep), "bssid=5c:7d:ae:69:24:36\nssid=TEST_MIFI\nwpa_state=COMPLETED\n");
+                snprintf(rep, sizeof(rep), "bssid=02:00:00:00:02:22\nssid=TEST_MIFI\nwpa_state=COMPLETED\n");
             }
         } else {
             snprintf(rep, sizeof(rep), "FAIL\n");
@@ -1190,7 +1190,7 @@ static void test_wpa_ctrl_zero_kill(void) {
     assert(fp != NULL);
     fputs("ctrl_interface=/var/run/wpa_supplicant\n"
           "network={\n"
-          "    ssid=41495f5a54455f4d494649\n"
+          "    ssid=544553545f44454d4f5f4d494649\n"
           "    scan_ssid=1\n"
           "    psk=\"TestPass1234\"\n"
           "    key_mgmt=WPA-PSK\n"
@@ -1204,7 +1204,7 @@ static void test_wpa_ctrl_zero_kill(void) {
     wpa_net_cfg_t parsed[WPA_MAX_NETS];
     int pn = parse_wpa_conf_file(conf_path, parsed, WPA_MAX_NETS);
     assert(pn == 2);
-    assert(strcmp(parsed[0].ssid, "41495f5a54455f4d494649") == 0);
+    assert(strcmp(parsed[0].ssid, "544553545f44454d4f5f4d494649") == 0);
     assert(strcmp(parsed[0].psk, "\"TestPass1234\"") == 0);
     assert(strcmp(parsed[0].key_mgmt, "WPA-PSK") == 0);
     assert(parsed[0].scan_ssid == 1);
@@ -1327,7 +1327,7 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         assert(fp != NULL);
         fputs("[0.100] SessionSetup COLD_BOOT_HEAD_MARKER\n", fp);
         fputs("{\n", fp);
-        fputs("    \"deviceID\" : \"20:0e:2b:98:34:44\"\n", fp);
+        fputs("    \"deviceID\" : \"02:00:00:00:03:33\"\n", fp);
         fputs("    \"macAddress\" : \"00:00:22:44:66:88\"\n", fp);
         fputs("    \"name\" : \"张三的iPhone\"\n", fp);
         fputs("}\n", fp);
@@ -1415,7 +1415,7 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     assert(strstr(probe_txt, "TAIL_FINAL_HEARTBEAT_OK") != NULL);
     assert(strstr(probe_txt, "张三的iPhone") == NULL);
     assert(strstr(probe_txt, "李四的CarPlay") == NULL);
-    assert(strstr(probe_txt, "20:0e:2b:98:34:44") == NULL);
+    assert(strstr(probe_txt, "02:00:00:00:03:33") == NULL);
     assert(strstr(probe_txt, "00:00:22:44:66:88") == NULL);
     assert(strstr(probe_txt, "aa:bb:cc:dd:ee:ff") == NULL);
     assert(strstr(probe_txt, "\"name\" : \"[REDACTED]\"") != NULL);

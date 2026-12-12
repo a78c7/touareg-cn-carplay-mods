@@ -38,7 +38,7 @@ MH2p（MIB2+ High）是大众集团多个品牌共用的车机平台。据 [MH2p
 | [平台参考说明](reference/README.md) | 标注方法、这里不写什么（不放大众文件、不涉及任何保护机制的绕过） |
 | [R1 系统结构与文件位置](reference/R1-系统结构与文件位置.md) | 分区和挂载、主要进程、配置文件、ModKit 脚本机制、重启方法、网络和防火墙 |
 | [R2 HMI（J9 Java）](reference/R2-HMI-J9-Java.md) | 插件加载、编译要求、读车辆数据、datapool / ASL 列表编号、BAP NavSD、显示管理接口 |
-| [R3 车辆数据接口](reference/R3-车辆数据接口.md) | DSICarVehicleStates、DSICarKombi、DSICarComfort、DSICarDrivingCharacteristics、DSINavigation 属性编号、字段、单位、刷新率、无效值（实测表） |
+| [R3 车辆数据接口](reference/R3-车辆数据接口.md) | DSICarVehicleStates、DSICarKombi、DSICarComfort、DSICarDrivingCharacteristics、DSIPositionInformation、DSICarEco、DSICarParkingSystem 属性编号、字段、单位、刷新率、无效值（实测表） |
 | [R4 显示系统](reference/R4-显示系统.md) | 屏幕和 displayable 编号、仪表上谁画什么、画到屏上的方法、dmdt |
 | [R5 CarPlay 与 iAP2](reference/R5-CarPlay与iAP2.md) | 可拦截的 libairplay 函数、路线指引字段、第二屏、车机命令、安全区 |
 | [仪表几何规范](reference/CLUSTER_LAYOUT_SPEC.md) | 途锐 12 英寸数字驾驶舱 `1920×639` 实车像素标定遮挡区与安全布局坐标真相源 |
@@ -63,7 +63,7 @@ MH2p（MIB2+ High）是大众集团多个品牌共用的车机平台。据 [MH2p
 
 ## 许可
 
-本目录下的技术笔记文字内容采用 **CC BY-SA 4.0**：可以转载、修改，需署名并以相同方式共享；源码与 U 盘包的许可证见仓库根目录 [README.md](../README.md#许可证)。
+本目录下的技术笔记文字内容采用 **CC BY-SA 4.0**：可以转载、修改，需署名并以相同方式共享；源码与 U 盘包的许可证见仓库根目录 [README.md](../README.md#免费开源与许可声明)。
 
 ---
 
@@ -74,9 +74,9 @@ Development notes (Chinese) from building these mods on a 2023 China-market impo
 - **CarPlay turn-by-turn on the HUD**: `LD_PRELOAD` hook adds iAP2 route-guidance (0x5200–0x5204) to Identify; a J9 OSGi bundle feeds BAP NavSD through ASL datapool 732 / lists 741, 744, 751, 838. J9 only loads class files ≤ version 48. Wired CarPlay uses a different iAP2 stack (Cinemo NME over `/dev/otg-cinemo`, not VW `libesoiap2`): hook `NmeIAP2Message::Encode`/`Decode` and call `ICinemoIAP_StartRouteGuidanceUpdates`.
 - **CarPlay map on the instrument cluster**: advertise a second display (`altScreen`, `viewAreas`) in `/info`; stream 111 is ChaCha20-Poly1305 (key from `PairingSessionDeriveKey` with `DataStream-Salt<connID>`); receive on a port the pf firewall allows (6200); NvMedia H.264 decode; show on displayable 58 with the cluster list `[58, 33]` so the stock map (33) stays bound underneath and returns on disconnect.
 - **Live info box** (power, torque, G, rpm, oil temperatures, board-computer values) from `DSICarVehicleStates` / `DSICarKombi`, blended over the cluster map; 0–100 km/h timing interpolated between samples, session maxima, a CSV drive log to a USB drive (Java writes chunks to `/tmp`, a root boot loop appends them to the drive), invalid sentinel values (-3276.5, 32770), two boxes sharing one renderer.
-- **Building without dumping the head unit**: compile-only stubs generated from the constant pool of an already-published plugin jar; rebuilt classes are byte-identical.
+- **Building without dumping the head unit**: minimal hand-written compile-only stubs (`src/hud-java/stubs/`) + automated J9 Foundation 1.1 bytecode gate (`tools/check_j9_jar.py`).
 - **Full-screen CarPlay** patched on the car (38 bytes in two entries of `skin3/viewhandler.zip`), so no VW file is distributed.
-- **Wireless console & SSH over phone hotspot (`bcm2`)**: `wpa_supplicant -D qwdi` on the idle `bcm2` STA interface (`dhcp.client -n -R` so stock `ecm0` telematics is untouched), delayed startup to avoid early `io-pkt` crashes, per-car Ed25519 keys, and `touareg_netd` serving `touareg.local` mDNS + PIN-protected HTTP console on `<bcm2_ip>:8080`.
+- **Wireless console & on-demand SSH**: primary HTTP console directly over the wireless CarPlay LAN (`bcm0`, `10.174.189.1:8080`, zero hotspot interference by default), with on-demand 30-minute hotspot (`bcm2`) & per-car Ed25519 SSH (`:2012`), PIN-protected write lock, and Ed25519-signed offline OTA.
 - **Full-screen wired Baidu CarLife enhancement (`docs/08`)**: in-place 19-byte `Cm_429C.jxe` + `skin3/info.txt` (`1673×748`) patch via `vhpatch_carlife`, plus `carlife_probe.so` (`LD_PRELOAD` scoped strictly to the `"carlife"` block) providing `1664×736@20fps` resolution/FPS negotiation, a `readCmdData` crash shield for modern CarLife+, HUD turn-by-turn projection with 1s `SIGKILL`-resilient auto-clear, and optional `bt_audio_lock` to keep Bluetooth media focus intact (100% independent from CarPlay; wired USB only, single-stream protocol).
 
 A system-organized platform reference (partitions, processes, HMI plug-in loading, datapool / BAP numbers, DSI vehicle-data tables with measured units and invalid values, display / displayable ids, libairplay hooks, iAP2 route-guidance fields) is in [`reference/`](reference/README.md). No VW files, nothing about bypassing any protection (component protection, feature activation, signatures).

@@ -8,7 +8,9 @@
  *   遇超长行自动排空至行尾（杜绝超长注释半行误匹配有效键）并可上报非注释行截断告警。
  *
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ * Dual-licensed:
+ *   - PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (standalone / original components)
+ *   - CC BY-NC-SA 4.0 without Additional Terms (when compiled into src/cl_render / cl_render)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #ifndef CL_CONF_PARSE_H

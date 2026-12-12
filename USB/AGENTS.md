@@ -6,9 +6,9 @@
 
 ## 1. 写 v23 自定义皮肤前的硬规矩（API 已冻结）
 
-1. **动笔前必须先完整阅读** `v23皮肤模板/THEME_API_SPEC.md` 与 `v23皮肤模板/my_theme.js`（做音乐封面/歌词皮肤请一并参考 `v23皮肤模板/apple_music_demo.js`）。
+1. **动笔前必须先完整阅读** `v23皮肤模板/THEME_API_SPEC.md` 与 `v23皮肤模板/my_theme.js`（做音乐封面/歌词/黑胶唱片皮肤请一并参考 `v23皮肤模板/vinyl_music_theme.js` 与 `v23皮肤模板/apple_music_demo.js`）。
 2. **脚本 API 已冻结，严禁使用规范之外的字段或参数**：
-   - 全总线**仅有 3 个 `*Raw` 字段**：`bus.rpmRaw`、`bus.speedRaw`、`bus.realSpeedRaw`；严禁对其他字段加 `*Raw` 后缀（如 `powerRaw`/`oilRaw`）。
+   - 全总线**仅有 3 个 `*Raw` 字段**：`bus.rpmRaw`、`bus.speedRaw`、`bus.realSpeedRaw`；严禁对其他字段加 `*Raw` 后缀（如 `powerRaw`/`oilRaw`）。v25.0 新增越野罗盘真航向角字段 `bus.heading`（`0..359`）与就绪标志 `bus.ready.heading`、`bus.ready.incline`（无空悬车型自动降级）。
    - `bus.conf` **仅导出 8 个字段**（`show, r_show, bars, alpha, nav_box, tank_l, nav_side, accent`）；**严禁访问车机不存在的 `bus.conf.items` / `bus.conf.r_items` / `bus.conf.smooth`**。
    - `bus.nav.lanes` 当前版本车机固定返回空数组 `[]`，请勿依赖其绘制车道。
    - `ctx.poly` 填充在车机端采用三角扇**仅支持凸多边形**（≤ 64 顶点）；勿使用车机忽略的参数（如 `ctx.drawShader({alpha})`、`ctx.text({italic, glow, glowColor})`、`ctx.needle({glow})`、`ctx.drawNavCard({alpha})`、`ctx.line({cap})`、`ctx.arc({segments, gapDeg})`、`ctx.segBar({warnSegs, dynamicHeat})`）。
@@ -51,7 +51,7 @@
   Set-Location $env:TEMP; & "E:\改装设置（Windows）.exe" --preset driver --deploy-theme "C:\path\to\my_theme.js" --verify --eject
   ```
   - `--preset` 支持：`base`（全屏 CarPlay + 无线 CarPlay + HUD + 仪表地图，不含无线控制台）、`driver` / `full`（驾驶推荐全套：基础四件套 + `8080` 零干扰无线控制台 `wifi`，缺 `web.pin` 时自动生成 6 位随机口令并打印在日志中，不要求 `wpa.conf`）、`none`（全部不处理）。
-  - 如需按项选装，改用 `--install fullscreen,carplay,hud,cluster,nobtauth,nosimpopup`（全部功能 ID：`fullscreen, carplay, aa, carlife, hud, cluster, siri, wifi5gfix, nobtauth, nosimpopup, wifi`，无 `mapswitch`；切 OK 键模式可追加 `--ok-mode smart` 或 `--ok-mode focus`）。
+  - 如需按项选装，改用 `--install fullscreen,carplay,hud,cluster,nobtauth,nosimpopup`（全部功能 ID：`fullscreen, carplay, aa, carlife, hud, cluster, siri, wifi5gfix, nobtauth, nosimpopup, wifi`，无 `mapswitch`；切 OK 键模式可追加 `--ok-mode smart` 或 `--ok-mode focus`；v25.0 新增原车便利与黑胶皮肤选装开关：`--auto-ss-off <on|off>` 开机自动关闭自动启停、`--turn-360 <on|off>` 低速转向联动原厂 360、`--vinyl-skin <on|off>` 选装内置黑胶音乐皮肤）。
 
 ### C. 仅自检与清理（检查是否漏文件/空刷/残留隐藏文件）
 - 加 `--clean --verify`（可追加 `--json` 获取结构化结果）。若返回退出码非 `0`，**必须修复全部阻塞错误后再让车主上车刷机**。

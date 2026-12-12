@@ -211,6 +211,7 @@ if [[ ! -e $MOD_PATH/backup/smartphone_integrator.json ]]; then
             echo "abort: could not rebuild the stock json"; exit 0
         fi
         cp -v /tmp/si_stock.json $MOD_PATH/backup/smartphone_integrator.json
+        rm -f /tmp/si_stock.json
     else
         cp -v $J $MOD_PATH/backup/smartphone_integrator.json
     fi
@@ -234,11 +235,17 @@ else
     EL=$(awk -v s=$CL 'NR>s && /"envs":\[/ {print NR; exit}' $J)
     [[ -z "$EL" ]] && { echo "abort: carplay envs line not found"; exit 0; }
     echo "carplay block line $CL, envs line $EL"
-    awk -v e=$EL -v m="$MARK" 'NR==e { sub(/"envs":\[/, "\"envs\":[\"" m "\", \"DIO_CLUSTER_LOG=1\", ") } {print}' $J > /tmp/si_new.json
-    if [ "$(grep -c "$MARK" /tmp/si_new.json)" != "1" ]; then echo "abort: edit check failed"; exit 0; fi
-    if ! same_lines /tmp/si_new.json $J; then echo "abort: line count changed"; exit 0; fi
+    awk -v e=$EL -v m="$MARK" 'NR==e {
+        if ($0 ~ /"envs":\[\]/) {
+            sub(/"envs":\[\]/, "\"envs\":[\"" m "\", \"DIO_CLUSTER_LOG=1\"]")
+        } else {
+            sub(/"envs":\[/, "\"envs\":[\"" m "\", \"DIO_CLUSTER_LOG=1\", ")
+        }
+    } {print}' $J > /tmp/si_new.json
+    if [ "$(grep -c "$MARK" /tmp/si_new.json)" != "1" ]; then echo "abort: edit check failed"; rm -f /tmp/si_new.json; exit 0; fi
+    if ! same_lines /tmp/si_new.json $J; then echo "abort: line count changed"; rm -f /tmp/si_new.json; exit 0; fi
     mount -uw /mnt/system
-    cp -v /tmp/si_new.json $J.new && mv -f $J.new $J
+    cp -v /tmp/si_new.json $J.new && chmod 644 $J.new && mv -f $J.new $J
     rm -f /tmp/si_new.json
     sync
     echo "patched line:"; sed -n "${EL}p" $J

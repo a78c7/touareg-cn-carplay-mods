@@ -1,6 +1,6 @@
-# stb single-file public domain library (`stb_truetype.h`)
+# stb single-file public domain libraries (`stb_truetype.h` & `stb_image.h`)
 
-`src/cl_render/stb_truetype.h` by Sean Barrett (`https://github.com/nothings/stb`) is dual-licensed under **Public Domain (Unlicense)** and **MIT**:
+`src/cl_render/stb_truetype.h` and `src/cl_render/stb_image.h` by Sean Barrett (`https://github.com/nothings/stb`) are dual-licensed under **Public Domain (Unlicense)** and **MIT**:
 
 ```text
 ALTERNATIVE B - Public Domain (www.unlicense.org)

@@ -1,7 +1,12 @@
+/*
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ */
 package vwpopup;
 
 import de.vw.mib.coreapi.asl.SystemEventSender;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.lang.reflect.Field;
 import org.osgi.framework.BundleActivator;
@@ -19,6 +24,9 @@ import org.osgi.framework.BundleContext;
 public final class Activator implements BundleActivator, Runnable {
     private static final String B97_JAR = "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
     private static final String ALT_B97_JAR = "/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
+    private static final byte[] B97_POPUP_ENTRY = {
+        'v','w','c','n','/','P','o','p','u','p','F','i','l','t','e','r','.','c','l','a','s','s'
+    };
 
     private static final String LOG_PATH = "/tmp/vw_popup_filter.log";
     private static final long LOG_MAX = 65536L;
@@ -94,10 +102,45 @@ public final class Activator implements BundleActivator, Runnable {
         }
     }
 
+    /**
+     * 检查 Bundle 97 (VWClusterNav_v6.jar) 是否确为 v25.0+ 整合弹窗过滤版本。
+     * ZIP 条目名在文件头与中央目录中均以未压缩 ASCII 明文存放，仅扫描字节即可，零额外 JDK 依赖。
+     */
+    private static boolean jarHasIntegratedPopup(String path) {
+        File f = new File(path);
+        if (!f.exists() || !f.isFile()) return false;
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(f);
+            byte[] buf = new byte[4096];
+            int needleLen = B97_POPUP_ENTRY.length;
+            int matched = 0;
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                for (int i = 0; i < n; i++) {
+                    byte b = buf[i];
+                    if (b == B97_POPUP_ENTRY[matched]) {
+                        matched++;
+                        if (matched == needleLen) return true;
+                    } else if (matched > 0) {
+                        matched = (b == B97_POPUP_ENTRY[0]) ? 1 : 0;
+                    }
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (Throwable ig) {}
+            }
+        }
+    }
+
     public void start(BundleContext ctx) throws Exception {
         try {
-            // 若 Bundle 97（VWClusterNav_v6.jar）已安装，三弹窗过滤已由其统一托管，直接静默让位
-            if (new File(B97_JAR).exists() || new File(ALT_B97_JAR).exists()) {
+            // 仅当 Bundle 97 确含 vwcn/PopupFilter.class（v25.0+）时让位；兼容存量 v24.x 旧版同名 JAR
+            if (jarHasIntegratedPopup(B97_JAR) || jarHasIntegratedPopup(ALT_B97_JAR)) {
                 log("VWPopupFilter: delegated to Bundle 97");
                 return;
             }

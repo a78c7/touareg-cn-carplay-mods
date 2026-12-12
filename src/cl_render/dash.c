@@ -4,7 +4,7 @@
  * Translucent dark cards on the left/right of the CarPlay map on the instrument cluster, aligned flush with
  * the cluster's lower gear/speed trapezoid corners (left x=5..300, right x=1620..1915, both 295px wide).
  * Features:
- *   - Bold pre-rendered Noto Sans CJK SC glyphs (up to 46px value digits) across all 43 telemetry items;
+ *   - Bold pre-rendered Noto Sans CJK SC glyphs (up to 46px value digits) across all 52 telemetry items;
  *   - Inline sport gauges beneath dynamic rows (bars=1 default, bars=0 to disable):
  *       1) Segmented slanted sport blocks (with redline tail blocks) for RPM, power, torque, pedal, brake;
  *       2) Center-zero bipolar slider bar (with center white tick) for G-force, steering angle, pitch & roll;
@@ -453,6 +453,7 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         char key[8]; int kl = (int)(eq - s); if (kl > 7) kl = 7;
         memcpy(key, s, kl); key[kl] = 0;
         double d = strtod(eq + 1, NULL);
+        if (d != d || d > 2000000000.0 || d < -2000000000.0) d = 0.0;
         int di = dash_round(d);
         if      (!strcmp(key, "n"))     o->n = (long)d;
         else if (!strcmp(key, "p"))     o->p = (float)d;

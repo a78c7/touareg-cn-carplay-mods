@@ -1,6 +1,6 @@
 package main
 
-// v23 60fps AI custom theme configuration inside VW_HUD_3_CarPlayCluster/Update/:
+// v23 30fps AI custom theme configuration inside VW_HUD_3_CarPlayCluster/Update/:
 //   - v23_mode                 : opt-in flag (default absent -> head unit runs stable v22.1 path)
 //   - themes_user/my_theme.js  : optional single-file 1..8 skin JS bundle written once via USB flash
 

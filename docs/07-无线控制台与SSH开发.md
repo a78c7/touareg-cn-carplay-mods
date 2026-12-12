@@ -2,7 +2,7 @@
 
 [← 目录](README.md)
 
-前面 01 篇用 D-Link DUB-E100（AX88772C）USB 网卡连车机调试，稳定但有三个痛点：每次都要带网卡和转接头上车；插有线 CarPlay 时车机会切掉 USB 口的网卡供电；普通车主想改一次仪表信息框或把行车记录 CSV 拷到手机上，只能拔 U 盘回电脑改完再刷。这一篇记录怎么用原车闲置的无线客户端接口 `bcm2`，做成「手机开个人热点 → 车机后台自动连上 → 手机网页改配置 / 可选无线终端开发」的过程。
+前面 01 篇用 D-Link DUB-E100（AX88772C）USB 网卡连车机调试，稳定但有三个痛点：每次都要带网卡和转接头上车；插有线 CarPlay 时车机会切掉 USB 口的网卡供电；普通车主想改一次仪表信息框或把行车记录 CSV 拷到手机上，只能拔 U 盘回电脑改完再刷。这一篇记录车机无线控制台（`v24.2+` 默认直走无线 CarPlay 局域网 `bcm0` `10.174.189.1:8080` 零干扰免开热点，需要电脑 SSH/调试时再按需临时开启 30 分钟 `bcm2` 热点与 `:2012` SSH）的实现过程与安全护栏。
 
 ## 1. 为什么不用车机自带热点，也不用中控界面的「连接 Wi-Fi」
 
@@ -35,7 +35,7 @@
 
 做了三层防护解决：
 
-1. **延后启动**：先等原厂开机完成标志 `/tmp/startupFinishedFlag` 出现，再额外等待 **25 秒**，让无线固件、CarPlay AP 和 4G 拨号彻底稳定后再启动 `bcm2`；
+1. **延后启动与默认零干扰（`v24.2+` / `v24.3.1`）**：`v24.2+` 起日常开机默认**不启 `bcm2`、不改 `pf`、不启 `sshd`**，直接复用无线 CarPlay 局域网接口 `bcm0` 提供 `http://10.174.189.1:8080`（等原厂 `/tmp/startupFinishedFlag` 出现或满 15s 且 `bcm0` 就绪即启动）；仅当车主在 `8080` → **网络** 手动点「临时开启热点 / SSH（30 分钟）」或手动开启 `auto_bcm2` 时，才在开机稳定后按需拉起 `bcm2`；
 2. **单实例与限次检查**：严格保证 `wpa_supplicant` 只启动一个实例，网络规则只在尚未生效时加载且单次开机最多尝试 3 次，运行期绝不反复刷新；
 3. **零闪存写入熔断**：安装时记录当时 `/mnt/crashlogs/core/io-pkt-v6-hc*.core.gz` 的文件数量；以后每次开机先比对数量，一旦发现安装后新增过网络栈崩溃记录，脚本自动停止自启并写日志退出，绝不让车机陷入无限重启循环；
 4. **多车型 `pf` 防火墙底表自适应与在线规则兜底（`v23.2` / `v23.3`）**：早期脚本仅用 `pfctl -sr | grep -q "on bcm2"` 判断是否已放行，且固定优先读取 `/etc/pf.ecm0.conf`。实测部分无 4G 模块（无 `ecm0`）或启用 `/etc/pf.mlan0.conf` 的同平台车型默认规则已含 `block ... on bcm2`，导致误判“规则已加载”而漏开 `8080` / `2012` 端口。现改为精确核对 `pass in quick on bcm2 ... port = 8080`（开启 SSH 时同步核对 `2012`），按实车 `ifconfig ecm0` 状态动态轮询 `/etc/pf.ecm0.conf`、`/etc/pf.mlan0.conf` 与 `/etc/pf.conf` 底表，并在静态底表均未命中时基于 `pfctl -sr/-sn/-sq` 在线生效规则叠加 `bcm2` 放行作为第 3 级兜底，经 `pfctl -nf` 语法预检后加载。
@@ -56,10 +56,10 @@
 
 ## 7. `touareg_netd`：免查 IP（`touareg.local`）与 `8080` 手机网页控制台
 
-为了让不想碰命令行的车主也能用手机改设置，写了一个纯 C 守护进程 `touareg_netd`（初始版约 54 KB，`v23.0` 集成 Ed25519 验签 OTA、脱敏诊断与 `v23` 皮肤接口后约 118 KB；源码在 `src/touareg_netd`，只依赖 `libc` 和 `libsocket`）：
+为了让不想碰命令行的车主也能用手机改设置，写了一个纯 C 守护进程 `touareg_netd`（`v25.0` 集成 Ed25519 验签 OTA、脱敏诊断、Seqlock SHM 实时大屏、原车便利开关与 `v23` 皮肤接口后约 186 KB；源码在 `src/touareg_netd`，只依赖 `libc` 和 `libsocket`）：
 
-- **内置轻量 mDNS 响应器（UDP 5353）**：监听 `224.0.0.251:5353`，收到查询 `touareg.local`（A 记录）时直接把当前 `bcm2` 的 IPv4 地址回给局域网设备。iPhone Safari 和电脑无需去热点列表翻 IP，直接访问 `http://touareg.local:8080` 或连 `root@touareg.local`。（注：部分安卓端原生编译程序内置 DNS 解析器不走系统 mDNS，连不上 `.local` 时填热点列表里 `touareg` 的实际 IP 即可。）
-- **仅绑定 `bcm2` 地址**：车机本地 `127.0.0.1:8080` 原本就有内部服务占用。`touareg_netd` 轮询拿到 `bcm2` 的局域网 IPv4 后，只绑定 `<bcm2_ip>:8080`（IP 变化时自动重绑），既避开本地端口冲突，又保证绝不在 `ecm0` 车联网接口上监听。
+- **内置轻量 mDNS 响应器（UDP 5353）**：监听 `224.0.0.251:5353`，按请求来源 `/24` 网段将 `touareg.local`（A 记录）同时响应到当前无线 CarPlay `bcm0`（`10.174.189.1`）或按需开启的热点 `bcm2` 地址。iPhone Safari 和电脑直接访问 `http://10.174.189.1:8080`（热点下可访 `http://touareg.local:8080` 或连 `root@touareg.local`）。（注：部分安卓端原生编译程序内置 DNS 解析器不走系统 mDNS，连不上 `.local` 时填热点列表里 `touareg` 的实际 IP 即可。）
+- **主绑 `bcm0` + 按需副绑 `bcm2`（绝不监听 `ecm0`）**：车机本地 `127.0.0.1:8080` 原本就有内部服务占用。`touareg_netd` 主监听无线 CarPlay 局域网 `10.174.189.1:8080`（日常零干扰、免开热点），并在按需开启热点时同步副监听 `<bcm2_ip>:8080`（IP 变化自动重绑），既避开本地端口冲突，又保证绝不在 `ecm0` 车联网接口上监听。
 - **口令与行车安全锁**：
   - 除首页 HTML 外壳外，所有 `/api/` 接口默认 **fail-closed** 强制核对管理口令 `web.pin`（无有效口令时一律返回 `503` 拒绝访问）；
   - **首次启动自动生成与旧版平滑升级**：若早期旧版升级或手动部署未配置 `web.pin`，`touareg_netd` 启动时会自动从 `/dev/urandom` 生成 6 位随机数字口令写入 `web.pin`（`0600`）与 `web.pin.unconfirmed` 标记，并同步写入内存盘 `/tmp/touareg_setup_pin`（`0600`），由 `cl_render`（`navbox.c`）在仪表屏弹出大字初始口令提示卡；若当次未连 CarPlay 即熄火，下次重启会自动恢复上屏提示，直至手机首次成功登录 `8080` 后永久清除两个提示/标记文件（已有 `web.pin` 时开机零闪存写入、不弹提示）；
@@ -74,13 +74,13 @@
 
 - **先内存验签、再触碰 eMMC（v24.3.3 加固）**：在手机浏览器打开 `http://10.174.189.1:8080`（或热点下 `http://touareg.local:8080`）→ **运维 → 离线无线升级**，上传从官方 Release 下载的 `touareg-ota-<版本>.tar`（上限 `6 MB`）。`touareg_netd` 先将升级包流式接收至 `/tmp/touareg_ota_pkg.tar` 并在内存中完成全量签名与完整性预检，**全部通过后才短暂挂载 `/mnt/app` 写入 eMMC**，杜绝无效/伪造包反复擦写闪存。
 - **官方 Ed25519 多槽公钥验签与两阶段白名单校验**：解析 POSIX `ustar` 归档时强制校验八进制长度防 32 位溢出，拒绝 `..` 路径穿越、子目录、符号链接、设备节点与重复条目，仅放行 6 个白名单核心组件（`cl_render`、`clusterd`、`cl_probe.so`、`touareg_netd`、`VWClusterNav_v6.jar`、`VWPopupFilter.jar`）及版本/清单元数据；第一阶段用内置 2 槽公钥轮换表（`src/touareg_netd/ota_pubkey.h` 的 `OTA_TRUSTED_PUBKEYS`）完成纯 C RFC 8032 **Ed25519** 验签与 `version.txt` 校验；验签通过后再解包逐文件完成 FIPS 180-4 SHA-256 校验，任意字节不匹配即整体中止，不触碰车机任何现役文件。（注：`v22.01` 及更早版本因旧版白名单不含 `manifest.sha256.sig`，升级到新版须先用 U 盘刷入一次；开发者若需测试本地未签名开发包，可通过 SSH 手动在车机创建 `/mnt/app/eso/bin/apps/wifi_dev/allow_unsigned_ota` 显式放行，该开关绝不通过网页暴露。）
-- **单批原子备份与一键回滚**：校验通过后先清空旧备份目录 `/mnt/app/eso/bin/apps/.ota_backup/`，将本批待替换的现役文件备份并原子写入 `backup.manifest`，再用同分区 `.new` → `fsync` → `rename` 事务化替换（任一组件失败自动当场回滚本批），写完立刻把 `/mnt/app` 恢复只读。若新版异常，可在网页点 **「回滚上一版备份」** 按 `backup.manifest` 严格单批还原。
+- **单批原子备份与一键回滚**：校验通过后先在临时目录 `.ota_backup.new/` 完整备份本批待替换的现役文件并原子写入 `backup.manifest`，全部完成后再原子切换至 `/mnt/app/eso/bin/apps/.ota_backup/`（备份中途失败绝不销毁上一版合法备份），随后用同分区 `.new` → `fsync` → `rename` 事务化替换（任一组件失败自动当场回滚本批），写完立刻把 `/mnt/app` 恢复只读。若新版异常，可在网页点 **「回滚上一版备份」** 按 `backup.manifest` 严格单批还原。
 
-## 9. 一键脱敏排障诊断包（v22.0）
+## 9. 一键脱敏排障诊断包（v22.0 → v25.0）
 
-在 `8080` 控制台 **日志导出** 页点击 **「下载脱敏诊断包」**（`GET /api/diag`），车机会在内存中即时组装 `touareg_diag_sanitized.txt`，包含：当前版本与安全模式熔断状态、全部开关位、`dash.conf`/`cl.conf`、`/mnt/crashlogs/{java,core}` 文件名列表、以及白名单内 `/tmp/*.log` 末尾 12 KB 摘要。
+在 `8080` 控制台 **日志** 页点击 **「下载脱敏诊断包」**（`GET /api/diag`），车机会在内存中即时组装 `touareg_diag_sanitized.txt`，包含：当前版本与安全模式熔断状态、全部开关位、`dash.conf`/`cl.conf`、`/mnt/crashlogs/{java,core}` 文件名列表、过滤高频心跳噪声后的脱敏 `sloginfo`、以及白名单内 `/tmp/*.log`（含 `carlife_probe.log` / `v23_cover.log`，超 12 KB 自动保留前 4 KB 握手头 + 后 10 KB 尾部）。
 
-输出前逐行经 `diag_sanitize_line()` 过滤器脱敏，自动把 `psk`、`pin`、`password`、`key`、`token`、SSH 私钥块、17 位车架号（VIN）与 11 位手机号替换为 `[REDACTED]`，方便直接发往 GitHub Issue 或车友群定位问题。
+输出前逐行经 `diag_sanitize_line()` 过滤器脱敏，自动把 `psk`、`pin`、`password`、`key`、`token`、SSH 私钥块、iPhone 设备名/`deviceID`、6 段 MAC 地址、17 位车架号（VIN）与 11 位手机号替换为 `[REDACTED]`，方便直接发往 GitHub Issue 或车友群定位问题。（注：页面下方单文件 `/tmp` 原始日志下载仅供本机查看、未经脱敏，请勿直接公开上传。）
 
 ## 10. 3 次崩溃零闪存损耗安全模式熔断（v22.0）
 
@@ -90,7 +90,7 @@
 | :--- | :--- | :--- | :--- |
 | J9 HMI 插件（Bundle 97 / 98） | `cluster/j9_base_crashes` | `/mnt/crashlogs/java/*` 新增 ≥ 3 次 | 创建 `/tmp/vw_hmi_safe_mode`，跳过 `VWClusterNav` 与 `VWPopupFilter` |
 | CarPlay 探针（`cl_probe.so`） | `cluster/dio_base_cores` | `dio_manager*.core.gz` 新增 ≥ 3 次 | 创建 `/tmp/vw_dio_safe_mode`，探针直通原厂不做拦截 |
-| 仪表渲染守护（`clusterd` / `cl_render`） | `cluster/render_base_cores` + 运行期 30 秒计数 | 新增 ≥ 3 次 core，或 `cl_render` 30 秒内连崩 3 次 | 写 `/tmp/cl_render_fused` 并切回原车地图 `[33]` |
+| 仪表渲染守护（`clusterd` / `cl_render`） | `cluster/render_base_cores` + 运行期 30 秒计数 | 新增 ≥ 3 次 core，或 `cl_render` 30 秒内连崩 3 次 | 开机核查写 `/tmp/vw_cluster_safe_mode` 跳过自启；运行期 30s 连崩 3 次写 `/tmp/cl_render_fused` 并切回原车地图 `[33]` |
 | 无线网络栈（`VW_WiFi_Dev`） | `wifi_dev/iopkt_base_cores` | `io-pkt-v6-hc*.core.gz` 新增 ≥ 1 次 | 停止拉起 `bcm2`，不碰原车网络栈 |
 
 随时也可在 `8080` 网页勾选 **「手动安全模式（`safe_mode`）」** 临时退回纯原厂；排除故障后点 **「清除安全模式并刷新崩溃基线」** 即可恢复。
@@ -104,7 +104,7 @@
 3. **锁车休眠与电瓶寄生耗电**：熄火锁车后 MH2p 主机随整车 CAN 总线休眠彻底断电，本仓库所有后台服务均随主机一同停止，**不会产生锁车静态寄生耗电**；开发新功能时严禁尝试阻止车机电源管理（`ooc`）休眠。
 4. **渲染架构与帧率边界（CPU 软渲 vs OpenGL ES 2.0 硬件加速）**：
    - `cl_render` 默认的 **`capture=h264`** 模式采用 **Tegra K1 NVDEC 硬解 + QNX `screen_blit` 硬件合成**，`dash.c` 仅在 CPU 上绘制两侧 `295×308` 小框。这套架构显示数字与轻量运动条极稳，配合 `v22.0` 的 `10Hz` 采样 + `smooth=1` 指数阻尼插值已足够跟手；**但千万不要让 AI 在 `dash.c` 里用 CPU 循环做全屏 `1920×639` 逐像素动画或高频大面积重绘**，否则必然掉帧发卡！
-   - 若要实现 **全屏自定义仪表指针、弧形转速表、发光渐变、同屏 CarPlay 地图或动效主题**，优先使用 `v23.0` 正式的单画布 OpenGL ES 2.0 + QuickJS 零拷贝引擎 **`src/cl_render/v23_gles.c`**（启用 `v23_mode`，实车默认稳锁 30fps 匹配 Tegra WFD 节拍防闪屏，详见 `docs/reference/CLUSTER_LAYOUT_SPEC.md`）；若需纯 C 独立渲染通道，也可参考 `v22.0` 新增的 **`src/cl_render/gles60.c`**（运行参数 `capture=gles60`，同一窗口 `58`，并用 `eglGetProcAddress` 动态解析 `gl*` 符号、绝不直接链接 `-lGLESv2`）。
+   - 若要实现 **全屏自定义仪表指针、弧形转速表、发光渐变、同屏 CarPlay 地图或黑胶音乐动效主题**，统一使用正式的单画布 OpenGL ES 2.0 + QuickJS 引擎 **`src/cl_render/v23_gles.c`**（启用 `v23_mode`，单离屏 pixmap + 3 槽无锁 CPU 缓冲 + `glTexSubImage2D` 30fps 双私有纹理稳态合成，详见 `docs/reference/CLUSTER_LAYOUT_SPEC.md`；已证伪必黑闪的 `EGLImage` 零拷贝、动态 ROI 与旧版试验通道 `gles60.c` 已在 `v25.0` 彻底移除）。
 5. **先本地回放预览，再上车验证**：修改信息框布局或动画参数前，先在电脑双击打开 [`tools/preview/index.html`](../tools/preview/index.html)，拖入真实 `drive_logs/*.csv` 或切换内置场景实时预览，确认观感与帧率后再上车部署，并欢迎把满意的 `dash.conf` 与截图发到仓库 **GitHub Discussions** 共享给车友。
 
 ### 11.1 给 AI 编程助手的免手配连车提示词模板
@@ -119,11 +119,11 @@
 车机环境、硬件资源与渲染安全护栏（请严格遵守，不可违背）：
 1. 系统是 QNX 6.6.0 (ARMv7 Tegra K1，总内存约 2 GB)，shell 是 ksh（无 bash / sed -i / wc）。
 2. 严禁改动原厂只读分区（/ifs、/mnt/system），不要频繁重载 pfctl 避免冲击 io-pkt；锁车后整机随 CAN 休眠断电，禁止干扰车机电源管理。
-3. 内存与 eMMC 寿命红线：`/tmp` 是内存盘，严禁往 `/tmp` 塞大文件、视频或无限增长日志；严禁高频周期性写 `/mnt/app` 或 `/mnt/ota` 闪存（实时遥测全部在 `/tmp/dash.state` 与 `/tmp/cluster_cp.state`）。
+3. 内存与 eMMC 寿命红线：`/tmp` 是内存盘，严禁往 `/tmp` 塞大文件、视频或无限增长日志；严禁高频周期性写 `/mnt/app` 或 `/mnt/ota` 闪存（实时遥测主通道为无锁 Seqlock SHM `/touareg_dash_shm`，并节流镜像至 `/tmp/dash.state`，导航快照在 `/tmp/cluster_cp.state`）。
 4. `/mnt/app` 默认只读：改文件前先 `mount -uw /mnt/app` 并备份原文件，用 `.new` 写完原子 `mv` 替换后立刻 `sync && mount -ur /mnt/app` 恢复只读；改完仪表配置执行 `slay -f cl_render` 秒级刷新（无需重启车机）。
 5. 渲染架构与帧率护栏（极重要）：
    - `cl_render` 的 `capture=h264` 地图模式走 NVDEC 硬解 + `screen_blit`，`dash.c` 是 CPU 软渲两侧 295×308 小框（开启 `smooth=1` 即可流畅显示数字与运动条）；严禁在 `dash.c` 里用 CPU 循环做 1920×639 全屏复杂动画，必然掉帧发卡！
-   - 若要开发全屏动效仪表、指针、粒子或同屏 CarPlay 地图/音乐封面自定义主题，优先使用 `v24.2+` 正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + `RGB565`/动态 ROI 双私有纹理乒乓零闪屏单画布引擎）；纯独立 C 试验通道为 `src/cl_render/gles60.c`（`capture=gles60`，窗口 `58`，`eglSwapInterval(dpy, 1)`，通过 `eglGetProcAddress` 动态解析 `gl*` 函数，绝不直接链接 `-lGLESv2`）。
+   - 若要开发全屏动效仪表、指针、音乐黑胶或同屏 CarPlay 地图自定义主题，统一使用正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + 单离屏 pixmap + 3 槽 CPU 缓冲 + `glTexSubImage2D` 30fps 双纹理零黑闪单画布引擎；切勿重启已证伪必黑闪的 `EGLImage` 零拷贝、`rate60` 或 `NVWSI=1`，旧版 `gles60.c` 已在 v25.0 彻底移除）。
    - 车机已启用 3 次崩溃安全模式熔断（`/mnt/app/eso/bin/apps/cluster/safe_mode` 或 `/tmp/vw_*_safe_mode`），改动前请先用电脑端 `tools/preview/index.html` 本地验证。
 6. 完整接口表与开发界限见公开仓库：https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/docs
 
@@ -165,25 +165,25 @@
 2. **推荐洗白 / 接管路径（二选一）**：
    - **官方售后洗白（通用最省心）**：前往 4S 店通过大众官方正规售后渠道（ODIS）重刷原厂固件（如升级至原厂 `P2878`）彻底洗白，清空全部历史暗桩（含 `.j` 黑盒、死循环杀进程脚本、残留公钥与非标 `1680×760` 皮肤）后再干净安装本开源包（**切勿从闲鱼或网盘购买来路不明的第三方 `2878` 整合包自行刷机**，既有断电黑砖风险，还可能二次刷入带锁死脚本的商业改包；如车上有后改辅助驾驶/自动泊车编码，升级前务必用 5054/ODIS 备份 `5F`/`A5`/`17`/`19` 编码并交代只单独升 `5F` 禁做全车 SVM）。
    - **变体 B 零损定点接管（#16 `P2838` 实车验证通过，不动任何 5F / 辅助驾驶编码）**：先用 `VW_ShopAudit` 确认整机无定时还原暗桩、且 `servicemgrmibhigh_orgapp` 与 `dio_manager.org` 均为原生原厂 ELF 后，可使用配套纯明文工具 [`tools/shop-recovery/VW_ShopTakeover`](../tools/shop-recovery/README.md)（自带 U 盘全量备份 `ShopBackup/orig/`、双件套原子切换回原厂 `dio_manager` + `servicemgrmibhigh0`、精准清除 `rsa-key-20210318` 陌生公钥且不删除任何 `.org` / `.j` 原文件）与一键回滚后悔药 [`tools/shop-recovery/VW_ShopRollback`](../tools/shop-recovery/README.md)（**严禁只停 `.j` 恢复入口却漏还原 `dio_manager.org`**，否则 110 KB 商业壳 `dio_manager` 失去 `.j` 后会导致 CarPlay 异常或崩溃）。
-3. **短期暂不洗白时的半安装态撤回（变体 B 特别提醒）**：若因 `error: unknown patch state` 导致 `Persist` 未挂载，但 `VW_HUD_1~5` 的插件文件已在 `Update` 阶段落盘，为避免本包 `VWClusterNav_v6.jar` 与旧商业包 `.j` 共存抢占仪表/HUD 控制权，可用「改装设置」将 `VW_HUD_1~5` 选为「卸载」刷一次即可在报错前干净撤回（`VW_NoBtAuthPopup` 与 `VW_NoSimPopup` 不依赖 `Persist`，可按需保留）。
+3. **短期暂不洗白时的半安装态撤回（变体 B 特别提醒）**：若因 `error: unknown patch state` 导致 `Persist` 未挂载，但 `VW_HUD_1/2/3/5` 的插件文件已在 `Update` 阶段落盘，为避免本包 `VWClusterNav_v6.jar` 与旧商业包 `.j` 共存抢占仪表/HUD 控制权，可用「改装设置」将对应模块选为「卸载」刷一次即可在报错前干净撤回（`VW_NoBtAuthPopup` 与 `VW_NoSimPopup` 不依赖 `Persist`，可按需保留）。
 4. **避坑提醒（不推荐改写 `servicemgrmibhigh0`）**：虽然把原厂 ELF `servicemgrmibhigh0` 改名套一层 shell wrapper 可以绕过变体 A 的入口覆写，但上游带签名的 `modkit_install.sh` 强制要求 `servicemgrmibhigh` 或 `servicemgrmibhigh0` 至少有一个为原生 ELF——套壳后会导致**后续所有 U 盘官方升级直接报错 `error: unknown patch state` 失败**，且无法停掉后台还原进程与 `slay -9 challenge`，根除不了暗电流风险。
 
 ### 12.4 开启无线 SSH（`:2012`）前核查改装店残留公钥
 - 店家脚本里出现 `slay -9 sshd`，往往意味着当年曾向 `/mnt/app/root/.ssh/authorized_keys` 写入过改装店自己的 SSH 公钥，完工后只杀了进程、未删公钥。
-- 当前 `VW_WiFi_Dev` 为兼容传统 USB 调试环境会保留原 `authorized_keys` 中的非托管行；因此**已改装车或二手车在开启 `2012` 端口前**，务必先核查刷机体检日志里的外部公钥告警，或在首次连上 SSH 后执行以下只读命令核对（确认陌生公钥后再备份移除）：
+- 自 `v25.0` 起，无线临时 SSH 已通过 `-o AuthorizedKeysFile=/mnt/app/eso/bin/apps/wifi_dev/authorized_keys` 在代码层彻底物理隔离旧公钥（仅接受本车专属密钥，不信任 `/mnt/app/root/.ssh/authorized_keys` 中的改装店残留公钥）；同时保留 `/mnt/app/root/.ssh/authorized_keys` 兼容有线 USB 网卡调试。若已改装车或二手车开启过有线调试，仍建议连上后核查清理旧公钥：
   ```sh
   ls -l /mnt/app/root/.ssh/
   cat /mnt/app/root/.ssh/authorized_keys
   grep -l -i sshd /mnt/ota/modkit/Mods/*/Persist/install.sh 2>/dev/null
   ```
-  *(注：后续在实车验证 QNX OpenSSH 7.4 的 `-o AuthorizedKeysFile=...` 独立公钥隔离参数后，将在代码层彻底物理隔离旧公钥。)*
 
-## 13. 自动化测试、静态分析与 CI 门禁（v22.1）
+## 13. 自动化测试、静态分析与 CI 门禁（v25.0 统一门禁）
 
-所有提交与发布前均由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 及本地一键脚本 [`tests/pre_release_check.sh`](../tests/pre_release_check.sh) 执行五类自动校验：
+所有提交与发布前均由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 及本地唯一一键脚本 [`tests/pre_release_check.sh`](../tests/pre_release_check.sh) 执行六大类自动校验：
 
-1. **Go 配置器检查**：`go vet ./...` 与 `go test -race -v ./...`（覆盖模块依赖联动、PIN 6～16 位策略、Ed25519 SSH 密钥生成及 U 盘默认全关验证）。
-2. **C 主机单测（ASan + UBSan）**：[`tests/run_c_tests.sh`](../tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`tests/test_ota.c`（SHA-256、RFC 8032 Ed25519 向量、OTA 验签/篡改拦截/回滚、诊断脱敏）与 `tests/test_netd.c`（fail-closed PIN、首次随机生成与自动清除、按 IP 阶梯限速、禁止 URL `?pin=`、CSRF 与路径穿越拦截）。
-3. **静态分析（`cppcheck`）**：对 `touareg_netd.c`、`clusterd.c`、`cl_wired_rg.c`、`vhpatch.c` 执行 `--enable=warning,performance,portability --error-exitcode=1` 零告警门禁。
-4. **51 项遥测三端对齐与仓库卫生门禁**：自动比对 `src/cl_render/dash.c`、`tools/configurator/package.go` 与 `src/touareg_netd/web_ui.html` 的 51 项遥测键名一致；检查前端 HTML 裸 DOM ID、禁止 ModKit `Update/*.sh` 提前锁回 `/mnt/app` 只读、检查 `web_ui_data.h` 与 `web_ui.html` 字节长度同步，并禁止大体积桌面配置器二进制或本机私有绝对路径误入 git。
-5. **Release 签名与产物校验**：[`.github/workflows/release.yml`](../.github/workflows/release.yml) 现场从源码编译双端配置器，使用仓库 Secret `OTA_SIGNING_KEY`（核对与 `src/touareg_netd/ota_pubkey.h` 严格匹配）为 `touareg-ota-*.tar` 生成 Ed25519 签名，并同步发布 `SHA256SUMS.txt`。
+1. **Go 配置器检查**：`go vet ./...` 与 `go test -count=1 -race -v ./...`（覆盖模块依赖联动、PIN 6～16 位策略、Ed25519 SSH 密钥生成、黑胶皮肤选装与 U 盘默认全关验证）。
+2. **C 主机单测（6 套件，ASan + UBSan）**：[`tests/run_c_tests.sh`](../tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`test_ota`、`test_netd`、`test_v23_theme`（含黑胶皮肤 0 闪烁与持久化 `bus` 回归）、`test_glitch_fixes`（含 Seqlock SHM 5,000 次多线程并发压测与白闪拦截）及 `test_vhpatch`（双 Profile 独立/共存/回滚与 `tag` 保护）。
+3. **静态分析（`cppcheck` 7 核）**：对 `touareg_netd.c`、`clusterd.c`、`cl_probe.c`、`cl_wired.c`、`cl_wired_rg.c`、`vhpatch.c`、`carlife_probe.c` 执行 `--enable=warning,performance,portability --error-exitcode=1` 零告警门禁。
+4. **52 项遥测对齐、SHA-256 与 99 号槽位沙盒**：自动比对 `dash.c`、`package.go`、`web_ui.html` 全部 52 项遥测键名一致；校验 `VERSION` 唯一真相源、`web_ui_data.h` 逐字节 SHA-256、皮肤双副本一致、前端裸 DOM ID、`Update/*.sh` 禁重挂 `/mnt/app` 或 `/mnt/system` 只读、直跑 `VW_HUD_2` `awk` 逻辑验证 99 号槽位保护。
+5. **QNX ARMv7 ABI & IBM J9 Java 1.4 字节码门禁**：`tools/check_qnx_abi.py` 强验全部核心二进制 `ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`；`tools/check_j9_jar.py` 强验 `VWClusterNav_v6.jar` 与 `VWPopupFilter.jar` 所有 `.class` 均为 `major=48.0` 且严格落在 J2ME Foundation Profile 1.1 白名单内。
+6. **全脚本语法与 16 场景商改沙盒 + Release 签名**：全量 `sh -n` / `bash -n` 语法检査 + `tools/shop-recovery/test_shop_recovery.sh` 16 场景全绿；[`.github/workflows/release.yml`](../.github/workflows/release.yml) 现场编译双端配置器、校验 Ed25519 公私钥匹配后生成签名 OTA 包与 `SHA256SUMS.txt`。

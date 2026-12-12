@@ -1,5 +1,5 @@
 /*
- * test_v23_theme.c — Host C unit tests for v23 QuickJS 60fps theme sandbox (ASan + UBSan).
+ * test_v23_theme.c — Host C unit tests for v23 QuickJS 30fps theme sandbox (ASan + UBSan).
  *
  * Tests:
  *   1. All 17 ctx.* draw op bindings + CSS color parsing (#rgb/#rrggbb/#rrggbbaa/rgba())

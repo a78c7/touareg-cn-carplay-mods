@@ -7,7 +7,10 @@
  *   - AEABI_SHIM_WITH_FLOAT         : 补齐 __aeabi_ul2d / ul2f / l2d / d2lz
  *   - AEABI_SHIM_WITH_MALLOC_USABLE : 补齐 QuickJS 链接期引用的 malloc_usable_size 桩
  *
- * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md.
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Dual-licensed:
+ *   - PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (standalone / original components)
+ *   - CC BY-NC-SA 4.0 without Additional Terms (when compiled into src/cl_render / cl_render)
  */
 #ifndef AEABI_SHIM_H
 #define AEABI_SHIM_H

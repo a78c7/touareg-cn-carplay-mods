@@ -162,6 +162,18 @@ ls -l $JD
 # 2) install updated bundles.properties atomically BEFORE deleting retired legacy bundle 98 jar
 cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B
 rm -f /tmp/bp_new
+FDIR=/mnt/app/eso/hmi/lsd/config/popup_filter
+mkdir -p "$FDIR"
+chmod 755 "$FDIR"
+# Migrate legacy v20.2 VWNoSimPopup.jar flag BEFORE deleting it so existing SIM filter never regresses
+if [ -f "$JD/VWNoSimPopup.jar" ] && [ ! -f "$FDIR/no_sim_dataonly" ]; then
+    : > "$FDIR/no_sim_dataonly"
+    chmod 644 "$FDIR/no_sim_dataonly"
+    echo "migrated legacy VWNoSimPopup -> no_sim_dataonly flag"
+fi
+# Mark that Bundle 97 is v25.0+ with integrated PopupFilter (so VW_NoBtAuthPopup/NoSimPopup distinguish it from legacy v24.x)
+: > "$FDIR/b97_has_popup"
+chmod 644 "$FDIR/b97_has_popup"
 if [ "$RETIRE_98" = "1" ]; then
     rm -fv $JD/VWPopupFilter.jar $JD/VWNoSimPopup.jar $JD/VWNoSimPopup_*.jar
     echo "retired legacy bundle 98 (VWPopupFilter merged into bundle 97; popup_filter flags preserved)"

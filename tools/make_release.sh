@@ -138,7 +138,7 @@ quick_guide = f"""途锐 CarPlay 仪表改装包 {v} — 必看说明与免费�
    - 点右上角「一键选『驾驶推荐全套』」，设好 6～16 位管理口令，点「保存到 U 盘」。
    - 若系统提示未签名：Windows 点「更多信息 -> 仍要运行」；Mac 在「隐私与安全性」点「仍要打开」。
 4. 安全弹出 U 盘 -> 发动车辆 -> 插进前排数据 USB 口（扶手箱或中控台下方；勿插后排充电口或集线器）。
-   等约 10 秒车机自动重启刷机（全程数分钟勿操作），提示移除介质后拔出即完成。
+   等约 10 秒车机自动重启刷机（首次刷「全屏 CarPlay」时，黑底白字 DO NOT PAY FOR THIS SOFTWARE 页面会静止停留 1～3 分钟，属正常读写校验，切勿拔盘或熄火），提示移除介质后拔出即完成。
 
 【上车第一眼 & 日常使用】
 - 仪表大地图：方向盘右键切到仪表「导航」页即可显示大地图与数据框；如需隐藏两侧半透明圆表盘，在 15 寸中控车机「设置 -> 组合仪表」中关闭。
@@ -171,6 +171,28 @@ def add_file(z, path, arc, mode=None):
     zi.external_attr = (0o100000 | mode) << 16
     with open(path, 'rb') as fh:
         z.writestr(zi, fh.read())
+
+# Guard against accidentally packing local test/private state from a dirty USB/ tree
+FORBIDDEN_USB_FILES = {
+    'wpa.conf', 'web.pin', 'authorized_keys', 'uninstall.txt',
+    'ssh_host_ed25519_key', 'ssh_host_ed25519_key.pub', 'touareg_ed25519', 'touareg_ed25519.pub',
+}
+dirty_hits = []
+for d, dirs, fs in os.walk('USB'):
+    rel_d = os.path.relpath(d, 'USB').replace('\\', '/')
+    for dn in list(dirs):
+        if dn.lower() == 'backup':
+            dirty_hits.append(os.path.join(rel_d, dn))
+    for f in fs:
+        if f.startswith('._') or f == '.DS_Store':
+            continue
+        rel_f = os.path.normpath(os.path.join(rel_d, f)).replace('\\', '/')
+        if f in FORBIDDEN_USB_FILES or f.endswith('.log'):
+            dirty_hits.append(rel_f)
+        elif rel_f.startswith('Mods/') and rel_f != 'Mods/README.md':
+            dirty_hits.append(rel_f)
+if dirty_hits:
+    sys.exit('ERROR: refusing to pack dirty/private files inside USB/:\n  - ' + '\n  - '.join(sorted(dirty_hits)))
 
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for d, _, fs in os.walk('USB'):

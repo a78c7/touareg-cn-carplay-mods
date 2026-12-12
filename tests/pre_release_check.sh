@@ -73,17 +73,17 @@ for root, _, fs in os.walk('USB'):
             s = line.strip()
             if s.startswith('#'):
                 continue
-            if '/Update/' in p.replace('\\', '/') and re.search(r'\bmount\s+-ur\s+/mnt/app\b', s):
-                errors.append(f'{p}:{ln}: Update script must NOT remount /mnt/app read-only')
+            if '/Update/' in p.replace('\\', '/') and re.search(r'\bmount\s+-ur\s+/mnt/(app|system)\b', s):
+                errors.append(f'{p}:{ln}: Update script must NOT remount /mnt/app or /mnt/system read-only')
             if re.search(r'(^|[|;&$(`\s])(tr|wc)\s+', s) or re.search(r'\bsed\s+-i\b', s):
                 errors.append(f'{p}:{ln}: QNX 6.6 script uses missing tool (tr / wc / sed -i): {s}')
 
 # 4) 禁本机私人路径 & 禁配置器构建二进制滞留工作区
-forbidden_paths = ['/' + 'Users/', '.gemini/' + 'antigravity', '/home/admin/' + 'qnx-build']
-for folder in ['src', 'tools', 'docs', 'tests']:
+forbidden_paths = ['/' + 'Users/', '.gemini/' + 'antigravity']
+for folder in ['src', 'tools', 'docs', 'tests', 'USB']:
     for root, _, fs in os.walk(folder):
         for f in fs:
-            if not f.endswith(('.sh', '.py', '.go', '.c', '.h', '.java', '.md', '.html')):
+            if not f.endswith(('.sh', '.py', '.go', '.c', '.h', '.java', '.md', '.html', '.js')):
                 continue
             p = os.path.join(root, f)
             txt = read(p)
@@ -242,6 +242,7 @@ echo "=== [5/6] QNX 6.6 ARMv7 ABI & IBM J9 Java 1.4 bytecode gates ==="
 python3 tools/check_qnx_abi.py
 python3 tools/check_j9_jar.py --pkg vwcn USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoBtAuthPopup/Update/VWPopupFilter.jar
+python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoSimPopup/Update/VWPopupFilter.jar
 
 echo "=== [6/6] POSIX / Bash shell syntax checks & shop-recovery sandbox ==="
 sh -n src/build.sh

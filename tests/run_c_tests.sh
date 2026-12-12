@@ -25,7 +25,7 @@ $CC $SAN_FLAGS -I. -Isrc/common -Isrc/touareg_netd \
     tests/test_netd.c -lpthread -o "$TMPDIR_TESTS/test_netd"
 "$TMPDIR_TESTS/test_netd"
 
-echo "[4/6] test_v23_theme (QuickJS 60fps sandbox + 7 fuses + cold-start + 72KB/140KB + night, ASan + UBSan)..."
+echo "[4/6] test_v23_theme (QuickJS 30fps sandbox + 7 fuses + cold-start + 72KB/140KB + night, ASan + UBSan)..."
 for qf in quickjs dtoa libregexp libunicode cutils; do
     $CC -O1 -g -fwrapv -DNDEBUG -DQJS_NO_ATOMICS -DCONFIG_VERSION=\"2026-06-04\" \
         -fno-omit-frame-pointer -w \

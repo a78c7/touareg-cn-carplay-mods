@@ -1,10 +1,13 @@
 /*
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ *
  * touareg_netd.c - MH2p (QNX 6.6 ARMv7) wireless console & mDNS daemon
  *
  * Features:
- *   1) RFC 6762 mDNS responder on bcm2: touareg.local -> <bcm2 IPv4>
- *   2) Mobile HTTP console bound exclusively to <bcm2 IPv4>:8080 (avoids stock 127.0.0.1:8080, never exposed on ecm0)
- *   3) PIN authentication (/mnt/app/eso/bin/apps/wifi_dev/web.pin), parked-only write lock (/tmp/dash.state spd <= 3),
+ *   1) RFC 6762 mDNS responder on CarPlay LAN (bcm0) & on-demand hotspot (bcm2): touareg.local -> interface IPv4
+ *   2) Mobile HTTP console bound primarily to bcm0 (10.174.189.1:8080) + optional bcm2:8080 (never exposed on ecm0)
+ *   3) PIN authentication (/mnt/app/eso/bin/apps/wifi_dev/web.pin), parked-only write lock (Seqlock SHM / /tmp/dash.state),
  *      strict input allowlists, and same-partition atomic file replacement (.new -> rename).
  *
  * Build dependencies: libc + libsocket only.
@@ -2861,12 +2864,48 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             send_json(cfd, 500, 0, "皮肤路径过长");
             return 0;
         }
+        /* 先在内存中完整接收全部皮肤内容（上限 128 KB），确认无截断/超时后再短暂挂载 /mnt/app 读写落盘 */
+        uint8_t *theme_buf = (uint8_t *)malloc(clen);
+        if (!theme_buf) {
+            send_json(cfd, 500, 0, "内存不足，无法保存皮肤");
+            return 0;
+        }
+        size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
+        if (pre > clen) pre = clen;
+        size_t received = 0;
+        int recv_ok = 1;
+        int io_errno = 0;
+        if (pre > 0) {
+            memcpy(theme_buf, req + hdr_len, pre);
+            received = pre;
+        }
+        uint64_t th_deadline = diag_mono_ms() + 10000ULL;
+        while (recv_ok && received < clen) {
+            size_t want = clen - received;
+            if (want > 8192u) want = 8192u;
+            ssize_t r = recv_bounded(cfd, theme_buf + received, want, th_deadline);
+            if (r <= 0) { recv_ok = 0; io_errno = errno; break; }
+            received += (size_t)r;
+        }
+        if (!recv_ok || received != clen) {
+            free(theme_buf);
+            if (!g_dry_test) {
+                fprintf(stderr, "[netd %lu] theme save truncated before mount: received=%lu/%lu errno=%d\n",
+                        (unsigned long)time(NULL), (unsigned long)received, (unsigned long)clen, io_errno);
+                fflush(stderr);
+            }
+            send_json(cfd, 400, 0, "上传不完整或超时，未触碰车机闪存，请重试");
+            return 0;
+        }
+
         mount_app_rw();
+        mkdir(dir1, 0755);
         mkdir(dir2, 0755);
         int tfd = open(write_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (tfd < 0) {
             int oe = errno;
             mount_app_ro();
+            free(theme_buf);
             if (!g_dry_test) {
                 fprintf(stderr, "[netd %lu] theme save open failed: path=%s errno=%d\n",
                         (unsigned long)time(NULL), write_path, oe);
@@ -2875,25 +2914,11 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             send_json(cfd, 500, 0, "无法写入皮肤文件");
             return 0;
         }
-        size_t pre = (got > hdr_len) ? (got - hdr_len) : 0;
-        if (pre > clen) pre = clen;
         size_t written = 0;
         int io_ok = 1;
-        int io_errno = 0;
-        if (pre > 0) {
-            if (write_all_fd(tfd, req + hdr_len, pre, &io_errno) != 0) io_ok = 0;
-            else written += pre;
-        }
-        uint64_t th_deadline = diag_mono_ms() + 10000ULL;
-        uint8_t sbuf[8192];
-        while (io_ok && written < clen) {
-            size_t want = clen - written;
-            if (want > sizeof(sbuf)) want = sizeof(sbuf);
-            ssize_t r = recv_bounded(cfd, sbuf, want, th_deadline);
-            if (r <= 0) { io_ok = 0; io_errno = errno; break; }
-            if (write_all_fd(tfd, sbuf, (size_t)r, &io_errno) != 0) { io_ok = 0; break; }
-            written += (size_t)r;
-        }
+        if (write_all_fd(tfd, theme_buf, clen, &io_errno) != 0) io_ok = 0;
+        else written = clen;
+        free(theme_buf);
         if (io_ok && written == clen) fsync(tfd);
         close(tfd);
         int commit_ok = 0;
@@ -3024,9 +3049,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             mount_app_rw();
             int ok = 0;
             if (atoi(val)) {
-                if (is_popup) {
-                    (void)mkdir(base_dir, 0755);
-                }
+                (void)mkdir(base_dir, 0755);
                 int tf = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 if (tf >= 0) { close(tf); ok = 1; }
             } else {

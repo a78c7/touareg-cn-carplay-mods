@@ -16,7 +16,7 @@
   - **1:1 浏览器试驾模拟器（`tools/preview/index.html` & `web/v23_preview.html`）**：外围操作台同步升级为明亮清爽风格，保留中间 1920×639 车机黑底屏幕区。
 - **仓库门面与版本记录精简整理**：
   - 更新 `docs/img/configurator.png` 与 `docs/img/wireless_console.png` 为 100% 模拟零隐私 2x 高清界面图；
-  - 精简 `README.md` / `README.en.md` / `README.de.md` 并同步 `v24.2+` CarPlay 零干扰直连说明；将 `v23.6` 及更早历史更新日志归档至 [`docs/CHANGELOG_ARCHIVE.md`](docs/CHANGELOG_ARCHIVE.md)。
+  - 精简 `README.md` / `README.en.md` / `README.de.md` 并同步 `v24.2+` CarPlay 零干扰直连说明；将 `v23.6` 及更早历史更新日志归档至 [`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)。
 - **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
   - `touareg_netd`（`165,748 B`，更新明亮界面与 `v24.3`）：`117cc7568d0152fd085c71dbc0c01baa01cb24b1ac783b756a632817a9b15339`
   - `cl_probe.so`（`56,940 B`，与 `v24.2` 一致）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
@@ -114,7 +114,7 @@
   - 每帧末尾追加原厂 12B 双哨兵 `00 00 00 01 09 e0 00 00 00 01 12 ff`，SHM 写入改为单字 `total_bytes & (SHM_RING - 1)` 派生偏移；稳态行车解耦 `6 MB` GOP 水位（改为 300s 温和兜底），停止高码率下每 30 秒强插大 IDR 冲击。
 - **随本版正式打包 `#16` 商业改装暗桩检测增强与独立零损接管工具箱（`VW_HUD_1` / `VW_WiFi_Dev` + `tools/shop-recovery/`）**：
   - U 盘安装脚本只读体检新增探测缺失 `servicemgrmibhigh0`、商业 `.j` 隐藏载荷及 `dio_manager.org` / 小体积壳脚本（适配 `P2838` 等商业双件套实车场景，[#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)）；
-  - 新增独立仓库工具箱 [`tools/shop-recovery/`](tools/shop-recovery/README.md)（`VW_ShopAudit` 深度只读审计 / `VW_ShopTakeover` 零损定点接管 / `VW_ShopRollback` 一键无损还原，附 8 场景自动化沙盒测试）。
+  - 新增独立仓库工具箱 [`tools/shop-recovery/`](../tools/shop-recovery/README.md)（`VW_ShopAudit` 深度只读审计 / `VW_ShopTakeover` 零损定点接管 / `VW_ShopRollback` 一键无损还原，附 8 场景自动化沙盒测试）。
 - **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部通过 `DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
   - `cl_render`（`1,473,128 B`）：`bea8be3c763f0151c8b25cff34e96244f511f4b1cb9c2e6892fd58db93becfce`
   - `clusterd`（`28,396 B`）：`33711d6b1bdfde791b13c06fd56e2aa84897185082ab343c97d89c16554b1467`
@@ -277,7 +277,7 @@
 - **移除 2 秒开机启动图直出地图（`cluster.c`，瘦身 287 KB 源码）**：
   - 删除 `src/cl_render/boot_canim_data.h` 及 `h264` 模式下 2 秒 `fifthBro` 开机启动图门控，连上 CarPlay 直接出地图免等待（CC BY-NC-SA 4.0 署名继续在 `README` 与 `LICENSES/THIRD_PARTY_NOTICES.md` 完整保留）。
 - **途锐 `1920×639` 实车像素级精确几何规范入仓 + 模拟器参考线全面校准**：
-  - 新增 [`docs/reference/CLUSTER_LAYOUT_SPEC.md`](docs/reference/CLUSTER_LAYOUT_SPEC.md)（并随发布包打入 `v23皮肤模板/`），同步更新 `THEME_API_SPEC.md`、`my_theme.js`、`USB/AGENTS.md` 及浏览器 1:1 模拟器 `drawOemGuides`：修正顶部双层遮挡（`y=0..82` 全黑栏 + `y=82..154` 导航栏 + `y>=164` 安全顶线）、精确左右斜梯形底边（`468 / 1458`）、新增**全天候常驻底部正中小路禁区（`y=580..639`）** 以及左右 `295×344` 黄金对称对齐参考框。
+  - 新增 [`docs/reference/CLUSTER_LAYOUT_SPEC.md`](reference/CLUSTER_LAYOUT_SPEC.md)（并随发布包打入 `v23皮肤模板/`），同步更新 `THEME_API_SPEC.md`、`my_theme.js`、`USB/AGENTS.md` 及浏览器 1:1 模拟器 `drawOemGuides`：修正顶部双层遮挡（`y=0..82` 全黑栏 + `y=82..154` 导航栏 + `y>=164` 安全顶线）、精确左右斜梯形底边（`468 / 1458`）、新增**全天候常驻底部正中小路禁区（`y=580..639`）** 以及左右 `295×344` 黄金对称对齐参考框。
 - **修复车机 QNX 默认 `PATH` 缺 `/mnt/app/armle/bin/awk`**：
   - 修复 `VW_HUD_2` / `VW_HUD_3` Persist 启动脚本、`touareg_netd` 重置基线命令与 `tools/deploy_eth.sh` 在 QNX 运行态下因默认 `PATH` 缺 `/mnt/app/armle/bin` 导致裸 `awk` 计数报错的隐患。
 - **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（`src/build.sh` + `src/hud-java/build.sh`，已通过 `carlibs` 符号审计 0 新增缺失符号、`DT_HASH+GNU_HASH` 完整、29 个 Java class 全为 version `48`）**：

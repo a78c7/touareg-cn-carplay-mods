@@ -53,8 +53,10 @@ static void logm(const char *m, int v) {
 static void rebind(const char *seq) {
     static unsigned n; char b[160];
     int l = snprintf(b, sizeof b, "%s;#%ld-%u", seq, (long)time(NULL), ++n);
+    if (l <= 0) return;
+    if ((size_t)l >= sizeof b) l = (int)(sizeof b - 1u);
     int fd = open("/tmp/vwcn_rebind", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) { write(fd, b, l); close(fd); chmod("/tmp/vwcn_rebind", 0666); }
+    if (fd >= 0) { (void)write(fd, b, (size_t)l); close(fd); chmod("/tmp/vwcn_rebind", 0666); }
 }
 static void send_cmd(const char *c) {
     int fd = open("/tmp/cl_alt_cmd", O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -73,8 +75,9 @@ static uint32_t g_last_k_seq = 0;
 static uint64_t g_last_k_ms = 0;
 
 static void write_tmp_file_once(const char *path, const char *data, size_t len, int ensure_nl) {
-    char buf[TOUAREG_DASH_LINE_CAP + 4];
-    if (len > TOUAREG_DASH_LINE_CAP) len = TOUAREG_DASH_LINE_CAP;
+    enum { MAX_TMP_CAP = (TOUAREG_MEDIA_LINE_CAP > TOUAREG_DASH_LINE_CAP ? TOUAREG_MEDIA_LINE_CAP : TOUAREG_DASH_LINE_CAP) };
+    char buf[MAX_TMP_CAP + 4];
+    if (len > MAX_TMP_CAP) len = MAX_TMP_CAP;
     memcpy(buf, data, len);
     if (ensure_nl && (len == 0 || buf[len - 1] != '\n')) buf[len++] = '\n';
     /* QNX /tmp (/dev/shmem) 不支持 rename()；避免 O_TRUNC 先清零，循环写满后再 ftruncate() 防短写截断 */
@@ -211,7 +214,7 @@ static void udp_bridge_handle_pkt(const char *buf, size_t n) {
 
 static void udp_bridge_drain(int ufd) {
     if (ufd < 0) return;
-    char pkt[2048];
+    char pkt[TOUAREG_MEDIA_LINE_CAP + 64u];
     for (int i = 0; i < 64; i++) {
         ssize_t r = recvfrom(ufd, pkt, sizeof(pkt) - 1u, 0, NULL, NULL);
         if (r <= 0) break;
@@ -678,9 +681,14 @@ int main(int argc, char **argv) {
                     }
                     _exit(127);
                 }
-                started = mono_sec(); stage = 0; idr_retried = 0; idle_child = 0; v23_child = want_v23;
-                if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; g_nav_state_valid = 0; g_nav_stable = 0; g_last_side = 0; g_last_lanes = 0; g_nav_off_since_ms = 0ULL; }
-                logm(want_v23 ? "v23 renderer started" : "renderer started", child);
+                if (child < 0) {
+                    logm("renderer fork failed errno", errno);
+                    child = 0;
+                } else {
+                    started = mono_sec(); stage = 0; idr_retried = 0; idle_child = 0; v23_child = want_v23;
+                    if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; g_nav_state_valid = 0; g_nav_stable = 0; g_last_side = 0; g_last_lanes = 0; g_nav_off_since_ms = 0ULL; }
+                    logm(want_v23 ? "v23 renderer started" : "renderer started", child);
+                }
             } else if (stage == 0 && mono_sec() - started >= 2) {
                 /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
                  * once its decoder listens (a cold start took 2.4 s to get there, so this 2 s request was missed) */
@@ -767,8 +775,13 @@ int main(int argc, char **argv) {
                     execv(argv[1], gargv);
                     _exit(127);
                 }
-                started = mono_sec(); stage = 0; idle_child = 1; v23_child = 1;
-                logm("v23 idle renderer started", child);
+                if (child < 0) {
+                    logm("v23 idle fork failed errno", errno);
+                    child = 0;
+                } else {
+                    started = mono_sec(); stage = 0; idle_child = 1; v23_child = 1;
+                    logm("v23 idle renderer started", child);
+                }
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {

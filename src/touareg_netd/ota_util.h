@@ -633,12 +633,29 @@ static int ota_slot_eligible(const char *app_root, const ota_verified_meta_t *me
     return 1;
 }
 
+/* 清理单个 OTA 备份目录（按白名单文件名逐一删除再 rmdir，绝不触碰目录外文件） */
+static void ota_cleanup_dir(const char *dir) {
+    if (!dir || !dir[0]) return;
+    char p[540];
+    snprintf(p, sizeof(p), "%s/backup.manifest", dir);
+    unlink(p);
+    snprintf(p, sizeof(p), "%s/backup.manifest.new", dir);
+    unlink(p);
+    for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+        snprintf(p, sizeof(p), "%s/%s", dir, OTA_ALLOWLIST[i].name);
+        unlink(p);
+        snprintf(p, sizeof(p), "%s/%s.new", dir, OTA_ALLOWLIST[i].name);
+        unlink(p);
+    }
+    rmdir(dir);
+}
+
 /* 验签并原子安装多槽公钥签名保护的离线 OTA .tar 升级包：
  *   Pass 1/1.5/1.6：纯内存验签与逐文件 SHA-256 校验（失败 0 字节写 eMMC）；
  *   目标预检：至少匹配 1 个车机已安装组件，否则拒绝返回 -24（绝不清空旧备份或误写 ota_version）；
  *   Pass 2：解包至 .ota_stage 并复核落盘 SHA-256；
- *   Phase 3：清空旧 .ota_backup/ -> 仅备份本批目标 -> 原子写 backup.manifest -> 逐个原子替换，
- *            若任一组件替换失败立即同事务自动回滚已替换组件，并原子落盘 ota_version。
+ *   Phase 3：在临时 .ota_backup.new/ 完整备份本批目标并原子写 backup.manifest 后再切换覆盖 .ota_backup/
+ *            （备份中途失败不毁原有合法回滚备份） -> 逐个原子替换，若任一组件替换失败自动回滚并原子落盘 ota_version。
  * Caller is responsible for mounting app_root rw before and ro after. */
 static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
                                    const ota_pubkey_slot_t *keys, size_t nkeys,
@@ -783,33 +800,32 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
     memset(backed_up, 0, sizeof(backed_up));
     int installed = 0;
     if (!err) {
-        mkdir(bak_dir, 0755);
-        char bak_man[512], bak_man_new[520];
-        snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_dir);
-        snprintf(bak_man_new, sizeof(bak_man_new), "%s/backup.manifest.new", bak_dir);
-        unlink(bak_man);
-        unlink(bak_man_new);
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            char old_bak[512], old_new[520];
-            snprintf(old_bak, sizeof(old_bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-            snprintf(old_new, sizeof(old_new), "%s/%s.new", bak_dir, OTA_ALLOWLIST[i].name);
-            unlink(old_bak);
-            unlink(old_new);
+        /* 使用临时目录 .ota_backup.new 完成全部拷贝与清单写入，再原子切换，绝不先毁旧备份 */
+        char bak_new_dir[448], bak_prev_dir[448];
+        snprintf(bak_new_dir, sizeof(bak_new_dir), "%s.new", bak_dir);
+        snprintf(bak_prev_dir, sizeof(bak_prev_dir), "%s.prev", bak_dir);
+        ota_cleanup_dir(bak_new_dir);
+        ota_cleanup_dir(bak_prev_dir);
+        if (mkdir(bak_new_dir, 0755) != 0 && errno != EEXIST) {
+            snprintf(msg, msz, "无法创建临时备份目录，未改动任何文件");
+            err = -19;
         }
 
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
+        for (int i = 0; !err && OTA_ALLOWLIST[i].name; i++) {
             if (!ota_slot_eligible(app_root, meta, i)) continue;
             char dst[512], bak[512];
             snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
+            snprintf(bak, sizeof(bak), "%s/%s", bak_new_dir, OTA_ALLOWLIST[i].name);
             if (ota_copy_atomic(dst, bak, OTA_ALLOWLIST[i].mode) != 0) {
-                snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件", OTA_ALLOWLIST[i].name);
+                snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件（原有回滚备份已保留）", OTA_ALLOWLIST[i].name);
                 err = -19; break;
             }
             backed_up[i] = 1;
         }
 
         if (!err) {
+            char bak_man[512];
+            snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_new_dir);
             char man_buf[1024];
             size_t ml = 0;
             int wn = snprintf(man_buf, sizeof(man_buf), "prev_version=%s\n", prev_ver);
@@ -820,20 +836,25 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
                 if (an > 0 && ml + (size_t)an < sizeof(man_buf)) ml += (size_t)an;
             }
             if (ota_write_atomic(bak_man, man_buf, ml, 0644) != 0) {
-                snprintf(msg, msz, "写入备份清单 backup.manifest 失败，未改动任何文件");
+                snprintf(msg, msz, "写入备份清单 backup.manifest 失败，未改动任何文件（原有回滚备份已保留）");
                 err = -19;
             }
         }
 
-        if (err == -19) {
-            /* 备份阶段中途失败：清理本次半成品备份文件，未触碰任何生产目标 */
-            unlink(bak_man);
-            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-                if (!backed_up[i]) continue;
-                char bak[512];
-                snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-                unlink(bak);
+        if (!err) {
+            int had_old_bak = (rename(bak_dir, bak_prev_dir) == 0);
+            if (rename(bak_new_dir, bak_dir) != 0) {
+                if (had_old_bak) (void)rename(bak_prev_dir, bak_dir);
+                snprintf(msg, msz, "切换备份目录失败，未改动任何文件（原有回滚备份已保留）");
+                err = -19;
+            } else if (had_old_bak) {
+                ota_cleanup_dir(bak_prev_dir);
             }
+        }
+
+        if (err == -19) {
+            /* 备份阶段中途失败：仅清理本次半成品 .ota_backup.new，绝不破坏已有合法 .ota_backup */
+            ota_cleanup_dir(bak_new_dir);
         }
     }
 

@@ -8,7 +8,9 @@
  *     cl_render 与 touareg_netd 零 syscall、零 O_TRUNC 半写撕裂直读最新一致快照。
  *
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ * Dual-licensed:
+ *   - PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (standalone / original components)
+ *   - CC BY-NC-SA 4.0 without Additional Terms (when compiled into src/cl_render / cl_render)
  */
 #ifndef TOUAREG_STATE_SHM_H
 #define TOUAREG_STATE_SHM_H
@@ -19,10 +21,10 @@
 
 #define TOUAREG_STATE_SHM_NAME   "/touareg_dash_shm"
 #define TOUAREG_STATE_SHM_MAGIC  0x54445348u /* "TDSH" */
-#define TOUAREG_STATE_SHM_VER    1u
+#define TOUAREG_STATE_SHM_VER    2u
 #define TOUAREG_UDP_BRIDGE_PORT  47201
 #define TOUAREG_DASH_LINE_CAP    1920u
-#define TOUAREG_MEDIA_LINE_CAP   1920u
+#define TOUAREG_MEDIA_LINE_CAP   4096u
 
 typedef struct {
     volatile uint32_t magic;
@@ -88,7 +90,7 @@ static inline int touareg_shm_read_dash(const touareg_state_shm_t *s, char *out,
         if (s1 == 0u || (s1 & 1u)) continue;
         uint32_t len = s->dash_len;
         uint64_t ts  = s->dash_mono_ms;
-        if (len == 0u || len >= TOUAREG_DASH_LINE_CAP) return 0;
+        if (len == 0u || len >= TOUAREG_DASH_LINE_CAP) continue;
         size_t copy_n = len < (out_cap - 1u) ? (size_t)len : (out_cap - 1u);
         memcpy(out, s->dash_line, copy_n);
         out[copy_n] = '\0';
@@ -113,7 +115,7 @@ static inline int touareg_shm_read_media(const touareg_state_shm_t *s, char *out
         if (s1 == 0u || (s1 & 1u)) continue;
         uint32_t len = s->media_len;
         uint64_t ts  = s->media_mono_ms;
-        if (len == 0u || len >= TOUAREG_MEDIA_LINE_CAP) return 0;
+        if (len == 0u || len >= TOUAREG_MEDIA_LINE_CAP) continue;
         size_t copy_n = len < (out_cap - 1u) ? (size_t)len : (out_cap - 1u);
         memcpy(out, s->media_line, copy_n);
         out[copy_n] = '\0';

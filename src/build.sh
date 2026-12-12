@@ -63,14 +63,14 @@ clang $CF -Wall -Wextra -fvisibility=hidden -c clusterd/clusterd.c -o out/cluste
 arm-linux-gnueabi-ld --hash-style=both -o out/clusterd $EXE_START -L$L -L$UL out/clusterd.o -lsocket -lc $EXE_END
 arm-linux-gnueabi-strip out/clusterd
 
-# 3) cl_render (fifthBro cluster.c, CC BY-NC-SA 4.0 + QuickJS MIT v23/v25 60fps JS theme engine)
+# 3) cl_render (fifthBro cluster.c, CC BY-NC-SA 4.0 + QuickJS MIT v23/v25 30fps JS theme engine)
 #    libscreen/libEGL/libGLESv2 must resolve to the head unit's own libraries at run time: link against
 #    stub libraries with the same soname (do NOT use --unresolved-symbols=ignore-all, that crashes).
 QJS_CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -Os -fwrapv -DNDEBUG -DQJS_NO_ATOMICS -DCONFIG_VERSION=\"2026-06-04\" -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -nostdinc -Icl_render/qnx_math_clean -Icommon -Icl_render/quickjs -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format -w"
 for f in quickjs dtoa libregexp libunicode cutils; do
     clang $QJS_CF -c cl_render/quickjs/$f.c -o out/qjs_$f.o
 done
-clang $CF -Wall -Wextra -DNDEBUG -DQJS_NO_ATOMICS -Icl_render/qnx_math_clean -DUSE_SCREEN_BLIT -DUSE_DASH -Icl_render -include cl_render/glchar.h -c cl_render/cluster.c -o out/cluster.o
+clang $CF -Wall -Wextra -DNDEBUG -DQJS_NO_ATOMICS -Icl_render/qnx_math_clean -DUSE_DASH -Icl_render -include cl_render/glchar.h -c cl_render/cluster.c -o out/cluster.o
 clang $CF -Wall -Wextra -fvisibility=hidden -c cl_render/shim.c -o out/shim.o
 for lib in libscreen.so.1 libEGL.so.1 libGLESv2.so.2; do
     [ -f out/$lib ] || { echo "need stub out/$lib (copy the real one from the head unit or build a stub with that soname)"; exit 1; }
@@ -90,7 +90,7 @@ if [ -n "$ZLIB_SRC" ]; then
     arm-linux-gnueabi-strip out/vhpatch
 fi
 
-# 5) touareg_netd - mDNS (touareg.local) + bcm2:8080 wireless console daemon (v20)
+# 5) touareg_netd - mDNS (touareg.local) + bcm0/bcm2:8080 wireless console daemon
 python3 touareg_netd/gen_web_header.py
 clang $CF -fvisibility=hidden -Itouareg_netd -c touareg_netd/touareg_netd.c -o out/touareg_netd.o
 arm-linux-gnueabi-ld --hash-style=both -o out/touareg_netd $EXE_START -L$L -L$UL out/touareg_netd.o -lsocket -lc $EXE_END

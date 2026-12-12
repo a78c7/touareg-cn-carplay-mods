@@ -8,29 +8,15 @@
  */
 
 /*
- * aa_cluster_mirror.c
+ * cluster.c — VW Touareg CR (MH2p / QNX 6.6 Tegra K1) CarPlay cluster renderer
  *
- * Single-process AA→cluster mirror.
+ * Adapted from fifthBro/mh2p-cluster (aa_cluster_mirror.c) under CC BY-NC-SA 4.0.
+ * Modes (v25.0):
+ *   - capture=h264     : classic NVDEC H.264 -> QNX Screen window 58 + dash/navbox CPU overlay
+ *   - capture=v23      : unified 30fps GLES2 + QuickJS theme engine (v23_gles.c) with live CarPlay map
+ *   - capture=v23_idle : parked custom-theme renderer when CarPlay is disconnected
  *
- * Replaces the aa_display_reader + aa_pixmap_test two-process pipeline.
- * No shared memory. One process holds two Screen contexts:
- *
- *   ctx_mgr  (DISPLAY_MANAGER_CONTEXT) — screen_read_display on HMI display
- *   ctx_app  (APPLICATION_CONTEXT)     — EGL window on cluster display 33
- *
- * Loop (capture=display): screen_read_display → pixmap ptr → glTexSubImage2D → eglSwapBuffers
- * Loop (capture=shmem):   map /gal_vc_frame_shm → poll sequence → glTexSubImage2D → eglSwapBuffers
- *
- * Build:
- *   qcc -Vgcc_ntoarmv7le -Wall -O2 -std=gnu99 \
- *       -o ../../out/aa_cluster_mirror \
- *       aa_cluster_mirror.c \
- *       -lscreen -lEGL -lc
- *
- * NOTE: do NOT link -lGLESv2. GL functions are loaded via eglGetProcAddress.
- * Linking -lGLESv2 pulls in the SDK stub (.so.1) instead of the real Nvidia
- * driver (.so.2), causing SIGSEGV. The GLES2 header is included only for
- * GL type definitions (GLuint, GLenum, etc.) — it does not force linking.
+ * Cross-built via src/build.sh (clang + GNU ld, linked against soname stubs for libscreen/libEGL/libGLESv2).
  */
 
 #include <screen/screen.h>

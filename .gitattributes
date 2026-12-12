@@ -1,1 +1,7 @@
 * -text
+src/cl_render/quickjs/** linguist-vendored
+src/cl_render/stb_*.h linguist-vendored
+src/cl_render/dash_font.h linguist-generated
+src/touareg_netd/web_ui_data.h linguist-generated
+USB/Meta/*.sig linguist-generated
+docs/** linguist-documentation

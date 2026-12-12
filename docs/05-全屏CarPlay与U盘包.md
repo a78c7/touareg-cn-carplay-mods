@@ -20,14 +20,14 @@
 - `vhpatch`（C，zlib 静态编进去，只依赖 libc，[`src/vhpatch`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/src/vhpatch)）：
   - **精确模式（`P2878`）**：读车上的 zip，按中央目录核对两个条目的大小和 CRC，判断"原厂 / 已改 / 未知"；解压逐字节核对原值、改完核对新 CRC、重新压缩，其余条目原样拷贝。
   - **跨版本指纹模式（其他国行 15 寸 `P` 版）**：当精确表不命中时，全包扫描 `.jxe` 自动定位 CarPlay / Android Auto 的 `1152×592` / `1224×656` 矩形与边框透明度字节码模式（抗偏移漂移、常量池重排、文件改名及图库 ID 变动），写前独立重扫结果 zip 双重自检；遇任何歧义、半改或非 15 寸屏均直接返回 `unknown` 不动文件；同时提供 `vhpatch probe` 只读诊断日志。
-- 安装流程：先把车上原文件按当前固件版本号分存到 U 盘（`backup/viewhandler_${RELEASE_VERSION}.zip` 与 `info_${RELEASE_VERSION}.txt`，防止同一根 U 盘刷多台不同固件车辆时串车还原），改好的文件先写在 U 盘上自检，再拷回车机并再检查一次，失败就用本版本备份恢复。
+- 安装流程：先把车上原文件按当前固件版本号分存到 U 盘（`backup/viewhandler_${RELEASE_VERSION}.zip` 与 `info_${RELEASE_VERSION}.txt`，防止同一根 U 盘刷多台不同固件车辆时串车还原），改好的文件先写在 U 盘上自检，再拷到车机同分区 `viewhandler.zip.new` 复核补丁有效后才原子 `mv -f` 替换原厂包，失败不破坏原文件且可随时按本版本备份恢复。
 - 坑：U 盘可能是 noexec 挂载，程序要先复制到 `/tmp` 再运行。
 - 卸载：优先用 U 盘里匹配当前 `RELEASE_VERSION` 的备份（兼容旧版 `P2878` 备份），没有就在车上按精确表或字节码指纹原地还原，所以换了 U 盘也能安全卸载。
 
 ## 3. 其它改动都能原地还原
 
 - `smartphone_integrator.json`：去掉我们加的 LD_PRELOAD。
-- `bundles.properties`：按模块分别去掉 97 号插件（`VWClusterNav`）或 98 号共享弹窗过滤插件（`VWPopupFilter`，仅在两个弹窗屏蔽开关全部卸载时移除）。
+- `bundles.properties`：自 `v25.0` 起弹窗过滤已整合进 97 号插件（`VWClusterNav`，安装时自动安全退役自有 98 号槽位且绝不触碰 99 号及第三方槽位）；仅在未装 97 号插件（纯弹窗过滤独立装机）或兼容旧版 `v24.x` 车机时按需使用 98 号共享弹窗过滤插件（`VWPopupFilter`）。
 - 无线 CarPlay / Android Auto 的功能授权由 LawPaul 的模块写入，车上有它自己的 `granted.fecs.bak`。
 
 ## 4. ModKit 的机制（写模块前要知道）
@@ -40,7 +40,7 @@
 ## 5. 「改装设置」程序
 
 - 改配置文件、删文件夹对多数人太麻烦，于是在 U 盘根目录放一个小程序（Go 写的，Windows / Mac 通用版，[`tools/configurator`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/tools/configurator)）：双击后在本机 127.0.0.1 起一个只有本次有效口令的网页，选功能（安装 / 卸载 / 不处理）、信息框项目和顺序；保存时把不刷的模块移出 `Mods`（ModKit 只跑 `Mods/*`）、给卸载的模块放 `uninstall.txt`、改写 `dash.conf`（保留注释），并清掉 Mac 的隐藏文件。
-- 依赖在程序里强制：装仪表地图必须同时装 HUD（插件版本要配套）；卸载 HUD 必须同时卸载仪表地图。
+- 依赖在程序里强制：装仪表地图或短按 Siri 必须同时装 HUD（插件版本要配套）；卸载 HUD 会同步卸载仪表地图与短按 Siri。
 - 为什么不用纯网页：网页改不了 U 盘上的文件夹（只有 Chrome/Edge 的文件系统接口能做，而且对 U 盘根目录有限制），Safari 用户更做不到；本地程序 + 浏览器界面两个系统都能用，代价是第一次打开有系统安全提示。
 
 ## 6. 国行固件演进（`P9832`～`P2878`）、跨版本兼容边界与非官方包风险

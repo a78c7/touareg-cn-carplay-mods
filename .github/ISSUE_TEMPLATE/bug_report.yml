@@ -21,7 +21,7 @@ body:
     attributes:
       label: 2. 车机系统版本与改装包版本
       description: 车机系统号可在「设置 → 系统信息」或 U 盘 Logs 里查看（如 P2878 / P2838）
-      placeholder: "例如：系统 P2838，改装包 v24.3.3，手机 iPhone 15 Pro (iOS 18.2)"
+      placeholder: "例如：系统 P2838，改装包 v25.0，手机 iPhone 15 Pro (iOS 18.2)"
     validations:
       required: true
 

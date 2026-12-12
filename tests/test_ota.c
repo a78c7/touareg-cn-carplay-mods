@@ -156,7 +156,7 @@ static void test_diag_sanitize(void) {
     assert(strcmp(san, "    \"name\" : \"[REDACTED]\"\n") == 0);
     diag_sanitize_line("    \"name\" : \"张三的 iPhone\",\n", san, sizeof(san));
     assert(strcmp(san, "    \"name\" : \"[REDACTED]\",\n") == 0);
-    diag_sanitize_line("    \"deviceID\" : \"20:0e:2b:98:34:44\"\n", san, sizeof(san));
+    diag_sanitize_line("    \"deviceID\" : \"02:00:00:00:03:33\"\n", san, sizeof(san));
     assert(strcmp(san, "    \"deviceID\" : \"[REDACTED]\"\n") == 0);
     diag_sanitize_line("    \"deviceID\":\"AA:BB:CC:DD:EE:FF\",\n", san, sizeof(san));
     assert(strcmp(san, "    \"deviceID\" : \"[REDACTED]\",\n") == 0);

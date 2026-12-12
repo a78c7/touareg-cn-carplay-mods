@@ -30,8 +30,9 @@ rm -f "$MOD_PATH/test.txt"
 [[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
 [[ ! -f "$B" ]] && { echo "abort: $B not found"; exit 0; }
 
-# v25.0: 若车机已安装整合弹窗过滤的 Bundle 97 (VWClusterNav_v6.jar)，仅写开关标志即可，免注册冗余 Bundle 98
-if [ -f "$JD/VWClusterNav_v6.jar" ] && grep -q '^Bundle\.Name\.97[ 	]*=[ 	]*VWClusterNav' "$B"; then
+# v25.0: 仅当车机已安装整合弹窗过滤的 v25+ Bundle 97（同时存在 b97_has_popup 标记与 Bundle 97）时跳过冗余 Bundle 98；
+# 存量 v24.x 老版 VWClusterNav_v6.jar 无 b97_has_popup，会照常安装新版 VWPopupFilter.jar 保证弹窗过滤生效
+if [ -f "$FDIR/b97_has_popup" ] && [ -f "$JD/VWClusterNav_v6.jar" ] && grep -q '^Bundle\.Name\.97[ 	]*=[ 	]*VWClusterNav' "$B"; then
     mount -uw /mnt/app
     mkdir -p "$FDIR"
     chmod 755 "$FDIR"
