@@ -144,3 +144,57 @@ sh src/voice-climate/build.sh
 ```
 
 快捷指令由 [`src/voice-climate/build_shortcuts.py`](../src/voice-climate/build_shortcuts.py) 生成，并在 macOS 上通过 `shortcuts sign -m anyone` 完成匿名签名。
+
+---
+
+## 5. 核心实现原理与跨车型移植指南
+
+本模块采用 **「车机本地跑纯 C Apple HomeKit HAP 桥接 + 本机回环 HTTP 桥接原车总线」** 范式：无需外接树莓派/CAN 盒子、无需车企云端 API、无需 HomePod/Apple TV 家庭中枢，直接借助 CarPlay 私有链路将原厂车机原生接入 iPhone「家庭」App 与 Siri。其他车型开发者或 AI 助手可直接参考以下三层结构复用或移植。
+
+### 5.1 三层解耦架构
+
+```text
+iPhone Siri / Apple「家庭」App / 快捷指令
+   │  无线 CarPlay (bcm0/bcm1) 或有线 CarPlay (USB NCM 169.254.x.y) 私有局域网
+   │  mDNS 发现 (_hap._tcp.local) + HAP-IP R2 (SRP-3072 / Ed25519 / X25519 / ChaCha20-Poly1305)
+   ▼
+[协议层 · 100% 车型无关] vw_homekit (纯 C + Monocypher，TCP :7100)
+   │  • 零 Node.js / Python / OpenSSL 依赖，仅需标准 POSIX Socket + Monocypher (BSD/CC0)
+   │  • 源码：src/voice-climate/vw_homekit/{vw_homekit.c, srp3072.c, hap_tlv.c, hap_mdns.c, car_bridge.c}
+   │  • 持久化：state.dat（保存配对公钥、cap_mask 与 HAP 配置号 c#）
+   │  • 本机回环 HTTP (127.0.0.1:6001)：GET /caps | GET /ac?k=&v= | POST /ext
+   ▼
+[车控适配层 · 按车型替换] VWVoiceClimate.jar (OSGi 99 槽位，Java 1.4，TCP :6001)
+   │  • 同时提供 :6001 浅色网页遥控面板、离线中文多意图语音解析 (/voice) 与离车快照 (/snapshot)
+   │  • 通过反射动态绑定大众原厂 QNX DSI 接口，按 ViewOptions 自动过滤本车真实选装配置
+   ▼
+途锐原车各控制单元（空调 / 座椅 / 氛围灯 / 驾驶模式 / 空气悬架 / 启停 / W-HUD / 音响）
+```
+
+### 5.2 本车控车 DSI 接口速查（大众集团 MH2p / MIB 同平台参考）
+
+| 能力模块 | 原厂 DSI 服务（均通过反射调用，兼容不同固件小版本） | 源码文件 |
+| :--- | :--- | :--- |
+| 三区空调、风速、除雾、内外循环、Air Care、座椅加热/通风、方向盘加热、窗门只读状态 | `org.dsi.ifc.caraircondition.DSICarAirCondition` | `ClimateController.java` |
+| 30 色氛围灯（开关、亮度、RGB 色盘） | `org.dsi.ifc.carlight.DSICarLight` | `VehicleExtController.java` |
+| 前排座椅按摩 | `org.dsi.ifc.carseat.DSICarSeat` | `VehicleExtController.java` |
+| 驾驶模式（7 种）与空气悬架举升/装载 | `org.dsi.ifc.cardrivingcharacteristics.DSICarDrivingCharacteristics` | `VehicleExtController.java` |
+| 自动启停开关 | `org.dsi.ifc.careco.DSICarEco` | `VehicleExtController.java` |
+| W-HUD 抬头显示开关与雪地模式 | `org.dsi.ifc.carkombi.DSICarKombi` | `VehicleExtController.java` |
+| 丹拿音响均衡器 / 声场 | `org.dsi.ifc.audio.DSISound` | `VehicleExtController.java` |
+| 后备箱只读开启状态 | `org.dsi.ifc.carparkingsystem.DSICarParkingSystem` | `VehicleExtController.java` |
+| 车内/车外/机油温、油量与 P 挡车速护栏 | 复用本仓 `/tmp/dash.state` 实时状态 | `VehicleExtController.java` |
+
+### 5.3 移植到其他车型 / 车机的关键要点
+
+1. **同平台大众集团 MH2p（奥迪 A6/A7/A8/Q7/Q8/e-tron、保时捷 PCM 5、宾利、兰博基尼）**：
+   - `vw_homekit` 与 OSGi 99 槽位框架可直接复用；先用 `GET /probe_all_vo` 核对目标车型 `ViewOptions` 配备位与 `bundles.properties` 槽位占用（若 99 槽位已被占用则换用空闲号）；
+   - 不同品牌在 `DSICarDrivingCharacteristics` 驾驶模式枚举值、`DSICarLight` 氛围灯分区或空调温度步进上可能有差异，先只读探针核对后再放开写入。
+2. **其他品牌车机（Linux / QNX / Android 车机，只要与 iPhone 处于同一 CarPlay 或车内局域网）**：
+   - **可直接整套搬走 [`src/voice-climate/vw_homekit/`](../src/voice-climate/vw_homekit)**（标准 C99 + `Monocypher`，主机 Linux/macOS/QNX 均可直编，并自带 22+ 项 `test_hap_e2e.py` 端到端自动回归测试）；
+   - 只需在目标车机上用任意语言（C / Go / Rust / Android Service）实现一个监听 `127.0.0.1:6001` 的轻量后端，按 `car_bridge.c` 约定的 `GET /caps`、`GET /ac?k=&v=`、`POST /ext` 返回 JSON 并转发至目标车机总线（如 `SocketCAN`、`SOME/IP` 或 Android `CarPropertyManager`）即可。
+3. **4 条实车避坑经验**：
+   - **硬件掩码单调锁**：实车模式下未收到完整 `ViewOptions` 前严禁改写 `state.dat` 或递增 `c#`，且遥测类传感器位只增不减，防止冷启时配件数跳变导致 iPhone「家庭」掉房间配置；
+   - **单调时钟 + 动态网卡重绑**：车机系统时间冷启常归零且 CarPlay 网卡晚于主进程拉起，mDNS 广播与所有超时一律用 `CLOCK_MONOTONIC` 并周期探测网卡重绑；
+   - **安全红线**：严禁暴露门锁/车窗/尾门写入特性，底盘/空悬类写入必须在代码侧加车速护栏并保留原车 ECU 硬件互锁；
+   - **独立家庭配对体验**：引导车主在 iPhone「家庭」新建独立车辆家庭，避免下车后满屏「未响应」污染日常智能家居。
