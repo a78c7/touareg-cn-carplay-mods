@@ -2,7 +2,7 @@
 
 As of **v22.0**, the wired CarPlay iAP2 Route Guidance parser (`src/cluster-probe/wired/cl_wired_rg.c` & `cl_wired.c`) is an independent original implementation in this repository.
 
-All independent original components in `a78c7/touareg-cn-carplay-mods` (`src/hud-java`, `src/popup-filter-java`, `src/cluster-probe`, `src/clusterd`, `src/touareg_netd`, `src/vhpatch`, `src/carlife`, `src/common`, `tools/`, and all `VW_*` module scripts) are licensed under **PolyForm Noncommercial License 1.0.0 + `LICENSE.ADDITIONAL-TERMS.md`** (personal, non-commercial use; reselling prohibited). Shared headers under `src/common/` are dual-licensed under **CC BY-NC-SA 4.0** when statically compiled into `cl_render`. The adapted `src/cl_render/` codebase and its compiled binary `cl_render` (licensed as a whole under **CC BY-NC-SA 4.0** without imposing `LICENSE.ADDITIONAL-TERMS.md`) and all third-party upstream components bundled or embedded in this repository retain their respective licenses below:
+All independent original components in `a78c7/touareg-cn-carplay-mods` (`src/hud-java`, `src/popup-filter-java`, `src/cluster-probe`, `src/clusterd`, `src/touareg_netd`, `src/vhpatch`, `src/carlife`, `src/voice-climate` — including `VWVoiceClimate.jar`, `vw_homekit`, shortcut generator scripts, and bundled `.shortcut` files — `src/common`, `tools/` including `ultra_dual_theme.js` and `vinyl_music_theme.js`, and all `VW_*` module scripts including `VW_VoiceClimate`) are licensed under **PolyForm Noncommercial License 1.0.0 + `LICENSE.ADDITIONAL-TERMS.md`** (personal, non-commercial use; reselling, paid installation, and commercial bundling strictly prohibited). Note that `vw_homekit` is an independent, non-commercial implementation of the HomeKit Accessory Protocol (HAP-IP) and is **NOT an Apple MFi-certified accessory** (no affiliation with Apple Inc.; HomeKit and Siri are trademarks of Apple Inc.). Shared headers under `src/common/` are dual-licensed under **CC BY-NC-SA 4.0** when statically compiled into `cl_render`. The adapted `src/cl_render/` codebase and its compiled binary `cl_render` (licensed as a whole under **CC BY-NC-SA 4.0** without imposing `LICENSE.ADDITIONAL-TERMS.md`) and all third-party upstream components bundled or embedded in this repository retain their respective licenses below:
 
 ## 1. `LawPaul/MH2p_SD_ModKit` (CC BY-NC-SA 4.0)
 - Attribution: LawPaul (<https://github.com/LawPaul/MH2p_SD_ModKit>)
@@ -35,3 +35,8 @@ All independent original components in `a78c7/touareg-cn-carplay-mods` (`src/hud
 - Attribution: Copyright (c) 2017-2021 Fabrice Bellard, Charlie Gordon (<https://bellard.org/quickjs/>).
 - Components: Embedded core QuickJS runtime under `src/cl_render/quickjs/`, statically compiled into `cl_render` for the `v23` sandboxed custom cluster theme engine.
 - License text: [`QuickJS-MIT.txt`](QuickJS-MIT.txt).
+
+## 8. Monocypher (BSD-2-Clause OR CC0-1.0)
+- Attribution: Copyright (c) 2017-2019 Loup Vaillant (<https://monocypher.org/>).
+- Components: Embedded cryptographic primitives under `src/voice-climate/vw_homekit/third_party/` (`monocypher.{c,h}` and `monocypher-ed25519.{c,h}`), statically compiled into `vw_homekit` for HAP-IP pairing handshake (SRP-6a / HKDF-SHA-512 / Ed25519) and encrypted session transport (ChaCha20-Poly1305 AEAD).
+- License text: [`Monocypher_LICENSE.md`](Monocypher_LICENSE.md).

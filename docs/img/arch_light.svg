@@ -1,12 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 210" width="840" height="210" fill="none" role="img" aria-label="MH2p CarPlay and Cockpit Mod Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 264" width="840" height="264" fill="none" role="img" aria-label="MH2p CarPlay, Cockpit and HomeKit Vehicle Control Architecture">
   <defs>
     <marker id="arr-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#0969da" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
+    <marker id="arr-ls" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#0969da" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
   </defs>
 
   <!-- Column 1: iPhone -->
-  <rect x="10" y="14" width="194" height="182" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+  <rect x="10" y="14" width="194" height="236" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
   <text x="24" y="34" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1f2328">iPhone</text>
   <text x="190" y="33.5" text-anchor="end" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" fill="#57606a">USB / Wi-Fi</text>
 
@@ -22,15 +25,20 @@
     <rect x="20" y="146" width="174" height="42" rx="6" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
     <text x="30" y="164" font-size="11.5" font-weight="600" fill="#1f2328">CarPlay LAN / Hotspot</text>
     <text x="30" y="179" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" fill="#57606a">10.174.189.1:8080 · SSH</text>
+
+    <rect x="20" y="196" width="174" height="44" rx="6" fill="#ffffff" stroke="#0969da" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="30" y="214" font-size="11.2" font-weight="600" fill="#1f2328">Home · Siri · Shortcuts</text>
+    <text x="30" y="229" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.3" fill="#0969da">HAP :7100 · Web :6001</text>
   </g>
 
-  <!-- Connectors: iPhone -> MH2p -->
+  <!-- Connectors: iPhone <-> MH2p -->
   <line x1="204" y1="67" x2="241" y2="67" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
   <line x1="204" y1="117" x2="241" y2="117" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
-  <line x1="204" y1="167" x2="241" y2="167" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
+  <line x1="207" y1="167" x2="241" y2="167" stroke="#0969da" stroke-width="1.4" marker-start="url(#arr-l)" marker-end="url(#arr-l)"/>
+  <line x1="207" y1="218" x2="241" y2="218" stroke="#0969da" stroke-width="1.4" marker-start="url(#arr-l)" marker-end="url(#arr-l)"/>
 
   <!-- Column 2: MH2p Head Unit (QNX 6.6) -->
-  <rect x="244" y="14" width="352" height="182" rx="10" fill="#f6f8fa" stroke="#0969da" stroke-width="1.4"/>
+  <rect x="244" y="14" width="352" height="236" rx="10" fill="#f6f8fa" stroke="#0969da" stroke-width="1.4"/>
   <text x="258" y="34" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" fill="#1f2328">MH2p Head Unit</text>
   <rect x="524" y="21" width="60" height="18" rx="9" fill="#0969da" fill-opacity="0.1" stroke="#0969da" stroke-width="0.9"/>
   <text x="554" y="33.2" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5" font-weight="600" fill="#0969da">QNX 6.6</text>
@@ -58,25 +66,41 @@
     <rect x="254" y="146" width="332" height="42" rx="6" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
     <text x="264" y="164" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600" fill="#1f2328">vhpatch</text>
     <text x="264" y="179" font-size="10" fill="#57606a">skin3 viewhandler patch · Fullscreen CarPlay canvas</text>
+
+    <!-- Row 4: Native HomeKit <-> OSGi 99 VoiceClimate -->
+    <rect x="254" y="196" width="160" height="44" rx="6" fill="#ffffff" stroke="#0969da" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="263" y="214" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.8" font-weight="600" fill="#1f2328">vw_homekit</text>
+    <text x="263" y="229" font-size="9.3" fill="#57606a">Native HAP · 34 Accessories</text>
+
+    <line x1="417" y1="218" x2="433" y2="218" stroke="#0969da" stroke-width="1.3" marker-start="url(#arr-ls)" marker-end="url(#arr-ls)"/>
+
+    <rect x="436" y="196" width="150" height="44" rx="6" fill="#ffffff" stroke="#0969da" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="445" y="214" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.2" font-weight="600" fill="#1f2328">VWVoiceClimate.jar</text>
+    <text x="445" y="229" font-size="9.3" fill="#57606a">OSGi B99 · :6001 · DSI</text>
   </g>
 
-  <!-- Connectors: MH2p -> Vehicle Displays -->
-  <line x1="596" y1="41" x2="633" y2="41" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
-  <line x1="596" y1="105" x2="633" y2="105" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
-  <line x1="596" y1="169" x2="633" y2="169" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
+  <!-- Connectors: MH2p <-> Vehicle Outputs -->
+  <line x1="596" y1="40.5" x2="633" y2="40.5" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
+  <line x1="596" y1="101.5" x2="633" y2="101.5" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
+  <line x1="596" y1="162.5" x2="633" y2="162.5" stroke="#0969da" stroke-width="1.4" marker-end="url(#arr-l)"/>
+  <line x1="599" y1="223.5" x2="633" y2="223.5" stroke="#0969da" stroke-width="1.4" marker-start="url(#arr-l)" marker-end="url(#arr-l)"/>
 
   <!-- Column 3: Vehicle Outputs -->
   <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
-    <rect x="636" y="14" width="194" height="54" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
-    <text x="648" y="36" font-size="12" font-weight="700" fill="#1f2328">12&quot; Digital Cockpit</text>
-    <text x="648" y="54" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#0969da">1920×639 Map + 30fps</text>
+    <rect x="636" y="14" width="194" height="53" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+    <text x="648" y="35" font-size="12" font-weight="700" fill="#1f2328">12&quot; Digital Cockpit</text>
+    <text x="648" y="53" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#0969da">1920×639 Map + 30fps</text>
 
-    <rect x="636" y="78" width="194" height="54" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
-    <text x="648" y="100" font-size="12" font-weight="700" fill="#1f2328">Head-Up Display (HUD)</text>
-    <text x="648" y="118" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#57606a">Turn · Distance · Lane</text>
+    <rect x="636" y="75" width="194" height="53" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+    <text x="648" y="96" font-size="12" font-weight="700" fill="#1f2328">Head-Up Display (HUD)</text>
+    <text x="648" y="114" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#57606a">Turn · Distance · Lane</text>
 
-    <rect x="636" y="142" width="194" height="54" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
-    <text x="648" y="164" font-size="12" font-weight="700" fill="#1f2328">15&quot; Fullscreen Display</text>
-    <text x="648" y="182" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#0969da">1673×748 Fullscreen</text>
+    <rect x="636" y="136" width="194" height="53" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.25"/>
+    <text x="648" y="157" font-size="12" font-weight="700" fill="#1f2328">15&quot; Fullscreen Display</text>
+    <text x="648" y="175" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.8" fill="#0969da">1673×748 Fullscreen</text>
+
+    <rect x="636" y="197" width="194" height="53" rx="8" fill="#f6f8fa" stroke="#0969da" stroke-opacity="0.45" stroke-width="1.25"/>
+    <text x="648" y="218" font-size="12" font-weight="700" fill="#1f2328">Vehicle Climate &amp; Body</text>
+    <text x="648" y="236" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.3" fill="#0969da">HVAC · Seats · AirSusp · RO</text>
   </g>
 </svg>

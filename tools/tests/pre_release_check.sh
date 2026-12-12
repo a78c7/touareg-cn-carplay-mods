@@ -27,7 +27,7 @@ cppcheck --enable=warning,performance,portability \
 
 echo "=== [4/6] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'
-import hashlib, json, os, re, subprocess, sys, tempfile
+import hashlib, json, os, re, subprocess, sys, tempfile, zipfile
 
 def read(p):
     with open(p, encoding='utf-8') as f:
@@ -121,9 +121,27 @@ else:
             f'(hdr_len={len(hdr_bytes)}, expected={len(expected_html)}); run python3 src/touareg_netd/gen_web_header.py'
         )
 
-# 7) 皮肤模板同步检查 & 许可证 & 双副本 JAR 一致性
+# 7) 皮肤模板同步检查 & 快捷指令 & 许可证 & 双副本 JAR 一致性
 if open('tools/preview/vinyl_music_theme.js', 'rb').read() != open('tools/configurator/web/vinyl_music_theme.js', 'rb').read():
     errors.append('tools/preview/vinyl_music_theme.js != tools/configurator/web/vinyl_music_theme.js')
+if open('tools/preview/ultra_dual_theme.js', 'rb').read() != open('tools/configurator/web/ultra_dual_theme.js', 'rb').read():
+    errors.append('tools/preview/ultra_dual_theme.js != tools/configurator/web/ultra_dual_theme.js')
+vc_jar_p = 'USB/未选模块/VW_VoiceClimate/Update/VWVoiceClimate.jar'
+sc_checks = [
+    ('src/voice-climate/shortcuts/途锐全车AI控车.shortcut', 'shortcuts/ai_control.shortcut'),
+    ('src/voice-climate/shortcuts/途锐下车查车快照.shortcut', 'shortcuts/parked_snapshot.shortcut'),
+]
+for sc_p, jar_entry in sc_checks:
+    if not os.path.isfile(sc_p) or os.path.getsize(sc_p) == 0:
+        errors.append(f'missing or empty signed shortcut: {sc_p}')
+    else:
+        sc_bytes = open(sc_p, 'rb').read()
+        if not sc_bytes.startswith(b'AEA1'):
+            errors.append(f'{sc_p}: expected Apple AEA1 signed shortcut header')
+        if os.path.isfile(vc_jar_p):
+            with zipfile.ZipFile(vc_jar_p) as vz:
+                if jar_entry not in vz.namelist() or vz.read(jar_entry) != sc_bytes:
+                    errors.append(f'{sc_p}: content mismatch vs {vc_jar_p}!{jar_entry}')
 tpl_m = re.search(r'^window\.MY_THEME_TEMPLATE\s*=\s*(".*");$', read('tools/preview/index.html'), re.M)
 if not tpl_m or json.loads(tpl_m.group(1)) != read('tools/preview/my_theme.js'):
     errors.append('tools/preview/index.html window.MY_THEME_TEMPLATE out of sync with tools/preview/my_theme.js')
@@ -230,6 +248,114 @@ else:
                 if tok in out_txt:
                     errors.append(f'slot-99 sandbox [{case_name}] retained forbidden token {tok!r}')
 
+# 10) VW_VoiceClimate 99 号槽位安装/幂等重装/防覆盖/干净卸载真实 awk 沙盒测试
+vc_inst_sh = read('USB/未选模块/VW_VoiceClimate/Update/install.sh')
+vc_un_sh = read('USB/未选模块/VW_VoiceClimate/Update/uninstall.sh')
+m_vc_in_c = re.search(r"CONFLICT=\$\(awk -v bid=\"\$BID\" -v bname=\"\$BNAME\" -v jar=\"\$JAR\" -v bact=\"\$BACT\" '(.*?)' \"\$B\"\)", vc_inst_sh, re.S)
+m_vc_in_o = re.search(r"OTHER_CNT=\$\(awk -v bid=\"\$BID\" '(.*?)' \"\$B\"\)", vc_inst_sh, re.S)
+m_vc_in_edit = re.search(r"awk -v bid=\"\$BID\" -v bname=\"\$BNAME\" -v bact=\"\$BACT\" -v bcmt=\"\$BCMT\" '(.*?)' \"\$B\" > /tmp/bp_vc_new", vc_inst_sh, re.S)
+m_vc_in_late = re.search(r"LATE_OK=\$\(awk -v bid=\"\$BID\" '(.*?)' /tmp/bp_vc_new\)", vc_inst_sh, re.S)
+m_vc_un_c = re.search(r"CONFLICT=\$\(awk -v bid=\"\$BID\" -v bname=\"\$BNAME\" -v jar=\"\$JAR\" -v bact=\"\$BACT\" '(.*?)' \"\$B\"\)", vc_un_sh, re.S)
+m_vc_un_o = re.search(r"OTHER_CNT=\$\(awk -v bid=\"\$BID\" '(.*?)' \"\$B\"\)", vc_un_sh, re.S)
+m_vc_un_edit = re.search(r"awk -v bid=\"\$BID\" -v bname=\"\$BNAME\" '(.*?)' \"\$B\" > /tmp/bp_vc_un", vc_un_sh, re.S)
+m_vc_un_late = re.search(r"LATE_OK=\$\(awk -v bid=\"\$BID\" '(.*?)' /tmp/bp_vc_un\)", vc_un_sh, re.S)
+if not all((m_vc_in_c, m_vc_in_o, m_vc_in_edit, m_vc_in_late, m_vc_un_c, m_vc_un_o, m_vc_un_edit, m_vc_un_late)):
+    errors.append('VW_VoiceClimate install.sh/uninstall.sh: could not locate awk blocks for slot-99 sandbox test')
+else:
+    def run_awk(prog, path, **kv):
+        cmd = ['awk']
+        for k, v in kv.items():
+            cmd += ['-v', f'{k}={v}']
+        cmd += [prog, path]
+        return subprocess.check_output(cmd, text=True)
+
+    with tempfile.TemporaryDirectory(prefix='touareg_vc99_sandbox_') as td:
+        bp_in = os.path.join(td, 'bp.in')
+        bp_out = os.path.join(td, 'bp.out')
+        vc_cmt = '# VWVoiceClimate: offline Siri & HomeKit vehicle bridge (USB mod VW_VoiceClimate)'
+
+        # 10a) 97+98+99 共存与仅 97 基线安装 + 干净卸载且绝不动 97/98
+        for cname, base_bp, want_add_late, want_un_late, has98 in [
+            (
+                'coexist_97_98_99',
+                "Bundle.Startup.Lateload = 61,62,95,97,98\n\n"
+                "Bundle.Name.97 = VWClusterNav\n"
+                "Bundle.Activator.97 = vwcn.Activator\n\n"
+                "Bundle.Name.98 = VWPopupFilter\n"
+                "Bundle.Activator.98 = vwpopup.Activator\n",
+                'Bundle.Startup.Lateload = 61,62,95,97,98,99',
+                'Bundle.Startup.Lateload = 61,62,95,97,98',
+                True,
+            ),
+            (
+                'coexist_97_only',
+                "Bundle.Startup.Lateload = 61,62,95,97\r\n"
+                "Bundle.Name.97 = VWClusterNav\r\n"
+                "Bundle.Activator.97 = vwcn.Activator\r\n",
+                'Bundle.Startup.Lateload = 61,62,95,97,99',
+                'Bundle.Startup.Lateload = 61,62,95,97',
+                False,
+            ),
+        ]:
+            open(bp_in, 'wb').write(base_bp.encode('utf-8'))
+            c0 = run_awk(m_vc_in_c.group(1), bp_in, bid='99', bname='VWVoiceClimate', jar='VWVoiceClimate.jar', bact='vwvc.Activator').strip()
+            other0 = int(run_awk(m_vc_in_o.group(1), bp_in, bid='99').strip())
+            added = run_awk(m_vc_in_edit.group(1), bp_in, bid='99', bname='VWVoiceClimate', bact='vwvc.Activator', bcmt=vc_cmt)
+            open(bp_out, 'wb').write(added.encode('utf-8'))
+            late1 = run_awk(m_vc_in_late.group(1), bp_out, bid='99').strip()
+            new1 = int(run_awk('/^Bundle\\./ {c++} END {print c+0}', bp_out).strip())
+            if c0 != '0' or late1 != '1' or new1 != other0 + 2 or want_add_late not in added.splitlines() or \
+               'Bundle.Name.99 = VWVoiceClimate' not in added or 'Bundle.Activator.99 = vwvc.Activator' not in added or \
+               'Bundle.Name.97 = VWClusterNav' not in added or (has98 and 'Bundle.Name.98 = VWPopupFilter' not in added) or '\r' in added:
+                errors.append(f'vc99 sandbox [{cname} install] failed: c={c0} late={late1} cnt={new1}/{other0+2}\n{added}')
+
+            # 10b) 99 槽位幂等重装（含 CRLF 输入）
+            open(bp_in, 'wb').write(added.replace('\n', '\r\n').encode('utf-8'))
+            c_re = run_awk(m_vc_in_c.group(1), bp_in, bid='99', bname='VWVoiceClimate', jar='VWVoiceClimate.jar', bact='vwvc.Activator').strip()
+            other_re = int(run_awk(m_vc_in_o.group(1), bp_in, bid='99').strip())
+            reinst = run_awk(m_vc_in_edit.group(1), bp_in, bid='99', bname='VWVoiceClimate', bact='vwvc.Activator', bcmt=vc_cmt)
+            open(bp_out, 'wb').write(reinst.encode('utf-8'))
+            late_re = run_awk(m_vc_in_late.group(1), bp_out, bid='99').strip()
+            new_re = int(run_awk('/^Bundle\\./ {c++} END {print c+0}', bp_out).strip())
+            if c_re != '0' or late_re != '1' or new_re != other_re + 2 or \
+               reinst.count('Bundle.Name.99 = VWVoiceClimate') != 1 or reinst.count('Bundle.Activator.99 = vwvc.Activator') != 1 or \
+               reinst.count('# VWVoiceClimate:') != 1 or want_add_late not in reinst.splitlines() or '\r' in reinst:
+                errors.append(f'vc99 sandbox [{cname} idempotent reinstall] failed: c={c_re} late={late_re} cnt={new_re}/{other_re+2}\n{reinst}')
+
+            # 10c) 干净卸载 99 且不动 97/98
+            open(bp_in, 'wb').write(reinst.encode('utf-8'))
+            cu = run_awk(m_vc_un_c.group(1), bp_in, bid='99', bname='VWVoiceClimate', jar='VWVoiceClimate.jar', bact='vwvc.Activator').strip()
+            other_u = int(run_awk(m_vc_un_o.group(1), bp_in, bid='99').strip())
+            uninst = run_awk(m_vc_un_edit.group(1), bp_in, bid='99', bname='VWVoiceClimate')
+            open(bp_out, 'wb').write(uninst.encode('utf-8'))
+            late_u = run_awk(m_vc_un_late.group(1), bp_out, bid='99').strip()
+            new_u = int(run_awk('/^Bundle\\./ {c++} END {print c+0}', bp_out).strip())
+            if cu != '0' or late_u != '1' or new_u != other_u or want_un_late not in uninst.splitlines() or \
+               'Bundle.Name.99' in uninst or 'Bundle.Activator.99' in uninst or '# VWVoiceClimate:' in uninst or \
+               'Bundle.Name.97 = VWClusterNav' not in uninst or (has98 and 'Bundle.Name.98 = VWPopupFilter' not in uninst):
+                errors.append(f'vc99 sandbox [{cname} uninstall] failed: c={cu} late={late_u} cnt={new_u}/{other_u}\n{uninst}')
+
+        # 10d) 未知 99 槽位防覆盖与防误删（Bundle.Name.99 与 Bundle.Activator.99 任一不匹配必须拦截）
+        for ulabel, unk_bp in [
+            (
+                'unknown_name_99',
+                "Bundle.Startup.Lateload = 61,62,97,99\n"
+                "Bundle.Name.99 = ThirdPartySlot99\n"
+                "Bundle.Activator.99 = vwvc.Activator\n",
+            ),
+            (
+                'unknown_act_99',
+                "Bundle.Startup.Lateload = 61,62,97,99\n"
+                "Bundle.Name.99 = VWVoiceClimate\n"
+                "Bundle.Activator.99 = thirdparty.Activator\n",
+            ),
+        ]:
+            open(bp_in, 'wb').write(unk_bp.encode('utf-8'))
+            ci = run_awk(m_vc_in_c.group(1), bp_in, bid='99', bname='VWVoiceClimate', jar='VWVoiceClimate.jar', bact='vwvc.Activator').strip()
+            cu = run_awk(m_vc_un_c.group(1), bp_in, bid='99', bname='VWVoiceClimate', jar='VWVoiceClimate.jar', bact='vwvc.Activator').strip()
+            if ci == '0' or cu == '0':
+                errors.append(f'vc99 sandbox [{ulabel}] failed to reject unknown slot 99: install_c={ci} uninstall_c={cu}')
+
 if errors:
     print('PRE-RELEASE CHECK FAILED:')
     for e in errors:
@@ -243,12 +369,14 @@ python3 tools/check_qnx_abi.py
 python3 tools/check_j9_jar.py --pkg vwcn USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoBtAuthPopup/Update/VWPopupFilter.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoSimPopup/Update/VWPopupFilter.jar
+python3 tools/check_j9_jar.py --pkg vwvc USB/未选模块/VW_VoiceClimate/Update/VWVoiceClimate.jar
 
 echo "=== [6/6] POSIX / Bash shell syntax checks & shop-recovery sandbox ==="
 sh -n src/build.sh
 sh -n src/carlife/build.sh
 sh -n src/hud-java/build.sh
 sh -n src/popup-filter-java/build.sh
+sh -n src/voice-climate/build.sh
 sh -n tools/configurator/build.sh
 sh -n tools/make_release.sh
 sh -n tools/shop-recovery/test_shop_recovery.sh

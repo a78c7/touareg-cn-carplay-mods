@@ -19,6 +19,7 @@ const v23MaxThemeBytes = 128 * 1024
 type v23State struct {
 	Enabled   bool   `json:"enabled"`
 	VinylSkin bool   `json:"vinylSkin"`
+	UltraSkin bool   `json:"ultraSkin"`
 	HasTheme  bool   `json:"hasTheme"`
 	ThemeSize int    `json:"themeSize"`
 	ThemeName string `json:"themeName"`
@@ -27,7 +28,8 @@ type v23State struct {
 type v23ApplyReq struct {
 	Enabled     bool   `json:"enabled"`
 	VinylSkin   bool   `json:"vinylSkin,omitempty"`
-	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear" | "vinyl"
+	UltraSkin   bool   `json:"ultraSkin,omitempty"`
+	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear" | "vinyl" | "ultra"
 	ThemeCode   string `json:"themeCode,omitempty"`
 }
 
@@ -35,6 +37,14 @@ func embeddedVinylTheme() ([]byte, error) {
 	b, err := web.ReadFile("web/vinyl_music_theme.js")
 	if err != nil || len(b) == 0 {
 		return nil, fmt.Errorf("内置黑胶音乐皮肤模板缺失：%v", err)
+	}
+	return b, nil
+}
+
+func embeddedUltraTheme() ([]byte, error) {
+	b, err := web.ReadFile("web/ultra_dual_theme.js")
+	if err != nil || len(b) == 0 {
+		return nil, fmt.Errorf("内置 Ultra 双主题大字皮肤模板缺失：%v", err)
 	}
 	return b, nil
 }
@@ -48,6 +58,17 @@ func isVinylMusicTheme(b []byte) bool {
 	}
 	s := string(b)
 	return strings.Contains(s, `id: "vinyl_music"`) && strings.Contains(s, `author: "touareg-cn-carplay-mods"`)
+}
+
+func isUltraDualTheme(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	if tpl, err := embeddedUltraTheme(); err == nil && bytes.Equal(bytes.TrimSpace(b), bytes.TrimSpace(tpl)) {
+		return true
+	}
+	s := string(b)
+	return strings.Contains(s, `id: "ultra_nav_big"`) && strings.Contains(s, `id: "ultra_vinyl_music"`)
 }
 
 var (
@@ -86,15 +107,28 @@ func (p pkg) readV23() v23State {
 	// 与车机 install.sh 保持一致：有 v23_mode，或存在非空自定义皮肤且未显式写 v23_off，均视作启用 v23
 	st.Enabled = isFile(filepath.Join(dir, "v23_mode")) || (st.HasTheme && !isFile(filepath.Join(dir, "v23_off")))
 	st.VinylSkin = st.Enabled && st.HasTheme && isVinylMusicTheme(themeBytes)
+	st.UltraSkin = st.Enabled && st.HasTheme && isUltraDualTheme(themeBytes)
 	return st
 }
 
 func validateV23(r v23ApplyReq) error {
-	if r.ThemeAction != "" && r.ThemeAction != "keep" && r.ThemeAction != "set" && r.ThemeAction != "clear" && r.ThemeAction != "vinyl" {
+	if r.ThemeAction != "" && r.ThemeAction != "keep" && r.ThemeAction != "set" && r.ThemeAction != "clear" && r.ThemeAction != "vinyl" && r.ThemeAction != "ultra" {
 		return fmt.Errorf("无效的 v23 皮肤操作：%s", r.ThemeAction)
 	}
-	if r.VinylSkin || r.ThemeAction == "vinyl" {
+	wantVinyl := r.VinylSkin || r.ThemeAction == "vinyl"
+	wantUltra := r.UltraSkin || r.ThemeAction == "ultra"
+	if wantVinyl && wantUltra {
+		return fmt.Errorf("黑胶音乐皮肤与 Ultra 双主题大字皮肤不能同时启用，请二选一")
+	}
+	if wantVinyl {
 		b, err := embeddedVinylTheme()
+		if err != nil {
+			return err
+		}
+		return validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: string(b)})
+	}
+	if wantUltra {
+		b, err := embeddedUltraTheme()
 		if err != nil {
 			return err
 		}
@@ -128,8 +162,12 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 	userDir := filepath.Join(dir, "themes_user")
 	themePath := filepath.Join(userDir, "my_theme.js")
 	action := r.ThemeAction
-	if r.VinylSkin && action != "set" {
-		action = "vinyl"
+	if action != "set" {
+		if r.UltraSkin && action != "vinyl" {
+			action = "ultra"
+		} else if r.VinylSkin && action != "ultra" {
+			action = "vinyl"
+		}
 	}
 	switch action {
 	case "vinyl":
@@ -145,6 +183,19 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 		}
 		r.Enabled = true
 		logs = append(logs, fmt.Sprintf("黑胶音乐皮肤（选装）：已写入公开版双主题 vinyl_music_theme.js（%.1f KB，含约 0.5 秒歌词延迟；方向盘双击 OK 键可在经典导航地图 ↔ 黑胶音乐间切换）", float64(len(vb))/1024.0))
+	case "ultra":
+		ub, err := embeddedUltraTheme()
+		if err != nil {
+			return logs, err
+		}
+		if err := os.MkdirAll(userDir, 0o755); err != nil {
+			return logs, err
+		}
+		if err := writeFileSync(themePath, ub, 0o644); err != nil {
+			return logs, err
+		}
+		r.Enabled = true
+		logs = append(logs, fmt.Sprintf("Ultra 双主题大字皮肤（选装）：已写入 ultra_dual_theme.js（%.1f KB，全元素 ≥24px 大字高对比度，含约 0.5 秒歌词延迟；方向盘双击 OK 键可在全屏地图 ↔ 大封面黑胶音乐间切换）", float64(len(ub))/1024.0))
 	case "set":
 		if err := os.MkdirAll(userDir, 0o755); err != nil {
 			return logs, err

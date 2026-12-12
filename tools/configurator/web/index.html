@@ -214,6 +214,16 @@ ol.order li.over{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-weak)}
 .btn:hover:not(:disabled){border-color:#94a3b8;color:var(--ink);background:#f8fafc}
 .btn.acc{border-color:var(--acc-bd);background:var(--acc-weak);color:var(--acc)}
 .btn.acc:hover{background:#dbeafe}
+.btn.max{border-color:#c4b5fd;background:linear-gradient(135deg,#eef2ff,#f5f3ff);color:#4f46e5}
+.btn.max:hover{background:linear-gradient(135deg,#e0e7ff,#ede9fe);border-color:#a78bfa}
+.feat-tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:700;background:#eef2ff;color:#4f46e5;border:1px solid #c7d2fe;vertical-align:middle}
+.assist-card{background:linear-gradient(135deg,#f8fbff,#f0f9ff);border:1.5px solid #bae6fd;border-radius:14px;padding:14px 16px;margin:14px 0 4px}
+.assist-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.assist-hd h3{margin:0;font-size:14.5px;font-weight:750;color:#0c4a6e;display:flex;align-items:center;gap:7px}
+.assist-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media(max-width:860px){.assist-grid{grid-template-columns:1fr}}
+.assist-item{background:#fff;border:1px solid #e0f2fe;border-radius:11px;padding:11px 13px;display:flex;flex-direction:column;gap:4px;transition:border-color .14s,box-shadow .14s}
+.assist-item.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-weak)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .wbox{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-top:10px;background:var(--card2)}
 .wgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
@@ -276,7 +286,8 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
       <button class="tab" type="button" data-tab="usb">④ U 盘工具</button>
     </div>
     <div class="row" style="gap:6px">
-      <button class="btn acc" type="button" data-fpreset="full">一键选「驾驶推荐全套」</button>
+      <button class="btn acc" type="button" data-fpreset="full" title="经典稳妥：全屏/无线 CarPlay + HUD + 仪表地图 + 8080 控制台（不自动选 HomeKit、不改启停/360）">一键选：驾驶推荐全套</button>
+      <button class="btn max" type="button" data-fpreset="max" title="推荐全套 + Siri/家庭控车（99 槽）+ Ultra 双主题大字皮肤（启停/360 仍默认关闭按需勾）">一键选：满血全功能</button>
       <button class="btn" type="button" data-fpreset="base">基础四件套</button>
       <button class="btn" type="button" data-fpreset="none">全部不处理</button>
     </div>
@@ -403,9 +414,25 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
         <h2>选择要安装或卸载的功能</h2>
         <span class="hint">默认全部为「不处理」（不改动车机）；点「安装」即开启或升级，点「卸载」即无损还原</span>
       </div>
-      <div class="sec-label">常用核心功能</div>
+      <div class="sec-label">核心功能与可选控车</div>
       <div class="feat-grid" id="featsCore"></div>
-      <div class="sec-label">可选扩展与弹窗修复</div>
+      <div class="assist-card" id="assistQuickCard">
+        <div class="assist-hd">
+          <h3><span>✨ 原车便利增强</span><span class="pill" style="background:#fff;border-color:#bae6fd;color:#0369a1">默认关闭 · 按需一键勾选</span></h3>
+          <span class="hint" style="color:#0369a1">随「仪表地图」写入，上车后也可在手机 <code>8080 → 运维</code> 随时热开关（无对应硬件自动跳过）</span>
+        </div>
+        <div class="assist-grid">
+          <div class="assist-item" id="assistItemSS">
+            <label class="switch"><input type="checkbox" id="autoss1"> <span>开机自动关闭自动启停（auto_ss_off）</span></label>
+            <p class="hint">冷启就绪后静默关闭一次，手动重开后绝不抢控制权；无启停车型自动跳过。</p>
+          </div>
+          <div class="assist-item" id="assistItem360">
+            <label class="switch"><input type="checkbox" id="turn360_1"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
+            <p class="hint">前进挡低速打转向灯自动拉起原厂 360（1.2 秒去抖，倒挡/三闪不误触）；无 360 自动跳过。</p>
+          </div>
+        </div>
+      </div>
+      <div class="sec-label">其他扩展与弹窗修复</div>
       <div class="feat-grid" id="featsExtra"></div>
     </section>
   </div>
@@ -483,14 +510,14 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
               <p class="hint" style="margin-top:6px">已内置于仪表地图模块（无需另装独立模块）；未装自定义皮肤或跑经典通道时，默认模式自动 0 延迟双击 OK 切原车地图。</p>
             </div>
 
-            <div class="subcard">
-              <h3><span>原车便利增强</span><span class="pill" style="font-size:11px">默认关闭 · 无硬件自动跳过</span></h3>
+            <div class="subcard" style="border-color:#bae6fd;background:linear-gradient(135deg,#f8fbff,#f0f9ff)">
+              <h3><span>✨ 原车便利增强</span><span class="pill" style="font-size:11px;background:#fff;border-color:#bae6fd;color:#0369a1">默认关闭 · 8080 → 运维可热开关</span></h3>
               <div style="display:flex;flex-direction:column;gap:10px">
                 <div>
                   <label class="switch"><input type="checkbox" id="autoss"> <span>开机自动关闭自动启停（auto_ss_off）</span></label>
                   <p class="hint" style="margin-top:3px">冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过，不影响原车按键。</p>
                 </div>
-                <div style="border-top:1px solid var(--line);padding-top:10px">
+                <div style="border-top:1px solid #e0f2fe;padding-top:10px">
                   <label class="switch"><input type="checkbox" id="turn360"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
                   <p class="hint" style="margin-top:3px">低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过。</p>
                 </div>
@@ -499,15 +526,17 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
 
             <div class="subcard" style="border-color:var(--acc-bd);background:#fbfdff">
               <h3>
-                <span>🎵 黑胶音乐皮肤选装 &amp; 自定义皮肤</span>
+                <span>🎨 仪表皮肤预设 &amp; 自定义皮肤</span>
                 <span class="pill ok" style="font-size:11px">默认关闭 · 三层防黑屏保险丝</span>
               </h3>
-              <label class="switch" style="margin-bottom:6px">
-                <input type="checkbox" id="vinylskin">
-                <span>选装黑胶音乐皮肤（双主题：经典导航地图 + 旋转黑胶唱片）</span>
-              </label>
-              <div class="msg warn" style="margin:6px 0 8px;padding:8px 10px;font-size:12px">
-                <b>选装提示（默认关闭）</b>：不勾选则保持经典全屏导航 + 原版左右信息框。勾选后自动写入公开版 <code>vinyl_music_theme.js</code> 并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「经典导航地图 ↔ 黑胶音乐」间切换。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒歌词延迟。</b>
+              <select id="skinpreset" style="width:100%;margin-bottom:6px">
+                <option value="none">默认经典通道（关闭皮肤引擎 · 原版满屏导航 + 左右信息框）</option>
+                <option value="vinyl">黑胶唱片音乐皮肤（双主题：经典导航地图 + 旋转黑胶唱片）</option>
+                <option value="ultra">Ultra 双主题大字皮肤（≥24px 高对比度大字 · 全屏地图 + 苹果大封面黑胶）</option>
+                <option value="custom">自定义 .js 皮肤（在下方进阶区导入或保留 U 盘已有皮肤）</option>
+              </select>
+              <div class="msg warn" id="skinHint" style="margin:6px 0 8px;padding:8px 10px;font-size:12px">
+                <b>选装提示（默认关闭）</b>：不选装皮肤则保持经典全屏导航 + 原版左右信息框。选用黑胶音乐皮肤或 Ultra 双主题大字皮肤后自动写入模板并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「全屏地图 ↔ 黑胶音乐」间切换。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒延迟。</b>
               </div>
               <p class="hint" id="v23status" style="margin-bottom:8px"></p>
               <details id="v23GeekDetails">
@@ -688,8 +717,8 @@ const T = new URLSearchParams(location.search).get('t') || '';
 const $ = id => document.getElementById(id);
 let S = null, sel = {}, dash = null, notes = {}, side = 'l', activeTab = 'feats';
 let simNight = false, simNav = true, simAcc = false;
-let v23Cfg = {enabled: false, vinylSkin: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
-const CORE_IDS = ['fullscreen','carplay','hud','cluster','wifi'];
+let v23Cfg = {enabled: false, vinylSkin: false, ultraSkin: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
+const CORE_IDS = ['fullscreen','carplay','hud','cluster','wifi','voice'];
 const curItems = () => side === 'l' ? dash.items : dash.r_items;
 const setCurItems = v => { if (side === 'l') dash.items = v; else dash.r_items = v; };
 const NAMES = {install:'安装', uninstall:'卸载', skip:'不处理'};
@@ -784,11 +813,32 @@ function setFeat(id, v){
 function applyFeatPreset(kind){
   notes = {};
   S.features.forEach(f => { sel[f.id] = 'skip'; });
-  if (kind === 'base' || kind === 'full') {
+  if (kind === 'base' || kind === 'full' || kind === 'max') {
     ['fullscreen','carplay','hud','cluster'].forEach(id => { if (S.states[id] !== 'missing') sel[id] = 'install'; });
   }
-  if (kind === 'full') {
+  if (kind === 'full' || kind === 'max') {
     if (S.states.wifi !== 'missing') sel.wifi = 'install';
+  }
+  if (kind === 'max') {
+    if (S.states.voice !== 'missing') sel.voice = 'install';
+    v23Cfg.vinylSkin = false;
+    v23Cfg.ultraSkin = true;
+    v23Cfg.enabled = true;
+    v23Cfg.themeAction = 'ultra';
+    v23Cfg.themeCode = '';
+    v23Cfg.themeName = '全屏地图 · 原版信息框';
+  } else if (v23Cfg.ultraSkin || v23Cfg.vinylSkin) {
+    v23Cfg.ultraSkin = false;
+    v23Cfg.vinylSkin = false;
+    v23Cfg.enabled = false;
+    v23Cfg.themeAction = (S.v23 && S.v23.hasTheme) ? 'clear' : 'keep';
+    v23Cfg.themeCode = '';
+    v23Cfg.hasTheme = false;
+    v23Cfg.themeName = '';
+  }
+  if (kind === 'none' && dash) {
+    dash.auto_ss_off = false;
+    dash.turn_360_on = false;
   }
   renderAll();
 }
@@ -798,6 +848,8 @@ function featNotes(id){
   if (notes[id]) out.push(notes[id]);
   if (id === 'fullscreen' && sel.fullscreen === 'uninstall') out.push(['info', '卸载时按原厂补丁表无损还原，无需当初的备份。']);
   if (id === 'carlife' && sel.carlife === 'install') out.push(['info', '与 CarPlay 100% 独立共存；如需风挡 HUD 转向箭头可同时安装「导航上 HUD」。']);
+  if (id === 'voice' && sel.voice === 'install') out.push(['info', '独占 99 槽位（与 97 HUD / 98 弹窗零冲突），仅无线/有线 CarPlay 私有链路可达，老用户配对状态无损保留。配对步骤：连 CarPlay 后打开 iPhone「家庭」App → 强烈建议先新建独立家庭「途锐」（避免下车后 34 个配件显示「未响应」污染「我的家」，Siri 原生支持跨家庭控车）→「+」→「添加配件」→「更多选项...」→ 选「TouaregAC」→「仍然添加」→ 输入配对码 202-61-129。网页控车面板与 2 条免 App 快捷指令一键下载见 http://touareg.local:6001/。']);
+  if (id === 'voice' && sel.voice === 'uninstall') out.push(['info', '将干净移除 99 槽位、vw_homekit 与持久化配对状态，绝不影响 97 HUD 与 98 弹窗模块。']);
   if (id === 'carplay' && sel.carplay === 'uninstall' && sel.aa !== 'uninstall') out.push(['warn', '无线 CarPlay 与 Android Auto 共用部分授权，只卸载 CarPlay 可能影响 AA。']);
   if (id === 'aa' && sel.aa === 'uninstall' && sel.carplay === 'skip') out.push(['warn', '只卸载 Android Auto 可能影响 CarPlay，建议同时将无线 CarPlay 设为安装以重写入授权。']);
   if (S.states[id] === 'missing') out.push(['warn', 'U 盘缺少该模块文件夹，仅可保持「不处理」。']);
@@ -810,7 +862,8 @@ function featCardHtml(f){
   const cls = cur === 'install' ? ' is-install' : (cur === 'uninstall' ? ' is-uninstall' : '');
   const btns = ['install','uninstall','skip'].map(v => `<button type="button" class="${v}${cur === v ? ' on' : ''}" data-f="${f.id}" data-v="${v}" ${missing && v !== 'skip' ? 'disabled' : ''}>${NAMES[v]}</button>`).join('');
   const ns = featNotes(f.id).map(([k, t]) => `<div class="fnote ${k}">${esc(t)}</div>`).join('');
-  return `<div class="feat${cls}"><div class="feat-top"><div><div class="t">${esc(f.name)}</div><span class="now">${esc(NOW[S.states[f.id]] || '')}</span></div><div class="seg">${btns}</div></div><div class="d">${esc(f.desc)}</div>${ns}</div>`;
+  const tag = f.id === 'voice' ? '<span class="feat-tag">可选 · 99 槽</span>' : '';
+  return `<div class="feat${cls}"><div class="feat-top"><div><div class="t">${esc(f.name)}${tag}</div><span class="now">${esc(NOW[S.states[f.id]] || '')}</span></div><div class="seg">${btns}</div></div><div class="d">${esc(f.desc)}</div>${ns}</div>`;
 }
 
 function renderFeats(){
@@ -915,7 +968,10 @@ function renderCockpitMeta(){
   if (clusterOn && dash.auto_ss_off) b.push('<span class="fbadge on">✓ 开机自动关启停</span>');
   if (clusterOn && dash.turn_360_on) b.push('<span class="fbadge on">✓ 转向联动360</span>');
   if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ 全屏 CarLife</span>');
-  if (clusterOn && v23Cfg.vinylSkin) b.push('<span class="fbadge on">🎵 黑胶音乐皮肤</span>');
+  if (sel.voice === 'install') b.push('<span class="fbadge on">✓ Siri/家庭控车 (99槽)</span>');
+  else if (sel.voice === 'uninstall') b.push('<span class="fbadge bad">✕ 卸载 Siri/家庭控车</span>');
+  if (clusterOn && v23Cfg.ultraSkin) b.push('<span class="fbadge on">✨ Ultra 双主题大字皮肤</span>');
+  else if (clusterOn && v23Cfg.vinylSkin) b.push('<span class="fbadge on">🎵 黑胶音乐皮肤</span>');
   else if (clusterOn && v23Cfg.enabled) b.push(`<span class="fbadge on">✨ 皮肤引擎${v23Cfg.themeName ? ' · ' + esc(v23Cfg.themeName) : ''}</span>`);
   $('featBadges').innerHTML = b.join('');
 }
@@ -960,6 +1016,10 @@ function renderDash(){
   $('tank').value = dash.tank_l; $('latflip').checked = !!dash.lat_flip;
   $('autoss').checked = !!dash.auto_ss_off;
   $('turn360').checked = !!dash.turn_360_on;
+  $('autoss1').checked = !!dash.auto_ss_off;
+  $('turn360_1').checked = !!dash.turn_360_on;
+  $('assistItemSS').classList.toggle('on', !!dash.auto_ss_off);
+  $('assistItem360').classList.toggle('on', !!dash.turn_360_on);
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
@@ -1018,7 +1078,8 @@ function renderSummary(){
       const extras = [];
       if (dash.auto_ss_off) extras.push('自动关启停');
       if (dash.turn_360_on) extras.push('转向360');
-      if (v23Cfg.vinylSkin) extras.push('黑胶音乐皮肤');
+      if (v23Cfg.ultraSkin) extras.push('Ultra双主题皮肤');
+      else if (v23Cfg.vinylSkin) extras.push('黑胶音乐皮肤');
       else if (v23Cfg.enabled) extras.push('自定义皮肤');
       parts.push(`左框 ${dash.show ? dash.items.length + ' 项' : '关'} · OK 键${dash.ok_switch === false ? '专注切皮肤' : '智能切换'}${extras.length ? ' · ' + extras.join('+') : ''}`);
     }
@@ -1052,12 +1113,24 @@ $('torecord').onclick = () => usbMode('record');
 $('toflash').onclick = () => usbMode('flash');
 
 function renderV23(){
-  $('vinylskin').checked = !!v23Cfg.vinylSkin;
+  const preset = v23Cfg.ultraSkin ? 'ultra' : (v23Cfg.vinylSkin ? 'vinyl' : (v23Cfg.enabled ? 'custom' : 'none'));
+  $('skinpreset').value = preset;
   $('v23mode').checked = !!v23Cfg.enabled;
-  let txt = v23Cfg.vinylSkin
-    ? '已选装公开版黑胶音乐皮肤（双主题：经典导航地图 + 黑胶唱片音乐，含约 0.5 秒歌词延迟）'
-    : (v23Cfg.enabled ? '已启用自定义皮肤引擎（30fps 稳态）' : '未启用（默认保持经典全屏导航 + 原版左右信息框）');
-  if (!v23Cfg.vinylSkin) {
+  if (preset === 'ultra') {
+    $('skinHint').innerHTML = '<b>Ultra 双主题大字皮肤</b>：全元素 ≥24px 高对比度大字（主题 1 全屏地图保留原版左右信息框；主题 2 苹果大封面 216px 慢转黑胶 + 56px 歌词 + 顶部状态胶囊，0 闪烁），方向盘双击 <code>OK</code> 键盲切。<b>注意：CarPlay 歌词同步存在约 0.5 秒延迟。</b>';
+  } else if (preset === 'vinyl') {
+    $('skinHint').innerHTML = '<b>黑胶唱片音乐皮肤</b>：写入公开版 <code>vinyl_music_theme.js</code> 并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「经典导航地图 ↔ 黑胶音乐」间切换（恒定毛玻璃 0 闪烁）。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒延迟。</b>';
+  } else if (preset === 'custom') {
+    $('skinHint').innerHTML = '<b>自定义 .js 皮肤</b>：请在下方进阶区点击「导入自定义 .js」选择皮肤文件（或保留 U 盘已有皮肤）；也可直接留空使用内置默认经典皮肤。';
+  } else {
+    $('skinHint').innerHTML = '<b>选装提示（默认关闭）</b>：不选装皮肤则保持经典全屏导航 + 原版左右信息框。选用黑胶音乐皮肤或 Ultra 双主题大字皮肤后自动写入模板并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「全屏地图 ↔ 黑胶音乐」间切换。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒延迟。</b>';
+  }
+  let txt = v23Cfg.ultraSkin
+    ? '已选装 Ultra 双主题大字皮肤（全元素 ≥24px 大字：全屏地图 + 苹果大封面黑胶音乐，含约 0.5 秒歌词延迟）'
+    : (v23Cfg.vinylSkin
+      ? '已选装公开版黑胶音乐皮肤（双主题：经典导航地图 + 黑胶唱片音乐，含约 0.5 秒歌词延迟）'
+      : (v23Cfg.enabled ? '已启用自定义皮肤引擎（30fps 稳态）' : '未启用（默认保持经典全屏导航 + 原版左右信息框）'));
+  if (!v23Cfg.vinylSkin && !v23Cfg.ultraSkin) {
     if (v23Cfg.themeAction === 'set') txt += ` · 待写入：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeCode.length/1024).toFixed(1)} KB)`;
     else if (v23Cfg.themeAction === 'clear') txt += ' · 保存后清除自定义皮肤';
     else if (v23Cfg.hasTheme) txt += ` · U 盘已有皮肤：${v23Cfg.themeName || 'my_theme.js'} (${(v23Cfg.themeSize/1024).toFixed(1)} KB)`;
@@ -1122,8 +1195,19 @@ const num = (id, key, lo, hi) => $(id).addEventListener('input', e => {
 });
 num('alpha', 'alpha', 0, 255); num('tank', 'tank_l', 0, 200); num('navtz', 'nav_tz', -12, 14);
 $('latflip').addEventListener('change', e => { dash.lat_flip = e.target.checked ? 1 : 0; });
-$('autoss').addEventListener('change', e => { dash.auto_ss_off = e.target.checked; renderCockpitMeta(); renderSummary(); });
-$('turn360').addEventListener('change', e => { dash.turn_360_on = e.target.checked; renderCockpitMeta(); renderSummary(); });
+function toggleAssistFlag(key, checked){
+  dash[key] = !!checked;
+  if (checked && sel.cluster !== 'install' && S.states.cluster !== 'missing') {
+    sel.cluster = 'install';
+    if (sel.hud !== 'install' && S.states.hud !== 'missing') sel.hud = 'install';
+    notes.cluster = ['info', '原车便利增强随「仪表地图」一并生效，已自动同步设为「安装」。'];
+  }
+  renderAll();
+}
+$('autoss').addEventListener('change', e => toggleAssistFlag('auto_ss_off', e.target.checked));
+$('turn360').addEventListener('change', e => toggleAssistFlag('turn_360_on', e.target.checked));
+$('autoss1').addEventListener('change', e => toggleAssistFlag('auto_ss_off', e.target.checked));
+$('turn360_1').addEventListener('change', e => toggleAssistFlag('turn_360_on', e.target.checked));
 $('navmode').addEventListener('change', e => {
   const v = e.target.value;
   dash.nav_box = v === 'off' ? 0 : (v.endsWith('_always') ? 2 : 1);
@@ -1138,15 +1222,33 @@ $('okmode').addEventListener('change', e => {
 $('carup').addEventListener('input', e => { dash.car_up = +e.target.value; $('carupv').textContent = dash.car_up; applyCockpitMapTheme(); });
 $('accup').addEventListener('input', e => { dash.acc_up = +e.target.value; $('accupv').textContent = dash.acc_up; applyCockpitMapTheme(); });
 $('amapturn').addEventListener('change', e => { dash.amap_turn = e.target.checked ? 3 : 0; });
-$('vinylskin').addEventListener('change', e => {
-  if (e.target.checked) {
+$('skinpreset').addEventListener('change', e => {
+  const v = e.target.value;
+  if (v === 'vinyl') {
     v23Cfg.vinylSkin = true;
+    v23Cfg.ultraSkin = false;
     v23Cfg.enabled = true;
     v23Cfg.themeAction = 'vinyl';
     v23Cfg.themeCode = '';
     v23Cfg.themeName = '经典导航地图';
+  } else if (v === 'ultra') {
+    v23Cfg.vinylSkin = false;
+    v23Cfg.ultraSkin = true;
+    v23Cfg.enabled = true;
+    v23Cfg.themeAction = 'ultra';
+    v23Cfg.themeCode = '';
+    v23Cfg.themeName = '全屏地图 · 原版信息框';
+  } else if (v === 'custom') {
+    v23Cfg.vinylSkin = false;
+    v23Cfg.ultraSkin = false;
+    v23Cfg.enabled = true;
+    if (v23Cfg.themeAction === 'vinyl' || v23Cfg.themeAction === 'ultra' || v23Cfg.themeAction === 'clear') {
+      v23Cfg.themeAction = 'keep';
+    }
+    $('v23GeekDetails').open = true;
   } else {
     v23Cfg.vinylSkin = false;
+    v23Cfg.ultraSkin = false;
     v23Cfg.enabled = false;
     v23Cfg.themeAction = 'clear';
     v23Cfg.themeCode = '';
@@ -1159,7 +1261,8 @@ $('v23mode').addEventListener('change', e => {
   v23Cfg.enabled = e.target.checked;
   if (!e.target.checked) {
     v23Cfg.vinylSkin = false;
-    if (v23Cfg.themeAction === 'vinyl') {
+    v23Cfg.ultraSkin = false;
+    if (v23Cfg.themeAction === 'vinyl' || v23Cfg.themeAction === 'ultra') {
       v23Cfg.themeAction = 'clear';
       v23Cfg.themeCode = '';
       v23Cfg.hasTheme = false;
@@ -1180,6 +1283,7 @@ $('v23file').addEventListener('change', async e => {
     return;
   }
   v23Cfg.vinylSkin = false;
+  v23Cfg.ultraSkin = false;
   v23Cfg.themeAction = 'set';
   v23Cfg.themeCode = txt;
   const m = txt.match(/(?:^|[\s,{])["']?name["']?\s*:\s*["']([^"']{1,60})["']/);
@@ -1189,7 +1293,7 @@ $('v23file').addEventListener('change', async e => {
   renderV23(); renderCockpitMeta(); renderSummary();
 });
 $('v23clear').addEventListener('click', () => {
-  v23Cfg.vinylSkin = false; v23Cfg.themeAction = 'clear'; v23Cfg.themeCode = ''; v23Cfg.hasTheme = false; v23Cfg.themeName = '';
+  v23Cfg.enabled = false; v23Cfg.vinylSkin = false; v23Cfg.ultraSkin = false; v23Cfg.themeAction = 'clear'; v23Cfg.themeCode = ''; v23Cfg.hasTheme = false; v23Cfg.themeName = '';
   renderV23(); renderCockpitMeta(); renderSummary();
 });
 ['wssid0','wpsk0','wssid1','wpsk1','wssid2','wpsk2','wssid3','wpsk3','wssid4','wpsk4','wpin'].forEach(id => $(id).addEventListener('input', () => { renderWifi(); renderSummary(); }));
@@ -1222,7 +1326,7 @@ $('save').addEventListener('click', async () => {
     const r = await api('/api/apply', {
       features: sel,
       dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on},
-      v23: {enabled: !!v23Cfg.enabled, vinylSkin: !!v23Cfg.vinylSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
+      v23: {enabled: !!v23Cfg.enabled, vinylSkin: !!v23Cfg.vinylSkin, ultraSkin: !!v23Cfg.ultraSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });
     if (!r.ok) {
@@ -1247,7 +1351,7 @@ $('save').addEventListener('click', async () => {
       <div class="row" style="margin-top:12px">${ejectBtn}<button class="btn" type="button" id="quit">完成并退出程序</button></div>`;
     $('resmodal').classList.remove('hidden');
     S = await api('/api/state'); if ($('wregen')) $('wregen').checked = false;
-    if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
+    if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, ultraSkin: !!S.v23.ultraSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
     renderStatus(); renderAll();
   } catch (err) {
     $('resmodal-title').textContent = '保存出错';
@@ -1290,8 +1394,8 @@ document.addEventListener('click', async e => {
   if (sel.hud === 'uninstall') { sel.cluster = 'uninstall'; sel.siri = 'uninstall'; }
   dash = JSON.parse(JSON.stringify(S.dash));
   if (S.v23) {
-    v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
-    if (v23Cfg.enabled && !v23Cfg.vinylSkin) $('v23GeekDetails').open = true;
+    v23Cfg = {enabled: !!S.v23.enabled, vinylSkin: !!S.v23.vinylSkin, ultraSkin: !!S.v23.ultraSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
+    if (v23Cfg.enabled && !v23Cfg.vinylSkin && !v23Cfg.ultraSkin) $('v23GeekDetails').open = true;
   }
   if (S.wifi) {
     $('wpin').value = S.wifi.pin || '';

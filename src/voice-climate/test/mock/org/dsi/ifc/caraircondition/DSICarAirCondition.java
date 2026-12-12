@@ -1,0 +1,74 @@
+package org.dsi.ifc.caraircondition;
+
+import org.dsi.ifc.base.DSIListener;
+import vwvc.MockDsiEnv;
+
+public interface DSICarAirCondition {
+    int ROWS_ROW1 = 1;
+    int ROWS_ROW2 = 2;
+    int ZONES_ZONE1 = 1;
+    int ZONES_ZONE2 = 2;
+    int ZONES_ZONE3 = 3;
+    int ZONES_ZONE4 = 4;
+    int SEATCLIMATESTATE_OFF = 0;
+    int SEATCLIMATESTATE_ON = 1;
+    int STYLE_WEAK = 1;
+    int STYLE_MEDIUM = 2;
+    int STYLE_STRONG = 3;
+
+    int ATTR_AIRCONVIEWOPTIONSMASTER = 92;
+    int ATTR_AIRCONVIEWOPTIONSROW1 = 93;
+    int ATTR_AIRCONVIEWOPTIONSROW2 = 94;
+    int ATTR_AIRCONSYSTEMONOFFROW1 = 152;
+    int ATTR_AIRCONSYSTEMONOFFROW2 = 153;
+    int ATTR_AIRCONTEMPZONE1 = 24;
+    int ATTR_AIRCONTEMPZONE2 = 30;
+    int ATTR_AIRCONTEMPZONE3 = 36;
+    int ATTR_AIRCONTEMPZONE4 = 42;
+    int ATTR_AIRCONAIRVOLUMEZONE1 = 25;
+    int ATTR_AIRCONAIRVOLUMEZONE2 = 31;
+    int ATTR_AIRCONAIRDISTRIBUTIONZONE1 = 26;
+    int ATTR_AIRCONAIRDISTRIBUTIONZONE2 = 32;
+    int ATTR_AIRCONAC = 15;
+    int ATTR_AIRCONMAXAC = 82;
+    int ATTR_AIRCONECOAC = 83;
+    int ATTR_AIRCONAUTOMODE1 = 184;
+    int ATTR_AIRCONAUTOMODE2 = 185;
+    int ATTR_AIRCONSYNCHRONISATION = 21;
+    int ATTR_AIRCONAIRCIRCULATIONMAN = 3;
+    int ATTR_AIRCONDEFROST = 13;
+    int ATTR_AIRCONMAXDEFROST = 81;
+    int ATTR_AIRCONREARWINDOWHEATER = 7;
+    int ATTR_AIRCONSEATHEATERZONE1 = 167;
+    int ATTR_AIRCONSEATHEATERZONE2 = 169;
+    int ATTR_AIRCONSEATHEATERZONE3 = 171;
+    int ATTR_AIRCONSEATHEATERZONE4 = 173;
+    int ATTR_AIRCONSEATVENTILATIONZONE1 = 168;
+    int ATTR_AIRCONSEATVENTILATIONZONE2 = 170;
+    int ATTR_AIRCONSTEERINGWHEELHEATER = 17;
+    int ATTR_AIRCONPUREAIREXTENDED = 180;
+    int ATTR_AIRCONPUREAIR = 179;
+    int ATTR_AIRCONCLIMATESTYLEZONE1 = 186;
+    int ATTR_AIRCONCLIMATESTYLEZONE2 = 187;
+
+    void setNotification(int[] attrs, DSIListener l);
+    void clearNotification(int[] attrs, DSIListener l);
+    void setAirconSystemOnOffRow(int row, boolean on);
+    void setAirconTempZone(int zone, AirconTemp t);
+    void setAirconAirVolume(int zone, AirconAirVolume v);
+    void setAirconAirDistribution(int zone, AirconAirDistribution d);
+    void setAirconSeatHeater(int zone, int state, int raw);
+    void setAirconSeatVentilation(int zone, int state, int raw);
+    void setAirconSteeringWheelHeater(AirconSteeringWheelHeater h);
+    void setAirconDefrost(boolean on);
+    void setAirconRearWindowHeater(boolean on);
+    void setAirconAirCirculationMan(boolean on);
+    void setAirconAutoMode(int zone, AirconAuto a);
+    void setAirconSynchronisation(AirconSynchronisation s);
+    void setAirconAC(boolean on);
+    void setAirconMaxAC(boolean on);
+    void setAirconEcoAC(boolean on);
+    void setAirconPureAirExtended(AirconPureAirSetup p);
+    void setAirconPureAir(AirconPureAirSetup p);
+    void setAirconClimateStyle(int zone, int style);
+}

@@ -15,9 +15,9 @@ func TestV23ConfigRoundTrip(t *testing.T) {
 	}
 	p := pkg{Root: root}
 
-	// Default state: v23_mode off, vinyl_skin off, no custom theme
+	// Default state: v23_mode off, vinyl_skin off, ultra_skin off, no custom theme
 	st0 := p.readV23()
-	if st0.Enabled || st0.VinylSkin || st0.HasTheme {
+	if st0.Enabled || st0.VinylSkin || st0.UltraSkin || st0.HasTheme {
 		t.Fatalf("expected default off, got %+v", st0)
 	}
 
@@ -212,7 +212,75 @@ func TestVinylSkinOptInRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	st2 := p.readV23()
-	if st2.Enabled || st2.VinylSkin || st2.HasTheme {
+	if st2.Enabled || st2.VinylSkin || st2.UltraSkin || st2.HasTheme {
 		t.Fatalf("expected vinyl_skin cleared, got %+v", st2)
+	}
+}
+
+func TestUltraSkinOptInRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	upd := filepath.Join(root, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
+	if err := os.MkdirAll(upd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := pkg{Root: root}
+
+	// 1) 默认关闭
+	st0 := p.readV23()
+	if st0.Enabled || st0.UltraSkin || st0.VinylSkin || st0.HasTheme {
+		t.Fatalf("expected ultra_skin default off, got %+v", st0)
+	}
+
+	// 2) 互斥校验：不能同时开启 vinylSkin 与 ultraSkin
+	if err := validateV23(v23ApplyReq{Enabled: true, VinylSkin: true, UltraSkin: true}); err == nil {
+		t.Fatalf("expected mutual exclusion error for vinylSkin + ultraSkin")
+	}
+
+	// 3) 校验并选装 Ultra 双主题大字皮肤 -> 写入 ultra_dual_theme.js + v23_mode，无 v23_off
+	reqOn := v23ApplyReq{Enabled: true, UltraSkin: true, ThemeAction: "ultra"}
+	if err := validateV23(reqOn); err != nil {
+		t.Fatalf("validateV23(ultra) failed: %v", err)
+	}
+	logs, err := p.writeV23(reqOn)
+	if err != nil {
+		t.Fatalf("writeV23(ultra) failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "Ultra 双主题大字皮肤") {
+		t.Fatalf("expected Ultra skin log message, got %v", logs)
+	}
+	if !isFile(filepath.Join(upd, "v23_mode")) || isFile(filepath.Join(upd, "v23_off")) {
+		t.Fatalf("expected v23_mode present and v23_off absent after ultra opt-in")
+	}
+	st1 := p.readV23()
+	if !st1.Enabled || !st1.UltraSkin || st1.VinylSkin || !st1.HasTheme || st1.ThemeSize < 4000 {
+		t.Fatalf("expected UltraSkin=true VinylSkin=false after opt-in, got %+v", st1)
+	}
+	// 验证写入内容含两套 Ultra 主题且无播放/暂停明暗跳闪样式
+	raw, err := os.ReadFile(filepath.Join(upd, "themes_user", "my_theme.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `id: "ultra_nav_big"`) || !strings.Contains(s, `id: "ultra_vinyl_music"`) ||
+		strings.Contains(s, "blurPlay") || strings.Contains(s, "blurPause") {
+		t.Fatalf("ultra_dual_theme.js failed dual-theme / anti-flicker invariant check")
+	}
+
+	// 4) 切换到黑胶皮肤 -> UltraSkin=false, VinylSkin=true
+	if _, err := p.writeV23(v23ApplyReq{Enabled: true, VinylSkin: true, ThemeAction: "vinyl"}); err != nil {
+		t.Fatal(err)
+	}
+	stVinyl := p.readV23()
+	if !stVinyl.Enabled || !stVinyl.VinylSkin || stVinyl.UltraSkin {
+		t.Fatalf("expected clean switch from ultra to vinyl, got %+v", stVinyl)
+	}
+
+	// 5) 清除恢复默认经典通道
+	if _, err := p.writeV23(v23ApplyReq{Enabled: false, ThemeAction: "clear"}); err != nil {
+		t.Fatal(err)
+	}
+	st2 := p.readV23()
+	if st2.Enabled || st2.VinylSkin || st2.UltraSkin || st2.HasTheme {
+		t.Fatalf("expected ultra_skin cleared, got %+v", st2)
 	}
 }

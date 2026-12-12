@@ -19,6 +19,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		"未选模块/VW_HUD_1_RouteGuidance",
 		"未选模块/VW_HUD_2_ClusterNav",
 		"未选模块/VW_HUD_3_CarPlayCluster/Update",
+		"未选模块/VW_VoiceClimate/Update",
 		"未选模块/VW_HUD_5_SiriShortPress/Update",
 		"未选模块/VW_Wireless5GHzFix",
 		"未选模块/VW_NoBtAuthPopup/Update",
@@ -36,7 +37,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	badReq := applyReq{
 		Features: map[string]string{
 			"fullscreen": "skip", "carplay": "skip", "aa": "skip", "carlife": "skip",
-			"hud": "skip", "cluster": "install", "siri": "skip",
+			"hud": "skip", "cluster": "install", "voice": "skip", "siri": "skip",
 			"wifi5gfix": "skip", "nobtauth": "skip", "nosimpopup": "skip", "wifi": "skip",
 		},
 		Dash: defaultDash(),
@@ -47,7 +48,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	badSiri := badReq
 	badSiri.Features = map[string]string{
 		"fullscreen": "skip", "carplay": "skip", "aa": "skip", "carlife": "skip",
-		"hud": "skip", "cluster": "skip", "siri": "install",
+		"hud": "skip", "cluster": "skip", "voice": "skip", "siri": "install",
 		"wifi5gfix": "skip", "nobtauth": "skip", "nosimpopup": "skip", "wifi": "skip",
 	}
 	if _, _, err := p.apply(badSiri); err == nil {
@@ -62,6 +63,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			"carlife":    "skip",
 			"hud":        "install",
 			"cluster":    "install",
+			"voice":      "skip",
 			"siri":       "install",
 			"wifi5gfix":  "skip",
 			"nobtauth":   "skip",
@@ -215,8 +217,8 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	if len(st.Errors) > 0 {
 		t.Fatalf("unexpected USB package errors: %v", st.Errors)
 	}
-	if len(features) != 11 {
-		t.Fatalf("expected 11 streamlined features (VW_HUD_4_OkMapSwitch retired), got %d", len(features))
+	if len(features) != 12 {
+		t.Fatalf("expected 12 streamlined features (incl. optional VW_VoiceClimate, VW_HUD_4_OkMapSwitch retired), got %d", len(features))
 	}
 	if isDir(filepath.Join(realUSB, parkDir, "VW_HUD_4_OkMapSwitch")) || isDir(filepath.Join(realUSB, "Mods", "VW_HUD_4_OkMapSwitch")) {
 		t.Fatalf("retired VW_HUD_4_OkMapSwitch directory must not exist in USB/")
@@ -238,9 +240,9 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	if !st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
 		t.Fatalf("expected OkSwitch=true (smart switch default), Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
 	}
-	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.V23.VinylSkin || st.V23.Enabled {
-		t.Fatalf("expected AutoSSOff/Turn360On/VinylSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v VinylSkin=%v V23=%v",
-			st.Dash.AutoSSOff, st.Dash.Turn360On, st.V23.VinylSkin, st.V23.Enabled)
+	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.V23.VinylSkin || st.V23.UltraSkin || st.V23.Enabled {
+		t.Fatalf("expected AutoSSOff/Turn360On/VinylSkin/UltraSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v VinylSkin=%v UltraSkin=%v V23=%v",
+			st.Dash.AutoSSOff, st.Dash.Turn360On, st.V23.VinylSkin, st.V23.UltraSkin, st.V23.Enabled)
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)

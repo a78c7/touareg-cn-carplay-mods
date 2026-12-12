@@ -250,7 +250,7 @@ func printCLIUsage(w io.Writer) {
 
 全部参数：
   --root <目录>          指定改装包 / U 盘根目录（默认使用程序所在目录）
-  --preset <值>          快捷选装预设：base（基础四件套）| driver / full（驾驶推荐全套，含 8080 零干扰控制台）| none（全部不处理）
+  --preset <值>          快捷选装预设：base（基础四件套）| driver / full（驾驶推荐全套，含 8080 控制台，不含 HomeKit）| max / ultra（满血全功能：推荐全套 + Siri/家庭控车 + Ultra 双主题大字皮肤）| none（全部不处理）
   --install <ID列表>     逗号分隔功能 ID 设为安装并自动补齐前置依赖
   --uninstall <ID列表>   逗号分隔功能 ID 设为卸载
   --skip <ID列表>        逗号分隔功能 ID 设为不处理
@@ -258,6 +258,7 @@ func printCLIUsage(w io.Writer) {
   --auto-ss-off <on|off> 开机自动关闭自动启停（冷启静默关闭一次，无启停车型自动跳过，默认关闭）
   --turn-360 <on|off>    低速转向联动原厂 360 全景（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过，默认关闭）
   --vinyl-skin <on|off>  选装公开版黑胶音乐皮肤（默认关闭保持经典全屏导航+原版左右框；开启自动装入 vinyl_music_theme.js 并启用 v23_mode，注意：CarPlay 歌词存在约 0.5 秒延迟）
+  --ultra-skin <on|off>  选装 Ultra 双主题大字皮肤（≥24px 高对比度大字：全屏地图 + 苹果大封面黑胶音乐，默认关闭；开启自动装入 ultra_dual_theme.js 并启用 v23_mode）
   --deploy-theme <路径>  校验并写入自定义 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
   --v23 <on|off>         显式开启或关闭 v23 自定义皮肤引擎
   --clear-theme          清除 U 盘自定义皮肤 themes_user/my_theme.js
@@ -267,7 +268,7 @@ func printCLIUsage(w io.Writer) {
   --json                 以 JSON 格式输出结果
 
 可用功能 ID：
-  fullscreen, carplay, aa, carlife, hud, cluster, siri, wifi5gfix, nobtauth, nosimpopup, wifi
+  fullscreen, carplay, aa, carlife, hud, cluster, voice, siri, wifi5gfix, nobtauth, nosimpopup, wifi
 `, version)
 }
 
@@ -284,6 +285,7 @@ func runCLI(args []string) int {
 		autoSSFlag    string
 		turn360Flag   string
 		vinylSkinFlag string
+		ultraSkinFlag string
 		deployTheme   string
 		v23Flag       string
 		clearTheme    bool
@@ -295,7 +297,7 @@ func runCLI(args []string) int {
 		helpFlag      bool
 	)
 	fs.StringVar(&rootFlag, "root", "", "改装包 / U 盘根目录")
-	fs.StringVar(&presetFlag, "preset", "", "快捷预设：base | driver | full | none")
+	fs.StringVar(&presetFlag, "preset", "", "快捷预设：base | driver | full | max | ultra | none")
 	fs.StringVar(&installFlag, "install", "", "要安装的功能 ID（逗号分隔）")
 	fs.StringVar(&uninstallFlag, "uninstall", "", "要卸载的功能 ID（逗号分隔）")
 	fs.StringVar(&skipFlag, "skip", "", "设为不处理的功能 ID（逗号分隔）")
@@ -303,6 +305,7 @@ func runCLI(args []string) int {
 	fs.StringVar(&autoSSFlag, "auto-ss-off", "", "开机自动关闭自动启停：on | off")
 	fs.StringVar(&turn360Flag, "turn-360", "", "低速转向联动原厂 360 全景：on | off")
 	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
+	fs.StringVar(&ultraSkinFlag, "ultra-skin", "", "选装 Ultra 双主题大字皮肤（≥24px 高对比度大字）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
 	fs.StringVar(&v23Flag, "v23", "", "开启或关闭 v23：on | off")
 	fs.BoolVar(&clearTheme, "clear-theme", false, "清除 U 盘自定义皮肤")
@@ -372,8 +375,17 @@ func runCLI(args []string) int {
 		emitCLIError(jsonFlag, perr.Error())
 		return 1
 	}
-	if hasVinyl && vinylVal && deployTheme != "" {
-		emitCLIError(jsonFlag, "--vinyl-skin on 与 --deploy-theme 不能同时指定，请二选一")
+	ultraVal, hasUltra, perr := parseOnOff("--ultra-skin", ultraSkinFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	if hasVinyl && vinylVal && hasUltra && ultraVal {
+		emitCLIError(jsonFlag, "--vinyl-skin on 与 --ultra-skin on 不能同时指定，请二选一")
+		return 1
+	}
+	if ((hasVinyl && vinylVal) || (hasUltra && ultraVal)) && deployTheme != "" {
+		emitCLIError(jsonFlag, "--vinyl-skin / --ultra-skin on 与 --deploy-theme 不能同时指定，请二选一")
 		return 1
 	}
 	var themeCode string
@@ -392,6 +404,7 @@ func runCLI(args []string) int {
 
 	// 2. 处理模块选装状态变更
 	want := map[string]string{}
+	presetMax := false
 	if presetFlag != "" {
 		switch strings.ToLower(strings.TrimSpace(presetFlag)) {
 		case "base":
@@ -408,14 +421,26 @@ func runCLI(args []string) int {
 			for _, id := range []string{"fullscreen", "carplay", "hud", "cluster", "wifi"} {
 				want[id] = "install"
 			}
+		case "max", "ultra":
+			for _, f := range features {
+				want[f.ID] = "skip"
+			}
+			for _, id := range []string{"fullscreen", "carplay", "hud", "cluster", "wifi", "voice"} {
+				want[id] = "install"
+			}
+			presetMax = true
 		case "none":
 			for _, f := range features {
 				want[f.ID] = "skip"
 			}
 		default:
-			emitCLIError(jsonFlag, "无效的 --preset 值（仅支持 base / driver / full / none）："+presetFlag)
+			emitCLIError(jsonFlag, "无效的 --preset 值（仅支持 base / driver / full / max / ultra / none）："+presetFlag)
 			return 1
 		}
+	}
+	if presetMax && !hasUltra && !hasVinyl && deployTheme == "" && !clearTheme && v23Flag == "" {
+		hasUltra = true
+		ultraVal = true
 	}
 
 	applyIDs := func(raw, state string) error {
@@ -444,8 +469,8 @@ func runCLI(args []string) int {
 		return 1
 	}
 
-	// 部署自定义皮肤或选装黑胶音乐皮肤时，自动确保 hud + cluster 在 Mods/ 中
-	if deployTheme != "" || (hasVinyl && vinylVal) {
+	// 部署自定义皮肤或选装内置双主题皮肤时，自动确保 hud + cluster 在 Mods/ 中
+	if deployTheme != "" || (hasVinyl && vinylVal) || (hasUltra && ultraVal) {
 		want["hud"] = "install"
 		want["cluster"] = "install"
 	}
@@ -561,8 +586,8 @@ func runCLI(args []string) int {
 		mutated = true
 	}
 
-	// 3. 处理 v23 开关、黑胶音乐皮肤选装与自定义皮肤写入
-	if deployTheme != "" || v23Flag != "" || clearTheme || hasVinyl {
+	// 3. 处理 v23 开关、内置双主题皮肤选装与自定义皮肤写入
+	if deployTheme != "" || v23Flag != "" || clearTheme || hasVinyl || hasUltra {
 		curV23 := p.readV23()
 		req := v23ApplyReq{
 			Enabled:     curV23.Enabled,
@@ -572,8 +597,9 @@ func runCLI(args []string) int {
 			if vinylVal {
 				req.Enabled = true
 				req.VinylSkin = true
+				req.UltraSkin = false
 				req.ThemeAction = "vinyl"
-			} else {
+			} else if !(hasUltra && ultraVal) {
 				req.Enabled = false
 				req.VinylSkin = false
 				if curV23.VinylSkin || curV23.HasTheme {
@@ -581,14 +607,30 @@ func runCLI(args []string) int {
 				}
 			}
 		}
+		if hasUltra {
+			if ultraVal {
+				req.Enabled = true
+				req.UltraSkin = true
+				req.VinylSkin = false
+				req.ThemeAction = "ultra"
+			} else if !(hasVinyl && vinylVal) {
+				req.Enabled = false
+				req.UltraSkin = false
+				if curV23.UltraSkin || curV23.HasTheme {
+					req.ThemeAction = "clear"
+				}
+			}
+		}
 		if deployTheme != "" {
 			req.Enabled = true
 			req.VinylSkin = false
+			req.UltraSkin = false
 			req.ThemeAction = "set"
 			req.ThemeCode = themeCode
 		}
 		if clearTheme {
 			req.VinylSkin = false
+			req.UltraSkin = false
 			req.ThemeAction = "clear"
 			req.ThemeCode = ""
 		}
@@ -696,7 +738,9 @@ func printVerifyText(rep verifyReport) {
 			fmt.Printf("  待卸载模块（Mods/）：%s\n", strings.Join(uninst, ", "))
 		}
 	}
-	if rep.V23.VinylSkin {
+	if rep.V23.UltraSkin {
+		fmt.Printf("  Ultra 双主题大字皮肤（选装）：已启用（全元素 ≥24px 大字，约 0.5 秒歌词延迟，%.1f KB）\n", float64(rep.V23.ThemeSize)/1024.0)
+	} else if rep.V23.VinylSkin {
 		fmt.Printf("  黑胶音乐皮肤（选装）：已启用（公开版双主题，约 0.5 秒歌词延迟，%.1f KB）\n", float64(rep.V23.ThemeSize)/1024.0)
 	} else if rep.V23.Enabled {
 		if rep.V23.HasTheme {

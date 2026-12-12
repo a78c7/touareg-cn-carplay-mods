@@ -5,10 +5,11 @@ tools/check_qnx_abi.py — QNX 6.6 ARMv7 ELF ABI & 动态符号硬门禁（纯 P
 核查项：
   1. 全部车机原生二进制均为 ELF32 Little-Endian ARM (EM_ARM=40)；
   2. 可执行文件 PT_INTERP 严格等于 /usr/lib/ldqnx.so.2（彻底阻断 Linux ld.so.1 错链事故）；
-  3. 全部可执行文件与 .so 同时包含 DT_HASH 与 DT_GNU_HASH（QNX 动态加载器必需 DT_HASH）；
+  3. 全部可执行文件与 .so 均必须包含 SysV DT_HASH（QNX 动态加载器必需）；Linux 交叉链接产物同时要求 DT_GNU_HASH
+     （vw_homekit 由 QNX 原生 ntoarm-ld 链接，天然仅生成 SysV DT_HASH）；
   4. cl_render 严格禁止链接 libz.so.2（已切除保时捷 canim 死代码），且严禁存在直接未定义 gl* 符号
      （必须经 eglGetProcAddress 动态解析以防撞 SDK 桩崩溃）；
-  5. clusterd 必须链接 libsocket（支撑 127.0.0.1 lo0 UDP 桥接）。
+  5. clusterd 与 vw_homekit 必须链接 libsocket（支撑 127.0.0.1 lo0 通信与 CarPlay 私有链路网络服务）。
 """
 import os
 import struct
@@ -104,16 +105,17 @@ def parse_elf32(path):
 def main():
     repo = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     targets = [
-        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl_render", True, "cl_render"),
-        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/clusterd", True, "clusterd"),
-        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl_probe.so", False, "cl_probe.so"),
-        ("USB/未选模块/VW_WiFi_Dev/Update/touareg_netd", True, "touareg_netd"),
-        ("USB/未选模块/VW_FullScreenCarPlay/Update/vhpatch", True, "vhpatch"),
-        ("USB/未选模块/VW_FullScreenCarLife/Update/vhpatch_carlife", True, "vhpatch_carlife"),
-        ("USB/未选模块/VW_FullScreenCarLife/Update/carlife_probe.so", False, "carlife_probe.so"),
+        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl_render", True, "cl_render", True),
+        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/clusterd", True, "clusterd", True),
+        ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl_probe.so", False, "cl_probe.so", True),
+        ("USB/未选模块/VW_WiFi_Dev/Update/touareg_netd", True, "touareg_netd", True),
+        ("USB/未选模块/VW_FullScreenCarPlay/Update/vhpatch", True, "vhpatch", True),
+        ("USB/未选模块/VW_FullScreenCarLife/Update/vhpatch_carlife", True, "vhpatch_carlife", True),
+        ("USB/未选模块/VW_FullScreenCarLife/Update/carlife_probe.so", False, "carlife_probe.so", True),
+        ("USB/未选模块/VW_VoiceClimate/Update/vw_homekit", True, "vw_homekit", False),
     ]
     errors = []
-    for rel, is_exe, label in targets:
+    for rel, is_exe, label, require_gnu_hash in targets:
         p = os.path.join(repo, rel)
         if not os.path.isfile(p):
             errors.append(f"{rel}: missing binary")
@@ -127,7 +129,7 @@ def main():
             errors.append(f"{rel}: bad PT_INTERP={info['interp']!r} (expected '/usr/lib/ldqnx.so.2')")
         if not info["has_dt_hash"]:
             errors.append(f"{rel}: missing DT_HASH (required by QNX loader)")
-        if not info["has_gnu_hash"]:
+        if require_gnu_hash and not info["has_gnu_hash"]:
             errors.append(f"{rel}: missing DT_GNU_HASH")
         if label == "cl_render":
             if any("libz" in n for n in info["needed"]):
@@ -135,9 +137,9 @@ def main():
             bad_gl = [s for s in info["undef"] if s.startswith("gl") and not s.startswith("global")]
             if bad_gl:
                 errors.append(f"{rel}: forbidden direct gl* undefined symbols: {bad_gl[:8]}")
-        if label == "clusterd":
+        if label in ("clusterd", "vw_homekit"):
             if not any("libsocket" in n for n in info["needed"]):
-                errors.append(f"{rel}: expected libsocket in DT_NEEDED for lo0 UDP bridge ({info['needed']})")
+                errors.append(f"{rel}: expected libsocket in DT_NEEDED ({info['needed']})")
         print(
             f"  OK {label:16s} {info['size']:9d} B  interp={info['interp'] or 'shared':19s}  needed={','.join(info['needed'])}"
         )

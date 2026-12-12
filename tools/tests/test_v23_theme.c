@@ -27,6 +27,7 @@ typedef struct {
     int sleep_ms_on_clear;
     float last_r, last_g, last_b, last_a;
     float last_blur_darken, last_blur_vignette, last_cover_alpha;
+    float min_font_size;
     float cover_rots[16];
     int   cover_rot_n;
     char last_text[128];
@@ -55,7 +56,13 @@ static void m_needle(void *u, float cx, float cy, float l, float t, float d, con
 static void m_seg(void *u, float x, float y, float w, float h, float f, const v23_segbar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->seg_n++; }
 static void m_bi(void *u, float x, float y, float w, float h, float f, const v23_bibar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->bi_n++; }
 static void m_rng(void *u, float x, float y, float w, float h, float f, const v23_rangebar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->range_n++; }
-static void m_text(void *u, const char *s, float x, float y, const v23_text_opts_t *o) { (void)x;(void)y;(void)o; mock_rec_t *m = (mock_rec_t *)u; m->text_n++; snprintf(m->last_text, sizeof(m->last_text), "%s", s); }
+static void m_text(void *u, const char *s, float x, float y, const v23_text_opts_t *o) {
+    (void)x; (void)y;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->text_n++;
+    if (o && o->size > 0.0f && (m->min_font_size <= 0.0f || o->size < m->min_font_size)) m->min_font_size = o->size;
+    snprintf(m->last_text, sizeof(m->last_text), "%s", s);
+}
 static void m_dash(void *u, float x, float y, float w, int side) {
     (void)x; (void)y; (void)w;
     mock_rec_t *m = (mock_rec_t *)u;
@@ -83,7 +90,12 @@ static void m_cover(void *u, float x, float y, float w, float h, const v23_cover
         if (m->cover_rot_n < 16) m->cover_rots[m->cover_rot_n++] = o->rotation_deg;
     }
 }
-static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) { (void)slot;(void)s;(void)x;(void)y;(void)o; ((mock_rec_t *)u)->media_text_n++; }
+static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) {
+    (void)slot; (void)s; (void)x; (void)y;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->media_text_n++;
+    if (o && o->size > 0.0f && (m->min_font_size <= 0.0f || o->size < m->min_font_size)) m->min_font_size = o->size;
+}
 
 static v23_draw_ops_t make_ops(mock_rec_t *m) {
     v23_draw_ops_t ops = {
@@ -839,6 +851,109 @@ int main(void) {
         }
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + v25 heading/persistent-bus/vinyl-no-flicker)\n");
+    /* 16. v25.0 Ultra 双主题大字皮肤 (tools/preview/ultra_dual_theme.js): 双主题 + ≥24px 大字 + 0 闪烁 + 30 帧旋转无泄漏 */
+    {
+        FILE *uf = fopen("tools/preview/ultra_dual_theme.js", "rb");
+        if (!uf) {
+            fprintf(stderr, "FAIL v25 missing tools/preview/ultra_dual_theme.js\n");
+            fails++;
+        } else {
+            fseek(uf, 0, SEEK_END);
+            long usz = ftell(uf);
+            fseek(uf, 0, SEEK_SET);
+            char *ucode = (usz > 0) ? (char *)malloc((size_t)usz + 1u) : NULL;
+            if (!ucode || fread(ucode, 1, (size_t)usz, uf) != (size_t)usz) {
+                fprintf(stderr, "FAIL v25 read ultra_dual_theme.js\n");
+                fails++;
+            } else {
+                ucode[usz] = '\0';
+                mock_rec_t rec; memset(&rec, 0, sizeof(rec));
+                v23_draw_ops_t ops = make_ops(&rec);
+                v23_sandbox_t sb;
+                v23_sandbox_init(&sb, &ops);
+                if (v23_sandbox_load_code(&sb, "ultra_dual_theme.js", ucode, (size_t)usz) != 0 ||
+                    sb.entry_count != 2 ||
+                    strcmp(sb.metas[0].id, "ultra_nav_big") != 0 ||
+                    strcmp(sb.metas[1].id, "ultra_vinyl_music") != 0) {
+                    fprintf(stderr, "FAIL v25 ultra load: cnt=%d id0='%s' id1='%s' err='%s'\n",
+                            sb.entry_count, sb.metas[0].id, sb.metas[1].id, sb.last_err);
+                    fails++;
+                } else {
+                    /* 16a. 主题 1 (ultra_nav_big): CarPlay 地图 + 断流仪表 + 导航卡互斥 */
+                    v23_bus_t bus = make_bus(1, 0);
+                    bus.sys_dt = 1.0 / 30.0;
+                    sb.active_idx = 0;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        rec.map_n != 1 || rec.dash_left_n != 1 || rec.dash_right_n != 0 || rec.nav_right_n != 1) {
+                        fprintf(stderr, "FAIL v25 ultra_nav_big live: map=%d dashL=%d dashR=%d navR=%d err='%s'\n",
+                                rec.map_n, rec.dash_left_n, rec.dash_right_n, rec.nav_right_n, sb.last_err);
+                        fails++;
+                    }
+                    bus.sys_map_live = 0;
+                    bus.nav_live = 0;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 || rec.arc_n < 2) {
+                        fprintf(stderr, "FAIL v25 ultra_nav_big idle: arc=%d err='%s'\n", rec.arc_n, sb.last_err);
+                        fails++;
+                    }
+
+                    /* 16b. 主题 2 (ultra_vinyl_music): 待机 + 播放/暂停零闪烁 + 导航左卡按需弹出 + 30 帧旋转 */
+                    memset(&rec, 0, sizeof(rec));
+                    sb.active_idx = 1;
+                    bus.sys_map_live = 1;
+                    bus.nav_live = 0;
+                    bus.media_active = 0; bus.media_playing = 0; bus.media_has_cover = 0;
+                    bus.media_title[0] = '\0'; bus.media_artist[0] = '\0';
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 || rec.dash_n != 0 || rec.nav_n != 0) {
+                        fprintf(stderr, "FAIL v25 ultra_vinyl idle: dash=%d nav=%d err='%s'\n", rec.dash_n, rec.nav_n, sb.last_err);
+                        fails++;
+                    }
+
+                    bus.media_active = 1;
+                    bus.media_has_cover = 1;
+                    bus.media_playing = 1;
+                    bus.media_pos_ms = 65000;
+                    bus.media_dur_ms = 210000;
+                    snprintf(bus.media_title, sizeof(bus.media_title), "晴天");
+                    snprintf(bus.media_artist, sizeof(bus.media_artist), "周杰伦");
+                    snprintf(bus.media_app, sizeof(bus.media_app), "Apple Music");
+                    for (int f = 0; f < 30; f++) {
+                        bus.sys_time += bus.sys_dt;
+                        bus.media_pos_ms += 33.0;
+                        bus.nav_live = (f >= 20) ? 1 : 0;
+                        if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0) {
+                            fprintf(stderr, "FAIL v25 ultra_vinyl frame %d: %s\n", f, sb.last_err);
+                            fails++;
+                            break;
+                        }
+                    }
+                    float play_darken = rec.last_blur_darken;
+                    float play_vig    = rec.last_blur_vignette;
+                    float play_calpha = rec.last_cover_alpha;
+
+                    bus.media_playing = 0;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0) {
+                        fprintf(stderr, "FAIL v25 ultra_vinyl paused render: %s\n", sb.last_err);
+                        fails++;
+                    }
+                    if (rec.dash_n != 0 || rec.nav_left_n < 10 || rec.cover_blur_n < 31 || rec.cover_n < 31 ||
+                        rec.media_text_n < 60 || rec.min_font_size < 24.0f ||
+                        fabsf(rec.last_blur_darken - play_darken) > 1e-4f ||
+                        fabsf(rec.last_blur_vignette - play_vig) > 1e-4f ||
+                        fabsf(rec.last_cover_alpha - play_calpha) > 1e-4f) {
+                        fprintf(stderr, "FAIL v25 ultra_vinyl invariants: dash=%d navL=%d blur=%d cov=%d mtext=%d minFont=%.1f play(%.2f,%.2f,%.2f) pause(%.2f,%.2f,%.2f)\n",
+                                rec.dash_n, rec.nav_left_n, rec.cover_blur_n, rec.cover_n, rec.media_text_n, rec.min_font_size,
+                                play_darken, play_vig, play_calpha,
+                                rec.last_blur_darken, rec.last_blur_vignette, rec.last_cover_alpha);
+                        fails++;
+                    }
+                }
+                v23_sandbox_destroy(&sb);
+            }
+            free(ucode);
+            fclose(uf);
+        }
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + v25 heading/persistent-bus/vinyl+ultra-no-flicker)\n");
     return fails;
 }

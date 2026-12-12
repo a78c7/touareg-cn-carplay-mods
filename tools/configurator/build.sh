@@ -5,8 +5,9 @@ set -e
 cd "$(dirname "$0")"
 V=${1:-$(awk 'NF{gsub(/\r/,"");print $1;exit}' ../VERSION 2>/dev/null || echo v25.0)}
 
-# 0) 同步公开版黑胶音乐皮肤模板到内嵌目录（单真相源：tools/preview/vinyl_music_theme.js）
+# 0) 同步公开版双主题皮肤模板到内嵌目录（单真相源：tools/preview/）
 cp ../preview/vinyl_music_theme.js web/vinyl_music_theme.js
+cp ../preview/ultra_dual_theme.js web/ultra_dual_theme.js
 
 # 1) 校验 52 项指标清单与 dash.c / web_ui.html 一致（含 t100 / heading），并检查前端 DOM ID 完整性
 python3 - <<'PY'

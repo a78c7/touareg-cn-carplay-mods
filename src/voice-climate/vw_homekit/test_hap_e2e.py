@@ -1,0 +1,916 @@
+#!/usr/bin/env python3
+"""
+test_hap_e2e.py - 途锐 HomeKit 正式版全套端到端协议与车控逻辑自测 (12/12)
+"""
+import hashlib
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+N_HEX = (
+    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"
+    "29024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+    "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"
+    "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"
+    "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+    "83655D23DCA3AD961C62F356208552BB9ED529077096966D"
+    "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+    "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"
+    "DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+    "15728E5A8AAAC42DAD33170D04507A33A85521ABDF1CBA64"
+    "ECFB850458DBEF0A8AEA71575D060C7DB3970F85A6E1E4C7"
+    "ABF5AE8CDB0933D71E8C94E04A25619DCEE3D2261AD2EE6B"
+    "F12FFA06D98A0864D87602733EC86A64521F2B18177B200C"
+    "BBE117577A615D6C770988C0BAD946E208E24FA074E5AB31"
+    "43DB5BFCE0FD108E4B82D120A93AD2CAFFFFFFFFFFFFFFFF"
+)
+N_INT = int(N_HEX, 16)
+N_BYTES = bytes.fromhex(N_HEX)
+G_INT = 5
+
+TLV_METHOD, TLV_IDENTIFIER, TLV_SALT, TLV_PUBLIC_KEY = 0x00, 0x01, 0x02, 0x03
+TLV_PROOF, TLV_ENCRYPTED_DATA, TLV_STATE, TLV_ERROR = 0x04, 0x05, 0x06, 0x07
+TLV_SIGNATURE, TLV_PERMISSIONS = 0x0A, 0x0B
+
+
+def sha512(d: bytes) -> bytes:
+    return hashlib.sha512(d).digest()
+
+
+def hkdf512(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
+    return HKDF(algorithm=hashes.SHA512(), length=length, salt=salt, info=info).derive(ikm)
+
+
+def tlv_encode(items) -> bytes:
+    out = bytearray()
+    for tag, val in items:
+        if isinstance(val, int):
+            val = bytes([val])
+        if len(val) == 0:
+            out.extend([tag, 0])
+        else:
+            for i in range(0, len(val), 255):
+                ch = val[i:i + 255]
+                out.extend([tag, len(ch)])
+                out.extend(ch)
+    return bytes(out)
+
+
+def tlv_decode(data: bytes):
+    res, pos, last = {}, 0, None
+    while pos + 2 <= len(data):
+        t, l = data[pos], data[pos + 1]
+        v = data[pos + 2:pos + 2 + l]
+        pos += 2 + l
+        if t == last and t in res:
+            res[t] += v
+        elif t not in res:
+            res[t] = v
+        last = t
+    return res
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        ch = sock.recv(n - len(buf))
+        if not ch:
+            raise ConnectionError(f"EOF {len(buf)}/{n}")
+        buf.extend(ch)
+    return bytes(buf)
+
+
+class HapClient:
+    def __init__(self, host: str, port: int):
+        self.sock = socket.create_connection((host, port), timeout=5.0)
+        self.encrypted = False
+        self.tx_key = self.rx_key = None
+        self.tx_cnt = self.rx_cnt = 0
+        self.dec_buf = bytearray()
+
+    def close(self):
+        self.sock.close()
+
+    def _send_raw(self, data: bytes):
+        if not self.encrypted:
+            self.sock.sendall(data)
+            return
+        aead = ChaCha20Poly1305(self.tx_key)
+        for i in range(0, len(data), 1024):
+            ch = data[i:i + 1024]
+            aad = struct.pack("<H", len(ch))
+            nonce = b"\x00\x00\x00\x00" + struct.pack("<Q", self.tx_cnt)
+            self.tx_cnt += 1
+            self.sock.sendall(aad + aead.encrypt(nonce, ch, aad))
+
+    def _recv_more(self):
+        if not self.encrypted:
+            ch = self.sock.recv(4096)
+            if not ch:
+                raise ConnectionError("EOF plaintext")
+            self.dec_buf.extend(ch)
+            return
+        aad = recv_exact(self.sock, 2)
+        flen = struct.unpack("<H", aad)[0]
+        ct = recv_exact(self.sock, flen + 16)
+        nonce = b"\x00\x00\x00\x00" + struct.pack("<Q", self.rx_cnt)
+        self.rx_cnt += 1
+        self.dec_buf.extend(ChaCha20Poly1305(self.rx_key).decrypt(nonce, ct, aad))
+
+    def request(self, method: str, path: str, body: bytes = b"", content_type: str = "application/hap+json"):
+        hdr = f"{method} {path} HTTP/1.1\r\nHost: touareg-hk.local\r\n"
+        if body:
+            hdr += f"Content-Type: {content_type}\r\nContent-Length: {len(body)}\r\n"
+        hdr += "\r\n"
+        self._send_raw(hdr.encode("ascii") + body)
+
+        while b"\r\n\r\n" not in self.dec_buf:
+            self._recv_more()
+        sep = self.dec_buf.index(b"\r\n\r\n")
+        raw_hdr = bytes(self.dec_buf[:sep]).decode("ascii")
+        del self.dec_buf[:sep + 4]
+        lines = raw_hdr.split("\r\n")
+        sc = int(lines[0].split()[1])
+        cl = 0
+        for ln in lines[1:]:
+            if ln.lower().startswith("content-length:"):
+                cl = int(ln.split(":", 1)[1].strip())
+        while len(self.dec_buf) < cl:
+            self._recv_more()
+        rb = bytes(self.dec_buf[:cl])
+        del self.dec_buf[:cl]
+        return sc, rb
+
+
+    def recv_event(self, timeout: float = 3.0):
+        old_t = self.sock.gettimeout()
+        self.sock.settimeout(timeout)
+        try:
+            while b"\r\n\r\n" not in self.dec_buf:
+                self._recv_more()
+            sep = self.dec_buf.index(b"\r\n\r\n")
+            raw_hdr = bytes(self.dec_buf[:sep]).decode("ascii")
+            del self.dec_buf[:sep + 4]
+            lines = raw_hdr.split("\r\n")
+            cl = 0
+            for ln in lines[1:]:
+                if ln.lower().startswith("content-length:"):
+                    cl = int(ln.split(":", 1)[1].strip())
+            while len(self.dec_buf) < cl:
+                self._recv_more()
+            rb = bytes(self.dec_buf[:cl])
+            del self.dec_buf[:cl]
+            return lines[0], rb
+        finally:
+            self.sock.settimeout(old_t)
+
+
+def do_pair_setup(port, pin, ios_id, ios_sk, expect_fail=False):
+    cli = HapClient("127.0.0.1", port)
+    try:
+        st, rb = cli.request("POST", "/pair-setup", tlv_encode([(TLV_STATE, 1), (TLV_METHOD, 0)]), "application/pairing+tlv8")
+        assert st == 200
+        m2 = tlv_decode(rb)
+        B_bytes, salt = m2[TLV_PUBLIC_KEY], m2[TLV_SALT]
+        B_int = int.from_bytes(B_bytes, "big")
+        a_int = int.from_bytes(os.urandom(32), "big")
+        A_bytes = pow(G_INT, a_int, N_INT).to_bytes(384, "big")
+        x_int = int.from_bytes(sha512(salt + sha512(f"Pair-Setup:{pin}".encode())), "big")
+        k_int = int.from_bytes(sha512(N_BYTES + G_INT.to_bytes(384, "big")), "big")
+        u_int = int.from_bytes(sha512(A_bytes + B_bytes), "big")
+        base = (B_int - (k_int * pow(G_INT, x_int, N_INT)) % N_INT) % N_INT
+        S_strip = pow(base, a_int + u_int * x_int, N_INT).to_bytes(384, "big").lstrip(b"\x00")
+        K = sha512(S_strip)
+        h_ng = bytes(x ^ y for x, y in zip(sha512(N_BYTES), sha512(b"\x05")))
+        M1 = sha512(h_ng + sha512(b"Pair-Setup") + salt + A_bytes.lstrip(b"\x00") + B_bytes.lstrip(b"\x00") + K)
+        exp_M2 = sha512(A_bytes + M1 + K)
+
+        st, rb = cli.request("POST", "/pair-setup",
+                             tlv_encode([(TLV_STATE, 3), (TLV_PUBLIC_KEY, A_bytes), (TLV_PROOF, M1)]),
+                             "application/pairing+tlv8")
+        m4 = tlv_decode(rb)
+        if expect_fail:
+            assert m4.get(TLV_ERROR) == b"\x02"
+            return None
+        assert m4[TLV_PROOF] == exp_M2
+
+        sess_key = hkdf512(K, b"Pair-Setup-Encrypt-Salt", b"Pair-Setup-Encrypt-Info")
+        ios_x = hkdf512(K, b"Pair-Setup-Controller-Sign-Salt", b"Pair-Setup-Controller-Sign-Info")
+        ios_pk = ios_sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        ios_sig = ios_sk.sign(ios_x + ios_id.encode() + ios_pk)
+        sub_m5 = tlv_encode([(TLV_IDENTIFIER, ios_id.encode()), (TLV_PUBLIC_KEY, ios_pk), (TLV_SIGNATURE, ios_sig)])
+        enc_m5 = ChaCha20Poly1305(sess_key).encrypt(b"\x00\x00\x00\x00PS-Msg05", sub_m5, b"")
+        st, rb = cli.request("POST", "/pair-setup",
+                             tlv_encode([(TLV_STATE, 5), (TLV_ENCRYPTED_DATA, enc_m5)]), "application/pairing+tlv8")
+        m6 = tlv_decode(rb)
+        sub_m6 = tlv_decode(ChaCha20Poly1305(sess_key).decrypt(b"\x00\x00\x00\x00PS-Msg06", m6[TLV_ENCRYPTED_DATA], b""))
+        acc_id, acc_pk, acc_sig = sub_m6[TLV_IDENTIFIER], sub_m6[TLV_PUBLIC_KEY], sub_m6[TLV_SIGNATURE]
+        acc_x = hkdf512(K, b"Pair-Setup-Accessory-Sign-Salt", b"Pair-Setup-Accessory-Sign-Info")
+        Ed25519PublicKey.from_public_bytes(acc_pk).verify(acc_sig, acc_x + acc_id + acc_pk)
+        return acc_id.decode(), acc_pk
+    finally:
+        cli.close()
+
+
+def do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk):
+    cli = HapClient("127.0.0.1", port)
+    c_sk = X25519PrivateKey.generate()
+    c_pk = c_sk.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    st, rb = cli.request("POST", "/pair-verify", tlv_encode([(TLV_STATE, 1), (TLV_PUBLIC_KEY, c_pk)]), "application/pairing+tlv8")
+    m2 = tlv_decode(rb)
+    a_pk = m2[TLV_PUBLIC_KEY]
+    shared = c_sk.exchange(X25519PublicKey.from_public_bytes(a_pk))
+    pv_key = hkdf512(shared, b"Pair-Verify-Encrypt-Salt", b"Pair-Verify-Encrypt-Info")
+    sub_m2 = tlv_decode(ChaCha20Poly1305(pv_key).decrypt(b"\x00\x00\x00\x00PV-Msg02", m2[TLV_ENCRYPTED_DATA], b""))
+    Ed25519PublicKey.from_public_bytes(acc_pk).verify(sub_m2[TLV_SIGNATURE], a_pk + acc_id.encode() + c_pk)
+    ios_sig = ios_sk.sign(c_pk + ios_id.encode() + a_pk)
+    enc_m3 = ChaCha20Poly1305(pv_key).encrypt(b"\x00\x00\x00\x00PV-Msg03",
+                                              tlv_encode([(TLV_IDENTIFIER, ios_id.encode()), (TLV_SIGNATURE, ios_sig)]), b"")
+    st, rb = cli.request("POST", "/pair-verify", tlv_encode([(TLV_STATE, 3), (TLV_ENCRYPTED_DATA, enc_m3)]), "application/pairing+tlv8")
+    assert st == 200 and tlv_decode(rb)[TLV_STATE] == b"\x04"
+    cli.tx_key = hkdf512(shared, b"Control-Salt", b"Control-Write-Encryption-Key")
+    cli.rx_key = hkdf512(shared, b"Control-Salt", b"Control-Read-Encryption-Key")
+    cli.encrypted = True
+    return cli
+
+
+def main():
+    binary = sys.argv[1]
+    port = 17102
+    pin = "202-61-129"
+    state_file = tempfile.mktemp(prefix="vwhk_s3_", suffix=".dat")
+
+    def spawn():
+        return subprocess.Popen(
+            [binary, "--iface", "none", "--bind", "127.0.0.1", "--port", str(port),
+             "--state", state_file, "--pin", pin, "--mock"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+
+    proc = spawn()
+    try:
+        time.sleep(0.4)
+        ios_id = "TEST-IPHONE-01"
+        ios_sk = Ed25519PrivateKey.generate()
+
+        print("[1/21] 错误配对码拦截 ...")
+        do_pair_setup(port, "999-99-999", ios_id, ios_sk, expect_fail=True)
+
+        print("[2/21] 完整 Pair-Setup (M1~M6) ...")
+        acc_id, acc_pk = do_pair_setup(port, pin, ios_id, ios_sk)
+
+        print("[3/21] Pair-Verify + dynbuf 多帧 GET /accessories (26 配件结构 & UUID 合规 & 禁锁类) ...")
+        cli = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
+        st, body = cli.request("GET", "/accessories")
+        assert st == 200 and len(body) > 13000, f"Unexpected /accessories size={len(body)}"
+        db = json.loads(body.decode("utf-8"))
+        aids = [a["aid"] for a in db["accessories"]]
+        expected_aids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                         15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                         30, 31, 32, 33, 34]
+        assert aids == expected_aids, f"Unexpected aids: {aids}"
+        for a in db["accessories"]:
+            for s in a["services"]:
+                assert not s["type"].startswith("0"), f"Leading zero service UUID: {s['type']}"
+                assert s["type"] != "45", "LockMechanism (45) must NOT be exposed!"
+                for ch in s["characteristics"]:
+                    assert not ch["type"].startswith("0"), f"Leading zero char UUID: {ch['type']}"
+
+        print("[4/21] 全部元数据 GET /characteristics 返回 200 (无 207) ...")
+        st, rb = cli.request("GET", "/characteristics?id=1.5,1.7,1.9,2.5,2.9,3.5,3.9,5.5,6.9,7.5,12.9")
+        assert st == 200, f"Expected 200, got {st}: {rb}"
+
+        print("[5/21] PUT /prepare (Siri 恒温器 Timed Write) ...")
+        st, rb = cli.request("PUT", "/prepare", json.dumps({"ttl": 5000, "pid": 123456789}).encode())
+        assert st == 200 and json.loads(rb.decode())["status"] == 0
+
+        print("[6/21] 主驾/副驾双区空调独立设温 + 开关 (带 pid) ...")
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({
+            "pid": 123456789,
+            "characteristics": [
+                {"aid": 3, "iid": 13, "value": 23.5},
+                {"aid": 5, "iid": 13, "value": 26.0},
+            ]
+        }).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=3.13,5.13,3.11,5.11")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert abs(ch[(3, 13)] - 23.5) < 0.01 and abs(ch[(5, 13)] - 26.0) < 0.01
+
+        print("[7/21] 座椅加热：不说档位直接打开 -> 默认 3 档最大 (100%) ...")
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 2, "iid": 10, "value": True}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(2, 10)] is True and ch[(2, 11)] == 100
+
+        print("[8/21] 座椅加热：整档 minStep=33 & Siri 相对调低/调高精准 3->2->1->2->3 ...")
+        # 校验 /accessories 元数据 minStep
+        for a in db["accessories"]:
+            if a["aid"] in (2, 6, 7, 8):
+                spd_c = [c for c in a["services"][1]["characteristics"] if c["iid"] == 11][0]
+                assert spd_c["minStep"] == 33, f"aid {a['aid']} minStep={spd_c['minStep']}"
+            elif a["aid"] == 12:
+                spd_c = [c for c in a["services"][1]["characteristics"] if c["iid"] == 11][0]
+                assert spd_c["minStep"] == 14, f"aid 12 minStep={spd_c['minStep']}"
+        for spd, exp in [(66, 66), (33, 33), (58, 66), (92, 100)]:
+            st, _ = cli.request("PUT", "/characteristics",
+                                json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": spd}]}).encode())
+            assert st == 204
+            st, rb = cli.request("GET", "/characteristics?id=2.11")
+            got = json.loads(rb.decode())["characteristics"][0]["value"]
+            assert got == exp, f"spd={spd} expected {exp}, got {got}"
+
+        print("[9/21] 副驾座椅加热 & 主副驾座椅通风：同包 On+Speed (双顺序无冲突) ...")
+        # 顺序 A: Speed 在前，On=true 在后（不能被默认最大覆盖成 3 档！）
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 6, "iid": 11, "value": 33},
+            {"aid": 6, "iid": 10, "value": True},
+            {"aid": 7, "iid": 10, "value": True}, # 主驾通风只说打开 -> 默认最大 100%
+            {"aid": 8, "iid": 10, "value": True},
+            {"aid": 8, "iid": 11, "value": 50},   # 副驾通风中档 -> 66%
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=6.11,7.11,8.11")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(6, 11)] == 33 and ch[(7, 11)] == 100 and ch[(8, 11)] == 66
+
+        print("[10/21] 空调风速 (1~7档) + 全部开关 (前后除雾/内循环/空气净化) ...")
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 12, "iid": 11, "value": 100},
+            {"aid": 4, "iid": 10, "value": True},
+            {"aid": 9, "iid": 10, "value": True},
+            {"aid": 10, "iid": 10, "value": True},
+            {"aid": 11, "iid": 10, "value": True},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=12.11,4.10,9.10,10.10,11.10")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(12, 11)] == 100 and ch[(4, 10)] and ch[(9, 10)] and ch[(10, 10)] and ch[(11, 10)]
+
+        print("[11/21] v2.0 氛围灯 (On/Brightness/Hue/Sat) + 新增 8 个扩展开关读写 ...")
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 15, "iid": 10, "value": True},
+            {"aid": 15, "iid": 11, "value": 85},
+            {"aid": 15, "iid": 12, "value": 28.0},
+            {"aid": 15, "iid": 13, "value": 92.0},
+            {"aid": 16, "iid": 10, "value": True},   # 主驾按摩
+            {"aid": 17, "iid": 10, "value": True},   # 副驾按摩
+            {"aid": 18, "iid": 10, "value": True},   # 运动模式
+            {"aid": 20, "iid": 10, "value": True},   # 空气悬挂最高
+            {"aid": 21, "iid": 10, "value": False},  # 启停开关 (正向极性: false=关闭自动启停)
+            {"aid": 22, "iid": 10, "value": True},   # 抬头显示
+            {"aid": 23, "iid": 10, "value": True},   # 抬头显示雪地
+            {"aid": 29, "iid": 10, "value": True},   # 空气悬挂最低
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=15.10,15.11,15.12,15.13,16.10,17.10,18.10,19.10,20.10,21.10,22.10,23.10,29.10,20.5,21.5,23.5,29.5")
+        assert st == 200, f"GET ext chars failed: {st} {rb}"
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(15, 10)] is True and ch[(15, 11)] == 85
+        assert abs(ch[(15, 12)] - 28.0) < 0.2 and abs(ch[(15, 13)] - 92.0) < 0.2
+        assert ch[(16, 10)] is True and ch[(17, 10)] is True
+        assert ch[(18, 10)] is True and ch[(19, 10)] is False
+        assert ch[(20, 10)] is True and ch[(21, 10)] is False and ch[(22, 10)] is True and ch[(23, 10)] is True and ch[(29, 10)] is True
+        assert ch[(20, 5)] == "空气悬挂最高" and ch[(21, 5)] == "启停开关" and ch[(23, 5)] == "抬头显示雪地" and ch[(29, 5)] == "空气悬挂最低", \
+            f"Unexpected names: {ch[(20,5)]}/{ch[(21,5)]}/{ch[(23,5)]}/{ch[(29,5)]}"
+        # 再把自动启停打开回 true 验证双向正向极性
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [{"aid": 21, "iid": 10, "value": True}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=21.10")
+        assert json.loads(rb.decode())["characteristics"][0]["value"] is True
+
+        # 切换到越野模式时运动模式应自动联动为 false；再测全部 7 种驾驶模式互斥（舒适/雪地/标准）
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 19, "iid": 10, "value": True},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=18.10,19.10,30.10,31.10,32.10,33.10,34.10")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(18, 10)] is False and ch[(19, 10)] is True and ch[(31, 10)] is False
+
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 31, "iid": 10, "value": True},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=18.10,19.10,30.10,31.10,32.10,33.10,34.10,30.5,31.5,32.5,33.5,34.5")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(31, 10)] is True and ch[(19, 10)] is False and ch[(30, 10)] is False and ch[(32, 10)] is False
+        assert ch[(30, 5)] == "经济驾驶" and ch[(31, 5)] == "舒适驾驶" and ch[(32, 5)] == "标准驾驶" and ch[(33, 5)] == "雪地驾驶" and ch[(34, 5)] == "个性驾驶"
+
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 33, "iid": 10, "value": True},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=31.10,33.10")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(31, 10)] is False and ch[(33, 10)] is True
+
+        print("[12/21] v2.0 五大只读传感器读取 (车内温/车外温/机油温/剩余油量/驻车状态) ...")
+        st, rb = cli.request("GET", "/characteristics?id=24.10,25.10,26.10,27.10,28.10")
+        assert st == 200, f"GET sensors failed: {st} {rb}"
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert 15.0 <= ch[(24, 10)] <= 35.0
+        assert -40.0 <= ch[(25, 10)] <= 60.0
+        assert 0.0 <= ch[(26, 10)] <= 160.0
+        assert 0 <= ch[(27, 10)] <= 100
+        assert ch[(28, 10)] in (0, 1)
+
+        print("[13/21] HAP R2 EVENT/1.0 200 OK 加密事件订阅与跨连接实时推送验证 ...")
+        cli_sub = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
+        try:
+            st, _ = cli_sub.request("PUT", "/characteristics", json.dumps({"characteristics": [
+                {"aid": 15, "iid": 11, "ev": True},
+                {"aid": 18, "iid": 10, "ev": True},
+                {"aid": 21, "iid": 10, "ev": True},
+            ]}).encode())
+            assert st == 204
+            # cli 写入变更（含 aid=21 自动启停正向极性 True -> False），cli_sub 必须实时收到加密 EVENT/1.0 200 OK 推送！
+            st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+                {"aid": 15, "iid": 11, "value": 42},
+                {"aid": 18, "iid": 10, "value": True},
+                {"aid": 21, "iid": 10, "value": False},
+            ]}).encode())
+            assert st == 204
+            ev_line, ev_body = cli_sub.recv_event(timeout=3.0)
+            assert ev_line.startswith("EVENT/1.0 200 OK"), f"Bad event header: {ev_line}"
+            ev_chars = {(x["aid"], x["iid"]): x["value"] for x in json.loads(ev_body.decode())["characteristics"]}
+            assert ev_chars.get((15, 11)) == 42, f"Missing/wrong ambient brightness event: {ev_chars}"
+            assert ev_chars.get((18, 10)) is True, f"Missing/wrong sport mode event: {ev_chars}"
+            assert ev_chars.get((21, 10)) is False, f"Missing/wrong start-stop positive polarity event: {ev_chars}"
+        finally:
+            cli_sub.close()
+
+        print("[14/21] 重启持久化：保留配对且可直接 Pair-Verify ...")
+        cli.close()
+        proc.terminate()
+        proc.wait(timeout=3)
+        proc = spawn()
+        time.sleep(0.4)
+        cli2 = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
+        st, _ = cli2.request("GET", "/characteristics?id=2.10,5.13,15.11,24.10,28.10")
+        assert st == 200
+
+        print("[15/21] 模拟旧版 v1 / v2 state.dat 升级 -> 自动无损升至 v3 (64-bit cap_mask) 且保留已有配对免重配 ...")
+        cli2.close()
+        proc.terminate()
+        proc.wait(timeout=3)
+        # 1) 验证当前 v3 布局并降写回真实 v1 布局（ver=1, c#=3, 去掉末尾 8B cap_mask_lo/hi）
+        with open(state_file, "rb") as sf:
+            raw_sf = bytearray(sf.read())
+        magic, ver, old_cn, npair = struct.unpack_from("<IIII", raw_sf, 0)
+        assert magic == 0x5657484B and ver == 3 and old_cn == 6 and npair == 1, \
+            f"Unexpected v3 state header: magic={hex(magic)} ver={ver} c#={old_cn} pair={npair}"
+        v1_sf = bytearray(raw_sf[:-8])
+        struct.pack_into("<I", v1_sf, 4, 1)  # version = 1
+        struct.pack_into("<I", v1_sf, 8, 3)  # config_num = 3
+        with open(state_file, "wb") as sf:
+            sf.write(v1_sf)
+        proc = spawn()
+        time.sleep(0.4)
+        with open(state_file, "rb") as sf:
+            upgraded_raw = sf.read()
+        _, ver2, upgraded_cn, npair2 = struct.unpack_from("<IIII", upgraded_raw, 0)
+        assert ver2 == 3 and upgraded_cn == 6 and npair2 == 1 and len(upgraded_raw) == len(raw_sf), \
+            f"Expected v3/c#=6/1 pairing after v1 upgrade, got ver={ver2} c#={upgraded_cn} pair={npair2} len={len(upgraded_raw)}"
+        # 2) 验证真实 v2 state.dat（ver=2, c#=19, 4B cap_mask）无损兼容加载并保留配对与 c#
+        proc.terminate()
+        proc.wait(timeout=3)
+        v2_sf = bytearray(raw_sf[:-4])
+        struct.pack_into("<I", v2_sf, 4, 2)   # version = 2
+        struct.pack_into("<I", v2_sf, 8, 19)  # config_num = 19
+        with open(state_file, "wb") as sf:
+            sf.write(v2_sf)
+        proc = spawn()
+        time.sleep(0.4)
+        cli2 = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
+        st, _ = cli2.request("GET", "/accessories")
+        assert st == 200
+
+        print("[16/21] Remove-Pairing 清空后可重新配对 ...")
+        st, rb = cli2.request("POST", "/pairings", tlv_encode([
+            (TLV_STATE, 1), (TLV_METHOD, 4), (TLV_IDENTIFIER, ios_id.encode())
+        ]), "application/pairing+tlv8")
+        assert st == 200 and TLV_ERROR not in tlv_decode(rb)
+        cli2.close()
+        do_pair_setup(port, pin, "REPAIR-IPHONE", Ed25519PrivateKey.generate())
+
+        print("\n✅ 16/16 HAP R2 v2.0 加密/全车配件/dynbuf/EVENT/c#自增用例全部通过，继续执行 mDNS 回归 ...")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+        if os.path.exists(state_file):
+            os.remove(state_file)
+
+    run_mdns_regression_tests(binary, pin)
+    run_low_trim_backend_tests(binary, pin)
+    print("\n✅ ALL 22/22 PRODUCTION HAP R2 v2.2 + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
+
+
+def build_dns_ptr_query(name: str, txid: int = 0x4242, unicast_qu: bool = True) -> bytes:
+    out = bytearray()
+    out += struct.pack("!HHHHHH", txid, 0x0000, 1, 0, 0, 0)
+    for label in name.strip(".").split("."):
+        b = label.encode("ascii")
+        out.append(len(b))
+        out += b
+    out.append(0)
+    qclass = 0x8001 if unicast_qu else 0x0001
+    out += struct.pack("!HH", 12, qclass)  # PTR
+    return bytes(out)
+
+
+def pick_test_ipv4_iface():
+    """选出本机真实物理 UP 的 IPv4 网卡（排除 docker/br-/veth/tailscale 隔离桥）用于实测 mDNS。"""
+    out = subprocess.check_output(["ip", "-o", "-4", "addr", "show", "up"], text=True)
+    candidates = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4:
+            ifname = parts[1]
+            ip_str = parts[3].split("/")[0]
+            if ifname.startswith(("br-", "docker", "veth", "tailscale", "virbr")):
+                continue
+            prio = 0 if ifname.startswith(("eth", "ens", "enp")) else (2 if ifname == "lo" else 1)
+            candidates.append((prio, ifname, ip_str))
+    candidates.sort()
+    assert candidates, "No UP IPv4 interface available for mDNS test"
+    return candidates[0][1], candidates[0][2]
+
+
+def run_mdns_regression_tests(binary: str, pin: str):
+    # [17/21] 冷启缺少网卡时严禁伪报 Ready，且 3 秒单调时钟重试必须实际触发
+    print("[17/21] 冷启无网卡拒绝伪报 Ready + 3s 单调时钟重试验证 ...")
+    st1 = tempfile.mktemp(prefix="vwhk_mdns1_", suffix=".dat")
+    p1 = subprocess.Popen(
+        [binary, "--iface", "nonexistent_if0", "--ip", "10.174.189.1",
+         "--bind", "127.0.0.1", "--port", "17103", "--mdns-port", "15353",
+         "--state", st1, "--pin", pin, "--mock"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        time.sleep(4.3)
+        p1.terminate()
+        out1, _ = p1.communicate(timeout=3)
+        assert "[MDNS] Ready" not in out1, f"BUG: false Ready on nonexistent iface!\n{out1}"
+        assert "not UP/matched yet" in out1, f"Missing init fail log:\n{out1}"
+        assert "Still waiting for nonexistent_if0" in out1, f"3s retry did not trigger:\n{out1}"
+    finally:
+        if p1.poll() is None:
+            p1.kill()
+        if os.path.exists(st1):
+            os.remove(st1)
+
+    # [18/21] --iface auto 严格排除非 CarPlay 网卡（eth0/lo 等不误绑）
+    print("[18/21] --iface auto 白名单隔离（不误绑 eth0/外部网卡）...")
+    st2 = tempfile.mktemp(prefix="vwhk_mdns2_", suffix=".dat")
+    p2 = subprocess.Popen(
+        [binary, "--iface", "auto",
+         "--bind", "127.0.0.1", "--port", "17104", "--mdns-port", "15354",
+         "--state", st2, "--pin", pin, "--mock"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        time.sleep(1.0)
+        p2.terminate()
+        out2, _ = p2.communicate(timeout=3)
+        assert "[MDNS] Ready" not in out2, f"BUG: auto mode leaked onto non-CarPlay iface!\n{out2}"
+        assert "Waiting for CarPlay interface" in out2, f"Missing auto wait log:\n{out2}"
+    finally:
+        if p2.poll() is None:
+            p2.kill()
+        if os.path.exists(st2):
+            os.remove(st2)
+
+    # [19/21] 真实网卡动态读 IP + 真实 UDP mDNS 查询/应答解包校验（含 sf=1 / c#=3 / 正确 A 记录）
+    ifname, ip_str = pick_test_ipv4_iface()
+    print(f"[19/21] 真实网卡 ({ifname}={ip_str}) mDNS 加组 + _hap._tcp.local 查询/应答实测 ...")
+    st3 = tempfile.mktemp(prefix="vwhk_mdns3_", suffix=".dat")
+    mdns_port = 15355
+    p3 = subprocess.Popen(
+        [binary, "--iface", ifname, "--ip", "auto",
+         "--bind", "127.0.0.1", "--port", "17105", "--mdns-port", str(mdns_port),
+         "--state", st3, "--pin", pin, "--mock"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        time.sleep(0.8)
+        q = build_dns_ptr_query("_hap._tcp.local", txid=0x5A5A, unicast_qu=True)
+        usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        usock.settimeout(3.0)
+        try:
+            usock.sendto(q, (ip_str, mdns_port))
+            rsp, _ = usock.recvfrom(2048)
+        finally:
+            usock.close()
+
+        txid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", rsp[:12])
+        assert txid == 0x5A5A, f"Unexpected txid: {hex(txid)}"
+        assert flags == 0x8400, f"Unexpected flags: {hex(flags)}"
+        assert an == 4, f"Expected 4 answer records (PTR/SRV/TXT/A), got {an}"
+        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"sf=1", b"c#=6", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
+            assert tok in rsp, f"Missing {tok!r} in mDNS response"
+        ip_raw = socket.inet_aton(ip_str)
+        assert rsp.endswith(ip_raw), f"A record IP mismatch: expected tail {ip_raw.hex()}, got {rsp[-4:].hex()}"
+
+        p3.terminate()
+        out3, _ = p3.communicate(timeout=3)
+        assert f"[MDNS] Ready (count=1 port={mdns_port}): [{ifname}={ip_str}" in out3, f"Unexpected Ready log:\n{out3}"
+    finally:
+        if p3.poll() is None:
+            p3.kill()
+        if os.path.exists(st3):
+            os.remove(st3)
+
+
+def run_low_trim_backend_tests(binary: str, pin: str):
+    """[20/21] 低配车真实 HTTP /caps 过滤 + [21/21] 硬件能力变化自动递增 c# 并刷新配件列表。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    print("[20/21] 低配车真实 HTTP /caps 动态过滤（严禁暴露未配备的僵尸配件）...")
+    caps_state = {
+        "ready": True,
+        "viewOptsReady": True,
+        "extViewOptsReady": True,
+        "hasRow2": False,
+        "hasDrvSeatHeat": True,
+        "hasPsgSeatHeat": True,
+        "hasDrvSeatVent": False,
+        "hasPsgSeatVent": False,
+        "hasSteeringWheelHeat": False,
+        "hasAirCare": False,
+        "fanMaxSteps": 7,
+        "hasAmbient": False,
+        "hasDrvMassage": False,
+        "hasPsgMassage": False,
+        "hasDriveMode": True,
+        "hasSportMode": True,
+        "hasOffroadMode": False,
+        "hasAirSuspension": False,
+        "hasStartStop": True,
+        "hasHud": False,
+        "hasHudSnow": False,
+        "hasDynaudio": False,
+        "hasBoot": False,
+        "hasCabinSensor": True,
+        "hasOutsideSensor": True,
+        "hasOilSensor": False,
+        "hasFuelSensor": True,
+        "hasParkedSensor": True,
+        "hvacOn": True,
+        "drvTempC": 22.0,
+        "psgTempC": 22.0,
+        "fanLevel": 2,
+        "cabinTempC": 22.5,
+        "outsideTempC": 16.0,
+        "oilTempC": -999,
+        "fuelPct": 68,
+        "parked": True,
+    }
+    ext_calls = []
+
+    class MockCarHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/caps"):
+                body = json.dumps(caps_state).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/ac?k=drv_seat_heat"):
+                # 模拟 /ac 后端失败（即便返回 200 纯文本“控制失败”，car_bridge_set 也必须判失败并回滚缓存）
+                body = "主驾座椅加热控制失败".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/ac?k=drv_temp_c"):
+                body = "车机空调服务尚未就绪".encode("utf-8")
+                self.send_response(503)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def do_POST(self):
+            cl = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(cl).decode("utf-8", errors="ignore")
+            ext_calls.append(raw)
+            body = b'{"ok":false,"unsupported":true,"reply":"unequipped"}'
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = HTTPServer(("127.0.0.1", 0), MockCarHandler)
+    backend_port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    hap_port = 17109
+    state_file = tempfile.mktemp(prefix="vwhk_lowtrim_", suffix=".dat")
+    proc = subprocess.Popen(
+        [binary, "--iface", "none", "--bind", "127.0.0.1",
+         "--port", str(hap_port), "--backend-port", str(backend_port),
+         "--state", state_file, "--pin", pin],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        # 等待启动并同步完 /caps
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            try:
+                s = socket.create_connection(("127.0.0.1", hap_port), timeout=0.3)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        ios_priv = Ed25519PrivateKey.generate()
+        ios_id = "LOW-TRIM-TEST-IOS-01"
+        acc_id, acc_pk = do_pair_setup(hap_port, pin, ios_id, ios_priv)
+
+        c2 = do_pair_verify(hap_port, ios_id, ios_priv, acc_id, acc_pk)
+        st, body = c2.request("GET", "/accessories")
+        assert st == 200, f"GET /accessories failed: {st}"
+        accs = json.loads(body.decode("utf-8"))["accessories"]
+        aids = {a["aid"] for a in accs}
+        # 必须隐藏全部未配备项（通风 7/8、净化 11、方向盘 13、后排 14、氛围灯 15、按摩 16/17、越野 19、空悬 20/29、HUD 22/23、机油传感器 26、未报出的驾驶模式 30~34）
+        must_hide = {7, 8, 11, 13, 14, 15, 16, 17, 19, 20, 22, 23, 26, 29, 30, 31, 32, 33, 34}
+        leaked = aids & must_hide
+        assert not leaked, f"BUG: Low-trim car exposed unequipped AIDs: {sorted(leaked)}"
+        # 已配备项必须保留
+        must_have = {1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 21, 24, 25, 27, 28}
+        assert must_have.issubset(aids), f"Missing equipped AIDs: {sorted(must_have - aids)}"
+
+        # 尝试强写被屏蔽的 AID 16（主驾座椅按摩）必须返回合规 207 Multi-Status（带 aid/iid/-70404）且绝不转发给后端
+        st_put, put_body = c2.request(
+            "PUT", "/characteristics",
+            json.dumps({"characteristics": [{"aid": 16, "iid": 10, "value": 1}]}).encode("utf-8"),
+            "application/hap+json"
+        )
+        put_j = json.loads(put_body.decode("utf-8"))["characteristics"]
+        assert st_put == 207 and not ext_calls and put_j[0] == {"aid": 16, "iid": 10, "status": -70404}, \
+            f"Disabled AID 16 was not blocked with HAP 207 aid/iid/-70404: st={st_put} ext={ext_calls} body={put_body}"
+
+        # P1-6: 写已启用配件 AID 21（自动启停），模拟后端返回 400 {"ok":false} -> 必须透传 207 Multi-Status (-70402)，绝不伪报 204！
+        st_fail, fail_body = c2.request(
+            "PUT", "/characteristics",
+            json.dumps({"characteristics": [{"aid": 21, "iid": 10, "value": 0}]}).encode("utf-8"),
+            "application/hap+json"
+        )
+        fail_j = json.loads(fail_body.decode("utf-8"))["characteristics"]
+        assert st_fail == 207 and len(ext_calls) == 1 and fail_j[0] == {"aid": 21, "iid": 10, "status": -70402}, \
+            f"Backend write failure must return 207 (-70402), not 204: st={st_fail} ext={ext_calls} body={fail_body}"
+
+        # P1-1(R2): /ac 写失败（200 纯文本失败与 503 未就绪）必须返回 207 (-70402)、回滚本地缓存且绝不发虚假 EVENT！
+        c_sub = do_pair_verify(hap_port, ios_id, ios_priv, acc_id, acc_pk)
+        try:
+            st_sub, _ = c_sub.request("PUT", "/characteristics", json.dumps({"characteristics": [
+                {"aid": 2, "iid": 11, "ev": True},
+                {"aid": 3, "iid": 13, "ev": True},
+            ]}).encode("utf-8"), "application/hap+json")
+            assert st_sub == 204
+            st_ac1, ac1_body = c2.request(
+                "PUT", "/characteristics",
+                json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": 100}]}).encode("utf-8"),
+                "application/hap+json"
+            )
+            assert st_ac1 == 207 and json.loads(ac1_body.decode("utf-8"))["characteristics"][0] == {"aid": 2, "iid": 11, "status": -70402}, \
+                f"/ac text error must return 207 (-70402): st={st_ac1} body={ac1_body}"
+            st_ac2, ac2_body = c2.request(
+                "PUT", "/characteristics",
+                json.dumps({"characteristics": [{"aid": 3, "iid": 13, "value": 25.0}]}).encode("utf-8"),
+                "application/hap+json"
+            )
+            assert st_ac2 == 207 and json.loads(ac2_body.decode("utf-8"))["characteristics"][0] == {"aid": 3, "iid": 13, "status": -70402}, \
+                f"/ac 503 must return 207 (-70402): st={st_ac2} body={ac2_body}"
+            # 验证缓存已干净回滚（主驾座椅加热仍为 0，主驾温度仍为 22.0）
+            st_chk, chk_body = c2.request("GET", "/characteristics?id=2.11,3.13")
+            assert st_chk == 200
+            chk_map = {(x["aid"], x["iid"]): x["value"] for x in json.loads(chk_body.decode("utf-8"))["characteristics"]}
+            assert chk_map[(2, 11)] == 0 and abs(chk_map[(3, 13)] - 22.0) < 0.05, f"Cache not rolled back: {chk_map}"
+            # 验证对非法只读 iid=9 写入返回 207 (-70404)
+            st_bad_iid, bad_iid_body = c2.request(
+                "PUT", "/characteristics",
+                json.dumps({"characteristics": [{"aid": 2, "iid": 9, "value": 1}]}).encode("utf-8"),
+                "application/hap+json"
+            )
+            assert st_bad_iid == 207 and json.loads(bad_iid_body.decode("utf-8"))["characteristics"][0] == {"aid": 2, "iid": 9, "status": -70404}, \
+                f"Invalid iid=9 must return 207 (-70404): st={st_bad_iid} body={bad_iid_body}"
+            # 验证订阅连接绝未收到任何虚假 EVENT 推送
+            got_spurious = False
+            try:
+                c_sub.recv_event(timeout=0.5)
+                got_spurious = True
+            except socket.timeout:
+                pass
+            assert not got_spurious, "BUG: failed /ac writes emitted spurious EVENT!"
+        finally:
+            c_sub.close()
+
+        # [21/21] 硬件能力动态变化（如后来检测到 HUD/氛围灯上线）应自动递增 c# 并刷新 /accessories
+        print("[21/21] 硬件能力掩码变更自动递增 c# 并刷新配件目录 ...")
+        with open(state_file, "rb") as sf:
+            raw_before = sf.read()
+        c_before = struct.unpack("<I", raw_before[8:12])[0]
+        caps_state["hasHud"] = True
+        caps_state["hasAmbient"] = True
+
+        # 后台巡检周期为 5s，轮询等待最多 8s 直到 state.dat 中 c# 自动递增
+        c_after = c_before
+        t_wait = time.time() + 8.0
+        while time.time() < t_wait:
+            time.sleep(0.3)
+            with open(state_file, "rb") as sf:
+                raw_after = sf.read()
+            if len(raw_after) >= 12:
+                c_after = struct.unpack("<I", raw_after[8:12])[0]
+                if c_after == c_before + 1:
+                    break
+        assert c_after == c_before + 1, f"Expected c# bump {c_before}->{c_before+1}, got {c_after}"
+
+        st2, body2 = c2.request("GET", "/accessories")
+        assert st2 == 200
+        aids2 = {a["aid"] for a in json.loads(body2.decode("utf-8"))["accessories"]}
+        assert 15 in aids2 and 22 in aids2 and 23 not in aids2, f"Dynamic cap refresh mismatch: {sorted(aids2)}"
+
+        # [22/22] 遥测传感器锁存与瞬态防抖：模拟 dash.state 清空/切原车地图与冷热车机油温归零 -> c# 绝不抖动、配件一个不丢
+        print("[22/22] 遥测传感器锁存与瞬态防抖（dash.state 缺失/冷热车油温翻转 c# 必须纹丝不动）...")
+        caps_state["hasOilSensor"] = True
+        caps_state["oilTempC"] = 62
+        t_wait2 = time.time() + 8.0
+        c_oil = c_after
+        while time.time() < t_wait2:
+            time.sleep(0.3)
+            with open(state_file, "rb") as sf:
+                raw_oil = sf.read()
+            if len(raw_oil) >= 12:
+                c_oil = struct.unpack("<I", raw_oil[8:12])[0]
+                if c_oil == c_after + 1:
+                    break
+        assert c_oil == c_after + 1, f"Expected oil sensor add c# {c_after}->{c_after+1}, got {c_oil}"
+
+        # 瞬间模拟全部 5 个遥测传感器丢失（dash.state 消失/冷车）+ 瞬态 1 次 HUD 假丢失
+        caps_state["hasCabinSensor"] = False
+        caps_state["hasOutsideSensor"] = False
+        caps_state["hasOilSensor"] = False
+        caps_state["oilTempC"] = -999
+        caps_state["hasFuelSensor"] = False
+        caps_state["hasParkedSensor"] = False
+        caps_state["hasHud"] = False
+        time.sleep(6.2)
+        with open(state_file, "rb") as sf:
+            raw_stable = sf.read()
+        c_stable = struct.unpack("<I", raw_stable[8:12])[0]
+        assert c_stable == c_oil, f"BUG: transient/sensor drop bumped c# {c_oil} -> {c_stable}!"
+        st3, body3 = c2.request("GET", "/accessories")
+        assert st3 == 200
+        aids3 = {a["aid"] for a in json.loads(body3.decode("utf-8"))["accessories"]}
+        for must_keep in (22, 24, 25, 26, 27, 28):
+            assert must_keep in aids3, f"BUG: latched/debounced AID {must_keep} dropped: {sorted(aids3)}"
+        caps_state["hasHud"] = True
+        c2.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+        httpd.shutdown()
+        if os.path.exists(state_file):
+            os.remove(state_file)
+
+
+if __name__ == "__main__":
+    main()

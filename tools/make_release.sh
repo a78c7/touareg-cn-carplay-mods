@@ -115,13 +115,32 @@ def sign_manifest_ed25519(man_bytes: bytes) -> bytes:
             sys.exit(f'ERROR: unexpected Ed25519 signature length: {len(sig_raw)}')
         return (sig_raw.hex() + '\n').encode('ascii')
 
-quick_guide = f"""途锐 CarPlay 仪表改装包 {v} — 必看说明与免费声明
+quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与免费声明
 ================================================================
 
 【免费开源 · 严禁倒卖】
 本项目完全免费开源，仅限个人非商业使用，严禁出售压缩包或付费代刷。
 如果您是花钱买到的，请立即申请退款。
 官方免费仓库：https://github.com/a78c7/touareg-cn-carplay-mods
+
+【遇到问题怎么办？（最快 10 秒解决）】
+装车、调设置、配 Siri 或改皮肤有任何疑问，不用翻文档也不用干等回复——直接把下面这句话发给豆包、DeepSeek、ChatGPT 等任意 AI 就能解答（装车报错顺手把 U 盘 Logs 里的日志也发给它）：
+
+「请先看这个项目：https://github.com/a78c7/touareg-cn-carplay-mods ，直接帮我解决：[这里写你的问题]」
+
+（如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再来 GitHub 提 Issue 并附上 U 盘 Logs 日志。）
+
+【四大核心能力一览】
+1. 大屏与仪表：15 寸全屏 CarPlay / 无线 CarPlay / 导航上风挡 HUD / 12 寸仪表大地图与 52 项真车数据，
+   可选装 Ultra 双主题大字皮肤（≥24px 高对比度）与 0 闪烁旋转黑胶音乐皮肤（包内「v23皮肤模板/」）。
+2. Siri / 苹果「家庭」34 配件控车与忘关提醒（可选装，独占 99 槽位）：
+   空调/座椅加热通风按摩/方向盘加热/30 色氛围灯/驾驶模式/空气悬挂/启停/HUD/车内温度与油量，
+   叠加车窗/天窗/车门/后备箱纯只读忘关检测与 2 条免 App 中文快捷指令（包内「iPhone快捷指令/」）。
+3. 原车便利与减烦（均默认关闭，按需开启）：
+   开机自动关闭自动启停（冷启仅关一次不抢手动）、低速转向联动原厂 360 全景（1.2 秒去抖，倒挡/三闪不误触）、
+   蓝牙认证与 SIM 数据弹窗屏蔽、方向盘语音键短按唤 Siri。
+4. 手机 8080 无线管理与离线 OTA：
+   连无线 CarPlay 直达 http://10.174.189.1:8080（免开热点），可实时调表、热换皮肤、开关便利功能与离线签名升级。
 
 【能不能装】
 - 能装：2019–2023 款中规改款前途锐（15 寸中控大屏 + 12 寸全液晶仪表）。
@@ -135,7 +154,12 @@ quick_guide = f"""途锐 CarPlay 仪表改装包 {v} — 必看说明与免费�
 2. 把压缩包内的全部文件和文件夹直接解压到 U 盘第一层（Data、Meta、Mods 直接在根目录）。
 3. 【必做】双击 U 盘里的「改装设置（Windows）.exe」或「改装设置（Mac）.command」：
    - 所有模块默认关闭，不运行直接插车不会安装任何功能。
-   - 点右上角「一键选『驾驶推荐全套』」，设好 6～16 位管理口令，点「保存到 U 盘」。
+   - 顶部提供两档一键预设：
+     * 「一键选：驾驶推荐全套」：稳妥经典（全屏/无线 CarPlay + HUD + 仪表地图 + 8080 控制台，不自动勾选 HomeKit，不开启停/360）；
+     * 「一键选：满血全功能」：推荐全套 + Siri / 家庭控车（99 槽位）+ Ultra 双主题大字皮肤（启停/360 仍默认关闭按需勾）。
+   - 「原车便利增强」（开机自动关启停 / 低速转向联动原厂 360）位于界面显眼独立卡片中，默认关闭，可按需勾选；
+     上车后也可随时在手机 http://10.174.189.1:8080 -> 「运维」实时热开关。
+   - 在「③ 无线控制台」确认 6～16 位网页管理口令，点「保存到 U 盘」。
    - 若系统提示未签名：Windows 点「更多信息 -> 仍要运行」；Mac 在「隐私与安全性」点「仍要打开」。
 4. 安全弹出 U 盘 -> 发动车辆 -> 插进前排数据 USB 口（扶手箱或中控台下方；勿插后排充电口或集线器）。
    等约 10 秒车机自动重启刷机（首次刷「全屏 CarPlay」时，黑底白字 DO NOT PAY FOR THIS SOFTWARE 页面会静止停留 1～3 分钟，属正常读写校验，切勿拔盘或熄火），提示移除介质后拔出即完成。
@@ -144,12 +168,23 @@ quick_guide = f"""途锐 CarPlay 仪表改装包 {v} — 必看说明与免费�
 - 仪表大地图：方向盘右键切到仪表「导航」页即可显示大地图与数据框；如需隐藏两侧半透明圆表盘，在 15 寸中控车机「设置 -> 组合仪表」中关闭。
 - 手机无线调表与升级：连无线 CarPlay 直接打开 http://10.174.189.1:8080（免开热点），
   后续升级直接下载 Release 中的 touareg-ota-版本.tar 在网页里离线升级即可（无需再插 U 盘）。
-- 一键卸载还原：打开「改装设置」把要移除的功能点为「卸载」，保存后插车刷一次即可。
-- 进阶玩法：自定义仪表皮肤范例与预览沙盒见 U 盘内「v23皮肤模板/」目录（默认关闭，按需导入）；
-  AI 助手自动部署规范见 U 盘内 AGENTS.md。
+- 可选「Siri / 家庭控车」配对与避坑提示（必看！）：
+  1) 【重要避坑】强烈建议不要直接添加进平时用的「我的家」！刷入并连上无线或有线 CarPlay 后，
+     先打开 iPhone「家庭」App -> 右上角「+」->「添加家庭」，专门新建一个名为「途锐」的独立家庭。
+     这样下车离开车机后，平时打开「我的家」不会挂满 34 个灰色「未响应」配件污染家里智能家居；
+     同时苹果 Siri 原生支持跨家庭语音识别（只要配件名不与家里设备重名，上车连 CarPlay 喊 Siri 无需切换家庭即可直接控车）。
+  2) 【添加到「家庭」完整步骤】（无需二维码）：在刚建好的「途锐」家庭里点右上角「+」->「添加配件」-> 点底部「更多选项...」
+     -> 在发现列表中选择「TouaregAC」-> 弹非认证提示点「仍然添加」-> 输入默认配对码 202-61-129 即可完成 34 个配件配对。
+  3) 【网页遥控面板 & 快捷指令】：连 CarPlay 后用手机 Safari 打开 http://touareg.local:6001/（或 http://10.174.189.1:6001/）
+     可进入浅色全车遥控面板并在页面底部一键下载 2 条免 App 中文快捷指令（「途锐全车AI控车」「途锐下车查车快照」，也已附在 U 盘内「iPhone快捷指令/」目录）。
+- 一键卸载还原：打开「改装设置」把要移除的功能点为「卸载」，保存后插车刷一次即可（卸载 99 槽位不影响 97 HUD 与 98 弹窗模块）。
+- 自定义皮肤与预览沙盒：Ultra 双主题大字皮肤、黑胶音乐皮肤与本地预览沙盒见 U 盘内「v23皮肤模板/」目录（默认关闭，按需选装或 8080 热上传）。
+- 如需借助 AI 助手辅助配置、定制仪表皮肤或排查日志，可直接让 AI 读取包内 AGENTS.md。
 
-【非官方与许可声明】
-本项目与大众汽车（Volkswagen AG）、Apple、Google、高德、百度无官方关联，刷机风险自负。
+【非官方与安全许可声明】
+本项目与大众汽车（Volkswagen AG）、Apple、Google、高德、百度无官方关联；
+「Siri / 家庭控车」为独立非商业 HAP 协议实现，仅在车机私有 CarPlay 链路可达，非 Apple MFi 官方认证配件；
+空悬升降与驾驶模式受原车 ECU 逻辑与行车限速约束，行车时请勿分心操作，刷机与使用风险自负。
 完整协议见包内 LICENSE、LICENSE.ADDITIONAL-TERMS.md 与 LICENSES/ 目录。
 """
 
@@ -174,7 +209,7 @@ def add_file(z, path, arc, mode=None):
 
 # Guard against accidentally packing local test/private state from a dirty USB/ tree
 FORBIDDEN_USB_FILES = {
-    'wpa.conf', 'web.pin', 'authorized_keys', 'uninstall.txt',
+    'wpa.conf', 'web.pin', 'authorized_keys', 'uninstall.txt', 'state.dat',
     'ssh_host_ed25519_key', 'ssh_host_ed25519_key.pub', 'touareg_ed25519', 'touareg_ed25519.pub',
 }
 dirty_hits = []
@@ -219,12 +254,21 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         ('tools/preview/index.html', 'v23皮肤模板/preview.html'),
         ('tools/preview/my_theme.js', 'v23皮肤模板/my_theme.js'),
         ('tools/preview/vinyl_music_theme.js', 'v23皮肤模板/vinyl_music_theme.js'),
+        ('tools/preview/ultra_dual_theme.js', 'v23皮肤模板/Ultra双主题大字皮肤_my_theme.js'),
         ('tools/preview/apple_music_demo.js', 'v23皮肤模板/apple_music_demo.js'),
         ('tools/preview/THEME_API_SPEC.md', 'v23皮肤模板/THEME_API_SPEC.md'),
         ('docs/reference/CLUSTER_LAYOUT_SPEC.md', 'v23皮肤模板/CLUSTER_LAYOUT_SPEC.md'),
     ):
         if os.path.isfile(src_p):
             add_file(z, src_p, arc_p, 0o644)
+    for sc_name in (
+        '途锐全车AI控车.shortcut',
+        '途锐下车查车快照.shortcut',
+    ):
+        sc_path = os.path.join('src/voice-climate/shortcuts', sc_name)
+        if not os.path.isfile(sc_path):
+            sys.exit(f'ERROR: missing signed iPhone shortcut: {sc_path}')
+        add_file(z, sc_path, os.path.join('iPhone快捷指令', sc_name), 0o644)
     add_bytes(z, '必看-使用说明与免费声明.txt', quick_guide.encode('utf-8'), 0o644)
 
 # Build allowlisted POSIX ustar offline OTA .tar (matches src/touareg_netd/ota_util.h)

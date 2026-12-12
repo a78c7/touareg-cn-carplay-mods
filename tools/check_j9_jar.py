@@ -35,6 +35,7 @@ FP11_ALLOWED_CLASSES = {
     "java/lang/Runnable",
     "java/lang/System",
     "java/lang/Runtime",
+    "java/lang/Process",
     "java/lang/Math",
     "java/lang/Number",
     "java/lang/Boolean",
@@ -62,6 +63,7 @@ FP11_ALLOWED_CLASSES = {
     "java/lang/InterruptedException",
     "java/lang/IllegalArgumentException",
     "java/lang/IllegalStateException",
+    "java/lang/IllegalThreadStateException",
     "java/lang/NullPointerException",
     "java/lang/IndexOutOfBoundsException",
     "java/lang/ArrayIndexOutOfBoundsException",
@@ -150,12 +152,17 @@ FP11_ALLOWED_CLASSES = {
     "java/util/StringTokenizer",
     "java/util/TimeZone",
     "java/util/Vector",
-    # java.net (Foundation Profile 1.1 标准网络子集)
+    # java.net (Foundation Profile 1.1 标准网络子集 + MH2p IBM J9 foun11 实车已验证存在的类)
     "java/net/DatagramPacket",
     "java/net/DatagramSocket",
+    "java/net/Inet4Address",
     "java/net/InetAddress",
+    "java/net/InetSocketAddress",
+    "java/net/MulticastSocket",
+    "java/net/NetworkInterface",
     "java/net/ServerSocket",
     "java/net/Socket",
+    "java/net/SocketAddress",
     "java/net/SocketException",
     "java/net/SocketTimeoutException",
     "java/net/UnknownHostException",
@@ -368,6 +375,13 @@ def check_jar(jar_path, pkg_prefix):
                 continue
             if name.startswith("META-INF/"):
                 continue
+            if (
+                pkg_prefix == "vwvc/"
+                and name.startswith("shortcuts/")
+                and name.endswith(".shortcut")
+                and "/" not in name[len("shortcuts/"):]
+            ):
+                continue
             if not name.endswith(".class"):
                 errors.append(f"非法非类文件条目: {name}")
                 continue
@@ -410,7 +424,7 @@ def check_jar(jar_path, pkg_prefix):
 
 def main():
     parser = argparse.ArgumentParser(description="MH2p IBM J9 (Java 1.4 / Foundation 1.1) JAR 字节码门禁校验")
-    parser.add_argument("--pkg", default="vwcn", help="允许的唯一自有包前缀（默认 vwcn，可选 vwpopup）")
+    parser.add_argument("--pkg", default="vwcn", help="允许的唯一自有包前缀（默认 vwcn，可选 vwpopup / vwvc）")
     parser.add_argument("jar", help="待校验的 JAR 路径")
     args = parser.parse_args()
 

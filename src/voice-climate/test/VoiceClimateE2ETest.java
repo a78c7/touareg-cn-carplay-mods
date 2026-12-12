@@ -1,0 +1,1183 @@
+package vwvc;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.net.URLEncoder;
+import java.util.Vector;
+
+/**
+ * VWVoiceClimate v1.0 全链路自动化回归测试（在 JDK 8 环境下实跑）。
+ * 覆盖：
+ *   1. Mock VW DSI 绑定、ViewOptions 多配置车型硬件自适应（双区/低配无通风/高配四区+方向盘加热）
+ *   2. 60+ 条中文语音控制、复合句、错字容错、有状态相对调温/调风/调座椅
+ *   3. 真实本地 TCP VoiceHttpServer（POST JSON / POST Unicode 转义 / POST 原始文本 / GET UTF-8 URL / /status / /caps / /）
+ *   4. CarPlay 物理网卡安全隔离（放行 bcm0/carplay0，拦截 192.168.* 与公网）
+ *   5. RFC 6762 mDNS 二进制报文编解码校验（A + NSEC 与 AAAA NSEC 快速应答）
+ */
+public final class VoiceClimateE2ETest {
+    private static int passCount = 0;
+    private static int failCount = 0;
+
+    private static void check(String name, boolean cond, String detail) {
+        if (cond) {
+            passCount++;
+        } else {
+            failCount++;
+            System.out.println("[FAIL] " + name + " -> " + detail);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1. 绑定 Mock DSI（模拟中规常见双区配置：双区、有座椅加热/通风、有 AirCare/EcoAC、无方向盘加热、无后排）
+        ClimateController ctrl = new ClimateController();
+        boolean bound = ctrl.bindForTest();
+        check("DSI bindForTest", bound && ctrl.isReady(), "bound=" + bound);
+
+        MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+        MockDsiEnv.pushInitialState(true, 120, 120, 2, 0, 0); // 22.0 C, 22.0 C, fan 2
+
+        // 2. 硬件自适应：无方向盘加热、无后排独立温区
+        MockDsiEnv.clearCalls();
+        assertReply("无方向盘加热提示", ctrl, "打开方向盘加热", "未配备方向盘加热", 0);
+        assertReply("无后排空调提示", ctrl, "后排空调调到24度", "未配备后排", 0);
+        assertReply("无后排开关提示", ctrl, "关闭后排空调", "未配备后排", 0);
+
+        // 3. 基础语音控制与复合句
+        assertReply("基础座椅加热", ctrl, "在车上打开座椅加热", "主驾座椅加热已调到3档", 1);
+        assertReply("开关不误判关", ctrl, "打开座椅加热开关", "主驾座椅加热已调到3档", 1);
+        assertReply("后置关座椅加热", ctrl, "座椅加热关了", "主驾座椅加热已关闭", 1);
+        assertReply("副驾座椅加热2档", ctrl, "把副驾驶座椅加热调到两档", "副驾座椅加热已调到2档", 1);
+        assertReply("主副驾座椅加热", ctrl, "主副驾座椅加热打开", "主驾座椅加热已调到3档，副驾座椅加热已调到3档", 2);
+        assertReply("座椅通风", ctrl, "打开座椅通风", "主驾座椅通风已调到3档", 1);
+        assertReply("副驾座椅通风1档", ctrl, "副驾座椅通风调到一档", "副驾座椅通风已调到1档", 1);
+        assertReply("关闭所有座椅", ctrl, "关闭所有座椅", "座椅加热和通风已全部关闭", 4);
+
+        assertReply("副驾打开并调温", ctrl, "打开副驾驶空调并调节到24度", "副驾温度已设为24度", 1);
+        assertReply("副驾半度中文", ctrl, "副驾调到二十三度半", "副驾温度已设为23.5度", 1);
+        assertReply("主驾温度", ctrl, "把空调调到22度", "主驾温度已设为22度", 1);
+        assertReply("主副驾同设", ctrl, "主副驾空调调到24度", "主驾温度已设为24度，副驾温度已设为24度", 2);
+        assertReply("无标点双温区", ctrl, "主驾21.5度副驾24.5度", "主驾温度已设为21.5度，副驾温度已设为24.5度", 2);
+
+        // 4. 有状态相对调温 / 调风 / 调座椅（核心升级！）
+        ctrl.setTempAbsolute(1, 220);
+        ctrl.setTempAbsolute(2, 220);
+        MockDsiEnv.clearCalls();
+        assertReply("相对高两度", ctrl, "调高两度", "主驾温度已调高2度，现在24度", 1);
+        assertReply("相对低一度半", ctrl, "调低一度半", "主驾温度已调低1.5度，现在22.5度", 1);
+        assertReply("相对高半度", ctrl, "温度调高半度", "主驾温度已调高0.5度，现在23度", 1);
+        assertReply("相对高一点默认1度", ctrl, "调高一点", "主驾温度已调高1度，现在24度", 1);
+        assertReply("副驾相对高两度", ctrl, "副驾调高两度", "副驾温度已调高2度，现在24度", 1);
+        assertReply("副驾相对低一度", ctrl, "副驾低一度", "副驾温度已调低1度，现在23度", 1);
+        assertReply("调高到26度走绝对", ctrl, "把温度调高到26度", "主驾温度已设为26度", 1);
+        ctrl.setTempAbsolute(1, 280);
+        MockDsiEnv.clearCalls();
+        assertReply("最高温边界", ctrl, "调高两度", "已经是最高28度", 0);
+
+        ctrl.setFanAbsolute(2);
+        MockDsiEnv.clearCalls();
+        assertReply("风大一点", ctrl, "风大一点", "空调风量已调到3档", 1);
+        assertReply("风小两档", ctrl, "风小两档", "空调风量已调到1档", 1);
+        assertReply("风速调高到4档走绝对", ctrl, "风速调高到4档", "空调风量已调到4档", 1);
+        assertReply("风速5档", ctrl, "风速调到五档", "空调风量已调到5档", 1);
+        assertReply("最大风适配7档", ctrl, "风速最大", "空调风量已调到7档", 1);
+        assertReply("风速3档中文", ctrl, "把空调风速调到三档", "空调风量已调到3档", 1);
+
+        ctrl.setSeatHeat(1, 3);
+        MockDsiEnv.clearCalls();
+        assertReply("座椅加热调低一档", ctrl, "座椅加热调低一档", "主驾座椅加热已调到2档", 1);
+        assertReply("座椅加热调高到3档走绝对", ctrl, "座椅加热调高到3档", "主驾座椅加热已调到3档", 1);
+
+        // 5. 除雾（含 Siri 错字容错）、吹风方向、A/C、ECO、AirCare、循环、自动、同步、状态
+        assertReply("前窗储物容错", ctrl, "打开前窗储物", "前挡除雾已打开", 1);
+        assertReply("后窗储物容错", ctrl, "打开后窗储物", "后挡加热已打开", 1);
+        assertReply("前后除雾并列", ctrl, "打开前挡除雾和后挡除雾", "前后挡除雾已打开", 2);
+        assertReply("关闭除雾", ctrl, "关闭除雾", "前后挡除雾已关闭", 2);
+        assertReply("吹脸", ctrl, "调成吹脸", "已调为吹脸", 2);
+        assertReply("副驾吹脚", ctrl, "副驾吹脚", "副驾已调为吹脚", 1);
+        assertReply("吹脸和吹脚", ctrl, "吹脸和吹脚", "已调为吹脸和吹脚", 2);
+        assertReply("吹玻璃", ctrl, "吹挡风玻璃", "已调为吹挡风玻璃", 2);
+        assertReply("自动风向", ctrl, "自动风向", "吹风方向已设为自动", 2);
+        assertReply("打开空气净化", ctrl, "打开Air Care", "空气净化已打开", 1);
+        assertReply("打开节能空调", ctrl, "打开ECO空调", "节能空调已打开", 1);
+        assertReply("关闭制冷", ctrl, "关闭A/C", "制冷已关闭", 1);
+        assertReply("打开内循环", ctrl, "打开内循环", "内循环已打开", 1);
+        assertReply("切换外循环", ctrl, "切换外循环", "外循环已打开", 1);
+        assertReply("打开自动空调", ctrl, "打开自动空调", "自动空调已打开", 2);
+        assertReply("打开温区同步", ctrl, "打开温区同步", "温区同步已打开", 1);
+        assertReply("关闭空调", ctrl, "把空调关了", "空调已关闭", 1);
+        assertReply("打开空调", ctrl, "打开空调", "空调已打开", 1);
+        assertReply("查询状态", ctrl, "现在空调什么状态", "主驾", 0);
+
+        // 6. 复杂多指令复合句
+        assertReply("复合句1", ctrl, "在车上打开座椅加热，把副驾驶空调调到24度", "主驾座椅加热已调到3档，副驾温度已设为24度", 2);
+        assertReply("复合句2", ctrl, "关闭座椅加热和座椅通风", "主驾座椅加热已关闭，主驾座椅通风已关闭", 2);
+        assertReply("复合句3", ctrl, "打开座椅加热和前窗储物", "主驾座椅加热已调到3档，前挡除雾已打开", 2);
+        assertReply("复合句无标点", ctrl, "座椅加热2档副驾24度风速3档", "主驾座椅加热已调到2档，副驾温度已设为24度，空调风量已调到3档", 3);
+
+        // 7. 闲聊不误触发
+        assertReply("闲聊不误触", ctrl, "今天天气怎么样", "没听懂", 0);
+
+        // 8. 切换为【低配无座椅通风】与【高配四区+方向盘加热】测试动态自适应
+        MockDsiEnv.pushLowSpecNoVentViewOptions();
+        assertReply("低配无座椅通风", ctrl, "打开座椅通风", "未配备主驾座椅通风", 0);
+
+        MockDsiEnv.pushHighSpec4ZoneSwhViewOptions();
+        assertReply("高配方向盘加热", ctrl, "打开方向盘加热", "方向盘加热已调到3档", 1);
+        assertReply("高配后排24度", ctrl, "后排空调调到24度", "后排温度已设为24度", 3); // ensureRow2On + z3 + z4
+
+        // 恢复双区配置做 HTTP 测试
+        MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+
+        // 9. 物理网卡安全隔离测试
+        MdnsResponder mdns = new MdnsResponder();
+        check("CarPlay peer bcm0", mdns.isCarPlayPeer(InetAddress.getByName("10.174.189.2")), "bcm0");
+        check("CarPlay peer bcm1", mdns.isCarPlayPeer(InetAddress.getByName("10.173.189.9")), "bcm1");
+        check("CarPlay peer wired", mdns.isCarPlayPeer(InetAddress.getByName("169.254.10.20")), "carplay0");
+        check("CarPlay peer lo", mdns.isCarPlayPeer(InetAddress.getByName("127.0.0.1")), "lo");
+        check("Reject 192.168 LAN", !mdns.isCarPlayPeer(InetAddress.getByName("192.168.1.100")), "lan");
+        check("Reject public IP", !mdns.isCarPlayPeer(InetAddress.getByName("8.8.8.8")), "public");
+
+        // 10. RFC 6762 mDNS 编解码验证
+        testMdnsPackets();
+
+        // 11. 真实本地 TCP HTTP Server 端到端测试
+        int testPort = 16101;
+        VoiceHttpServer srv = new VoiceHttpServer(ctrl, mdns, testPort);
+        srv.start();
+        Thread.sleep(200L);
+        try {
+            String ping = httpReq(testPort, "GET", "/ping", null, null);
+            check("HTTP /ping", ping.indexOf("200 OK") >= 0 && ping.endsWith("ok"), ping);
+
+            String html = httpReq(testPort, "GET", "/", null, null);
+            check("HTTP GET / light page", html.indexOf("200 OK") >= 0 && html.indexOf("途锐 Ultra · 遥控面板") >= 0 && html.indexOf("toggle_map") >= 0 && html.indexOf("/shortcut/ai") >= 0, html);
+
+            String caps = httpReq(testPort, "GET", "/caps", null, null);
+            check("HTTP GET /caps JSON", caps.indexOf("\"hasAirCare\":true") >= 0 && caps.indexOf("\"hasRow2\":false") >= 0, caps);
+
+            String postJson = httpReq(testPort, "POST", "/voice", "application/json; charset=utf-8",
+                "{\"q\":\"在车上打开座椅加热，把副驾驶空调调到24度\"}");
+            check("HTTP POST /voice JSON", postJson.indexOf("主驾座椅加热已调到3档，副驾温度已设为24度") >= 0, postJson);
+
+            String postEsc = httpReq(testPort, "POST", "/voice", "application/json",
+                "{\"q\":\"\\u6253\\u5f00\\u524d\\u6321\\u9664\\u96fe\"}");
+            check("HTTP POST /voice JSON \\uXXXX", postEsc.indexOf("前挡除雾已打开") >= 0, postEsc);
+
+            String postPlain = httpReq(testPort, "POST", "/voice", "text/plain; charset=utf-8", "副驾调高两度");
+            check("HTTP POST /voice plain UTF-8", postPlain.indexOf("副驾温度已调高2度，现在26度") >= 0, postPlain);
+
+            String getEnc = httpReq(testPort, "GET", "/voice?q=" + URLEncoder.encode("风速调到三档", "UTF-8"), null, null);
+            check("HTTP GET /voice?q=UTF-8", getEnc.indexOf("空调风量已调到3档") >= 0, getEnc);
+
+            // 12. HTTP/1.1 Keep-Alive 单连接连续复用 15 次 + 并发第二连接无阻塞验证
+            testKeepAliveReuse(testPort);
+        } finally {
+            srv.stop();
+        }
+
+        // 13. PttSiriInterceptor v4 (IntObjectMultimap + $Proxy DialogActivatorManager + KeyHandler 实车字节码行为)
+        testPttSiriInterceptor();
+
+        // 14. HomeKit 守护进程启动参数（--iface auto，禁止写死 10.174.189.1）与退避重拉策略校验
+        testHomeKitWatchdogConfig();
+
+        // 15. v2.0 全车扩展控车、多意图复合句、驻车联锁、Toast 写入、/snapshot 与 POST /ext 全面测试
+        testFullCarV2Extensions(ctrl, mdns);
+
+        // 16. 全车只读 DSI 能力与状态全量体检探针 GET /probe_all_vo 全链路验证
+        testProbeAllVo(ctrl, mdns);
+
+        System.out.println("=== VWVoiceClimate E2E: PASS=" + passCount + " FAIL=" + failCount + " ===");
+        if (failCount > 0) System.exit(1);
+    }
+
+    private static void testFullCarV2Extensions(ClimateController ctrl, MdnsResponder mdns) throws Exception {
+        VehicleExtController ext = ctrl.getExtController();
+        check("EXT 7 services bound", ext != null && ext.countBoundServices() == 7,
+            "bound=" + (ext != null ? ext.countBoundServices() : -1));
+
+        // 使用临时文件测试 dash.state 与 auto_ss_off（确认不再写 /tmp/hud_toast.json）
+        java.io.File tmpDash = java.io.File.createTempFile("vwvc_dash_", ".state");
+        java.io.File tmpSsFlag = java.io.File.createTempFile("vwvc_ss_", ".flag");
+        VehicleExtController.dashStatePath = tmpDash.getAbsolutePath();
+        VehicleExtController.autoSsOffFlagPath = tmpSsFlag.getAbsolutePath();
+
+        try {
+            // 15.1 启动自动静默关闭自动启停（存在 auto_ss_off 标志）
+            // 注意：extBoot 是临时实例，会覆盖 MockDsiEnv 里的静态 listener，测完必须恢复为 ctrl 主实例的 listener
+            org.dsi.ifc.carlight.DSICarLightListener savedLightLsn = MockDsiEnv.lightListener;
+            org.dsi.ifc.carseat.DSICarSeatListener savedSeatLsn = MockDsiEnv.seatListener;
+            org.dsi.ifc.cardrivingcharacteristics.DSICarDrivingCharacteristicsListener savedDriveLsn = MockDsiEnv.driveListener;
+            org.dsi.ifc.careco.DSICarEcoListener savedEcoLsn = MockDsiEnv.ecoListener;
+            org.dsi.ifc.carkombi.DSICarKombiListener savedKombiLsn = MockDsiEnv.kombiListener;
+            org.dsi.ifc.audio.DSISoundListener savedSoundLsn = MockDsiEnv.soundListener;
+            org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener savedParkingLsn = MockDsiEnv.parkingListener;
+            int savedParkingSet = MockDsiEnv.parkingSetCount;
+            MockDsiEnv.clearCalls();
+            VehicleExtController extBoot = new VehicleExtController();
+            extBoot.tryBindMissing(1);
+            boolean autoSsCalled = MockDsiEnv.calls.toString().indexOf("startStop(false)") >= 0;
+            check("Boot auto_ss_off calls setEAStartStop(false)", autoSsCalled, MockDsiEnv.calls.toString());
+            MockDsiEnv.lightListener = savedLightLsn;
+            MockDsiEnv.seatListener = savedSeatLsn;
+            MockDsiEnv.driveListener = savedDriveLsn;
+            MockDsiEnv.ecoListener = savedEcoLsn;
+            MockDsiEnv.kombiListener = savedKombiLsn;
+            MockDsiEnv.soundListener = savedSoundLsn;
+            MockDsiEnv.parkingListener = savedParkingLsn;
+            MockDsiEnv.parkingSetCount = savedParkingSet;
+
+            // 15.2 写入模拟行驶态 dash.state（D4 挡 48.5 km/h，含胎压/油量/三温）
+            writeTextFile(tmpDash,
+                "n=10 spd=48.5 gm=4 gc=4 rpm=1650 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+
+            // 15.3 一句话多意图并发解析与执行（核心场景）
+            java.io.File legacyToast = new java.io.File("/tmp/hud_toast.json");
+            legacyToast.delete();
+            ctrl.setTempAbsolute(1, 220);
+            MockDsiEnv.clearCalls();
+            String multiReply = VoiceParser.parseAndExecute(
+                "我有点冷，主驾调高两度、打开主驾座椅按摩、把氛围灯换成暖橙色、顺便报一下胎压", ctrl);
+            check("Multi-intent temp +2 -> 24", multiReply.indexOf("主驾温度已调高2度，现在24度") >= 0, multiReply);
+            check("Multi-intent drv massage on", multiReply.indexOf("主驾座椅按摩已打开") >= 0, multiReply);
+            check("Multi-intent ambient warm orange", multiReply.indexOf("氛围灯已切换为暖橙色") >= 0, multiReply);
+            check("Multi-intent tire pressure report", multiReply.indexOf("左前2.5") >= 0 && multiReply.indexOf("右后2.4") >= 0, multiReply);
+            check("Multi-intent no double temp adjust", multiReply.indexOf("现在26度") < 0, multiReply);
+
+            // 15.4 确认已彻底移除废弃的 /tmp/hud_toast.json 写入残留
+            check("No legacy hud_toast.json written", !legacyToast.exists(), "legacy toast exists");
+
+            // 15.5 单独情绪前缀（无显式温度）应体贴调高 2 度
+            ctrl.setTempAbsolute(1, 220);
+            assertReply("单句我有点冷", ctrl, "我有点冷", "主驾温度已调高2度，现在24度", 1);
+
+            // 15.6 氛围灯 MLB Evo 原厂色盘吸附 + BAP txId/防死循环 + OSGi 非public实现类+ungetService + 冷启防灭按键背光 + 口语边界
+            // 15.6a P1-3 冷启未收 IntLightViewOptions 前关氛围灯严禁误调 lightBright(0,false) 灭按键背光！
+            {
+                org.dsi.ifc.carlight.DSICarLightListener sL = MockDsiEnv.lightListener;
+                org.dsi.ifc.carseat.DSICarSeatListener sS = MockDsiEnv.seatListener;
+                org.dsi.ifc.cardrivingcharacteristics.DSICarDrivingCharacteristicsListener sD = MockDsiEnv.driveListener;
+                org.dsi.ifc.careco.DSICarEcoListener sE = MockDsiEnv.ecoListener;
+                org.dsi.ifc.carkombi.DSICarKombiListener sK = MockDsiEnv.kombiListener;
+                org.dsi.ifc.audio.DSISoundListener sSo = MockDsiEnv.soundListener;
+                org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener sP = MockDsiEnv.parkingListener;
+                int sPSet = MockDsiEnv.parkingSetCount;
+                VehicleExtController extCold = new VehicleExtController();
+                extCold.tryBindMissing(1);
+                MockDsiEnv.clearCalls();
+                String coldOff = extCold.setAmbientOn(false);
+                check("Cold-boot ambient OFF before IntLightViewOptions refuses blind lightBright(0)",
+                    coldOff.indexOf("尚未就绪") >= 0 && MockDsiEnv.calls.toString().indexOf("lightBright(") < 0,
+                    coldOff + " " + MockDsiEnv.calls);
+                MockDsiEnv.lightListener = sL; MockDsiEnv.seatListener = sS; MockDsiEnv.driveListener = sD;
+                MockDsiEnv.ecoListener = sE; MockDsiEnv.kombiListener = sK; MockDsiEnv.soundListener = sSo; MockDsiEnv.parkingListener = sP;
+                MockDsiEnv.parkingSetCount = sPSet;
+            }
+            // 15.6b P1-1 安装模拟 OSGi BundleContext（返回包级私有 SkinInformationAsyncValueSetterService 实现并校验 ungetService）
+            final int[] osgiCounts = new int[] { 0, 0 }; // [0]=getService, [1]=ungetService
+            final org.osgi.framework.ServiceReference mockSkinRef = new org.osgi.framework.ServiceReference() {};
+            de.vw.mib.configuration.MockSkinSetterFactory.reset();
+            final Object privateSkinSetter = de.vw.mib.configuration.MockSkinSetterFactory.createPrivateImpl();
+            org.osgi.framework.BundleContext mockBc = new org.osgi.framework.BundleContext() {
+                public org.osgi.framework.ServiceReference getServiceReference(String clazz) {
+                    if ("de.vw.mib.configuration.SkinInformationAsyncValueSetterService".equals(clazz)) return mockSkinRef;
+                    return null;
+                }
+                public Object getService(org.osgi.framework.ServiceReference ref) {
+                    if (ref == mockSkinRef) { osgiCounts[0]++; return privateSkinSetter; }
+                    return null;
+                }
+                public boolean ungetService(org.osgi.framework.ServiceReference ref) {
+                    if (ref == mockSkinRef) { osgiCounts[1]++; return true; }
+                    return false;
+                }
+            };
+            java.lang.reflect.Field bcField = Activator.class.getDeclaredField("bundleContext");
+            bcField.setAccessible(true);
+            bcField.set(null, mockBc);
+
+            MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+            MockDsiEnv.clearCalls();
+            // 模拟实车 MLB Evo 返回原厂 RGB 色盘（12 色测试分页 <=10/批 + txId 防串台 + 重复 startElement 防死循环）
+            MockDsiEnv.lightListener.updateIntLightRGBColorListTotalNumberOfElements(12, 1);
+            check("BAP RGB list page 1 <=10", MockDsiEnv.calls.toString().indexOf("reqRgbList(0,10)") >= 0, MockDsiEnv.calls.toString());
+            org.dsi.ifc.carlight.IntLightRGBColorListRA0[] page1 = new org.dsi.ifc.carlight.IntLightRGBColorListRA0[10];
+            for (int ri = 0; ri < 10; ri++) {
+                org.dsi.ifc.carlight.IntLightRGBValues rv = new org.dsi.ifc.carlight.IntLightRGBValues();
+                rv.baseColorRed = (ri == 9) ? 240 : (ri * 20);
+                rv.baseColorGreen = (ri == 9) ? 110 : (200 - ri * 15);
+                rv.baseColorBlue = (ri == 9) ? 18 : 250;
+                page1[ri] = new org.dsi.ifc.carlight.IntLightRGBColorListRA0(ri + 1, rv);
+            }
+            // P1-2a 陌生 transactionID=9（模拟原厂 HMI 刷页广播）绝不触发我们额外续页！
+            MockDsiEnv.clearCalls();
+            MockDsiEnv.lightListener.responseIntLightRGBColorListRA0(
+                new org.dsi.ifc.global.CarArrayListUpdateInfo(1, 9, 0, 1, 0, 10), page1);
+            check("BAP foreign txId=9 does not trigger duplicate paging",
+                MockDsiEnv.calls.toString().indexOf("reqRgbList(") < 0, MockDsiEnv.calls.toString());
+            // 正常 txId=1 返回第 1 页 -> 续拉第 2 页 (10,2)
+            MockDsiEnv.clearCalls();
+            MockDsiEnv.lightListener.responseIntLightRGBColorListRA0(
+                new org.dsi.ifc.global.CarArrayListUpdateInfo(1, 1, 0, 1, 0, 10), page1);
+            check("BAP RGB list page 2 (10,2)", MockDsiEnv.calls.toString().indexOf("reqRgbList(10,2)") >= 0, MockDsiEnv.calls.toString());
+            // P1-2b 模拟异常：txId=2 但重复返回 startElement=0（未推进）-> 必须立即停止续页防死循环！
+            MockDsiEnv.clearCalls();
+            MockDsiEnv.lightListener.responseIntLightRGBColorListRA0(
+                new org.dsi.ifc.global.CarArrayListUpdateInfo(1, 2, 0, 1, 0, 10), page1);
+            check("BAP non-advancing startElement stops paging (no loop)",
+                MockDsiEnv.calls.toString().indexOf("reqRgbList(") < 0, MockDsiEnv.calls.toString());
+            // 补齐第 2 页原厂红/蓝（广播入表照常更新缓存）
+            org.dsi.ifc.carlight.IntLightRGBValues redFactory = new org.dsi.ifc.carlight.IntLightRGBValues();
+            redFactory.baseColorRed = 230; redFactory.baseColorGreen = 22; redFactory.baseColorBlue = 22;
+            org.dsi.ifc.carlight.IntLightRGBValues blueFactory = new org.dsi.ifc.carlight.IntLightRGBValues();
+            blueFactory.baseColorRed = 15; blueFactory.baseColorGreen = 95; blueFactory.baseColorBlue = 245;
+            MockDsiEnv.lightListener.responseIntLightRGBColorListRA0(
+                new org.dsi.ifc.global.CarArrayListUpdateInfo(1, 2, 0, 1, 10, 2),
+                new org.dsi.ifc.carlight.IntLightRGBColorListRA0[] {
+                    new org.dsi.ifc.carlight.IntLightRGBColorListRA0(11, redFactory),
+                    new org.dsi.ifc.carlight.IntLightRGBColorListRA0(12, blueFactory)
+                });
+            // 选红色必须吸附到原厂色盘 (230,22,22)、通过接口调用包级私有 HMI setter 且 ungetService 零泄漏！
+            MockDsiEnv.clearCalls();
+            String redRep = ext.setAmbientHueSat(0.0, 100.0);
+            String redCalls = MockDsiEnv.calls.toString();
+            check("Ambient snaps to factory RGB (230,22,22) & never sends profile(20)",
+                redRep.indexOf("红") >= 0 && redCalls.indexOf("lightRgb(230,22,22)") >= 0
+                && redCalls.indexOf("lightProfile(20)") < 0 && redCalls.indexOf("lightContour(") < 0, redCalls);
+            check("P1-1 HMI SkinInformation private impl invoked & ungetService balanced",
+                de.vw.mib.configuration.MockSkinSetterFactory.callCount == 1
+                && de.vw.mib.configuration.MockSkinSetterFactory.lastR == 230
+                && de.vw.mib.configuration.MockSkinSetterFactory.lastG == 22
+                && de.vw.mib.configuration.MockSkinSetterFactory.lastB == 22
+                && osgiCounts[0] == 1 && osgiCounts[1] == 1,
+                "calls=" + de.vw.mib.configuration.MockSkinSetterFactory.callCount
+                + " rgb=" + de.vw.mib.configuration.MockSkinSetterFactory.lastR + "," + de.vw.mib.configuration.MockSkinSetterFactory.lastG + "," + de.vw.mib.configuration.MockSkinSetterFactory.lastB
+                + " get/unget=" + osgiCounts[0] + "/" + osgiCounts[1]);
+            bcField.set(null, null);
+            // 语音按颜色名选“红色”也必须按 RGB 最近邻命中原厂表 #11 (230,22,22)，不按内置下标 20 错位！
+            MockDsiEnv.clearCalls();
+            String redNameRep = VoiceParser.parseAndExecute("把氛围灯换成红色", ctrl);
+            check("Voice color name snaps by RGB nearest not array index",
+                redNameRep.indexOf("红") >= 0 && MockDsiEnv.calls.toString().indexOf("lightRgb(230,22,22)") >= 0,
+                redNameRep + " " + MockDsiEnv.calls);
+            // MLB Evo 关闭氛围灯必须走 ActiveProfile(8)，绝不调 lightBright(0,false) 灭按键背光！
+            MockDsiEnv.clearCalls();
+            String ambOffRep = VoiceParser.parseAndExecute("关闭氛围灯", ctrl);
+            String ambOffCalls = MockDsiEnv.calls.toString();
+            check("MLB Evo ambient OFF uses lightProfile(8) without lightBright(0)",
+                ambOffRep.indexOf("已关闭") >= 0 && ambOffCalls.indexOf("lightProfile(8)") >= 0
+                && ambOffCalls.indexOf("lightBright(") < 0, ambOffCalls);
+            MockDsiEnv.clearCalls();
+            String hsRep = ext.setAmbientHueSat(28.0, 92.0);
+            check("Ambient HSV->nearest warm orange & wakes MLB Evo Profile(1)",
+                (hsRep.indexOf("暖橙") >= 0 || hsRep.indexOf("橙") >= 0)
+                && MockDsiEnv.calls.toString().indexOf("lightProfile(1)") >= 0, hsRep + " " + MockDsiEnv.calls);
+            assertReply("氛围灯亮度50%", ctrl, "把氛围灯亮度调到50%", "氛围灯亮度已调到50%", -1);
+            check("MLB Evo brightness uses lightIllum(1,50)", MockDsiEnv.calls.toString().indexOf("lightIllum(1,50)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("氛围灯亮度中文五十", ctrl, "把氛围灯亮度调到五十", "氛围灯亮度已调到50%", -1);
+            assertReply("氛围灯亮度相对调低一点", ctrl, "把氛围灯亮度调低一点", "氛围灯亮度已调到30%", -1);
+            assertReply("氛围灯亮度调高到80%", ctrl, "把氛围灯亮度调高到80%", "氛围灯亮度已调到80%", -1);
+            assertReply("氛围灯亮度调低到20%", ctrl, "把氛围灯亮度调低到20%", "氛围灯亮度已调到20%", -1);
+            assertReply("副驾敲击按摩3档", ctrl, "打开副驾敲击按摩3档", "副驾座椅按摩已打开（敲击3档）", -1);
+            assertReply("运动模式", ctrl, "切换运动模式", "驾驶模式已切换为运动模式", 1);
+            check("Sport mode sends real MH2p DYNAMIC=3", MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("关闭运动模式退回标准", ctrl, "关闭运动模式", "驾驶模式已切换为标准模式", 1);
+            check("Close sport mode sends NORMAL=2", MockDsiEnv.calls.toString().indexOf("driveMode(2)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("越野模式", ctrl, "切换越野模式", "驾驶模式已切换为越野模式", 1);
+            check("Offroad mode sends real MH2p OFFROAD=4", MockDsiEnv.calls.toString().indexOf("driveMode(4)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("空悬升高", ctrl, "把底盘升高", "空气悬挂举升模式已打开", 1);
+            assertReply("空气悬挂口语升高", ctrl, "打开空气悬挂", "空气悬挂举升模式已打开", 1);
+            assertReply("空气悬挂口语关闭", ctrl, "关闭空气悬挂", "空气悬挂已恢复标准高度", 1);
+            assertReply("空气悬挂最高打开", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
+            assertReply("空气悬挂最高关闭", ctrl, "关闭空气悬挂最高", "空气悬挂已恢复标准高度", 1);
+            assertReply("装卸降低模式", ctrl, "打开装卸模式", "空气悬挂装卸降低模式已打开", 1);
+            assertReply("空气悬挂最低打开", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
+            assertReply("空气悬挂最低关闭", ctrl, "关闭空气悬挂最低", "空气悬挂已退出装卸模式", 1);
+            assertReply("关闭自动启停", ctrl, "关闭自动启停", "自动启停已关闭", 1);
+            assertReply("HUD雪地模式", ctrl, "打开HUD雪地模式", "HUD雪地蓝配色已打开", 1);
+            check("HUD snow mode sends setHUDColour(design=0, col=1)", MockDsiEnv.calls.toString().indexOf("hudColor(0,1)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD亮度80%", ctrl, "把抬头显示亮度调到80%", "抬头显示亮度已调到80%", 1);
+            check("HUD brightness sends hudBright(80)", MockDsiEnv.calls.toString().indexOf("hudBright(80)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD亮度相对调高一点", ctrl, "把HUD亮度调高一点", "抬头显示亮度已调到100%", 1);
+            check("HUD brightness relative +20 from 80 -> 100", MockDsiEnv.calls.toString().indexOf("hudBright(100)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度调高一点", ctrl, "把HUD高度调高一点", "抬头显示高度已调到65%", 1);
+            check("HUD height relative +15 from 50 -> 65", MockDsiEnv.calls.toString().indexOf("hudHeight(65)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度带百分号80%", ctrl, "把HUD高度调到80%", "抬头显示高度已调到80%", 1);
+            check("HUD height with % sends hudHeight(80) not hudBright", MockDsiEnv.calls.toString().indexOf("hudHeight(80)") >= 0 && MockDsiEnv.calls.toString().indexOf("hudBright(") < 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度相对升高10", ctrl, "把HUD高度升高10", "抬头显示高度已调到90%", 1);
+            check("HUD height relative +10 from 80 -> 90", MockDsiEnv.calls.toString().indexOf("hudHeight(90)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度调低到20%", ctrl, "把HUD高度调低到20%", "抬头显示高度已调到20%", 1);
+            check("HUD height absolute low-to 20%", MockDsiEnv.calls.toString().indexOf("hudHeight(20)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度调高到80%", ctrl, "把HUD高度调高到80%", "抬头显示高度已调到80%", 1);
+            check("HUD height absolute high-to 80%", MockDsiEnv.calls.toString().indexOf("hudHeight(80)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("HUD高度中文八十", ctrl, "把HUD高度调到八十", "抬头显示高度已调到80%", 1);
+            assertReply("HUD高度最低", ctrl, "HUD高度调到最低", "抬头显示高度已调到0%", 1);
+            check("HUD height min -> 0", MockDsiEnv.calls.toString().indexOf("hudHeight(0)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("丹拿动感音效", ctrl, "丹拿音效切换动感模式", "丹拿音效已切换为动感模式", 1);
+            assertReply("丹拿主驾声场", ctrl, "音响声场设为主驾聚焦", "音响声场焦点已设为主驾聚焦", 1);
+            assertReply("空调柔和模式", ctrl, "空调设成柔和模式", "空调吹风风格已设为柔和模式", 2);
+            assertReply("查询油量续航", ctrl, "还剩多少油", "剩余油量68%，续航约540公里", 0);
+            assertReply("查询三温", ctrl, "查一下机油温度", "机油92度，冷却液90度，变速箱76度", 0);
+
+            // 15.7 只读车窗/天窗/车门/后备箱未关检测 + 诚实拒绝软件弹开后备箱（CR7 实车验证）
+            writeTextFile(tmpDash, "n=12 spd=0.0 gm=1 gc=0 rpm=750 oil=90 cool=89 gbt=75 cab=22.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            MockDsiEnv.clearCalls();
+            String bootHonest = VoiceParser.parseAndExecute("打开后备箱", ctrl);
+            check("Voice open trunk honestly reports read-only on CR7 with 0 DSI writes",
+                bootHonest.indexOf("未配备") >= 0 && bootHonest.indexOf("已关闭") >= 0 && MockDsiEnv.callCount() == 0,
+                "reply=" + bootHonest + " calls=" + MockDsiEnv.callCount());
+
+            String closedQuery = VoiceParser.parseAndExecute("车窗和天窗关了吗", ctrl);
+            check("Voice query openings all closed",
+                closedQuery.indexOf("均已关闭") >= 0 && closedQuery.indexOf("未配备") < 0 && MockDsiEnv.callCount() == 0, closedQuery);
+
+            // P1-1 红队回归：组合查询不拆碎、无标点混排不吃调温、关闭后备箱/打开车门不答非所问、肯定式问句不漏判
+            String comboQuery = VoiceParser.parseAndExecute("车窗、天窗、后备箱关了吗", ctrl);
+            check("P1-1 combo query '车窗、天窗、后备箱关了吗' single clean reply",
+                comboQuery.indexOf("均已关闭") >= 0 && comboQuery.indexOf("未配备") < 0 && comboQuery.indexOf("，") < 0, comboQuery);
+            String winBootQuery = VoiceParser.parseAndExecute("车窗和后备箱关了吗", ctrl);
+            check("P1-1 '车窗和后备箱关了吗' single clean reply",
+                winBootQuery.indexOf("均已关闭") >= 0 && winBootQuery.indexOf("未配备") < 0, winBootQuery);
+            String askOpen1 = VoiceParser.parseAndExecute("后备箱开了吗", ctrl);
+            String askOpen2 = VoiceParser.parseAndExecute("车窗开着吗", ctrl);
+            check("P1-1 affirmative questions '后备箱开了吗'/'车窗开着吗' route to query",
+                askOpen1.indexOf("均已关闭") >= 0 && askOpen2.indexOf("均已关闭") >= 0, askOpen1 + " | " + askOpen2);
+            String closeBootRep = VoiceParser.parseAndExecute("关闭后备箱", ctrl);
+            String openDoorRep = VoiceParser.parseAndExecute("打开车门", ctrl);
+            check("P1-1 '关闭后备箱'/'打开车门' target-accurate reply",
+                closeBootRep.indexOf("后备箱") >= 0 && closeBootRep.indexOf("车窗天窗") < 0
+                && openDoorRep.indexOf("车门") >= 0 && openDoorRep.indexOf("车窗天窗") < 0,
+                closeBootRep + " | " + openDoorRep);
+            MockDsiEnv.clearCalls();
+            String noPunctMix = VoiceParser.parseAndExecute("主驾24度车窗关了吗", ctrl);
+            check("P1-1 no-punct '主驾24度车窗关了吗' executes temp AND openings query",
+                noPunctMix.indexOf("24度") >= 0 && noPunctMix.indexOf("均已关闭") >= 0 && MockDsiEnv.callCount() == 1, noPunctMix);
+
+            // 模拟车窗未关 + 天窗未关（4 参 updateAirconPureAirExtended）& 后备箱未关（updateVPSVideoInfo）
+            org.dsi.ifc.caraircondition.AirconPureAirSetup paSetup = new org.dsi.ifc.caraircondition.AirconPureAirSetup();
+            MockDsiEnv.listener.updateAirconPureAirExtended(
+                paSetup, 0, new org.dsi.ifc.caraircondition.AirconPureAirMessages(true, false, true), 1);
+            MockDsiEnv.parkingListener.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(true), 1);
+            // P1-4 红队回归：VPS 已报后备箱未关时，PDC 发回一条 false 绝不能误消警覆盖 true！
+            MockDsiEnv.parkingListener.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), 1);
+            // 随后发一条 invalid(flag=2) 回调必须被忽略，不覆盖已确认的 true！
+            MockDsiEnv.listener.updateAirconPureAirExtended(
+                paSetup, 0, new org.dsi.ifc.caraircondition.AirconPureAirMessages(false, false, false), 2);
+            MockDsiEnv.parkingListener.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(false), 2);
+            String openQuery = VoiceParser.parseAndExecute("查一下车窗有没有关", ctrl);
+            check("Voice query openings alerts window/roof/trunk & ignores PDC stale false & validFlag=2",
+                openQuery.indexOf("车窗") >= 0 && openQuery.indexOf("天窗") >= 0 && openQuery.indexOf("后备箱") >= 0
+                && openQuery.indexOf("车门") < 0, openQuery);
+
+            // 15.10 HTTP 6001 新增端点：GET /snapshot (含忘关字段与告警), GET /state, POST /ext
+            int port2 = 16102;
+            VoiceHttpServer srv2 = new VoiceHttpServer(ctrl, mdns, port2);
+            srv2.start();
+            Thread.sleep(200L);
+            try {
+                String snapOpen = httpReq(port2, "GET", "/snapshot", null, null);
+                check("HTTP GET /snapshot forgetAlert when windows/roof/trunk open",
+                    snapOpen.indexOf("200 OK") >= 0
+                    && snapOpen.indexOf("\"windowsOpen\":true") >= 0
+                    && snapOpen.indexOf("\"roofOpen\":true") >= 0
+                    && snapOpen.indexOf("\"doorsOpen\":false") >= 0
+                    && snapOpen.indexOf("\"trunkOpen\":true") >= 0
+                    && snapOpen.indexOf("\"openingsKnown\":true") >= 0
+                    && snapOpen.indexOf("\"forgetAlert\":\"未关闭提醒：车窗、天窗、后备箱未关！\"") >= 0
+                    && snapOpen.indexOf("\"summary\":\"⚠️ 未关闭提醒：车窗、天窗、后备箱未关！") >= 0, snapOpen);
+
+                // 两路（VPS + PDC）都报关闭后 forgetAlert 才归零清空；且单测 PDC 单独报 true 也可触发后备箱未关
+                MockDsiEnv.parkingListener.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(false), 1);
+                MockDsiEnv.parkingListener.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(true), 1);
+                String pdcOnlySnap = httpReq(port2, "GET", "/snapshot", null, null);
+                check("P1-4 PDCInfo alone can raise trunkOpen=true when VPS is false",
+                    pdcOnlySnap.indexOf("\"trunkOpen\":true") >= 0 && pdcOnlySnap.indexOf("后备箱") >= 0, pdcOnlySnap);
+
+                MockDsiEnv.listener.updateAirconPureAirExtended(
+                    paSetup, 0, new org.dsi.ifc.caraircondition.AirconPureAirMessages(false, false, false), 1);
+                MockDsiEnv.parkingListener.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), 1);
+
+                String snap = httpReq(port2, "GET", "/snapshot", null, null);
+                check("HTTP GET /snapshot 200 & complete fields + closed check",
+                    snap.indexOf("200 OK") >= 0 && snap.indexOf("\"parked\":true") >= 0
+                    && snap.indexOf("\"fuelPct\":68") >= 0 && snap.indexOf("\"rangeKm\":540") >= 0
+                    && snap.indexOf("\"oilTempC\":90") >= 0 && snap.indexOf("\"tires\":{\"fl\":2.5") >= 0
+                    && snap.indexOf("\"windowsOpen\":false") >= 0 && snap.indexOf("\"trunkOpen\":false") >= 0
+                    && snap.indexOf("\"forgetAlert\":\"\"") >= 0
+                    && snap.indexOf("闭锁检查：车窗/天窗/车门/后备箱已关闭") >= 0
+                    && snap.indexOf("\"ambient\":{") >= 0 && snap.indexOf("\"drive\":{") >= 0
+                    && snap.indexOf("\"summary\":\"") >= 0 && snap.indexOf("68%") >= 0, snap);
+
+                // 验证 :6001 首页清爽浅色大按钮遥控面板 + 折叠区 2 条已签名 .shortcut 文件直下（无废弃 btnBoot 与 /shortcut/sync）
+                String homeHtml = httpReq(port2, "GET", "/", null, null);
+                check("HTTP GET / contains light big-button remote panel & folded 2 shortcuts (no boot/sync)",
+                    homeHtml.indexOf("200 OK") >= 0
+                    && homeHtml.indexOf("drive_mode_next") >= 0
+                    && homeHtml.indexOf("toggle_map") >= 0
+                    && homeHtml.indexOf("drv_temp_delta") >= 0
+                    && homeHtml.indexOf("Math.min(28") >= 0
+                    && homeHtml.indexOf("ambient_brightness_delta") >= 0
+                    && homeHtml.indexOf("<details>") >= 0
+                    && homeHtml.indexOf("/shortcut/ai") >= 0
+                    && homeHtml.indexOf("/shortcut/snapshot") >= 0
+                    && homeHtml.indexOf("/shortcut/sync") < 0
+                    && homeHtml.indexOf("btnBoot") < 0, homeHtml);
+
+                // 确认废弃的 /shortcut/sync 返回 404
+                String sync404 = httpReq(port2, "GET", "/shortcut/sync", null, null);
+                check("HTTP GET /shortcut/sync removed -> 404", sync404.indexOf("404 Not Found") >= 0, sync404);
+
+                // P1-1 & 收尾回归 2：验证低配单模式拒绝 + 顺序循环 + 复合句不吃“再切” + 关闭前缀不误伤切换
+                MockDsiEnv.clearCalls();
+                String unequipSnow = ctrl.getExtController().setDriveMode("snow");
+                check("P1-1 unequipped snow mode rejected with 0 DSI writes",
+                    unequipSnow.indexOf("未配备雪地模式") >= 0 && MockDsiEnv.callCount() == 0,
+                    unequipSnow + " " + MockDsiEnv.calls);
+                ctrl.getExtController().setDriveMode("normal");
+                MockDsiEnv.clearCalls();
+                String cyc1 = VoiceParser.parseAndExecute("切换驾驶模式", ctrl);
+                check("Voice cycle drive mode normal -> sport",
+                    cyc1.indexOf("运动模式") >= 0 && MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0,
+                    cyc1 + " " + MockDsiEnv.calls);
+                MockDsiEnv.clearCalls();
+                String cyc2 = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"drive_mode\",\"v\":\"next\"}");
+                check("HTTP /ext drive_mode=next sport -> offroad",
+                    cyc2.indexOf("200 OK") >= 0 && cyc2.indexOf("越野模式") >= 0 && MockDsiEnv.calls.toString().indexOf("driveMode(4)") >= 0,
+                    cyc2 + " " + MockDsiEnv.calls);
+                MockDsiEnv.clearCalls();
+                String cyc3 = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"drive_mode_next\",\"v\":\"1\"}");
+                check("HTTP /ext drive_mode_next offroad -> eco (skips unequipped snow/individual)",
+                    cyc3.indexOf("200 OK") >= 0 && cyc3.indexOf("经济模式") >= 0 && MockDsiEnv.calls.toString().indexOf("driveMode(5)") >= 0,
+                    cyc3 + " " + MockDsiEnv.calls);
+                // P1-2: 复合句“打开座椅加热，再切换驾驶模式”不吃“切”字（eco -> comfort）
+                MockDsiEnv.clearCalls();
+                String compoundCyc = VoiceParser.parseAndExecute("打开座椅加热，再切换驾驶模式", ctrl);
+                check("P1-2 compound '再切换驾驶模式' keeps verb & cycles eco -> comfort",
+                    compoundCyc.indexOf("舒适模式") >= 0 && MockDsiEnv.calls.toString().indexOf("driveMode(1)") >= 0,
+                    compoundCyc + " " + MockDsiEnv.calls);
+                // P1-2: “关闭自动启停和切换运动模式”与“关闭自动启停并切换运动模式”均不误继承“关闭”
+                MockDsiEnv.clearCalls();
+                String compoundOffAndSwitch = VoiceParser.parseAndExecute("关闭自动启停和切换运动模式", ctrl);
+                check("P1-2 '关闭自动启停和切换运动模式' does not inherit off into drive mode",
+                    compoundOffAndSwitch.indexOf("自动启停已关闭") >= 0
+                    && compoundOffAndSwitch.indexOf("运动模式") >= 0
+                    && MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0,
+                    compoundOffAndSwitch + " " + MockDsiEnv.calls);
+                MockDsiEnv.clearCalls();
+                String compoundBingSwitch = VoiceParser.parseAndExecute("关闭自动启停并切换运动模式", ctrl);
+                check("P1-2 '关闭自动启停并切换运动模式' splits cleanly & keeps verb",
+                    compoundBingSwitch.indexOf("自动启停已关闭") >= 0
+                    && compoundBingSwitch.indexOf("运动模式") >= 0
+                    && MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0,
+                    compoundBingSwitch + " " + MockDsiEnv.calls);
+                // 边界回归：hasDriveMode=true 但 7 个单模式全 false 时 cycleDriveMode 拒绝盲切且 0 DSI 写
+                {
+                    org.dsi.ifc.cardrivingcharacteristics.CharismaViewOptions emptyCvo = new org.dsi.ifc.cardrivingcharacteristics.CharismaViewOptions();
+                    emptyCvo.activeProfile = new org.dsi.ifc.global.CarViewOption(2);
+                    emptyCvo.profileComfort = new org.dsi.ifc.global.CarViewOption(0);
+                    emptyCvo.profileAutoNormal = new org.dsi.ifc.global.CarViewOption(0);
+                    emptyCvo.profileDynamic = new org.dsi.ifc.global.CarViewOption(0);
+                    emptyCvo.profileOffroadAllroad = new org.dsi.ifc.global.CarViewOption(0);
+                    emptyCvo.profileEfficiency = new org.dsi.ifc.global.CarViewOption(0);
+                    emptyCvo.profileRaceSport = new org.dsi.ifc.global.CarViewOption(0);
+                    MockDsiEnv.driveListener.updateCharismaViewOptions(emptyCvo, 1);
+                    MockDsiEnv.clearCalls();
+                    String emptyCyc = ctrl.getExtController().cycleDriveMode();
+                    check("cycleDriveMode refuses when all 7 individual modes are false",
+                        emptyCyc.indexOf("未配备可切换的驾驶模式") >= 0 && MockDsiEnv.callCount() == 0,
+                        emptyCyc + " " + MockDsiEnv.calls);
+                    MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+                }
+
+                // 收尾回归 3：验证「切换仪表地图」+ iOS Siri 中英混排空格「切回 CarPlay 地图」+ 复合句 + /ext toggle_map
+                java.io.File tmpToggle = java.io.File.createTempFile("vwcn_toggle_", ".flag");
+                tmpToggle.delete();
+                VehicleExtController.clusterTogglePath = tmpToggle.getAbsolutePath();
+                try {
+                    String mapVoice = VoiceParser.parseAndExecute("切换仪表地图", ctrl);
+                    check("Voice toggle cluster map writes trigger file",
+                        mapVoice.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists() && readTextFile(tmpToggle).indexOf("1") >= 0,
+                        mapVoice + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapCompound = VoiceParser.parseAndExecute("主驾24度，再切换仪表地图", ctrl);
+                    check("P1-2 compound '再切换仪表地图' writes trigger file",
+                        mapCompound.indexOf("24") >= 0 && mapCompound.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapCompound + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapBack = VoiceParser.parseAndExecute("切回CarPlay地图", ctrl);
+                    check("P1-2 '切回CarPlay地图' writes trigger file",
+                        mapBack.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapBack + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapSpaced = VoiceParser.parseAndExecute("切回 CarPlay 地图", ctrl);
+                    check("P1-A iOS Siri spaced '切回 CarPlay 地图' writes trigger file",
+                        mapSpaced.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapSpaced + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapTwoWord = VoiceParser.parseAndExecute("切回 Car Play 地图", ctrl);
+                    check("P1-A iOS Siri '切回 Car Play 地图' writes trigger file",
+                        mapTwoWord.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapTwoWord + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapSpacedCompound = VoiceParser.parseAndExecute("打开座椅加热，再切回 CarPlay 地图", ctrl);
+                    check("P1-A compound '打开座椅加热，再切回 CarPlay 地图' writes trigger file",
+                        mapSpacedCompound.indexOf("座椅加热") >= 0 && mapSpacedCompound.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapSpacedCompound + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapOffAndBack = VoiceParser.parseAndExecute("关闭自动启停和切回 CarPlay 地图", ctrl);
+                    check("P1-A '关闭自动启停和切回 CarPlay 地图' writes trigger file",
+                        mapOffAndBack.indexOf("自动启停已关闭") >= 0 && mapOffAndBack.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists(),
+                        mapOffAndBack + " exists=" + tmpToggle.exists());
+                    tmpToggle.delete();
+                    String mapExt = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"toggle_map\",\"v\":\"1\"}");
+                    check("HTTP /ext toggle_map writes trigger file",
+                        mapExt.indexOf("200 OK") >= 0 && mapExt.indexOf("\"ok\":true") >= 0 && tmpToggle.exists(),
+                        mapExt + " exists=" + tmpToggle.exists());
+                } finally {
+                    tmpToggle.delete();
+                    VehicleExtController.clusterTogglePath = "/tmp/vwcn_toggle";
+                }
+                String[] scUrls = new String[] { "/shortcut/ai", "/shortcut/snapshot" };
+                for (int si = 0; si < scUrls.length; si++) {
+                    String scResp = httpReq(port2, "GET", scUrls[si], null, null);
+                    check("HTTP GET " + scUrls[si] + " returns signed AEA1 shortcut",
+                        scResp.indexOf("200 OK") >= 0
+                        && scResp.indexOf("application/x-apple-shortcut") >= 0
+                        && scResp.indexOf("AEA1") >= 0 && scResp.length() > 20000,
+                        "url=" + scUrls[si] + " len=" + scResp.length());
+                }
+
+                String stAlias = httpReq(port2, "GET", "/state", null, null);
+                check("HTTP GET /state alias 200", stAlias.indexOf("200 OK") >= 0 && stAlias.indexOf("\"ambientOn\":") >= 0, stAlias);
+
+                String extOk = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"drive_mode\",\"v\":\"sport\"}");
+                check("HTTP POST /ext drive_mode=sport", extOk.indexOf("200 OK") >= 0 && extOk.indexOf("\"ok\":true") >= 0, extOk);
+
+                String extAmb = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"ambient_hs\",\"v\":\"200,75\"}");
+                check("HTTP POST /ext ambient_hs", extAmb.indexOf("200 OK") >= 0 && extAmb.indexOf("\"ok\":true") >= 0, extAmb);
+
+                String extBootResp = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"boot_open\",\"v\":1}");
+                check("HTTP POST /ext boot_open honestly returns 400 unsupported",
+                    extBootResp.indexOf("400 Bad Request") >= 0 && extBootResp.indexOf("\"ok\":false") >= 0
+                    && extBootResp.indexOf("\"unsupported\":true") >= 0, extBootResp);
+
+                // ---- 低配车硬件自适应过滤回归（关闭氛围灯/按摩/空悬/HUD/丹拿/尾门，保留驾驶模式与启停）----
+                MockDsiEnv.pushExtViewOptions(
+                    0, /* ambient */
+                    0, /* drvMassage */
+                    0, /* psgMassage */
+                    2, /* driveMode */
+                    0, /* airSusp */
+                    2, /* startStop */
+                    0, /* hud */
+                    0, /* hudSnow */
+                    0, /* dynaudio mask */
+                    0  /* boot */
+                );
+                String lowCaps = httpReq(port2, "GET", "/caps", null, null);
+                check("Low-trim /caps extViewOptsReady=true",
+                    lowCaps.indexOf("\"extViewOptsReady\":true") >= 0
+                        && lowCaps.indexOf("\"hasAmbient\":false") >= 0
+                        && lowCaps.indexOf("\"hasDrvMassage\":false") >= 0
+                        && lowCaps.indexOf("\"hasPsgMassage\":false") >= 0
+                        && lowCaps.indexOf("\"hasAirSuspension\":false") >= 0
+                        && lowCaps.indexOf("\"hasHud\":false") >= 0
+                        && lowCaps.indexOf("\"hasHudSnow\":false") >= 0
+                        && lowCaps.indexOf("\"hasDynaudio\":false") >= 0
+                        && lowCaps.indexOf("\"hasBoot\":false") >= 0
+                        && lowCaps.indexOf("\"hasDriveMode\":true") >= 0
+                        && lowCaps.indexOf("\"hasStartStop\":true") >= 0,
+                    lowCaps);
+
+                // 验证低配车 POST /ext 诚实拒绝（400 + ok:false + unsupported:true，零 DSI 调用，零 Toast）
+                String[] lowKeys = new String[] {
+                    "{\"k\":\"drv_massage\",\"v\":2}",
+                    "{\"k\":\"psg_massage\",\"v\":1}",
+                    "{\"k\":\"hud_on\",\"v\":1}",
+                    "{\"k\":\"hud_snow\",\"v\":1}",
+                    "{\"k\":\"suspension_lift\",\"v\":1}",
+                    "{\"k\":\"ambient_color\",\"v\":\"暖橙色\"}",
+                    "{\"k\":\"sound_eq\",\"v\":\"动感\"}",
+                    "{\"k\":\"boot_open\",\"v\":1}"
+                };
+                for (int li = 0; li < lowKeys.length; li++) {
+                    MockDsiEnv.clearCalls();
+                    String lr = httpReq(port2, "POST", "/ext", "application/json", lowKeys[li]);
+                    check("Low-trim reject " + lowKeys[li],
+                        lr.indexOf("400 Bad Request") >= 0 && lr.indexOf("\"ok\":false") >= 0
+                            && lr.indexOf("\"unsupported\":true") >= 0 && lr.indexOf("未配备") >= 0
+                            && MockDsiEnv.callCount() == 0,
+                        lr + " calls=" + MockDsiEnv.callCount());
+                }
+
+                // 验证低配车一句话多意图 AI 控车：合法项照常执行，未配备项诚实拒答且不调 DSI
+                MockDsiEnv.clearCalls();
+                String lowVoice = VoiceParser.parseAndExecute("主驾调到24度、打开主驾座椅按摩、把氛围灯换成暖橙色、关闭自动启停", ctrl);
+                check("Low-trim multi-intent honest reply",
+                    lowVoice.indexOf("24") >= 0 && lowVoice.indexOf("未配备主驾座椅按摩") >= 0
+                        && lowVoice.indexOf("未配备30色氛围灯") >= 0 && lowVoice.indexOf("自动启停已关闭") >= 0,
+                    lowVoice);
+                String lowCalls = MockDsiEnv.calls.toString();
+                check("Low-trim multi-intent zero unequipped DSI writes",
+                    lowCalls.indexOf("massage(") < 0 && lowCalls.indexOf("lightRgb(") < 0
+                        && lowCalls.indexOf("startStop(false)") >= 0,
+                    lowCalls);
+
+                // 验证 state=1 (VIEWOPTIONSTATE_NOT_ACCESSIBLE，如未点火/行驶锁定) 仍被识别为已装备，绝不误杀高配车！
+                MockDsiEnv.pushExtViewOptions(1, 1, 0, 2, 1, 2, 1, 1, 0x0F, 1);
+                String st1Caps = httpReq(port2, "GET", "/caps", null, null);
+                check("High-trim state=1 NOT_ACCESSIBLE still equipped",
+                    st1Caps.indexOf("\"hasAmbient\":true") >= 0
+                        && st1Caps.indexOf("\"hasDrvMassage\":true") >= 0
+                        && st1Caps.indexOf("\"hasPsgMassage\":false") >= 0
+                        && st1Caps.indexOf("\"hasAirSuspension\":true") >= 0
+                        && st1Caps.indexOf("\"hasHud\":true") >= 0
+                        && st1Caps.indexOf("\"hasHudSnow\":true") >= 0
+                        && st1Caps.indexOf("\"hasDynaudio\":true") >= 0
+                        && st1Caps.indexOf("\"hasBoot\":false") >= 0,
+                    st1Caps);
+
+                // 恢复满配 ViewOptions
+                MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+            } finally {
+                srv2.stop();
+            }
+        } finally {
+            VehicleExtController.dashStatePath = "/tmp/dash.state";
+            VehicleExtController.autoSsOffFlagPath = "/mnt/persist_new/vw_homekit/auto_ss_off";
+            tmpDash.delete();
+            tmpSsFlag.delete();
+        }
+    }
+
+    private static void testProbeAllVo(ClimateController ctrl, MdnsResponder mdns) throws Exception {
+        // 16.1 未显式请求 /probe_all_vo 前，DSICarParkingSystem 仅核心只读绑定 1 次，其余临时探针服务保持 0 订阅
+        check("Probe lazy-init zero temp bindings before request",
+            MockDsiEnv.parkingSetCount == 1 && MockDsiEnv.comfortSetCount == 0 && MockDsiEnv.daSetCount == 0
+                && MockDsiEnv.wlcSetCount == 0 && MockDsiEnv.vsSetCount == 0 && MockDsiEnv.pmSetCount == 0,
+            "counts=p:" + MockDsiEnv.parkingSetCount + ",c:" + MockDsiEnv.comfortSetCount + ",da:" + MockDsiEnv.daSetCount + ",vs:" + MockDsiEnv.vsSetCount);
+
+        java.io.File tmpProbe = java.io.File.createTempFile("vwvc_all_vo_", ".json");
+        java.io.File tmpDash = java.io.File.createTempFile("vwvc_probe_dash_", ".state");
+        tmpProbe.delete();
+        DsiAllVoProbe.probeOutputPath = tmpProbe.getAbsolutePath();
+        VehicleExtController.dashStatePath = tmpDash.getAbsolutePath();
+        writeTextFile(tmpDash, "n=1 spd=0.0 gm=1 gc=0 rpm=750\n");
+
+        int port3 = 16103;
+        VoiceHttpServer srv3 = new VoiceHttpServer(ctrl, mdns, port3);
+        srv3.start();
+        Thread.sleep(200L);
+        try {
+            MockDsiEnv.clearCalls();
+            String resp = httpReq(port3, "GET", "/probe_all_vo?wait=80", null, null);
+            int hdrEnd = resp.indexOf("\r\n\r\n");
+            String hdr = hdrEnd >= 0 ? resp.substring(0, hdrEnd) : resp;
+            String body = hdrEnd >= 0 ? resp.substring(hdrEnd + 4) : "";
+
+            // 16.2 HTTP 状态码、Content-Type 与 100% 零写入验证
+            check("HTTP GET /probe_all_vo 200 JSON",
+                hdr.indexOf("200 OK") >= 0 && hdr.indexOf("application/json") >= 0, hdr);
+            check("Probe 100% read-only (zero DSI write calls)",
+                MockDsiEnv.callCount() == 0, "calls=" + MockDsiEnv.calls);
+            check("Probe never subscribes high-freq telemetry",
+                !MockDsiEnv.vsSubscribedHighFreq, "vsSubscribedHighFreq=" + MockDsiEnv.vsSubscribedHighFreq);
+
+            // 16.3 临时服务采样后必须全部自动 clearNotification 释放（DSICarParkingSystem 为 shared_core 复用，DSICarComfort 为 probe_temp 自动释放）
+            check("Probe auto-clears temp services after capture",
+                MockDsiEnv.parkingSetCount == 2 && MockDsiEnv.parkingClearCount == 0
+                    && MockDsiEnv.comfortSetCount == 1 && MockDsiEnv.comfortClearCount == 1
+                    && MockDsiEnv.daSetCount == 1 && MockDsiEnv.daClearCount == 1
+                    && MockDsiEnv.wlcSetCount == 1 && MockDsiEnv.wlcClearCount == 1
+                    && MockDsiEnv.vsSetCount == 1 && MockDsiEnv.vsClearCount == 1
+                    && MockDsiEnv.pmSetCount == 1 && MockDsiEnv.pmClearCount == 1,
+                "set/clr=p:" + MockDsiEnv.parkingSetCount + "/" + MockDsiEnv.parkingClearCount
+                    + ",c:" + MockDsiEnv.comfortSetCount + "/" + MockDsiEnv.comfortClearCount
+                    + ",da:" + MockDsiEnv.daSetCount + "/" + MockDsiEnv.daClearCount
+                    + ",vs:" + MockDsiEnv.vsSetCount + "/" + MockDsiEnv.vsClearCount);
+
+            // 16.4 验证已有核心服务复用 & 扩展属性回调 & 多新服务全量读取
+            check("Probe DSICarComfort probe_temp + Mirror/Sunroof/Lock/Window/RDK",
+                body.indexOf("\"DSICarComfort\"") >= 0
+                    && body.indexOf("\"mode\": \"probe_temp\"") >= 0
+                    && body.indexOf("\"updateMirrorViewOptions\"") >= 0
+                    && body.indexOf("\"mirrorControlFoldMirrorOut\": {\"state\":1,\"reason\":3}") >= 0
+                    && body.indexOf("\"updateSunroofFrontViewOptions\"") >= 0
+                    && body.indexOf("\"updateSunroofFrontSunroofState\"") >= 0
+                    && body.indexOf("\"updateDoorLockingLockStatus\"") >= 0
+                    && body.indexOf("\"updateDoorLockingWindowStatus\"") >= 0
+                    && body.indexOf("\"updateWiperViewOptions\"") >= 0
+                    && body.indexOf("\"updateBrakeViewOptions\"") >= 0
+                    && body.indexOf("\"updateRDKTireDisplay\"") >= 0,
+                "comfort check failed");
+
+            check("Probe DSICarParkingSystem shared_core & DriverAssistance & WLC",
+                body.indexOf("\"DSICarParkingSystem\"") >= 0
+                    && body.indexOf("\"mode\": \"shared_core\"") >= 0
+                    && body.indexOf("\"updateVPSCameraStates\"") >= 0
+                    && body.indexOf("\"DSICarDriverAssistance\"") >= 0
+                    && body.indexOf("\"updateLDWHCASystemOnOff\"") >= 0
+                    && body.indexOf("\"DSIWirelessCharging\"") >= 0
+                    && body.indexOf("\"updateBatteryLevel\"") >= 0,
+                "parking/da/wlc check failed");
+
+            // 16.5 验证边界条件：Float.NaN -> null、引号/换行 JSON 转义、循环引用保护、valid=1 防覆盖
+            check("Probe VehicleStates NaN->null & JSON escape & circular_ref",
+                body.indexOf("\"batteryVoltage\": 12.6") >= 0
+                    && body.indexOf("\"quattroSportTemperatureOil\": null") >= 0
+                    && body.indexOf("\"value\": \"WVG\\\"TEST\\nVIN001\"") >= 0
+                    && body.indexOf("<circular_ref:org.dsi.ifc.carvehiclestates.DynamicVehicleInfoMidFrequent>") >= 0,
+                "vs edge check failed");
+
+            check("Probe PowerManagement valid=1 preserved over trailing valid=2",
+                body.indexOf("\"updateCarLocked\"") >= 0
+                    && body.indexOf("\"valid\": 1") >= 0
+                    && body.indexOf("\"lastValid\": 2") >= 0
+                    && body.indexOf("\"updateDriverDoorOpened\"") >= 0,
+                "pm valid flag check failed");
+
+            // 16.6 验证单服务抛错 & 缺失服务免疫
+            check("Probe isolates throwing & missing services",
+                body.indexOf("\"DSICarAuxHeaterCooler\"") >= 0
+                    && body.indexOf("simulated ECU offline") >= 0
+                    && body.indexOf("\"DSICarHybrid\"") >= 0
+                    && body.indexOf("\"bound\": false") >= 0,
+                "isolation check failed");
+
+            // 16.7 验证 summary.equipped / notExisting / configurations 精准汇总
+            check("Probe summary equipped/notExisting/configurations accurate",
+                body.indexOf("\"DSICarComfort.updateMirrorViewOptions.mirrorControlFoldMirrorOut\": {\"state\":1,\"reason\":3}") >= 0
+                    && body.indexOf("\"DSICarComfort.updateDoorLockingViewOptions.bootClose\": {\"state\":2,\"reason\":0}") >= 0
+                    && body.indexOf("\"DSICarParkingSystem.updateParkingSystemViewOptions.vpsSystemOnOff\": {\"state\":2,\"reason\":0}") >= 0
+                    && body.indexOf("\"DSICarComfort.updateDoorLockingViewOptions.rearBlind\"") >= 0
+                    && body.indexOf("\"notExisting\"") >= 0
+                    && body.indexOf("\"DSICarComfort.updateDoorLockingViewOptions.configuration\"") >= 0
+                    && body.indexOf("\"DSICarParkingSystem.updateParkingSystemViewOptions.vpsConfiguration\"") >= 0,
+                "summary check failed");
+
+            // 16.8 验证 JSON 基本语法平衡与磁盘原子落盘一致
+            check("Probe JSON balanced braces & atomic dump file written",
+                isBasicBalancedJson(body) && tmpProbe.exists() && body.equals(readTextFile(tmpProbe)),
+                "exists=" + tmpProbe.exists() + " balanced=" + isBasicBalancedJson(body));
+
+            // 16.9 验证 ?cached=1 直接读缓存不二次触发订阅
+            String cachedResp = httpReq(port3, "GET", "/probe_all_vo?cached=1", null, null);
+            check("Probe ?cached=1 returns cached JSON without re-subscribing",
+                cachedResp.indexOf("200 OK") >= 0 && cachedResp.indexOf("\"DSICarComfort\"") >= 0
+                    && MockDsiEnv.parkingSetCount == 2 && MockDsiEnv.comfortSetCount == 1,
+                "parkingSetCount=" + MockDsiEnv.parkingSetCount + " comfortSetCount=" + MockDsiEnv.comfortSetCount);
+
+            // 16.10 验证体检之后，原有控车（空调、驾驶模式、只读闭锁查询）仍 100% 正常工作
+            MockDsiEnv.clearCalls();
+            String acRep = VoiceParser.parseAndExecute("主驾调到23度，打开主驾座椅加热", ctrl);
+            String dmRep = VoiceParser.parseAndExecute("切换标准模式", ctrl);
+            String openRep = VoiceParser.parseAndExecute("查一下后备箱关了吗", ctrl);
+            check("Core controls intact after probe_all_vo",
+                acRep.indexOf("主驾温度已设为23度") >= 0
+                    && acRep.indexOf("主驾座椅加热已调到3档") >= 0
+                    && dmRep.indexOf("标准模式") >= 0
+                    && openRep.indexOf("已关闭") >= 0
+                    && MockDsiEnv.callCount() >= 3,
+                "ac=" + acRep + " dm=" + dmRep + " open=" + openRep + " calls=" + MockDsiEnv.callCount());
+        } finally {
+            srv3.stop();
+            DsiAllVoProbe.probeOutputPath = "/tmp/vw_all_vo_probe.json";
+            VehicleExtController.dashStatePath = "/tmp/dash.state";
+            tmpProbe.delete();
+            tmpDash.delete();
+        }
+    }
+
+    private static boolean isBasicBalancedJson(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (!t.startsWith("{") || !t.endsWith("}")) return false;
+        int depth = 0;
+        boolean inStr = false;
+        boolean esc = false;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (inStr) {
+                if (esc) { esc = false; continue; }
+                if (c == '\\') { esc = true; continue; }
+                if (c == '"') { inStr = false; continue; }
+                if (c < 32) return false; // JSON 字符串内部禁止裸控制字符
+            } else {
+                if (c == '"') { inStr = true; continue; }
+                if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']') {
+                    depth--;
+                    if (depth < 0) return false;
+                }
+            }
+        }
+        return !inStr && depth == 0;
+    }
+
+    private static void writeTextFile(java.io.File f, String content) throws Exception {
+        java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false);
+        try {
+            fos.write(content.getBytes("UTF-8"));
+            fos.flush();
+        } finally {
+            fos.close();
+        }
+    }
+
+    private static String readTextFile(java.io.File f) throws Exception {
+        java.io.FileInputStream fis = new java.io.FileInputStream(f);
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
+            return new String(baos.toByteArray(), "UTF-8");
+        } finally {
+            fis.close();
+        }
+    }
+
+    private static void testHomeKitWatchdogConfig() {
+        String[] cmd = ClimateController.buildHomeKitCommand();
+        StringBuffer joined = new StringBuffer();
+        for (int i = 0; i < cmd.length; i++) {
+            if (i > 0) joined.append(' ');
+            joined.append(cmd[i]);
+        }
+        String s = joined.toString();
+        check("HomeKit cmd uses --iface auto", s.indexOf("--iface auto") >= 0, s);
+        check("HomeKit cmd does NOT hardcode 10.174.189.1", s.indexOf("10.174.189.1") < 0, s);
+        check("HomeKit cmd does NOT hardcode bcm0", s.indexOf("--iface bcm0") < 0, s);
+        check("HomeKit cmd keeps port 7100 & state path",
+            s.indexOf("--port 7100") >= 0 && s.indexOf("/mnt/persist_new/vw_homekit/state.dat") >= 0, s);
+        check("HomeKit backoff 1..3 -> 5s",
+            ClimateController.computeHomeKitBackoffTicks(1) == 5
+                && ClimateController.computeHomeKitBackoffTicks(3) == 5, "backoff 1..3");
+        check("HomeKit backoff 4..6 -> 15s",
+            ClimateController.computeHomeKitBackoffTicks(4) == 15
+                && ClimateController.computeHomeKitBackoffTicks(6) == 15, "backoff 4..6");
+        check("HomeKit backoff 7+ -> 30s",
+            ClimateController.computeHomeKitBackoffTicks(7) == 30
+                && ClimateController.computeHomeKitBackoffTicks(20) == 30, "backoff 7+");
+    }
+
+    private static final class MockSystemKeyUtil {
+        private final de.vw.mib.collections.ints.IntObjectMultimap mapKeyId2Listeners =
+            new de.vw.mib.collections.ints.IntObjectMultimap();
+        private final de.vw.mib.collections.ints.IntObjectMultimap mapKeyIdWithKeyboardId2Listeners =
+            new de.vw.mib.collections.ints.IntObjectMultimap();
+        private final de.vw.mib.collections.ints.IntObjectMultimap mapKeyboardId2Listeners =
+            new de.vw.mib.collections.ints.IntObjectMultimap();
+
+        void dispatchPressed(int kid) {
+            java.util.Iterator it = mapKeyId2Listeners.getAll(kid).iterator();
+            while (it.hasNext()) ((de.vw.mib.asl.api.system.KeyListener) it.next()).onPressed(kid);
+        }
+        void dispatchReleased(int kid) {
+            java.util.Iterator it = mapKeyId2Listeners.getAll(kid).iterator();
+            while (it.hasNext()) ((de.vw.mib.asl.api.system.KeyListener) it.next()).onReleased(kid);
+        }
+    }
+
+    private static final class AsyncServiceWrapper implements java.lang.reflect.InvocationHandler {
+        private final Object target;
+        AsyncServiceWrapper(Object target) { this.target = target; }
+        public Object invoke(Object proxy, java.lang.reflect.Method m, Object[] args) throws Throwable {
+            return m.invoke(target, args);
+        }
+    }
+
+    private static void testPttSiriInterceptor() throws Exception {
+        final int PTT_KEY = 15;
+        MockSystemKeyUtil sku = new MockSystemKeyUtil();
+        de.vw.mib.asl.internal.carplay.common.CarPlayGlobalProperies props =
+            new de.vw.mib.asl.internal.carplay.common.CarPlayGlobalProperies();
+        de.vw.mib.asl.internal.carplay.speech.SpeechApplicant speech =
+            new de.vw.mib.asl.internal.carplay.speech.SpeechApplicant();
+        de.vw.mib.asl.internal.carplay.speech.KeyHandler cpKh =
+            new de.vw.mib.asl.internal.carplay.speech.KeyHandler(props, speech);
+        de.vw.mib.asl.internal.speechgeneral.ptt.DialogActivatorManager vwMgr =
+            new de.vw.mib.asl.internal.speechgeneral.ptt.DialogActivatorManager();
+
+        // 模拟 AsyncServiceFactory 将 DialogActivatorManager 包成 $Proxy，并在其前放一个干扰监听器（复现 get(kid) 漏扫）
+        de.vw.mib.asl.api.system.KeyListener decoy = new de.vw.mib.asl.api.system.KeyListener() {
+            public void onPressed(int k) {}
+            public void onReleased(int k) {}
+            public void onLongPressed(int k) {}
+            public void onLongReleased(int k) {}
+            public void onUltraLongPressed(int k) {}
+            public void onMultiPressed(int k) {}
+        };
+        Object vwProxy = java.lang.reflect.Proxy.newProxyInstance(
+            de.vw.mib.asl.api.system.KeyListener.class.getClassLoader(),
+            new Class[] { de.vw.mib.asl.api.system.KeyListener.class },
+            new AsyncServiceWrapper(vwMgr));
+
+        sku.mapKeyId2Listeners.put(PTT_KEY, decoy);
+        sku.mapKeyId2Listeners.put(PTT_KEY, vwProxy);
+        sku.mapKeyId2Listeners.put(PTT_KEY, cpKh);
+
+        PttSiriInterceptor ptt = new PttSiriInterceptor();
+        ptt.setTestForceEnabled(true);
+        boolean hooked = ptt.installOnSystemKeyUtil(sku, 1, "de.vw.mib.asl.api.system.KeyListener");
+        check("PTT v4 IntObjectMultimap hook installed", hooked, "hooked=" + hooked);
+
+        // 场景 1: CarPlay 已连、Siri 空闲 -> 短按应吞掉大众语音并唤起 Siri
+        sku.dispatchPressed(PTT_KEY);
+        sku.dispatchReleased(PTT_KEY);
+        check("PTT short-press starts Siri", speech.startSiriCount == 1 && speech.siriActive,
+            "start=" + speech.startSiriCount + " active=" + speech.siriActive);
+        check("PTT short-press blocks VW speech", vwMgr.vwPressedCount == 0 && vwMgr.vwReleasedCount == 0,
+            "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+
+        // 场景 2: Siri 正在对话中 -> 再次短按应关闭 Siri，绝不二次重开也不弹原厂语音
+        sku.dispatchPressed(PTT_KEY);
+        sku.dispatchReleased(PTT_KEY);
+        check("PTT short-press stops active Siri without reopen",
+            speech.stopSiriCount == 1 && !speech.siriActive && speech.startSiriCount == 1,
+            "stop=" + speech.stopSiriCount + " active=" + speech.siriActive + " start=" + speech.startSiriCount);
+        check("PTT stop-Siri still blocks VW speech", vwMgr.vwPressedCount == 0 && vwMgr.vwReleasedCount == 0,
+            "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+
+        // 场景 3: CarPlay 未连接 -> 必须原样放行给大众原厂语音
+        props.connected = false;
+        sku.dispatchPressed(PTT_KEY);
+        sku.dispatchReleased(PTT_KEY);
+        check("PTT disconnected passthrough to VW speech", vwMgr.vwPressedCount == 1 && vwMgr.vwReleasedCount == 1,
+            "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+
+        // 场景 4: restoreAllHooks 还原原始代理
+        ptt.restoreAllHooks();
+        props.connected = true;
+        sku.dispatchPressed(PTT_KEY);
+        sku.dispatchReleased(PTT_KEY);
+        check("PTT restoreAllHooks works", vwMgr.vwPressedCount == 2 && vwMgr.vwReleasedCount == 2,
+            "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+    }
+
+    private static void assertReply(String name, ClimateController ctrl, String input, String expectSub, int expectCalls) {
+        MockDsiEnv.clearCalls();
+        String rep = VoiceParser.parseAndExecute(input, ctrl);
+        int calls = MockDsiEnv.callCount();
+        boolean ok = rep != null && rep.indexOf(expectSub) >= 0 && (expectCalls < 0 || calls == expectCalls);
+        check(name + " [" + input + "]", ok, "reply=" + rep + " calls=" + calls + " (expectSub=" + expectSub + " expectCalls=" + expectCalls + ")");
+    }
+
+    private static void testMdnsPackets() {
+        byte[] ip4 = new byte[] { 10, (byte) 174, (byte) 189, 1 };
+        byte[] respA = MdnsResponder.buildMdnsResponse(0x1234, ip4, true, false, false);
+        check("mDNS A header QR/AA", MdnsResponder.readU16(respA, 2) == 0x8400, "flags=" + MdnsResponder.readU16(respA, 2));
+        check("mDNS A ANCOUNT=1", MdnsResponder.readU16(respA, 6) == 1, "an=" + MdnsResponder.readU16(respA, 6));
+        check("mDNS A ARCOUNT=1 (NSEC)", MdnsResponder.readU16(respA, 10) == 1, "ar=" + MdnsResponder.readU16(respA, 10));
+
+        int[] posRef = new int[] { 12 };
+        String decoded = MdnsResponder.decodeDnsName(respA, 0, respA.length, posRef);
+        check("mDNS decode touareg.local", "touareg.local".equals(decoded), "decoded=" + decoded);
+        check("mDNS A record type=1", MdnsResponder.readU16(respA, posRef[0]) == 1, "type=" + MdnsResponder.readU16(respA, posRef[0]));
+        int rdataOff = posRef[0] + 10;
+        boolean ipMatch = (respA[rdataOff] == 10 && (respA[rdataOff + 1] & 0xFF) == 174
+            && (respA[rdataOff + 2] & 0xFF) == 189 && respA[rdataOff + 3] == 1);
+        check("mDNS A record IP=10.174.189.1", ipMatch, "ip mismatch");
+
+        byte[] respAAAA = MdnsResponder.buildMdnsResponse(0x5678, ip4, false, true, true);
+        check("mDNS AAAA unicast txId", MdnsResponder.readU16(respAAAA, 0) == 0x5678, "id");
+        check("mDNS AAAA NSEC ANCOUNT=1", MdnsResponder.readU16(respAAAA, 6) == 1, "an");
+    }
+
+    private static void testKeepAliveReuse(int port) throws Exception {
+        Socket s1 = new Socket("127.0.0.1", port);
+        s1.setSoTimeout(3000);
+        try {
+            OutputStream os = s1.getOutputStream();
+            InputStream is = s1.getInputStream();
+            String[] queries = new String[] {
+                "GET /ping HTTP/1.1",
+                "GET /status HTTP/1.1",
+                "GET /voice?q=" + URLEncoder.encode("调高一度", "UTF-8") + " HTTP/1.1",
+                "GET /voice?q=" + URLEncoder.encode("调低一度", "UTF-8") + " HTTP/1.1",
+                "POST /voice HTTP/1.1"
+            };
+            for (int round = 0; round < 3; round++) {
+                for (int i = 0; i < queries.length; i++) {
+                    String line = queries[i];
+                    byte[] body = line.startsWith("POST") ? "{\"q\":\"打开座椅加热\"}".getBytes("UTF-8") : new byte[0];
+                    StringBuffer req = new StringBuffer();
+                    req.append(line).append("\r\nHost: 10.174.189.1:6001\r\nConnection: keep-alive\r\n");
+                    if (body.length > 0) {
+                        req.append("Content-Type: application/json\r\nContent-Length: ").append(body.length).append("\r\n");
+                    }
+                    req.append("\r\n");
+                    os.write(req.toString().getBytes("ISO-8859-1"));
+                    if (body.length > 0) os.write(body);
+                    os.flush();
+
+                    String resp = readOneHttpResponse(is);
+                    boolean ok = resp.indexOf("200 OK") >= 0 && resp.toLowerCase().indexOf("connection: keep-alive") >= 0;
+                    check("KeepAlive req #" + (round * 5 + i + 1), ok, resp);
+                }
+            }
+            // 在 s1 仍保持空闲 Keep-Alive 时，并发打开第二条连接 s2 必须毫秒级响应（不阻塞）
+            String ping2 = httpReq(port, "GET", "/ping", null, null);
+            check("KeepAlive concurrent 2nd socket", ping2.indexOf("200 OK") >= 0 && ping2.endsWith("ok"), ping2);
+        } finally {
+            s1.close();
+        }
+    }
+
+    private static String readOneHttpResponse(InputStream is) throws Exception {
+        ByteArrayOutputStream hdr = new ByteArrayOutputStream(256);
+        int b, matched = 0;
+        int contentLen = 0;
+        while ((b = is.read()) != -1) {
+            hdr.write(b);
+            if ((matched == 0 || matched == 2) && b == '\r') matched++;
+            else if ((matched == 1 || matched == 3) && b == '\n') matched++;
+            else matched = (b == '\r') ? 1 : 0;
+            if (matched == 4) break;
+        }
+        String hStr = new String(hdr.toByteArray(), "ISO-8859-1");
+        int clPos = hStr.toLowerCase().indexOf("content-length:");
+        if (clPos >= 0) {
+            int eol = hStr.indexOf('\r', clPos);
+            String num = hStr.substring(clPos + 15, eol > clPos ? eol : hStr.length()).trim();
+            contentLen = Integer.parseInt(num);
+        }
+        byte[] body = new byte[contentLen];
+        int off = 0;
+        while (off < contentLen) {
+            int n = is.read(body, off, contentLen - off);
+            if (n <= 0) break;
+            off += n;
+        }
+        return hStr + new String(body, 0, off, "UTF-8");
+    }
+
+    private static String httpReq(int port, String method, String path, String contentType, String body) throws Exception {
+        Socket s = new Socket("127.0.0.1", port);
+        try {
+            OutputStream os = s.getOutputStream();
+            byte[] b = (body != null) ? body.getBytes("UTF-8") : new byte[0];
+            StringBuffer req = new StringBuffer();
+            req.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+            req.append("Host: touareg.local:6001\r\n");
+            if (contentType != null) req.append("Content-Type: ").append(contentType).append("\r\n");
+            if (b.length > 0) req.append("Content-Length: ").append(b.length).append("\r\n");
+            req.append("Connection: close\r\n\r\n");
+            os.write(req.toString().getBytes("ISO-8859-1"));
+            if (b.length > 0) os.write(b);
+            os.flush();
+
+            InputStream is = s.getInputStream();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+            return new String(baos.toByteArray(), "UTF-8");
+        } finally {
+            s.close();
+        }
+    }
+}

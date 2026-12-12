@@ -4,17 +4,34 @@
 
 ### 车主速览
 
-- **车机更省内存、画面更稳**：清理了一大批与途锐无关的旧代码，改用更快的车机内部内存通道（省下约 30 MB 内存、减少频繁读写），并修好了左框偶发瞬闪、高德白天城区/湖泊偶发闪白、高速 1 秒误缩放跳屏与切屏掉帧；已装无线控制台的老车主直接在线升级，原有数据框布局、口令和开关全部保留不用重配（用 U 盘重新在电脑配置器保存的，以配置器保存为准）。
-- **开机自动关闭自动启停（默认关闭，按需开启）**：在「改装设置」或手机 `8080` 网页勾选后，每次启动车机就绪时自动静默关掉一次自动启停，之后车主手动重开绝不干涉；无启停车型自动隐藏跳过。
-- **原厂 360 影像低速转向自动联动（默认关闭，按需开启）**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360 俯视影像，带 1.2 秒防闪烁与红灯久停超时保护，退出平滑回 CarPlay 不黑屏；无 360 车型自动隐藏跳过。
-- **越野罗盘新增真航向角（第 52 项数据）**：仪表左右框与自定义皮肤新增实时指南针航向角（`0°～359°`），配合已有俯仰/侧倾/海拔组成完整越野罗盘；无空气悬架车型自动隐藏倾角不误导。
-- **黑胶唱片音乐皮肤收进「改装设置」可选装**：默认仍保持经典全屏导航 + 原版左右信息框；喜欢音乐仪表的车主可一键选装内置黑胶音乐皮肤（已修好播放/暂停亮度闪烁；受车机媒体同步机制限制，歌词约有 **0.5 秒延迟**）。
-- **升级建议**：已装 `v22.1+` 和 `8080` 无线控制台的老用户，直接上传 **`touareg-ota-v25.0.tar`** 并点「软重启车机」即可无缝升级；首次安装或需要新版桌面「改装设置」与 U 盘脚本加固的车主，下载 **`touareg-cn-carplay-mods-v25.0.zip`** 解压到 U 盘使用。
+> 本版正式升级定位为 **「途锐 MH2p 开源全车增强套件」**，一次性合入 **底层架构瘦身提稳 + 原生 Siri / Apple「家庭」34 配件控车 + 忘关窗门提醒 + 原车便利增强（启停/360）+ Ultra 双主题大字皮肤**。
+
+- **① 大屏与仪表更稳、更省内存，新增 Ultra 双主题大字皮肤 & 越野罗盘真航向角**：清理大批冗余旧代码并切换高速内存通道（省约 30 MB 内存），根治左框偶发瞬闪、高德白天闪白、高速 1 秒误缩放与切屏掉帧；仪表新增第 52 项数据 **实时真航向角（`0°～359°`）**（无空悬自动隐藏倾角不误导）；在「改装设置」可选装全新 **Ultra 双主题大字皮肤**（`ultra_dual_theme.js`，全屏大字导航 + 苹果大封面旋转黑胶，全部字号 ≥24px、播放/暂停 0 闪烁）或公开版 **0 闪烁黑胶音乐皮肤**（注：受车机 iAP2 媒体总线限制，CarPlay 歌词约有 **0.5 秒延迟**）。
+- **② 新增 Siri / Apple「家庭」34 配件控车、忘关检测与 2 条免 App 快捷指令（默认关闭 · 按需选装）**：在电脑端「改装设置」勾选「Siri / 家庭控车」或点 **「一键选：满血全功能」** 即可安装（独占 99 槽位，与 97 HUD/仪表、98 弹窗屏蔽零冲突；老用户升级自动保留既有配对）。支持三区空调/风速/除雾/内外循环/空气净化、主副驾座椅加热/通风/按摩、方向盘加热、30 色氛围灯、7 种驾驶模式、空悬最高/最低、自动启停、抬头显示与雪地模式、车内/车外/机油温度、剩余油量与驻车状态（按原车硬件自动过滤），并支持车窗/天窗/车门/后备箱**纯只读忘关检测**、`:6001` 浅色遥控面板及 2 条已签名快捷指令（`途锐全车AI控车` + `途锐下车查车快照`）。详见 [`docs/09-Siri与家庭控车.md`](09-Siri与家庭控车.md)。
+  - **配对置顶避坑（强烈建议）**：请先在 iPhone「家庭」App 右上角 `+` →「添加家庭」**专门新建名为「途锐」的独立家庭**，再切进「途锐」家庭点 `+` →「添加配件」→「更多选项...」→ 选 `TouaregAC` →「仍然添加」→ 输入配对码 `202-61-129`，**不要添加进日常「我的家」**——下车后不会满屏灰色「未响应」污染家里设备，且 Siri 原生支持跨家庭语音控车（`:6001` 网页用于遥控面板与一键下载 2 条快捷指令）。
+- **③ 新增原车便利增强（默认关闭 · 按需开启）**：
+  - **开机自动关闭自动启停**：冷启车机就绪后自动静默关一次，之后手动重开绝不干涉；无启停车型自动跳过。
+  - **原厂 360 影像低速转向自动联动**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360 俯视影像，带 1.2 秒防闪烁与红灯久停超时保护，退出平滑回 CarPlay 不黑屏；无 360 车型自动跳过。
+- **④ 手机 `8080` 无线控制台与电脑配置器双端升级**：电脑端「改装设置」提供 **「一键选：驾驶推荐全套」**（经典稳妥，不含 HomeKit/启停/360）与 **「一键选：满血全功能」**（叠加 Siri/家庭控车 + Ultra 双主题大字皮肤，启停/360 仍默认关闭）两档预设，并在首页显著位置提供「原车便利增强」卡片；手机 `8080 → 运维` 同步支持随时热开关启停/360 与签名离线 OTA。
+
+#### 功能与开关入口速查表
+
+| 功能 | 默认状态 | 电脑端「改装设置」精确入口 | 手机 `8080` / `:6001` 精确入口 |
+| :--- | :---: | :--- | :--- |
+| **开机自动关闭自动启停** | 默认关闭 | `① 选装功能` / `② 仪表盘与皮肤` → **原车便利增强** | `8080` → **运维** → **原车便利增强** → `auto_ss_off` |
+| **低速转向联动原厂 360** | 默认关闭 | `① 选装功能` / `② 仪表盘与皮肤` → **原车便利增强** | `8080` → **运维** → **原车便利增强** → `turn_360_on` |
+| **Siri / 家庭 34 配件控车** | 默认关闭 | `① 选装功能` → **Siri / 家庭控车**（或 **一键选：满血全功能**） | U 盘刷入后在「途锐」独立家庭配对 `TouaregAC`（`202-61-129`），Safari 开 `http://touareg.local:6001/` |
+| **Ultra 大字 / 黑胶皮肤** | 默认关闭 | `② 仪表盘与皮肤` → **仪表皮肤预设 & 自定义皮肤** 下拉选择 | `8080` → **运维** → 开 `v23 皮肤引擎` 并在 **黑胶音乐皮肤选装 & 自定义皮肤热调试** 上传 `.js` |
+| **方向盘 `OK` 键切换** | 默认开启（智能） | `② 仪表盘与皮肤` → **方向盘右侧 OK 键手势** | `8080` → **运维** → **仪表功能开关** → `专注切皮肤模式 (switch_off)` |
+
+- **升级建议**：
+  - **已装 `v22.1+` 和 `8080` 无线控制台、仅升级核心底座的老用户**：直接上传 **`touareg-ota-v25.0.tar`** 并点「软重启车机」即可平滑升级（原有布局、口令与开关全部保留，启停/360 可直接在 `8080 → 运维` 开关）；
+  - **首次安装、需要全新「Siri / 家庭控车（99 槽）」、新版桌面「改装设置」或内置 `iPhone快捷指令/` 的车主**：下载 **`touareg-cn-carplay-mods-v25.0.zip`** 解压到 FAT32 U 盘，通过桌面配置器勾选并刷入一次即可（既有配置与 HomeKit `state.dat` 配对全部自动保留）。
 
 <details>
 <summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
 
-> **第一性原理架构大瘦身（累计清理 12,400+ 行死代码与重复冗余，叠加全部新能力与单测门禁后全仓仍净减 2,700+ 行，车机内存省约 ~30 MB）+ `lo0` UDP + 无锁 Seqlock SHM 零落盘状态总线 + 3 项实车实锤原厂便利能力（开机静默关启停 / 低速转向 360 联动 / 越野罗盘真航向角）+ 可选装零闪烁黑胶音乐皮肤 + 全链路安全与编译/ABI/J9 门禁硬化**：本版以实车底层探测证据（`pfctl -sr` 实锤 `pass quick on lo0 all`、`DSICarEco.setEAStartStop(false)`、`blinkingState` 400ms 脉冲实测、`DSICarParkingSystem.setPDCPLASystemState` / `setVPSSystemState` 主控与 `triggerParking(false)` 3s 超时兜底、`DSIPositionInformation.directionAngle` 真航向角）为锚，自底向上完成 C 渲染器、守护进程、Java HMI、无线控制台、桌面配置器与 U 盘脚本的全栈重构；老用户 OTA 升级 100% 无损保留现有配置与个人开关（且绝不触碰 HMI 99 号槽位），同时继续保留 `8080` 内 `v23_rate10` / `v23_fps20` 对照开关供白闪排查使用。
+> **第一性原理架构大瘦身（车机核心底座省约 ~30 MB 内存）+ `lo0` UDP / 无锁 Seqlock SHM 零落盘状态总线 + 正式开源 99 槽位 `VW_VoiceClimate`（`VWVoiceClimate.jar` + QNX ARMv7 原生 HAP-IP `vw_homekit` 34 配件 + 纯只读忘关检测 + 2 条匿名签名快捷指令）+ `Ultra 双主题大字皮肤`（0 闪烁恒定毛玻璃）+ 3 项实车实锤原厂便利能力（开机静默关启停 / 低速转向 360 联动 / 越野罗盘真航向角）+ 全链路安全与编译/ABI/J9 门禁硬化**：本版以实车底层探测证据为锚完成全栈升级；老用户 OTA 升级 100% 保持 6 项核心白名单与配置无损（且绝不触碰 HMI 99 号槽位），新增的 `VW_VoiceClimate`（99 槽位）与 `Ultra 双主题大字皮肤` 随正式 U 盘包可选装交付，并继续保留 `8080` 内 `v23_rate10` / `v23_fps20` 对照开关供白闪排查使用。
 
 - **C 渲染引擎与核心进程第一性原理大瘦身（`src/cl_render/` + `src/clusterd/` + `src/cluster-probe/` + `src/vhpatch/` + `src/carlife/`）**：
   - **彻底切除历史死代码与冗余占用**：删除 `gles60.c`、重复 `vhpatch_carlife.c` / `carlife_shm.h` / 重复 `aeabi_shim.h`（统一抽至 `src/common/aeabi_shim.h`）；从 `cluster.c`（4,537 → 2,303 行）彻底切除保时捷 `canim` 开机动画、`<zlib.h>`/`libz.so.2` 依赖、4.9 MB `canim_buf`、Android Auto `cpvc_shm`/`display`/`shmem`、僵尸 `mixer`/`scr_siblings`/`NvMedia2D` 占位与历史 `test`/`idle_logo`；从 `v23_gles.c` 切除已证实必闪的 5 槽 EGLImage 零拷贝与 ROI 状态机；从 `cl_probe.c` 切除 8 MB `g_gop` 死缓冲；将 `vhpatch` 合并为统一多 Profile（`--profile=carplay|carlife` + `argv[0]` 自动识别，均强制类/常量 `tag` 防跨视图误匹配）。
@@ -30,9 +47,13 @@
   - **`touareg_netd` 瘦身、安全硬化与社区实车排障补盲（Issue #14 / Discussion #35）**：切除 12 个已完结 Discussion #19 `wpa_ctrl` 诊断探测（含 1.8s 阻塞抓包），保留核心零杀进程热注入与 `our_managed` 保护；新增 Fail-Safe 行车锁（车速信号未知时对 OTA 上传/回滚/软重启要求显式确认 `X-Confirm-Parked: 1`）、客户端 `O_NONBLOCK` 防慢连接拖死、`/var/run/touareg_app.lock` 跨进程 `flock`、`CLOCK_MONOTONIC` 计时、无偏随机 PIN 与 `auto_ss_off`/`turn_360_on` 硬件能力门控开关；自动清理 13 项退役开关（含 `gles60_mode`）；`/api/diag` 采集 `sloginfo` 过滤 4 类高频 1Hz/5s 心跳噪声（保留异常逃生阀）并将读取上限提至 `8 MB` / 超时 `2.5s` 且显式标出 `read_capped` 截断；`/api/live` 文件回退路径补齐 `CLOCK_MONOTONIC` 帧号 `n=` 递增活性判定，免疫 1970→2026 授时跳变误报离线。
   - **公开版黑胶音乐皮肤选装化（`tools/preview/vinyl_music_theme.js`）**：保持默认经典全屏导航不变，在桌面「改装设置」新增「可选装：黑胶音乐皮肤」开关，固定 `blurOpt` 与 `coverSpin.alpha = 1.0` 彻底根治播放/暂停毛玻璃亮度闪烁，并在界面与说明中显式提示「约 0.5 秒歌词延迟」。
   - **桌面配置器瘦身、HUD 车道哨兵修复与 U 盘/商改脚本原子化（Discussion #35 / Issue #42 / Issue #43）**：删除配置器内嵌的 ~2,850 行重复预览文件，统一读取发布包 `v23皮肤模板/`；全仓统一单一版本真相源 `VERSION`；删除 2 个空 `Post/` 目录（每次 U 盘刷机省 ~40s）；修复 `Lane.resolveMainAngle()` 处理非推荐车道 `dir=1000` 哨兵值时误算非法 BAP 字节导致 HUD 缺箭头的缺陷；全套 `USB/**/*.sh` 升级原子 `.new -> mv` 写入（`VW_FullScreenCarPlay`/`CarLife` 改先写 `$VH.new` 落盘验补丁成功后再覆盖原厂 `viewhandler.zip`，防止首刷碰松 U 盘破坏原包）、`VW_HUD_2` 仅安全退役自有 Bundle 98 绝不触碰 99 号槽位、`VW_WiFi_Dev` 独立隔离无线 `sshd`（不误杀有线 `172.16.250.248:2012` SSH）并快照还原 `pf` 防火墙规则；商改三件套（`VW_ShopTakeover`/`Rollback`/`Audit`）补齐双层嵌套入口支持、`abort_safe` 中止保护与回滚保留原厂 `servicemgrmibhigh0`（沙盒扩至 16 场景）。
+- **99 槽位 Siri / Apple HomeKit 控车模块与 Ultra 双主题大字皮肤正式开源（`src/voice-climate/` + `USB/未选模块/VW_VoiceClimate/` + `tools/preview/ultra_dual_theme.js` + `tools/configurator/`）**：
+  - **独立 99 槽位架构（零冲突、老配对无损）**：`VWVoiceClimate.jar`（纯 Java 1.4 `major=48.0`，IBM J9 `foun11` 兼容，内嵌 2 条匿名签名 `.shortcut` 供 `:6001` 直下）通过本机回环 `127.0.0.1:6001` 驱动 QNX 6.6 ARMv7 原生 HAP-IP 桥接守护进程 `vw_homekit`（监听 TCP `:7100`，Monocypher BSD-2-Clause/CC0 实现 SRP-3072 / Ed25519 / X25519 / ChaCha20-Poly1305；独立非商业实现，非 Apple MFi 认证）；安装/卸载脚本严格做 99 槽位冲突校验且完整保留 `/mnt/persist_new/vw_homekit/state.dat`。
+  - **34 个原生 HomeKit 配件 + 100% 纯只读忘关检测**：按原车 `ViewOptions` 动态过滤 34 配件（1 Bridge + 33 功能/传感器），支持 `EVENT/1.0` 变更推送与 `c#` 自动递增；窗/天窗/车门/后备箱仅只读采样（日常控车业务不绑定 `DSICarComfort`，全仓零门锁/窗/尾门写入调用与 HomeKit `LockMechanism` 服务，仅显式触发 `/probe_all_vo` 只读探针时临时只读订阅其 `ViewOptions` 并自动释放，`/ext` 拒绝 `boot_open`）；空悬升降与驾驶模式受原车 ECU 限速与互锁保护；`vw_homekit` 与 `:6001` 均严格限制于车机私有 CarPlay 链路，外部 Wi-Fi/公网直接拒绝。
+  - **Ultra 双主题大字皮肤（`tools/preview/ultra_dual_theme.js`）与配置器两档预设**：内置 `ultra_nav_big`（满屏大字导航 + 原版信息框）与 `ultra_vinyl_music`（大封面旋转黑胶 + 56px 歌词，锁定恒定毛玻璃 `blurOpt` 与 `alpha=1.0` 根治播放/暂停亮度闪烁，全部字号 ≥24px），通过 QuickJS ASan+UBSan 全量单测；桌面配置器新增「一键选：驾驶推荐全套」「一键选：满血全功能」（CLI `--preset max` / `--ultra-skin` / `--install voice`）、首页独立高亮「原车便利增强」卡片及 `v23皮肤模板/Ultra双主题大字皮肤_my_theme.js`、`iPhone快捷指令/` 自动打包与 `state.dat` 防泄黑名单。
 - **全套测试、QNX ABI 与 J9 字节码自动化门禁（`tests/` + `tools/check_{qnx_abi,j9_jar}.py` + `.github/workflows/`）**：
-  - 新增 `test_vhpatch`（ASan+UBSan，验证双 Profile 独立安装/共存/无损回滚与 `tag` 保护）、多线程 Seqlock SHM 5,000 次并发无损压测、黑胶皮肤 0 闪烁与持久化 `bus` 回归测试、`bundles.properties` 99 号槽位保护沙盒测试；新增 `check_qnx_abi.py` 与 `check_j9_jar.py` 并统一 CI 与本地 `tests/pre_release_check.sh` 唯一门禁。
-- **车机核心产物校验和与验证（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`、`clusterd` `libsocket`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 16 场景商改沙盒全量门禁）**：
+  - 新增 `test_vhpatch`（ASan+UBSan，验证双 Profile 独立安装/共存/无损回滚与 `tag` 保护）、多线程 Seqlock SHM 5,000 次并发无损压测、黑胶皮肤与 `ultra_dual_theme.js` 0 闪烁及持久化 `bus` 回归测试、`bundles.properties` 97/98/99 三槽位共存与防误覆盖沙盒测试；`check_qnx_abi.py` 扩展至 8 份车机二进制、`check_j9_jar.py` 扩展至 4 份 JAR（含 `--pkg vwvc`），统一 CI 与本地 `tools/tests/pre_release_check.sh` 唯一门禁。
+- **车机核心产物、可选模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 16 场景商改沙盒全量门禁）**：
   - `cl_render`（`1,514,060 B`）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
   - `touareg_netd`（`190,404 B`）：`ddf200796d3f4bdd0a348bdc1e98e8eb65d2732606349c30dd3d4f2e405bcb93`
   - `clusterd`（`26,364 B`）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
@@ -40,8 +61,14 @@
   - `vhpatch`（`63,048 B`）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `vhpatch_carlife`（`63,048 B`，与 `vhpatch` 同源码自动按 `argv[0]` 切 Profile）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `carlife_probe.so`（`29,992 B`）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
-  - `VWClusterNav_v6.jar`（`113,657 B`）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
-  - `VWPopupFilter.jar`（`6,166 B`）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `VWClusterNav_v6.jar`（`113,657 B`，97 槽）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
+  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `VWVoiceClimate.jar`（`165,203 B`，99 槽，可选装 `VW_VoiceClimate`）：`aee2f4c54e22a8ce16395690391cf999311ce967fa62c806d69f0efdd29731b2`
+  - `vw_homekit`（`196,685 B`，QNX ARMv7 HAP-IP 34 配件守护，可选装 `VW_VoiceClimate`）：`b50847bc490882275337d8648218b1a7d108e174a4e41c6745e8997850b013d0`
+  - `ultra_dual_theme.js`（`17,975 B`，可选装 Ultra 双主题大字皮肤，恒定毛玻璃 0 闪烁）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
+  - `vinyl_music_theme.js`（`16,194 B`，可选装 0 闪烁黑胶音乐皮肤）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
+  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
+  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
   - 发布压缩包（`touareg-cn-carplay-mods-v25.0.zip`、`touareg-ota-v25.0.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
 
 </details>

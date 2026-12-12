@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-//go:embed web/index.html web/vinyl_music_theme.js
+//go:embed web/index.html web/vinyl_music_theme.js web/ultra_dual_theme.js
 var web embed.FS
 
 var version = "dev"

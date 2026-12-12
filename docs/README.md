@@ -30,6 +30,7 @@ MH2p（MIB2+ High）是大众集团多个品牌共用的车机平台。据 [MH2p
 | [06 给其他车型的建议](06-给其他车型的建议.md) | 换一台 MH2p 车（大众、奥迪、保时捷、宾利、兰博基尼），先查哪些东西、哪些能复用 |
 | [07 无线控制台与 SSH 开发](07-无线控制台与SSH开发.md) | 利用闲置 `bcm2` 连手机个人热点、避开开机 `io-pkt` 冲突、iOS 弯撇号与休眠兼容、Ed25519 主机密钥、`touareg.local` 与 `8080` 手机网页控制台 |
 | [08 全屏百度 CarLife 增强](08-全屏百度CarLife增强.md) | 15 寸点对点满屏（`1664×736@20fps`）、2016 原厂 SDK 防崩护盾、挡风 HUD 转向箭头与拔线 1 秒自动清 HUD、`bt_audio_lock` 蓝牙防抢焦点及与 CarPlay 共存边界 |
+| [09 Siri 与家庭控车](09-Siri与家庭控车.md) | 独占 OSGi 99 槽位、`vw_homekit` 34 个原生 Apple HomeKit 配件（按硬件自动过滤）、车窗/天窗/车门/后备箱纯只读忘关检测、`:6001` 遥控面板、2 条免 App 快捷指令及安全与网络边界 |
 
 ### 平台参考（按系统整理，查资料用）
 
@@ -78,6 +79,7 @@ Development notes (Chinese) from building these mods on a 2023 China-market impo
 - **Full-screen CarPlay** patched on the car (38 bytes in two entries of `skin3/viewhandler.zip`), so no VW file is distributed.
 - **Wireless console & on-demand SSH**: primary HTTP console directly over the wireless CarPlay LAN (`bcm0`, `10.174.189.1:8080`, zero hotspot interference by default), with on-demand 30-minute hotspot (`bcm2`) & per-car Ed25519 SSH (`:2012`), PIN-protected write lock, and Ed25519-signed offline OTA.
 - **Full-screen wired Baidu CarLife enhancement (`docs/08`)**: in-place 19-byte `Cm_429C.jxe` + `skin3/info.txt` (`1673×748`) patch via `vhpatch_carlife`, plus `carlife_probe.so` (`LD_PRELOAD` scoped strictly to the `"carlife"` block) providing `1664×736@20fps` resolution/FPS negotiation, a `readCmdData` crash shield for modern CarLife+, HUD turn-by-turn projection with 1s `SIGKILL`-resilient auto-clear, and optional `bt_audio_lock` to keep Bluetooth media focus intact (100% independent from CarPlay; wired USB only, single-stream protocol).
+- **Siri & Apple HomeKit vehicle control (`docs/09`)**: optional OSGi slot-99 module (`VWVoiceClimate.jar` + QNX ARMv7 `vw_homekit` HAP-IP daemon) exposing up to 34 native HomeKit accessories (3-zone HVAC, fan, defrost, recirculation, Air Care, seat heat/vent/massage, steering-wheel heat, 30-color ambient lighting, 7 drive modes, air suspension lift/loading, Start/Stop, HUD & snow mode, temperatures/fuel/parked sensors — auto-filtered by OEM `ViewOptions`), read-only open window/sunroof/door/trunk alerts, a `:6001` CarPlay-only control panel, and 2 signed iPhone Shortcuts. Independent non-commercial HAP-IP implementation (not Apple MFi certified).
 
 A system-organized platform reference (partitions, processes, HMI plug-in loading, datapool / BAP numbers, DSI vehicle-data tables with measured units and invalid values, display / displayable ids, libairplay hooks, iAP2 route-guidance fields) is in [`reference/`](reference/README.md). No VW files, nothing about bypassing any protection (component protection, feature activation, signatures).
 

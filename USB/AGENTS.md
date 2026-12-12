@@ -1,33 +1,50 @@
-# 途锐 MH2p 改装包 — AI 助手部署规范（必读）
+# 途锐 MH2p 开源全车增强套件 — 自动化配置与皮肤开发规范（AGENTS.md）
 
-> 当车主把本 U 盘目录交给你（Claude Code / Cursor / Codex / Antigravity / OpenClaw 等）用文字代为写皮肤或配置刷机 U 盘时，**必须严格遵守以下规范**，禁止凭猜测手工乱改目录、使用规范外幽灵字段，或改完直接让用户热拔 U 盘。
+> 当车主将本 U 盘或解压后的套件目录交给 AI 助手辅助编写仪表皮肤、配置刷机 U 盘、排查日志或引导 Siri / HomeKit 控车时，**必须严格遵守以下规范**，禁止凭猜测手工乱改目录、使用规范外幽灵字段，或改完直接让车主热拔 U 盘。
 
 ---
 
 ## 1. 写 v23 自定义皮肤前的硬规矩（API 已冻结）
 
-1. **动笔前必须先完整阅读** `v23皮肤模板/THEME_API_SPEC.md` 与 `v23皮肤模板/my_theme.js`（做音乐封面/歌词/黑胶唱片皮肤请一并参考 `v23皮肤模板/vinyl_music_theme.js` 与 `v23皮肤模板/apple_music_demo.js`）。
+1. **动笔前必须先完整阅读** `v23皮肤模板/THEME_API_SPEC.md` 与 `v23皮肤模板/my_theme.js`（参考官方双主题大字或黑胶音乐皮肤请一并阅读 `v23皮肤模板/Ultra双主题大字皮肤_my_theme.js`、`v23皮肤模板/vinyl_music_theme.js` 与 `v23皮肤模板/apple_music_demo.js`）。
 2. **脚本 API 已冻结，严禁使用规范之外的字段或参数**：
    - 全总线**仅有 3 个 `*Raw` 字段**：`bus.rpmRaw`、`bus.speedRaw`、`bus.realSpeedRaw`；严禁对其他字段加 `*Raw` 后缀（如 `powerRaw`/`oilRaw`）。v25.0 新增越野罗盘真航向角字段 `bus.heading`（`0..359`）与就绪标志 `bus.ready.heading`、`bus.ready.incline`（无空悬车型自动降级）。
    - `bus.conf` **仅导出 8 个字段**（`show, r_show, bars, alpha, nav_box, tank_l, nav_side, accent`）；**严禁访问车机不存在的 `bus.conf.items` / `bus.conf.r_items` / `bus.conf.smooth`**。
    - `bus.nav.lanes` 当前版本车机固定返回空数组 `[]`，请勿依赖其绘制车道。
    - `ctx.poly` 填充在车机端采用三角扇**仅支持凸多边形**（≤ 64 顶点）；勿使用车机忽略的参数（如 `ctx.drawShader({alpha})`、`ctx.text({italic, glow, glowColor})`、`ctx.needle({glow})`、`ctx.drawNavCard({alpha})`、`ctx.line({cap})`、`ctx.arc({segments, gapDeg})`、`ctx.segBar({warnSegs, dynamicHeat})`）。
+   - 做音乐皮肤时请保持播放/暂停毛玻璃参数 `blurOpt` 与封面 `alpha: 1.0` 恒定，防止切歌/暂停瞬间背景明暗跳闪；并主动提醒车主受苹果 iAP2 媒体总线限制，CarPlay 歌词约有 **0.5 秒延迟**。
 3. 皮肤为单个纯文本 UTF-8 `.js` 文件，大小 **1 B ～ 128 KB**（建议 ≤ 64 KB），支持单皮肤（`THEME` + `render(ctx, bus, state)`）或单文件多皮肤包（`const THEMES = [...]`，最多 8 套）。
 4. **严禁使用任何浏览器/宿主接口**：`window`、`document`、`fetch`、`XMLHttpRequest`、`WebSocket`、`localStorage`、`sessionStorage`、`eval`、`Function`、`importScripts`、`setTimeout`、`setInterval`（注释里提及没关系，正文代码禁止出现）。
-5. 避开实车 `1920×639` 精确遮挡区（详见本 U 盘 `v23皮肤模板/CLUSTER_LAYOUT_SPEC.md`；仓库源码路径 `docs/reference/CLUSTER_LAYOUT_SPEC.md`；官方物理屏 12 英寸 `1920×720`，车机 Display 4 逻辑上报 `1920×722`）：顶部黑栏 `y = 0..82` + 导航栏 `y = 82..154` + 百度/苹果车道指引扩展带 `y = 154..190`（组件顶边请统一对齐 **`y >= 200`**）；左下挡位斜梯形 `(0,518)→(314,518)→(468,639)→(0,639)`；右下车速斜梯形 `(1612,518)→(1920,518)→(1920,639)→(1458,639)`；**底部正中常驻小路 `y = 580..639`（`x = 795..1130`，关 ACC 也常驻，全天候禁放文字/进度条）**；以及 `bus.sys.acc === true` 时的 ACC 扩展区 `x = 760..1160, y = 495..639`。左右翼黄金标准对齐框为 `x = 5..300` 与 `x = 1620..1915`（`y = 200..508`, `295×308`），中央全天候主舞台 `x = 312..1608, y = 200..512`，底部斜边夹缝安全槽 `x = 476..1448, y = 518..576`。
-6. **帧率与超时硬指标**：**车机实车默认稳锁 `30 fps`**（匹配 Tegra WFD 节拍，告别虚标 60fps；动画请基于 `bus.sys.dt` / `bus.sys.time`）。冷车未就绪数值必须结合 `bus.ready.*` 做显示兜底；建议单帧脚本耗时 `< 10 ms` 以保证流畅，车机端 QuickJS 单帧硬中断上限为 **`80 ms`**（连续 3 帧超 80 ms 或连续 60 帧 > 32 ms 熔断，0 黑屏回退内置默认经典版并在 `y = 200` 弹报错横幅）。写完后先用 `v23皮肤模板/preview.html` 参考沙盒验证布局与数据结构，再上车实测。
+5. 避开实车 `1920×639` 精确遮挡区（详见本 U 盘 `v23皮肤模板/CLUSTER_LAYOUT_SPEC.md`；仓库路径 `docs/reference/CLUSTER_LAYOUT_SPEC.md`；官方物理屏 12 英寸 `1920×720`，车机 Display 4 逻辑上报 `1920×722`）：顶部黑栏 `y = 0..82` + 导航栏 `y = 82..154` + 百度/苹果车道指引扩展带 `y = 154..190`（组件顶边请统一对齐 **`y >= 200`**）；左下挡位斜梯形 `(0,518)→(314,518)→(468,639)→(0,639)`；右下车速斜梯形 `(1612,518)→(1920,518)→(1920,639)→(1458,639)`；**底部正中常驻小路 `y = 580..639`（`x = 795..1130`，关 ACC 也常驻，全天候禁放文字/进度条）**；以及 `bus.sys.acc === true` 时的 ACC 扩展区 `x = 760..1160, y = 495..639`。左右翼黄金标准对齐框为 `x = 5..300` 与 `x = 1620..1915`（`y = 200..508`, `295×308`），中央全天候主舞台 `x = 312..1608, y = 200..512`，底部斜边夹缝安全槽 `x = 476..1448, y = 518..576`。
+6. **帧率与超时硬指标**：**车机实车默认稳锁 `30 fps`**（动画请基于 `bus.sys.dt` / `bus.sys.time`）。冷车未就绪数值必须结合 `bus.ready.*` 做显示兜底；建议单帧脚本耗时 `< 10 ms`，车机端 QuickJS 单帧硬中断上限为 **`80 ms`**（线程 CPU 时间；连续异常 0 黑屏回退内置经典版并在 `y = 200` 弹报错横幅）。写完后先用 `v23皮肤模板/preview.html` 参考沙盒验证布局与数据结构，再上车实测。
 
 ---
 
-## 2. 唯一推荐部署方式：调用本目录「改装设置」命令行模式
+## 2. Siri / Apple「家庭」34 配件控车（`VW_VoiceClimate`，99 槽位）与原车便利开关
+
+1. **独立 99 槽位模块（`voice` → `VW_VoiceClimate`）**：
+   - 默认位于 `未选模块/VW_VoiceClimate`（不自动强推），勾选安装（或用 `--preset max` / `--install voice`）即移入 `Mods/`；独占 OSGi **99 槽位**，与 97 槽位（`VWClusterNav_v6.jar`）和 98 槽位（`VWPopupFilter.jar`）零冲突；覆盖升级完整保留车机 `/mnt/persist_new/vw_homekit/state.dat`（34 配件配对无损）。
+   - **架构与端口**：`VWVoiceClimate.jar` 监听 **TCP `:6001`**（浅色全车遥控面板 + 离线中文多意图语音引擎 + 2 条匿名签名快捷指令内网直下），`vw_homekit` 监听 **TCP `:7100`**（原生 HAP-IP R2 34 配件桥接，按原车 `ViewOptions` 自动过滤）；两者均**严格限制仅在车机私有 CarPlay 链路可达**（外部 Wi-Fi/公网拒绝），`vw_homekit` 为独立非商业实现（**非 Apple MFi 认证**）。
+   - **安全红线**：车窗/天窗/车门/后备箱为 **100% 纯只读忘关检测**（零解锁/升降窗能力）；空悬升降与驾驶模式依赖原车 ECU 限速与互锁，行车切勿分心操作；开发者接口 `/probe_all_vo` 含车架号 VIN 与蓝牙/Wi-Fi 名称，外发前必须手工脱敏。
+   - **配对黄金提示（回复车主必带）**：强烈建议在 iPhone「家庭」App 右上角 `+` →「添加家庭」**专门新建名为「途锐」的独立家庭**，再切进「途锐」家庭添加配件 `TouaregAC`（默认配对码 **`202-61-129`**），**不要直接加进日常「我的家」**（避免下车后 34 个灰色「未响应」污染家里设备；Siri 原生支持跨家庭语音控车）。
+   - **2 条匿名签名中文快捷指令**：位于本包 `iPhone快捷指令/` 目录（亦可在连 CarPlay 后访问 `http://touareg.local:6001/` 底部一键下载）——`途锐全车AI控车.shortcut` 与 `途锐下车查车快照.shortcut`（建议绑定 iPhone 快捷指令自动化「断开 CarPlay 时 · 立即运行」）。
+2. **原车便利增强开关（默认均关闭，自动识别硬件）**：
+   - **开机自动关闭自动启停（`auto_ss_off`）**：冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过。
+   - **低速转向联动原厂 360 全景（`turn_360_on`）**：低速（≤ 15 km/h）前进挡打转向灯自动拉起原厂 360（1.2s 去抖、倒挡/三闪不误触、红灯超时保护）；无 360 车型自动跳过。
+   - 电脑端「改装设置」首页及 Tab 2 显眼高亮卡片支持一键勾选（CLI：`--auto-ss-off on|off`、`--turn-360 on|off`），刷入后在手机 `http://10.174.189.1:8080` → **运维** → **原车便利增强** 亦可随时热开关。
+
+---
+
+## 3. 唯一推荐部署方式：调用本目录「改装设置」命令行模式
 
 本 U 盘根目录内置的「改装设置」程序支持无界面 CLI，会自动完成：**皮肤合法性校验、补齐前置依赖（`VW_HUD_1` + `VW_HUD_2` + `VW_HUD_3`）、写入 `v23_mode`、保留原有 `dash.conf`、清理 Mac 隐藏文件（`._*` / `.DS_Store`）、强制刷盘（`sync`）、全量自检，并自动安全弹出 U 盘**。
 
-> **重要变更（Discussion #19，v24.3.3 起）**：
+> **重要变更汇总（v24.3.3 ～ v25.0）**：
 > - **已裁撤独立模块 `VW_HUD_4_OkMapSwitch`（无 `mapswitch` 功能 ID）**！方向盘 `OK` 键改为内置极简二态（支持 CLI 参数 `--ok-mode smart|focus`）：
 >   - `smart`（默认智能切换，无 `switch_off`）：装有自定义皮肤时 **双击 `OK`（480ms 判窗）切下一套皮肤 / 三击 `OK` 切原车地图**；未装自定义皮肤时 **0 延迟双击 `OK` 切原车地图**；
 >   - `focus`（专注切皮肤模式，写 `switch_off`）：禁用 `OK` 切原车，**0 延迟双击 `OK` 切下一套皮肤**。
-> - **零干扰无线控制台（`wifi`）免填热点与口令自动初始化**：`v24.2+` 开机默认直连无线 CarPlay `http://10.174.189.1:8080`，**不要求填写热点、不要求存在 `wpa.conf`**；通过 CLI 执行 `--preset driver` / `--preset full` / `--install wifi` 时，若 U 盘尚未配置 `web.pin`，程序会**自动生成 6 位随机管理口令写入并打印在输出日志中**（无需额外引导车主切图形界面），直接配合 `--verify --eject` 即可 100% 通过（请把日志中打印的口令告知车主）；仅在单独跑 `--verify` 或手工搬目录且缺少 `web.pin` 时才会报错拦截（有线 CarPlay / CarLife 或电脑 SSH 可按需在图形界面或 8080 网页后补热点）。
+> - **零干扰无线控制台（`wifi`）免填热点与口令自动初始化**：开机默认直连无线 CarPlay `http://10.174.189.1:8080`，**不要求填写热点、不要求存在 `wpa.conf`**；通过 CLI 执行 `--preset driver` / `--preset full` / `--preset max` / `--install wifi` 时，若 U 盘尚无 `web.pin`，程序会**自动生成 6 位随机管理口令写入并打印在输出日志中**（请把日志中打印的口令告知车主）。
+> - **两档核心预设**：`--preset driver`（或 `full`：驾驶推荐全套，经典稳妥，不含 HomeKit/启停/360）；`--preset max`（或 `ultra`：满血全功能，在推荐全套基础上叠加 `voice` Siri/家庭控车 + Ultra 双主题大字皮肤 + `v23_mode`，启停/360 仍默认关闭按需追加 `--auto-ss-off on` / `--turn-360 on`）。
 
 > 注意：执行带 `--eject` 的命令前先 `cd /`（Mac）或 `Set-Location $env:TEMP`（Windows），避免当前终端工作目录占用 U 盘导致无法自动弹出。
 
@@ -41,36 +58,43 @@
   Set-Location $env:TEMP; & "E:\改装设置（Windows）.exe" --deploy-theme "C:\path\to\my_theme.js" --verify --eject
   ```
 
-### B. 首次选装 + 自定义皮肤一起写入
-- **macOS**：
+### B. 首次选装预设（稳妥推荐全套 / 满血全功能）
+- **稳妥经典（驾驶推荐全套，不含 HomeKit）**：
   ```sh
-  cd / && "/Volumes/<U盘名>/改装设置（Mac）.command" --preset driver --deploy-theme "/tmp/my_theme.js" --verify --eject
+  cd / && "/Volumes/<U盘名>/改装设置（Mac）.command" --preset driver --verify --eject
   ```
-- **Windows (PowerShell)**：
-  ```powershell
-  Set-Location $env:TEMP; & "E:\改装设置（Windows）.exe" --preset driver --deploy-theme "C:\path\to\my_theme.js" --verify --eject
+- **满血全功能（推荐全套 + Siri/家庭控车 + Ultra 双主题大字皮肤）**：
+  ```sh
+  cd / && "/Volumes/<U盘名>/改装设置（Mac）.command" --preset max --verify --eject
   ```
-  - `--preset` 支持：`base`（全屏 CarPlay + 无线 CarPlay + HUD + 仪表地图，不含无线控制台）、`driver` / `full`（驾驶推荐全套：基础四件套 + `8080` 零干扰无线控制台 `wifi`，缺 `web.pin` 时自动生成 6 位随机口令并打印在日志中，不要求 `wpa.conf`）、`none`（全部不处理）。
-  - 如需按项选装，改用 `--install fullscreen,carplay,hud,cluster,nobtauth,nosimpopup`（全部功能 ID：`fullscreen, carplay, aa, carlife, hud, cluster, siri, wifi5gfix, nobtauth, nosimpopup, wifi`，无 `mapswitch`；切 OK 键模式可追加 `--ok-mode smart` 或 `--ok-mode focus`；v25.0 新增原车便利与黑胶皮肤选装开关：`--auto-ss-off <on|off>` 开机自动关闭自动启停、`--turn-360 <on|off>` 低速转向联动原厂 360、`--vinyl-skin <on|off>` 选装内置黑胶音乐皮肤）。
+  - `--preset` 全部取值：`base`（基础四件套，不含无线控制台）、`driver` / `full`（驾驶推荐全套，含 `8080` 无线控制台，不含 HomeKit）、`max` / `ultra`（满血全功能：推荐全套 + `voice` Siri/家庭控车 + `ultra_dual_theme.js` + `v23_mode`）、`none`（全部不处理）。
+  - 按项选装使用 `--install` / `--uninstall`（全部 12 个功能 ID：`fullscreen, carplay, aa, carlife, hud, cluster, voice, siri, wifi5gfix, nobtauth, nosimpopup, wifi`；无 `mapswitch`）。
+  - 附加开关参数：
+    - `--ok-mode smart|focus`（方向盘 OK 键手势）
+    - `--auto-ss-off on|off`（开机自动关闭自动启停）
+    - `--turn-360 on|off`（低速转向联动原厂 360 全景）
+    - `--ultra-skin on|off`（选装 Ultra 双主题大字皮肤，自动写 `ultra_dual_theme.js` 并开 `v23_mode`）
+    - `--vinyl-skin on|off`（选装 0 闪烁黑胶音乐皮肤，与 `--ultra-skin on` / `--deploy-theme` 互斥）
 
 ### C. 仅自检与清理（检查是否漏文件/空刷/残留隐藏文件）
 - 加 `--clean --verify`（可追加 `--json` 获取结构化结果）。若返回退出码非 `0`，**必须修复全部阻塞错误后再让车主上车刷机**。
 
 ---
 
-## 3. 兜底手工核对清单（仅当环境受限无法运行上方程序时）
+## 4. 兜底手工核对清单（仅当环境受限无法运行上方程序时）
 
 1. 车机 ModKit **只刷 `Mods/` 下的模块**，`未选模块/` 里的文件夹插车会被跳过（空刷）；且同一个模块绝不能同时出现在 `Mods/` 和 `未选模块/` 两边。
 2. 安装 `VW_HUD_3_CarPlayCluster` 时，`VW_HUD_1_RouteGuidance` 与 `VW_HUD_2_ClusterNav` 也必须在 `Mods/` 中（首次安装缺少前置会中止）；已无 `VW_HUD_4_OkMapSwitch` 模块。
-3. 自定义皮肤必须放在：`Mods/VW_HUD_3_CarPlayCluster/Update/themes_user/my_theme.js`（非空 UTF-8，≤ 128 KB），且同级 `Update/` 目录下应建立 `v23_mode` 标记文件（并确保无 `v23_off`）；若要开启专注切皮肤模式放空文件 `switch_off`，恢复默认智能切换则放 `switch_on` 并删 `switch_off`。
-4. 若启用 `VW_WiFi_Dev`，只需确保 `Update/web.pin` 已配置 6～16 位口令即可（零干扰模式无需 `wpa.conf`）。
-5. 未经车主明确要求，不要篡改或覆盖其已定制好的 `dash.conf`。
-6. macOS 必须清理 U 盘中所有 `._*` 与 `.DS_Store` 文件（会干扰车机升级程序）。
-7. 写完必须执行 `sync` 并安全弹出 U 盘。
+3. 安装或卸载 `VW_VoiceClimate`（99 槽位）完全独立，不依赖 `VW_HUD_*`；严禁将本车个人 `state.dat` 放进 U 盘或对外分享。
+4. 自定义皮肤必须放在：`Mods/VW_HUD_3_CarPlayCluster/Update/themes_user/my_theme.js`（非空 UTF-8，≤ 128 KB），且同级 `Update/` 目录下应建立 `v23_mode` 标记文件（并确保无 `v23_off`）；专注切皮肤模式放空文件 `switch_off`，恢复智能切换则放 `switch_on` 并删 `switch_off`。
+5. 若启用 `VW_WiFi_Dev`，只需确保 `Update/web.pin` 已配置 6～16 位口令即可（零干扰模式无需 `wpa.conf`）。
+6. 未经车主明确要求，不要篡改或覆盖其已定制好的 `dash.conf`。
+7. macOS 必须清理 U 盘中所有 `._*` 与 `.DS_Store` 文件（会干扰车机升级程序）。
+8. 写完必须执行 `sync` 并安全弹出 U 盘。
 
 ---
 
-## 4. 回复车主的最后一步铁律
+## 5. 回复车主的最后一步铁律
 
 - **严禁在写完文件后直接说“现在拔 U 盘就行”**。
-- 必须确认 `--verify` 返回通过、且已完成安全弹出（或明确提示车主：先点系统 ⏏ /「安全删除硬件」待图标消失后再拔），防止 FAT32 写缓存未落盘导致皮肤变成 0 字节/半截文件。
+- 必须确认 `--verify` 返回通过、且已完成安全弹出（或明确提示车主：先点系统 ⏏ /「安全删除硬件」待图标消失后再拔），防止 FAT32 写缓存未落盘导致文件损坏。

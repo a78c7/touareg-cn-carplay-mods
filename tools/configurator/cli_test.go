@@ -260,7 +260,63 @@ func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
 		t.Fatalf("expected turn_360_on removed and turn_360_off present")
 	}
 	v23Off := p.readV23()
-	if v23Off.Enabled || v23Off.VinylSkin || v23Off.HasTheme {
+	if v23Off.Enabled || v23Off.VinylSkin || v23Off.UltraSkin || v23Off.HasTheme {
 		t.Fatalf("expected VinylSkin disabled via CLI, got %+v", v23Off)
+	}
+}
+
+func TestCLIPresetMaxAndUltraSkin(t *testing.T) {
+	root := makeFakeUSB(t)
+	p := pkg{Root: root}
+
+	// 1. 互斥校验：--vinyl-skin on 与 --ultra-skin on 不能同时指定
+	if code := runCLI([]string{"--root", root, "--vinyl-skin", "on", "--ultra-skin", "on"}); code == 0 {
+		t.Fatalf("expected non-zero exit when both --vinyl-skin on and --ultra-skin on are given")
+	}
+
+	// 2. --preset max：安装推荐全套 + voice（VW_VoiceClimate）+ Ultra 双主题大字皮肤，但不强开启停/360
+	if code := runCLI([]string{"--root", root, "--preset", "max", "--verify", "--json"}); code != 0 {
+		t.Fatalf("expected --preset max --verify to succeed, got %d", code)
+	}
+	for _, d := range []string{
+		"VW_FullScreenCarPlay", "AppleCarPlay",
+		"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav", "VW_HUD_3_CarPlayCluster",
+		"VW_VoiceClimate", "VW_WiFi_Dev",
+	} {
+		if loc, _ := p.location(d); loc != "mods" {
+			t.Fatalf("expected %s in Mods/ after --preset max, got %q", d, loc)
+		}
+	}
+	v23 := p.readV23()
+	if !v23.Enabled || !v23.UltraSkin || v23.VinylSkin || !v23.HasTheme {
+		t.Fatalf("expected UltraSkin enabled after --preset max, got %+v", v23)
+	}
+	dash, _ := p.readDash()
+	if dash.AutoSSOff || dash.Turn360On {
+		t.Fatalf("expected --preset max to keep AutoSSOff/Turn360On default OFF, got %+v", dash)
+	}
+
+	// 3. --ultra-skin off 恢复经典通道，不影响已装模块
+	if code := runCLI([]string{"--root", root, "--ultra-skin", "off", "--verify"}); code != 0 {
+		t.Fatalf("expected --ultra-skin off --verify to succeed, got %d", code)
+	}
+	v23Off := p.readV23()
+	if v23Off.Enabled || v23Off.UltraSkin || v23Off.HasTheme {
+		t.Fatalf("expected UltraSkin cleared after --ultra-skin off, got %+v", v23Off)
+	}
+
+	// 4. --ultra-skin on 自动补齐 hud + cluster
+	root2 := makeFakeUSB(t)
+	p2 := pkg{Root: root2}
+	if code := runCLI([]string{"--root", root2, "--ultra-skin", "on", "--verify"}); code != 0 {
+		t.Fatalf("expected --ultra-skin on --verify to succeed, got %d", code)
+	}
+	for _, d := range []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav", "VW_HUD_3_CarPlayCluster"} {
+		if loc, _ := p2.location(d); loc != "mods" {
+			t.Fatalf("expected %s auto-installed by --ultra-skin on, got %q", d, loc)
+		}
+	}
+	if st := p2.readV23(); !st.Enabled || !st.UltraSkin {
+		t.Fatalf("expected UltraSkin=true after --ultra-skin on, got %+v", st)
 	}
 }
