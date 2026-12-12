@@ -14,8 +14,10 @@
  *   - 自定义 JS 与 GLSL 均受独立保险丝保护：JS 异常/超 80ms/爆 4MB 当帧无缝切回内置 default_classic
  *     并弹出顶部红条提示，坏 Shader 仅关光效层，绝不黑屏。
  *
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (see docs/licenses/CC-BY-NC-SA-4.0.md and docs/licenses/THIRD_PARTY_NOTICES.md)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 
@@ -2648,7 +2650,7 @@ static void v23_upload_map_slot(v23_gl_ctx_t *gc, int sl) {
     gc->map_fb_idx = next_fb;
 }
 
-/* ---- 统一 60fps GLES2 + QuickJS 主循环（v23.4：with_carplay_map=1 与 =0 一律自建独立 own_ctx + 4 缓冲 own_win） ---- */
+/* ---- 统一 30fps GLES2 + QuickJS 主循环（with_carplay_map=1 与 =0 一律自建独立 own_ctx + 4 缓冲 own_win） ---- */
 static int v23_run_gl_loop(int with_carplay_map) {
     /* GL 渲染线程保持默认优先级 [10]（实车 slog 实锤原厂音频/视频/屏幕/UI 线程全在 [11~21]），
      * 后台 carpos_worker / 封面解码 / 中文字库线程仍保持 [8]（base-2），兼顾高载抗抢占与零音频卡顿。 */
@@ -2766,7 +2768,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
         screen_destroy_window(own_win); screen_destroy_context(own_ctx);
         return 16;
     }
-    eglSwapInterval(edpy, 1); /* 锁 60fps 垂直同步 */
+    eglSwapInterval(edpy, 1); /* 锁垂直同步（主循环按 target_fps 对齐，实车默认 30fps） */
     while (eglGetError() != EGL_SUCCESS) {}
     v23_diag("[4] eglMakeCurrent + swapInterval=1 ok");
 

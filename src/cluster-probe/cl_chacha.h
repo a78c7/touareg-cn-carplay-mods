@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ */
+
 /* ChaCha20 (original 64-bit nonce / 64-bit counter variant) — keystream only.
  * AEAD (ChaCha20-Poly1305, 64x64): block counter 0 = Poly1305 key, payload from counter 1.
  * Tag is not verified here (frames are checked for NAL structure instead). */

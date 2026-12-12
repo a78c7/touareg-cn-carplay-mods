@@ -24,7 +24,7 @@
   - 路名 = list **744**
 - 这几个函数只看上面这些值，不看"手机导航激活"标志（datapool bool 2910019），所以 CarPlay 连着也能用。
 - 写一个 OSGi bundle（[`src/hud-java`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/src/hud-java)），读 `/tmp/cluster_cp.state`，往这些 datapool 写值，原车 NavSD 就会自己把箭头、距离、路名发给仪表和 HUD。
-- 注册方式：jar 放 `/mnt/app/eso/hmi/lsd/jars/`（在 `-Xbootclasspath/a` 上），`bundles.properties` 加 `Bundle.Name.97 / Bundle.Activator.97`，并把 97 加到 `Bundle.Startup.Lateload` **最后**。加载逻辑在 `de.vw.mib.osgi.internal.BundleRegistry`，GUI 就绪后按顺序 start；顺序启动遇到异常会中断后面所有 bundle，放第一位会连累语音模块。
+- 注册方式：jar 放 `/mnt/app/eso/hmi/lsd/jars/`（在 `-Xbootclasspath/a` 上），`bundles.properties` 加 `Bundle.Name.97 / Bundle.Activator.97`，并把 97 加到 `Bundle.Startup.Lateload` **最后**。加载逻辑在 `de.vw.mib.osgi.internal.BundleRegistry`，GUI 就绪后按顺序 start；顺序启动遇到异常会中断后面所有 bundle，放第一位会连累语音模块。自 `v25.0` 起三类原厂弹窗过滤也已直接整合进 97 槽位 `VWClusterNav_v6.jar`（自动安全退役自有 98 槽位；未装 97 时的纯弹窗独立装机仍保留 98 槽位过渡壳），可选装的 Siri / Apple「家庭」控车插件 `VWVoiceClimate.jar` 独占 99 槽位（详见 [09 篇](09-Siri与家庭控车.md) 与 [R2](reference/R2-HMI-J9-Java.md) 第 2 节）。
 - 注意：大众的 `lsd/jars/*.jar` 是追加在 `lsd.jxe` 之后，不能像奥迪那样用同名类覆盖原类，只能新增 bundle 去调用服务。
 
 ## 4. 大坑：J9 只认 Java 1.4 的 class

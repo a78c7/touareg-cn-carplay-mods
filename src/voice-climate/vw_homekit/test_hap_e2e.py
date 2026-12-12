@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 """
-test_hap_e2e.py - 途锐 HomeKit 正式版全套端到端协议与车控逻辑自测 (12/12)
+test_hap_e2e.py - 途锐 HomeKit 正式版全套端到端协议与车控逻辑自测 (23/23)
 """
 import hashlib
+import hmac
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -12,11 +15,272 @@ import sys
 import tempfile
 import time
 
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+_USE_CRYPTOGRAPHY = False
+if os.environ.get("FORCE_PURE_PY_CRYPTO") != "1":
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        _USE_CRYPTOGRAPHY = True
+    except ImportError:
+        _USE_CRYPTOGRAPHY = False
+
+if not _USE_CRYPTOGRAPHY:
+    # 独立纯 Python 3 RFC 实现回退（RFC 5869 / 7539 / 7748 / 8032），零外部依赖，便于无 pip 环境的 macOS/Linux 直接实跑
+    _P25519 = (1 << 255) - 19
+    _L25519 = (1 << 252) + 27742317777372353535851937790883648493
+    _ED_D = (-121665 * pow(121666, _P25519 - 2, _P25519)) % _P25519
+    _ED_I = pow(2, (_P25519 - 1) // 4, _P25519)
+
+    def _ed_recover_x(y: int, sign: int) -> int:
+        if y >= _P25519:
+            raise ValueError("y out of range")
+        x2 = ((y * y - 1) * pow(_ED_D * y * y + 1, _P25519 - 2, _P25519)) % _P25519
+        if x2 == 0:
+            if sign:
+                raise ValueError("invalid sign for x=0")
+            return 0
+        x = pow(x2, (_P25519 + 3) // 8, _P25519)
+        if (x * x - x2) % _P25519 != 0:
+            x = (x * _ED_I) % _P25519
+        if (x * x - x2) % _P25519 != 0:
+            raise ValueError("not a curve point")
+        if (x & 1) != sign:
+            x = _P25519 - x
+        return x
+
+    _ED_GY = (4 * pow(5, _P25519 - 2, _P25519)) % _P25519
+    _ED_GX = _ed_recover_x(_ED_GY, 0)
+    _ED_B = (_ED_GX, _ED_GY, 1, (_ED_GX * _ED_GY) % _P25519)
+    _ED_ID = (0, 1, 1, 0)
+
+    def _ed_add(p1, p2):
+        x1, y1, z1, t1 = p1
+        x2, y2, z2, t2 = p2
+        a = ((y1 - x1) * (y2 - x2)) % _P25519
+        b = ((y1 + x1) * (y2 + x2)) % _P25519
+        c = (t1 * 2 * _ED_D * t2) % _P25519
+        d = (z1 * 2 * z2) % _P25519
+        e = (b - a) % _P25519
+        f = (d - c) % _P25519
+        g = (d + c) % _P25519
+        h = (b + a) % _P25519
+        return ((e * f) % _P25519, (g * h) % _P25519, (f * g) % _P25519, (e * h) % _P25519)
+
+    def _ed_mul(pt, s: int):
+        q = _ED_ID
+        r = pt
+        while s > 0:
+            if s & 1:
+                q = _ed_add(q, r)
+            r = _ed_add(r, r)
+            s >>= 1
+        return q
+
+    def _ed_encode(pt) -> bytes:
+        x, y, z, _ = pt
+        zi = pow(z, _P25519 - 2, _P25519)
+        ax = (x * zi) % _P25519
+        ay = (y * zi) % _P25519
+        return (ay | ((ax & 1) << 255)).to_bytes(32, "little")
+
+    def _ed_decode(b: bytes):
+        if len(b) != 32:
+            raise ValueError("bad Ed25519 point length")
+        v = int.from_bytes(b, "little")
+        sign = v >> 255
+        y = v & ((1 << 255) - 1)
+        x = _ed_recover_x(y, sign)
+        return (x, y, 1, (x * y) % _P25519)
+
+    def _x25519_scalarmult(scalar: bytes, u_bytes: bytes) -> bytes:
+        k = bytearray(scalar)
+        k[0] &= 248
+        k[31] &= 127
+        k[31] |= 64
+        k_int = int.from_bytes(k, "little")
+        ub = bytearray(u_bytes)
+        ub[31] &= 127
+        x1 = int.from_bytes(ub, "little") % _P25519
+        x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+        for t in range(254, -1, -1):
+            kt = (k_int >> t) & 1
+            swap ^= kt
+            if swap:
+                x2, x3 = x3, x2
+                z2, z3 = z3, z2
+            swap = kt
+            a = (x2 + z2) % _P25519
+            aa = (a * a) % _P25519
+            b = (x2 - z2) % _P25519
+            bb = (b * b) % _P25519
+            e = (aa - bb) % _P25519
+            c = (x3 + z3) % _P25519
+            d = (x3 - z3) % _P25519
+            da = (d * a) % _P25519
+            cb = (c * b) % _P25519
+            x3 = pow(da + cb, 2, _P25519)
+            z3 = (x1 * pow(da - cb, 2, _P25519)) % _P25519
+            x2 = (aa * bb) % _P25519
+            z2 = (e * (aa + 121665 * e)) % _P25519
+        if swap:
+            x2, x3 = x3, x2
+            z2, z3 = z3, z2
+        return ((x2 * pow(z2, _P25519 - 2, _P25519)) % _P25519).to_bytes(32, "little")
+
+    def _rotl32(v: int, c: int) -> int:
+        return ((v << c) | (v >> (32 - c))) & 0xFFFFFFFF
+
+    def _chacha20_block(key: bytes, counter: int, nonce: bytes) -> bytes:
+        st = list(struct.unpack("<4I", b"expand 32-byte k"))
+        st.extend(struct.unpack("<8I", key))
+        st.append(counter & 0xFFFFFFFF)
+        st.extend(struct.unpack("<3I", nonce))
+        ws = list(st)
+        for _ in range(10):
+            for a, b, c, d in (
+                (0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+                (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14),
+            ):
+                ws[a] = (ws[a] + ws[b]) & 0xFFFFFFFF; ws[d] = _rotl32(ws[d] ^ ws[a], 16)
+                ws[c] = (ws[c] + ws[d]) & 0xFFFFFFFF; ws[b] = _rotl32(ws[b] ^ ws[c], 12)
+                ws[a] = (ws[a] + ws[b]) & 0xFFFFFFFF; ws[d] = _rotl32(ws[d] ^ ws[a], 8)
+                ws[c] = (ws[c] + ws[d]) & 0xFFFFFFFF; ws[b] = _rotl32(ws[b] ^ ws[c], 7)
+        return struct.pack("<16I", *(((ws[i] + st[i]) & 0xFFFFFFFF) for i in range(16)))
+
+    def _chacha20_xor(key: bytes, counter: int, nonce: bytes, data: bytes) -> bytes:
+        out = bytearray(len(data))
+        for off in range(0, len(data), 64):
+            ks = _chacha20_block(key, counter, nonce)
+            counter += 1
+            chunk = data[off:off + 64]
+            for i, bv in enumerate(chunk):
+                out[off + i] = bv ^ ks[i]
+        return bytes(out)
+
+    def _poly1305_mac(otk: bytes, msg: bytes) -> bytes:
+        r = int.from_bytes(otk[:16], "little") & 0x0FFFFFFC0FFFFFFC0FFFFFFC0FFFFFFF
+        s = int.from_bytes(otk[16:32], "little")
+        p = (1 << 130) - 5
+        acc = 0
+        for off in range(0, len(msg), 16):
+            blk = msg[off:off + 16]
+            n = int.from_bytes(blk + b"\x01", "little")
+            acc = ((acc + n) * r) % p
+        return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, "little")
+
+    def _pad16(d: bytes) -> bytes:
+        rem = len(d) % 16
+        return b"" if rem == 0 else b"\x00" * (16 - rem)
+
+    class serialization:
+        class Encoding:
+            Raw = "raw"
+        class PublicFormat:
+            Raw = "raw"
+
+    class Ed25519PublicKey:
+        def __init__(self, raw: bytes):
+            self._raw = raw
+            self._pt = _ed_decode(raw)
+
+        @classmethod
+        def from_public_bytes(cls, raw: bytes):
+            return cls(raw)
+
+        def public_bytes(self, _enc, _fmt) -> bytes:
+            return self._raw
+
+        def verify(self, signature: bytes, data: bytes):
+            if len(signature) != 64:
+                raise ValueError("Invalid signature length")
+            r_bytes = signature[:32]
+            s_val = int.from_bytes(signature[32:], "little")
+            if s_val >= _L25519:
+                raise ValueError("Invalid signature scalar")
+            r_pt = _ed_decode(r_bytes)
+            k = int.from_bytes(hashlib.sha512(r_bytes + self._raw + data).digest(), "little") % _L25519
+            lhs = _ed_encode(_ed_mul(_ED_B, s_val))
+            rhs = _ed_encode(_ed_add(r_pt, _ed_mul(self._pt, k)))
+            if not hmac.compare_digest(lhs, rhs):
+                raise ValueError("Ed25519 signature verification failed")
+
+    class Ed25519PrivateKey:
+        def __init__(self, seed: bytes):
+            h = hashlib.sha512(seed).digest()
+            a = bytearray(h[:32])
+            a[0] &= 248
+            a[31] &= 63
+            a[31] |= 64
+            self._a = int.from_bytes(a, "little")
+            self._prefix = h[32:]
+            self._pub = Ed25519PublicKey(_ed_encode(_ed_mul(_ED_B, self._a)))
+
+        @classmethod
+        def generate(cls):
+            return cls(os.urandom(32))
+
+        def public_key(self):
+            return self._pub
+
+        def sign(self, data: bytes) -> bytes:
+            r = int.from_bytes(hashlib.sha512(self._prefix + data).digest(), "little") % _L25519
+            r_bytes = _ed_encode(_ed_mul(_ED_B, r))
+            k = int.from_bytes(hashlib.sha512(r_bytes + self._pub._raw + data).digest(), "little") % _L25519
+            s = (r + k * self._a) % _L25519
+            return r_bytes + s.to_bytes(32, "little")
+
+    class X25519PublicKey:
+        def __init__(self, raw: bytes):
+            if len(raw) != 32:
+                raise ValueError("Invalid X25519 key length")
+            self._raw = raw
+
+        @classmethod
+        def from_public_bytes(cls, raw: bytes):
+            return cls(raw)
+
+        def public_bytes(self, _enc, _fmt) -> bytes:
+            return self._raw
+
+    class X25519PrivateKey:
+        def __init__(self, raw: bytes):
+            self._raw = raw
+            self._pub = X25519PublicKey(_x25519_scalarmult(raw, bytes([9]) + bytes(31)))
+
+        @classmethod
+        def generate(cls):
+            return cls(os.urandom(32))
+
+        def public_key(self):
+            return self._pub
+
+        def exchange(self, peer_pub: X25519PublicKey) -> bytes:
+            return _x25519_scalarmult(self._raw, peer_pub._raw)
+
+    class ChaCha20Poly1305:
+        def __init__(self, key: bytes):
+            self._key = key
+
+        def encrypt(self, nonce: bytes, data: bytes, aad: bytes) -> bytes:
+            aad = aad or b""
+            otk = _chacha20_block(self._key, 0, nonce)[:32]
+            ct = _chacha20_xor(self._key, 1, nonce, data)
+            mac_in = aad + _pad16(aad) + ct + _pad16(ct) + struct.pack("<QQ", len(aad), len(ct))
+            return ct + _poly1305_mac(otk, mac_in)
+
+        def decrypt(self, nonce: bytes, data: bytes, aad: bytes) -> bytes:
+            aad = aad or b""
+            if len(data) < 16:
+                raise ValueError("Ciphertext too short")
+            ct, tag = data[:-16], data[-16:]
+            otk = _chacha20_block(self._key, 0, nonce)[:32]
+            mac_in = aad + _pad16(aad) + ct + _pad16(ct) + struct.pack("<QQ", len(aad), len(ct))
+            if not hmac.compare_digest(tag, _poly1305_mac(otk, mac_in)):
+                raise ValueError("AEAD tag mismatch")
+            return _chacha20_xor(self._key, 1, nonce, ct)
 
 N_HEX = (
     "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"
@@ -50,7 +314,17 @@ def sha512(d: bytes) -> bytes:
 
 
 def hkdf512(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
-    return HKDF(algorithm=hashes.SHA512(), length=length, salt=salt, info=info).derive(ikm)
+    if _USE_CRYPTOGRAPHY:
+        return HKDF(algorithm=hashes.SHA512(), length=length, salt=salt, info=info).derive(ikm)
+    prk = hmac.new(salt, ikm, hashlib.sha512).digest()
+    okm = bytearray()
+    t = b""
+    counter = 1
+    while len(okm) < length:
+        t = hmac.new(prk, t + info + bytes([counter]), hashlib.sha512).digest()
+        okm.extend(t)
+        counter += 1
+    return bytes(okm[:length])
 
 
 def tlv_encode(items) -> bytes:
@@ -246,6 +520,18 @@ def do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk):
     return cli
 
 
+def wait_tcp_ready(port: int, timeout: float = 8.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            s = socket.create_connection(("127.0.0.1", port), timeout=0.3)
+            s.close()
+            return
+        except OSError:
+            time.sleep(0.05)
+    raise TimeoutError(f"vw_homekit failed to listen on 127.0.0.1:{port} within {timeout}s")
+
+
 def main():
     binary = sys.argv[1]
     port = 17102
@@ -261,7 +547,7 @@ def main():
 
     proc = spawn()
     try:
-        time.sleep(0.4)
+        wait_tcp_ready(port)
         ios_id = "TEST-IPHONE-01"
         ios_sk = Ed25519PrivateKey.generate()
 
@@ -459,7 +745,7 @@ def main():
         proc.terminate()
         proc.wait(timeout=3)
         proc = spawn()
-        time.sleep(0.4)
+        wait_tcp_ready(port)
         cli2 = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
         st, _ = cli2.request("GET", "/characteristics?id=2.10,5.13,15.11,24.10,28.10")
         assert st == 200
@@ -480,7 +766,7 @@ def main():
         with open(state_file, "wb") as sf:
             sf.write(v1_sf)
         proc = spawn()
-        time.sleep(0.4)
+        wait_tcp_ready(port)
         with open(state_file, "rb") as sf:
             upgraded_raw = sf.read()
         _, ver2, upgraded_cn, npair2 = struct.unpack_from("<IIII", upgraded_raw, 0)
@@ -495,7 +781,7 @@ def main():
         with open(state_file, "wb") as sf:
             sf.write(v2_sf)
         proc = spawn()
-        time.sleep(0.4)
+        wait_tcp_ready(port)
         cli2 = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
         st, _ = cli2.request("GET", "/accessories")
         assert st == 200
@@ -521,7 +807,8 @@ def main():
 
     run_mdns_regression_tests(binary, pin)
     run_low_trim_backend_tests(binary, pin)
-    print("\n✅ ALL 22/22 PRODUCTION HAP R2 v2.2 + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
+    run_pair_lockout_tests(binary, pin)
+    print("\n✅ ALL 23/23 PRODUCTION HAP R2 v2.3 + PAIR-SETUP COOLDOWN + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
 
 
 def build_dns_ptr_query(name: str, txid: int = 0x4242, unicast_qu: bool = True) -> bytes:
@@ -538,18 +825,38 @@ def build_dns_ptr_query(name: str, txid: int = 0x4242, unicast_qu: bool = True) 
 
 
 def pick_test_ipv4_iface():
-    """选出本机真实物理 UP 的 IPv4 网卡（排除 docker/br-/veth/tailscale 隔离桥）用于实测 mDNS。"""
-    out = subprocess.check_output(["ip", "-o", "-4", "addr", "show", "up"], text=True)
+    """选出本机真实物理 UP 的 IPv4 网卡（兼容 Linux ip 与 macOS ifconfig，排除虚拟隔离桥）用于实测 mDNS。"""
     candidates = []
-    for line in out.splitlines():
-        parts = line.split()
-        if len(parts) >= 4:
-            ifname = parts[1]
-            ip_str = parts[3].split("/")[0]
-            if ifname.startswith(("br-", "docker", "veth", "tailscale", "virbr")):
+    try:
+        out = subprocess.check_output(["ip", "-o", "-4", "addr", "show", "up"], text=True)
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                ifname = parts[1]
+                ip_str = parts[3].split("/")[0]
+                if ifname.startswith(("br-", "docker", "veth", "tailscale", "virbr")):
+                    continue
+                prio = 0 if ifname.startswith(("eth", "ens", "enp")) else (2 if ifname == "lo" else 1)
+                candidates.append((prio, ifname, ip_str))
+    except FileNotFoundError:
+        out = subprocess.check_output(["ifconfig"], text=True)
+        cur_if = None
+        cur_up = False
+        for line in out.splitlines():
+            m = re.match(r"^([A-Za-z0-9_.:-]+):\s+flags=[^<]*<([^>]*)>", line)
+            if m:
+                cur_if = m.group(1)
+                flags = set(m.group(2).split(","))
+                cur_up = ("UP" in flags) and ("MULTICAST" in flags)
                 continue
-            prio = 0 if ifname.startswith(("eth", "ens", "enp")) else (2 if ifname == "lo" else 1)
-            candidates.append((prio, ifname, ip_str))
+            if cur_if and cur_up:
+                im = re.search(r"^\s+inet\s+(\d+\.\d+\.\d+\.\d+)\b", line)
+                if im:
+                    ip_str = im.group(1)
+                    if cur_if.startswith(("utun", "awdl", "llw", "bridge", "ap", "anpi", "gif", "stf", "vmnet")):
+                        continue
+                    prio = 0 if cur_if.startswith("en") else (2 if cur_if == "lo0" else 1)
+                    candidates.append((prio, cur_if, ip_str))
     candidates.sort()
     assert candidates, "No UP IPv4 interface available for mDNS test"
     return candidates[0][1], candidates[0][2]
@@ -611,15 +918,23 @@ def run_mdns_regression_tests(binary: str, pin: str):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     )
     try:
-        time.sleep(0.8)
+        wait_tcp_ready(17105)
+        time.sleep(0.15)
         q = build_dns_ptr_query("_hap._tcp.local", txid=0x5A5A, unicast_qu=True)
         usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        usock.settimeout(3.0)
+        usock.settimeout(0.8)
+        rsp = None
         try:
-            usock.sendto(q, (ip_str, mdns_port))
-            rsp, _ = usock.recvfrom(2048)
+            for _ in range(5):
+                usock.sendto(q, (ip_str, mdns_port))
+                try:
+                    rsp, _ = usock.recvfrom(2048)
+                    break
+                except socket.timeout:
+                    continue
         finally:
             usock.close()
+        assert rsp is not None, f"mDNS unicast query to {ip_str}:{mdns_port} timed out after 5 attempts"
 
         txid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", rsp[:12])
         assert txid == 0x5A5A, f"Unexpected txid: {hex(txid)}"
@@ -908,6 +1223,78 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         except Exception:
             proc.kill()
         httpd.shutdown()
+        if os.path.exists(state_file):
+            os.remove(state_file)
+
+
+def run_pair_lockout_tests(binary: str, pin: str):
+    """[23/23] /pair-setup 连续错误冷却保护（不改固定配对码）：正常输错无感恢复 + 连错 5 次触发 BUSY 冷却 + 冷却后恢复成功。"""
+    print("[23/23] /pair-setup 连续错误冷却保护（5 次触发 BUSY 冷却 & 冷却后/成功后自动恢复）...")
+    hap_port = 17111
+    state_file = tempfile.mktemp(prefix="vwhk_lockout_", suffix=".dat")
+    proc = subprocess.Popen(
+        [binary, "--iface", "none", "--bind", "127.0.0.1",
+         "--port", str(hap_port), "--state", state_file,
+         "--pin", pin, "--pair-lockout-sec", "2", "--mock"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            try:
+                s = socket.create_connection(("127.0.0.1", hap_port), timeout=0.3)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        ios_sk = Ed25519PrivateKey.generate()
+        ios_id = "LOCKOUT-TEST-IOS-01"
+
+        # 23a) 正常车主偶发输错 2 次后立刻输对：无感成功并清零失败计数
+        for _ in range(2):
+            do_pair_setup(hap_port, "111-11-111", ios_id, ios_sk, expect_fail=True)
+        acc_id, acc_pk = do_pair_setup(hap_port, pin, ios_id, ios_sk)
+        cli = do_pair_verify(hap_port, ios_id, ios_sk, acc_id, acc_pk)
+        st, rb = cli.request("POST", "/pairings", tlv_encode([
+            (TLV_STATE, 1), (TLV_METHOD, 4), (TLV_IDENTIFIER, ios_id.encode())
+        ]), "application/pairing+tlv8")
+        assert st == 200 and TLV_ERROR not in tlv_decode(rb)
+        cli.close()
+
+        # 23b) 连续输错 5 次：前 5 次均正常返回 HAP_ERR_AUTHENTICATION (0x02)，第 6 次立即被冷却拦截返回 HAP_ERR_BUSY (0x07)
+        for attempt in range(5):
+            do_pair_setup(hap_port, f"900-00-00{attempt}", ios_id, ios_sk, expect_fail=True)
+
+        cli_busy = HapClient("127.0.0.1", hap_port)
+        try:
+            st, rb = cli_busy.request("POST", "/pair-setup",
+                                      tlv_encode([(TLV_STATE, 1), (TLV_METHOD, 0)]),
+                                      "application/pairing+tlv8")
+            assert st == 200, f"Expected HTTP 200 TLV during cooldown, got {st}"
+            m2 = tlv_decode(rb)
+            assert m2.get(TLV_STATE) == b"\x02", f"Unexpected state during cooldown: {m2}"
+            assert m2.get(TLV_ERROR) == b"\x07", f"Expected HAP_ERR_BUSY (0x07) during cooldown, got {m2}"
+            assert TLV_PUBLIC_KEY not in m2, f"Must not leak SRP pubkey during cooldown: {m2}"
+        finally:
+            cli_busy.close()
+
+        # 23c) 等待 2.2 秒冷却窗口结束后：使用正确固定配对码一次完成配对并正常 Pair-Verify
+        time.sleep(2.2)
+        acc_id2, acc_pk2 = do_pair_setup(hap_port, pin, ios_id, ios_sk)
+        cli_ok = do_pair_verify(hap_port, ios_id, ios_sk, acc_id2, acc_pk2)
+        try:
+            st, _ = cli_ok.request("GET", "/accessories")
+            assert st == 200, f"GET /accessories after cooldown recovery failed: {st}"
+        finally:
+            cli_ok.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
         if os.path.exists(state_file):
             os.remove(state_file)
 

@@ -1,9 +1,13 @@
 /*
- * v23_media.h — 途锐 MH2p v24.0 苹果 CarPlay 原生毛玻璃音乐模式 C 渲染扩展
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+ *
+ * v23_media.h — 途锐 MH2p v24/v25 苹果 CarPlay 原生毛玻璃音乐模式 C 渲染扩展
  *
  * 能力：
- *   1. 10Hz 零开销轮询 /tmp/media.state（由 MediaBridge.java 写入，带 END=1 防半写哨兵），
- *      30/60fps 单调时钟平滑插值播放进度（ms），通过 bus.media.* 暴露给 QuickJS 皮肤。
+ *   1. 优先无锁读取 /touareg_dash_shm 媒体快照（回退 10Hz 轮询 /tmp/media.state，带 END=1 防半写哨兵），
+ *      按单调时钟 30fps 平滑插值播放进度（ms），通过 bus.media.* 暴露给 QuickJS 皮肤。
  *   2. 切歌时使用单头文件 stb_image.h（纯整数 JPEG/PNG 内存解码，零新增系统符号依赖）解码
  *      /ramdisks/sys/si/carplay_cover_art_*.jpg，生成两张 GPU 纹理：
  *        - cover_tex (384x384 RGBA): 居中裁方高清专辑封面（供 SDF 圆角矩形绘制）

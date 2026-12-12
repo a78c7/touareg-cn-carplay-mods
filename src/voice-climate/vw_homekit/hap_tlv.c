@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * hap_tlv.c - Apple HAP R2 TLV8 编解码实现
  */

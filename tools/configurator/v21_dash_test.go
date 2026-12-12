@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+
 package main
 
 import (
@@ -247,4 +251,102 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)
 	}
+}
+
+func TestDashCarUpAccUpSumClamp(t *testing.T) {
+	tmp := t.TempDir()
+	upd := filepath.Join(tmp, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
+	if err := os.MkdirAll(upd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := pkg{Root: tmp}
+
+	cases := []struct {
+		name    string
+		inCar   int
+		inAcc   int
+		wantCar int
+		wantAcc int
+	}{
+		{"sum_over_90_preserves_car_up", 60, 50, 60, 30},
+		{"both_over_90_clamps_to_90_0", 120, 90, 90, 0},
+		{"negative_and_over_90", -10, 110, 0, 90},
+		{"exact_90_boundary", 35, 55, 35, 55},
+		{"under_90_unchanged", 30, 40, 30, 40},
+	}
+	for _, tc := range cases {
+		t.Run("write_"+tc.name, func(t *testing.T) {
+			d := defaultDash()
+			d.CarUp = tc.inCar
+			d.AccUp = tc.inAcc
+			if err := p.writeDash(d); err != nil {
+				t.Fatalf("writeDash failed: %v", err)
+			}
+			raw, err := os.ReadFile(p.dashPath())
+			if err != nil {
+				t.Fatalf("read written dash.conf failed: %v", err)
+			}
+			txt := string(raw)
+			wantCarLine := "car_up=" + itoaSimple(tc.wantCar)
+			wantAccLine := "acc_up=" + itoaSimple(tc.wantAcc)
+			if !strings.Contains(txt, wantCarLine+"\n") || !strings.Contains(txt, wantAccLine+"\n") {
+				t.Fatalf("written dash.conf mismatch: want %s and %s, got:\n%s", wantCarLine, wantAccLine, txt)
+			}
+			got, ok := p.readDash()
+			if !ok {
+				t.Fatalf("readDash failed")
+			}
+			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 90 {
+				t.Fatalf("readDash got CarUp=%d AccUp=%d, want %d %d", got.CarUp, got.AccUp, tc.wantCar, tc.wantAcc)
+			}
+		})
+	}
+
+	// 手工构造超限 dash.conf，验证 readDash() 读取时也强制钳位（保留 car_up、裁切 acc_up）
+	rawCases := []struct {
+		name    string
+		body    string
+		wantCar int
+		wantAcc int
+	}{
+		{"raw_sum_over_90", "items=rpm,speed\ncar_up=70\nacc_up=50\n", 70, 20},
+		{"raw_huge_values", "items=rpm,speed\ncar_up=150\nacc_up=95\n", 90, 0},
+		{"raw_negative_car", "items=rpm,speed\ncar_up=-8\nacc_up=95\n", 0, 90},
+	}
+	for _, tc := range rawCases {
+		t.Run("read_"+tc.name, func(t *testing.T) {
+			if err := os.WriteFile(p.dashPath(), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := p.readDash()
+			if !ok {
+				t.Fatalf("readDash failed")
+			}
+			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 90 {
+				t.Fatalf("readDash(%s) got CarUp=%d AccUp=%d, want %d %d", tc.name, got.CarUp, got.AccUp, tc.wantCar, tc.wantAcc)
+			}
+		})
+	}
+}
+
+func itoaSimple(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
 }

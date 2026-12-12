@@ -3,8 +3,9 @@
 // Files: /tmp/cl_probe_on -> logging to /tmp/cl_probe.log ; /tmp/cl_alt_on -> injection.
 // Safety: bypassed cleanly if /mnt/app/eso/bin/apps/cluster/safe_mode or /tmp/vw_dio_safe_mode exists.
 //
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
-// Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
 // FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
 #include <stdio.h>
 #include <stdlib.h>

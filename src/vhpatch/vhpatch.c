@@ -22,7 +22,10 @@
  *   vhpatch [--profile=carplay|carlife] apply|revert <zip> <patch> <out>
  *
  * 除被修改的条目外，其余所有 zip 条目按原始压缩数据逐字节原样拷贝；内嵌 zlib，不依赖车机 libz。
- * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md.
+ *
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
  */
 #include <stdio.h>
 #include <stdlib.h>

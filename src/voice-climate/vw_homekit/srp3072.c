@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * srp3072.c - RFC 5054 3072-bit SRP-6a (SHA-512) 服务端实现
  * 严格遵循 Apple HAP R2 (HomeKitADK HAPMbedTLS.c) 字节填充与去前导零规则：

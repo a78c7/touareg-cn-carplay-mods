@@ -1,4 +1,5 @@
 /*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
  * ota_util.h — Pure-C SHA-256, allowlisted POSIX tar offline OTA installer/rollback,
  * and sanitized diagnostic bundle helper for touareg_netd (MH2p QNX 6.6 ARMv7).
  *

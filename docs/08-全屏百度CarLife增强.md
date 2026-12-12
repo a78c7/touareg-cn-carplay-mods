@@ -28,7 +28,8 @@
 
 本模块**不分发任何大众原厂文件**，所有改动在车机本地原地完成且支持一键 100% 无损卸载还原：
 
-1. **皮肤视图补丁（`vhpatch_carlife` + `carlife_fullscreen.patch`）** **【途锐特有】**
+1. **皮肤视图补丁（统一多 Profile `src/vhpatch/vhpatch.c` + `carlife_fullscreen.patch`）** **【途锐特有】**
+   - 自 `v25.0` 起已不再维护独立的 `vhpatch_carlife.c` 源码，改为与全屏 CarPlay 共用同一套多 Profile 源码 [`src/vhpatch/vhpatch.c`](../src/vhpatch/vhpatch.c)（由 `src/carlife/build.sh` 编译产出 `vhpatch_carlife`，按 `argv[0]` 文件名或 `--profile=carlife` 自动启用 CarLife Profile）。
    - 仅修改 `/mnt/app/eso/hmi/lsd/Resources/skin3/viewhandler.zip` 内的 `Cm_429C.jxe`（共 19 字节几何与透明边框常量）。
    - `P2878` 优先走精确补丁表核对（条目名、大小、原厂/补丁后 CRC-32 与逐字节比对）；其余国行 15 寸 `P` 版走 `CARLIFE_MAIN` 标识 + J9 字节码唯一指纹兜底，避免与 MirrorLink（`Mam.jxe`）误碰；非 15 寸屏或遇到任何歧义直接中止，绝不硬写。
    - **绝不触碰** CarPlay 对应的 `Am.jxe` / `Cm_0409.jxe`。

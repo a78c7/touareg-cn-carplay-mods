@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * car_bridge.c - 本机 127.0.0.1:6001 轻量 HTTP 桥接客户端 v2.0（支持 /caps、/ac 与 POST /ext）
  */

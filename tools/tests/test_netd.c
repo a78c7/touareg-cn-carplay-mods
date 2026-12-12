@@ -1,7 +1,12 @@
 /*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ *
  * tests/test_netd.c — Host unit tests for touareg_netd HTTP auth (fail-closed PIN),
  * per-IP exponential-backoff rate limiting, query-PIN rejection, CSRF header check,
- * download path allowlist, OTA upload rejection, and mDNS name parsing.
+ * download path allowlist, OTA upload rejection, dash.conf clamp (#44), sloginfo
+ * keyword filter (#14), and mDNS name parsing.
  */
 #define _GNU_SOURCE
 #define TOUAREG_NETD_NO_MAIN
@@ -113,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     char resp[131072];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.0 UI with Discussion #19 OK-key copy */
+    /* 1) Landing page "/" does not require PIN and serves v25.1 UI with Discussion #19 OK-key copy */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.0") != NULL);
+    assert(strstr(resp, "v25.1") != NULL);
     assert(strstr(resp, "专注切皮肤模式") != NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);
@@ -366,7 +371,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.0\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.1\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -760,7 +765,61 @@ static void test_http_security_and_routing(void) {
             fclose(df);
             dbuf[dn] = '\0';
             assert(strstr(dbuf, "car_up=42") != NULL);
+
+            /* Issue #44: POST /api/dash 强钳位 car_up + acc_up <= 90（保留 car_up、裁切 acc_up） */
+            const char *b_clamp1 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=60&acc_up=50";
+            char req_d1[512];
+            int n_d1 = snprintf(req_d1, sizeof(req_d1),
+                "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+                "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+                strlen(b_clamp1), b_clamp1);
+            assert(n_d1 > 0 && (size_t)n_d1 < sizeof(req_d1));
+            run_http_req(req_d1, (size_t)n_d1, ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+            char dbuf2[1024];
+            df = fopen(dconf, "r");
+            assert(df != NULL);
+            dn = fread(dbuf2, 1, sizeof(dbuf2) - 1, df);
+            fclose(df);
+            dbuf2[dn] = '\0';
+            assert(strstr(dbuf2, "car_up=60\n") != NULL);
+            assert(strstr(dbuf2, "acc_up=30\n") != NULL);
+            run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"car_up\":60,\"acc_up\":30") != NULL);
+
+            /* Issue #44: 非法大数 car_up=120&acc_up=90 -> 钳位为 90, 0 */
+            const char *b_clamp2 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=120&acc_up=90";
+            char req_d2[512];
+            int n_d2 = snprintf(req_d2, sizeof(req_d2),
+                "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+                "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+                strlen(b_clamp2), b_clamp2);
+            assert(n_d2 > 0 && (size_t)n_d2 < sizeof(req_d2));
+            run_http_req(req_d2, (size_t)n_d2, ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+            df = fopen(dconf, "r");
+            assert(df != NULL);
+            dn = fread(dbuf2, 1, sizeof(dbuf2) - 1, df);
+            fclose(df);
+            dbuf2[dn] = '\0';
+            assert(strstr(dbuf2, "car_up=90\n") != NULL);
+            assert(strstr(dbuf2, "acc_up=0\n") != NULL);
+            run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"car_up\":90,\"acc_up\":0") != NULL);
+
+            /* Issue #44: parse_dash_conf 读取手工篡改的超限配置时亦强钳位 */
+            write_pin_file(dconf, "items=rpm,speed\ncar_up=75\nacc_up=40\n");
+            invalidate_dash_conf_cache();
+            dash_cfg_t dc_clamped;
+            parse_dash_conf(&dc_clamped);
+            assert(dc_clamped.car_up == 75 && dc_clamped.acc_up == 15);
+            write_pin_file(dconf, "items=rpm,speed\ncar_up=150\nacc_up=95\n");
+            invalidate_dash_conf_cache();
+            parse_dash_conf(&dc_clamped);
+            assert(dc_clamped.car_up == 90 && dc_clamped.acc_up == 0);
+
             unlink(dconf);
+            invalidate_dash_conf_cache();
         }
 
         const char *req_r100 =
@@ -919,6 +978,77 @@ static void test_http_security_and_routing(void) {
         assert(strstr(log_txt, "LIVE_SECRET_BODY_TOKEN") == NULL);
         assert(strstr(log_txt, "SAVED_V1_SECRET_BODY") == NULL);
 
+        unsetenv("NETD_THEME_LIVE_PATH");
+        unsetenv("NETD_THEME_LIVE_SEQ_PATH");
+        unsetenv("NETD_CLUSTER_DIR");
+    }
+
+    /* 15b) 8080 上传皮肤自动开启 v23_mode 防呆：
+     *      ① v23_mode 未开时 /api/theme/live 绝不误建 v23_mode，返回 v23_mode_off:true 清晰提示；
+     *      ② v23_mode 未开时 /api/theme/save 同窗口自动创建 v23_mode 并返回 auto_enabled_v23:true；
+     *      ③ v23_mode 已开时 /api/theme/save 返回 auto_enabled_v23:false；
+     *      ④ v23_mode 已开时 /api/theme/live 返回 v23_mode_off:false。 */
+    {
+        char cl_root[400], v23_flag[448], live_js[448], live_seq[460];
+        snprintf(cl_root, sizeof(cl_root), "%s/eso/bin/apps/cluster", tmpdir);
+        snprintf(v23_flag, sizeof(v23_flag), "%s/v23_mode", cl_root);
+        snprintf(live_js, sizeof(live_js), "%s/live_guard.js", tmpdir);
+        snprintf(live_seq, sizeof(live_seq), "%s/live_guard_seq", tmpdir);
+        setenv("NETD_CLUSTER_DIR", cl_root, 1);
+        setenv("NETD_THEME_LIVE_PATH", live_js, 1);
+        setenv("NETD_THEME_LIVE_SEQ_PATH", live_seq, 1);
+        unlink(v23_flag);
+        assert(!file_exists(v23_flag));
+
+        const char *js_body = "const THEME={name:'GuardTest'};";
+        char req_th[512];
+        int n_th = snprintf(req_th, sizeof(req_th),
+            "POST /api/theme/live HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+            strlen(js_body), js_body);
+        assert(n_th > 0 && (size_t)n_th < sizeof(req_th));
+
+        /* ① v23_mode 未开时热试跑：必须返回 v23_mode_off:true 且绝不创建 v23_mode */
+        run_http_req(req_th, (size_t)n_th, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"v23_mode_off\":true") != NULL);
+        assert(!file_exists(v23_flag));
+
+        /* ② v23_mode 未开时固化保存：自动创建 v23_mode，返回 auto_enabled_v23:true，且 /api/status 反映开启 */
+        n_th = snprintf(req_th, sizeof(req_th),
+            "POST /api/theme/save HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+            strlen(js_body), js_body);
+        assert(n_th > 0 && (size_t)n_th < sizeof(req_th));
+        run_http_req(req_th, (size_t)n_th, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"auto_enabled_v23\":true") != NULL);
+        assert(file_exists(v23_flag));
+
+        const char *req_st_v23 = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_st_v23, strlen(req_st_v23), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"v23_mode\":1") != NULL);
+
+        /* ③ v23_mode 已开时再次固化保存：返回 auto_enabled_v23:false，保持标志存在 */
+        run_http_req(req_th, (size_t)n_th, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"auto_enabled_v23\":false") != NULL);
+        assert(file_exists(v23_flag));
+
+        /* ④ v23_mode 已开时热试跑：返回 v23_mode_off:false */
+        n_th = snprintf(req_th, sizeof(req_th),
+            "POST /api/theme/live HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+            strlen(js_body), js_body);
+        assert(n_th > 0 && (size_t)n_th < sizeof(req_th));
+        run_http_req(req_th, (size_t)n_th, ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"v23_mode_off\":false") != NULL);
+
+        unlink(v23_flag);
+        unlink(live_js);
+        unlink(live_seq);
         unsetenv("NETD_THEME_LIVE_PATH");
         unsetenv("NETD_THEME_LIVE_SEQ_PATH");
         unsetenv("NETD_CLUSTER_DIR");
@@ -1630,6 +1760,24 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         }
         fclose(nf);
         assert(has_guard == 1);
+    }
+
+    /* 8) Issue #14: diag_slog_line_match() 分层关键词单测（命中低/中风险白闪关键词，且纯 lvds 不误匹配） */
+    {
+        /* 低风险补充关键词 */
+        assert(diag_slog_line_match("Dec 09 01:02:00 2 1000 tegradc: FIFO UNDERRUN on head 1") == 1);
+        assert(diag_slog_line_match("Dec 09 01:02:01 2 1000 display pipeline underflow detected") == 1);
+        /* 中风险补充关键词（Tegra K1 驱动栈） */
+        assert(diag_slog_line_match("Dec 09 01:02:02 2 1000 nvhost_syncpt_wait_timeout_ext") == 1);
+        assert(diag_slog_line_match("Dec 09 01:02:03 2 1000 NvRmChannelSubmit rc=0x00000001") == 1);
+        assert(diag_slog_line_match("Dec 09 01:02:04 2 1000 nvdc: flip failed head=0") == 1);
+        assert(diag_slog_line_match("Dec 09 01:02:05 2 1000 NVWSI swap buffer stalled") == 1);
+        /* 显式暂不纳入 "lvds"：纯 lvds 行（无其他关键词）绝不可误匹配 */
+        assert(diag_slog_line_match("Dec 09 01:02:06 5 1000 lvds link status ok") == 0);
+        assert(diag_slog_line_match("Dec 09 01:02:07 5 1000 LVDS serializer periodic poll") == 0);
+        /* 普通无关行与常规心跳噪声仍返回 0 */
+        assert(diag_slog_line_match("Dec 09 01:02:08 5 1000 audio mixer volume=12") == 0);
+        assert(diag_slog_line_match("Jan 01 00:24:43 4 10208 0 [CQNXScreenRenderDM] <SCREEN_RENDER> Frames: 42 | buffer: 78b96ba0") == 0);
     }
 
     free(resp);

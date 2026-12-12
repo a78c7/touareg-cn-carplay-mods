@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+ */
+
 /* AMap car icon templates, 25x42 grey at half the cluster scale, cut from cluster screenshots:
  * day map, night map, 3D lane-level view (car seen from behind), night map with the route glow */
 #define CARPOS_TW 25

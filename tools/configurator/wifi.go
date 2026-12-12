@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+
 package main
 
 // 手机无线控制台（VW_WiFi_Dev）配置读写、热点十六进制编码（含 iOS 弯撇号兼容）及本地 Ed25519 密钥对生成。

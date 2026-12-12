@@ -4,16 +4,21 @@
 
 前面 01 篇用 D-Link DUB-E100（AX88772C）USB 网卡连车机调试，稳定但有三个痛点：每次都要带网卡和转接头上车；插有线 CarPlay 时车机会切掉 USB 口的网卡供电；普通车主想改一次仪表信息框或把行车记录 CSV 拷到手机上，只能拔 U 盘回电脑改完再刷。这一篇记录车机无线控制台（`v24.2+` 默认直走无线 CarPlay 局域网 `bcm0` `10.174.189.1:8080` 零干扰免开热点，需要电脑 SSH/调试时再按需临时开启 30 分钟 `bcm2` 热点与 `:2012` SSH）的实现过程与安全护栏。
 
-## 1. 为什么不用车机自带热点，也不用中控界面的「连接 Wi-Fi」
+## 1. 双层网络架构：日常直连无线 CarPlay `bcm0`（零干扰），调试按需切 `bcm2` 临时热点
 
-- **车机自带热点（`bcm0` / `carplay0`）**：手机连上车机热点后，大部分手机会把默认数据路由切向车机 Wi-Fi；车机自带 eSIM 没流量或网速很慢时，手机自身就断了 5G 外网，没法一边查资料或跑依赖云端接口的客户端（如 [DSH Go](https://github.com/ccch1mneyyy/dsh-go) —— DeepSeek Harness 安卓手机客户端，iPhone 暂无公开包）一边连车机；而且无线 CarPlay 本身就占着 AP 接口。
-- **中控菜单里的 WLAN 客户端**：国行车机插着内置 4G 模块（`ecm0`）时，在设置界面点连接外部 Wi-Fi 会直接弹窗拦截：「WLAN 不可用。已使用了其他数据连接。」界面层不让连。**【途锐实测】**
+`v24.2+` / `v25.0` 将日常调表与开发者无线 SSH 拆成两层零冲突通道：
 
-## 2. 空闲的 `bcm2` 客户端接口
+- **日常 `8080` 控制台（默认零干扰 · 直走无线 CarPlay `bcm0` `10.174.189.1:8080`）**：手机连接无线 CarPlay 时，车机 AP 接口 `bcm0`（`10.174.189.1`）与 iPhone 之间已天然建立私有局域网，且 iOS 不会将 5G 蜂窝外网路由劫持到 CarPlay Wi-Fi 上。`touareg_netd` 直接监听 `10.174.189.1:8080`（6 槽 HTTP/1.1 Keep-Alive 池，原厂 `pf` 已放行），开机**默认不扫描 `bcm2`、不改写 `pf`、不常驻 `sshd`**，彻底消除早期 `v20–v24.1` 后台常驻 `bcm2` 扫频对同片博通无线 CarPlay 的干扰。
+- **为什么电脑 / AI 无线 SSH 调试另走 `bcm2` 临时热点（且不用中控界面「连接 Wi-Fi」）**：
+  - 电脑或安卓调试设备无法加入车机私有 CarPlay AP，手动连车机自带热点又会把设备默认外网路由切向无流量或慢速的车机 eSIM，导致无法一边查资料或跑云端接口客户端（如 [DSH Go](https://github.com/ccch1mneyyy/dsh-go)）一边连车机；
+  - 国行车机插着内置 4G 模块（`ecm0`）时，在中控设置界面点连接外部 Wi-Fi 会被界面层直接弹窗拦截：「WLAN 不可用。已使用了其他数据连接。」**【途锐实测】**
+  - 因此仅在需要电脑或 AI 助手通过 `:2012` SSH 调试时，才由车主在 `http://10.174.189.1:8080` → **网络** 手动点「临时开启热点 / SSH（30 分钟）」，按需拉起闲置客户端网卡 `bcm2` 连手机热点，到期或重启自动关闭回收。
 
-查看车机网络接口（`ifconfig`）和博通驱动配置，无线芯片分出了多个虚接口：`bcm0` 跑原厂热点和无线 CarPlay AP，而 **`bcm2` 是闲置的 STA（客户端）接口**。**【途锐实测，MH2p 大概率通用】**
+## 2. 按需拉起的闲置 `bcm2` 客户端接口（临时热点 / SSH 通道）
 
-车机自带 `/mnt/app/armle/usr/sbin/wpa_supplicant-2.5-wapi`，支持的驱动名不是 Linux 常见的 `nl80211`，而是 QNX 专用的 **`qwdi`**（`wpa_supplicant -D qwdi -i bcm2 -c wpa.conf`）。只要绕开 HMI 界面的限制直接在后台拉起 `wpa_supplicant`，`bcm2` 就能正常扫描并关联手机个人热点，同时完全不影响 `bcm0` 上的无线 CarPlay 和 `ecm0` 上的原车 4G 车联网。
+查看车机网络接口（`ifconfig`）和博通驱动配置，无线芯片分出了多个虚接口：`bcm0` 跑原厂热点与无线 CarPlay AP（也是现行 `8080` 控制台默认主通道），而 **`bcm2` 是闲置的 STA（客户端）接口**。**【途锐实测，MH2p 大概率通用】**
+
+车机自带 `/mnt/app/armle/usr/sbin/wpa_supplicant-2.5-wapi`，支持的驱动名不是 Linux 常见的 `nl80211`，而是 QNX 专用的 **`qwdi`**（`wpa_supplicant -D qwdi -i bcm2 -c wpa.conf`）。绕开 HMI 界面限制按需在后台拉起 `wpa_supplicant` 后，`bcm2` 就能扫描并关联手机个人热点，同时完全不影响 `ecm0` 上的原车 4G 车联网（早期 `v20–v24.1` 开机常驻拉起 `bcm2`，现已改为默认按需 30 分钟触发，仅老用户显式建 `auto_bcm2` 标记时开机自启）。
 
 ## 3. 路由隔离：不碰原车 4G（`ecm0`）
 
@@ -54,18 +59,18 @@
 
 好在车机这版 OpenSSH 7.4 本身已经支持 **`ssh-ed25519`**。在「改装设置」勾选开启无线开发终端时，程序会在电脑本地用标准库随机生成这台车专属的 Ed25519 主机密钥和登录密钥对（私钥存电脑桌面，绝不共用默认密钥），车机启动 `sshd` 时通过 `-h` 追加加载这把 Ed25519 主机密钥，手机和电脑客户端就能免任何额外参数直连 `2012` 端口。
 
-## 7. `touareg_netd`：免查 IP（`touareg.local`）与 `8080` 手机网页控制台
+## 7. `touareg_netd`：主绑 `bcm0`（`10.174.189.1:8080`）与按需副绑 `bcm2` / `touareg.local`
 
-为了让不想碰命令行的车主也能用手机改设置，写了一个纯 C 守护进程 `touareg_netd`（`v25.0` 集成 Ed25519 验签 OTA、脱敏诊断、Seqlock SHM 实时大屏、原车便利开关与 `v23` 皮肤接口后约 186 KB；源码在 `src/touareg_netd`，只依赖 `libc` 和 `libsocket`）：
+为了让不想碰命令行的车主也能用手机改设置，写了一个纯 C 守护进程 `touareg_netd`（`v25.0` 集成 Ed25519 验签 OTA、脱敏诊断、Seqlock SHM 实时大屏、原车便利开关与 `v23` 皮肤接口后约 190 KB；源码在 `src/touareg_netd`，只依赖 `libc` 和 `libsocket`；网页端内置 **仪表 / 大屏 / 运维 / 日志 / 网络** 5 个浅色明亮页签，支持一键切换夜间）：
 
-- **内置轻量 mDNS 响应器（UDP 5353）**：监听 `224.0.0.251:5353`，按请求来源 `/24` 网段将 `touareg.local`（A 记录）同时响应到当前无线 CarPlay `bcm0`（`10.174.189.1`）或按需开启的热点 `bcm2` 地址。iPhone Safari 和电脑直接访问 `http://10.174.189.1:8080`（热点下可访 `http://touareg.local:8080` 或连 `root@touareg.local`）。（注：部分安卓端原生编译程序内置 DNS 解析器不走系统 mDNS，连不上 `.local` 时填热点列表里 `touareg` 的实际 IP 即可。）
-- **主绑 `bcm0` + 按需副绑 `bcm2`（绝不监听 `ecm0`）**：车机本地 `127.0.0.1:8080` 原本就有内部服务占用。`touareg_netd` 主监听无线 CarPlay 局域网 `10.174.189.1:8080`（日常零干扰、免开热点），并在按需开启热点时同步副监听 `<bcm2_ip>:8080`（IP 变化自动重绑），既避开本地端口冲突，又保证绝不在 `ecm0` 车联网接口上监听。
+- **主绑 `bcm0` + 按需副绑 `bcm2`（绝不监听 `ecm0`）**：车机本地 `127.0.0.1:8080` 原本就有内部服务占用。`touareg_netd` 默认主监听无线 CarPlay 局域网 `10.174.189.1:8080`（日常免开热点、零扫频干扰），并在用户于 **网络** 页按需开启 30 分钟临时热点时同步副监听 `<bcm2_ip>:8080`（IP 变化自动重绑），既避开本地端口冲突，又保证绝不在 `ecm0` 车联网接口上监听。
+- **内置轻量 mDNS 响应器（UDP 5353）**：监听 `224.0.0.251:5353`，按请求来源 `/24` 网段将 `touareg.local`（A 记录）响应到当前无线 CarPlay `bcm0`（`10.174.189.1`）或按需开启的热点 `bcm2` 地址。无线 CarPlay 下日常直访 `http://10.174.189.1:8080`（临时热点下可访 `http://touareg.local:8080` 或连 `root@touareg.local`）。（注：部分安卓端原生编译程序内置 DNS 解析器不走系统 mDNS，连不上 `.local` 时填热点列表里 `touareg` 的实际 IP 即可。）
 - **口令与行车安全锁**：
   - 除首页 HTML 外壳外，所有 `/api/` 接口默认 **fail-closed** 强制核对管理口令 `web.pin`（无有效口令时一律返回 `503` 拒绝访问）；
   - **首次启动自动生成与旧版平滑升级**：若早期旧版升级或手动部署未配置 `web.pin`，`touareg_netd` 启动时会自动从 `/dev/urandom` 生成 6 位随机数字口令写入 `web.pin`（`0600`）与 `web.pin.unconfirmed` 标记，并同步写入内存盘 `/tmp/touareg_setup_pin`（`0600`），由 `cl_render`（`navbox.c`）在仪表屏弹出大字初始口令提示卡；若当次未连 CarPlay 即熄火，下次重启会自动恢复上屏提示，直至手机首次成功登录 `8080` 后永久清除两个提示/标记文件（已有 `web.pin` 时开机零闪存写入、不弹提示）；
   - 口令仅通过 HTTP 请求头 `X-Pin` 传递（禁止 URL query 传参，文件与诊断包下载走 `fetch` + `Blob`），并按客户端来源 IP 独立计数阶梯退避限速（16 槽静态表，满槽全锁定时直接拒绝新 IP 防多 IP 轮换挤占；连续输错 5 次依次锁定 30s → 120s → 300s → 900s）；桌面「改装设置」要求新设口令为 **6～16 位**字母/数字（车机端兼容旧版 4～8 位）；
-  - 所有修改类接口先读 `/tmp/dash.state` 里的实时车速，车速 > 3 km/h 时拒绝写入，只允许停车状态改配置；
-  - 写 `dash.conf`、`cl.conf`、`wpa.conf` 一律走同分区 `.new` 写入 + `fsync` + `rename` 原子替换，写完立刻把 `/mnt/app` 恢复只读挂载（`mount -ur /mnt/app`）。
+  - 所有修改类接口优先无锁读取 Seqlock 共享内存 `/dev/shmem/touareg_dash_shm`（以单调时钟 `mono_ms` 校验新鲜度，未挂载或超时才回退 `/tmp/dash.state`）核对实时车速，车速 > 3 km/h 时拒绝写入，只允许停车状态改配置；
+  - 写 `dash.conf`、`cl.conf`、`wpa.conf` 与保存自定义皮肤（`POST /api/theme/save`，先全量收进内存校验再短暂挂载可写）一律走同分区 `.new` 写入 + `fsync` + `rename` 原子替换，写完立刻把 `/mnt/app` 恢复只读挂载（`mount -ur /mnt/app`）。
 - **按需分离权限**：普通车主在「改装设置」里不勾选开发终端时，模块写入 `no_ssh` 标记，车机只开放 `8080` 网页控制台和 `5353` mDNS，不启动 `2012` 端口、也不写登录公钥；如果安装在未刷途锐仪表模块的同平台其他品牌 MH2p 车机上，网页检测到没有 `dash.conf` 会自动隐藏途锐专属仪表卡片，保留 Wi-Fi 管理、系统日志下载和车机软重启功能。
 
 ## 8. 离线无线升级（OTA）与一键回滚（v22.0 / v22.1 签名加固）
@@ -104,7 +109,7 @@
 3. **锁车休眠与电瓶寄生耗电**：熄火锁车后 MH2p 主机随整车 CAN 总线休眠彻底断电，本仓库所有后台服务均随主机一同停止，**不会产生锁车静态寄生耗电**；开发新功能时严禁尝试阻止车机电源管理（`ooc`）休眠。
 4. **渲染架构与帧率边界（CPU 软渲 vs OpenGL ES 2.0 硬件加速）**：
    - `cl_render` 默认的 **`capture=h264`** 模式采用 **Tegra K1 NVDEC 硬解 + QNX `screen_blit` 硬件合成**，`dash.c` 仅在 CPU 上绘制两侧 `295×308` 小框。这套架构显示数字与轻量运动条极稳，配合 `v22.0` 的 `10Hz` 采样 + `smooth=1` 指数阻尼插值已足够跟手；**但千万不要让 AI 在 `dash.c` 里用 CPU 循环做全屏 `1920×639` 逐像素动画或高频大面积重绘**，否则必然掉帧发卡！
-   - 若要实现 **全屏自定义仪表指针、弧形转速表、发光渐变、同屏 CarPlay 地图或黑胶音乐动效主题**，统一使用正式的单画布 OpenGL ES 2.0 + QuickJS 引擎 **`src/cl_render/v23_gles.c`**（启用 `v23_mode`，单离屏 pixmap + 3 槽无锁 CPU 缓冲 + `glTexSubImage2D` 30fps 双私有纹理稳态合成，详见 `docs/reference/CLUSTER_LAYOUT_SPEC.md`；已证伪必黑闪的 `EGLImage` 零拷贝、动态 ROI 与旧版试验通道 `gles60.c` 已在 `v25.0` 彻底移除）。
+   - 若要实现 **全屏自定义仪表指针、弧形转速表、发光渐变、同屏 CarPlay 地图、Ultra 大字导航或黑胶音乐动效主题**，统一使用正式的单画布 OpenGL ES 2.0 + QuickJS 引擎 **`src/cl_render/v23_gles.c`**（启用 `v23_mode`，单离屏暂存 pixmap + **3 槽无锁 cached CPU 缓冲 `cpu_buf[3]` + 3 槽私有 GLES2 纹理池 `map_tex_fb[3]` / `dash_tex[2][3]` / `nav_tex[3]` + QuickJS 持久化 `bus` 对象**，实车稳锁 **30 fps** 零黑闪合成，详见 `docs/reference/CLUSTER_LAYOUT_SPEC.md`；已证伪必黑闪的 `EGLImage` 零拷贝、`rate60`、`NVWSI=1`、动态 ROI、早期 `canim` 开机动画与旧版试验通道 `gles60.c` 均已在 `v25.0` 彻底移除）。
 5. **先本地回放预览，再上车验证**：修改信息框布局或动画参数前，先在电脑双击打开 [`tools/preview/index.html`](../tools/preview/index.html)，拖入真实 `drive_logs/*.csv` 或切换内置场景实时预览，确认观感与帧率后再上车部署，并欢迎把满意的 `dash.conf` 与截图发到仓库 **GitHub Discussions** 共享给车友。
 
 ### 11.1 给 AI 编程助手的免手配连车提示词模板
@@ -119,11 +124,11 @@
 车机环境、硬件资源与渲染安全护栏（请严格遵守，不可违背）：
 1. 系统是 QNX 6.6.0 (ARMv7 Tegra K1，总内存约 2 GB)，shell 是 ksh（无 bash / sed -i / wc）。
 2. 严禁改动原厂只读分区（/ifs、/mnt/system），不要频繁重载 pfctl 避免冲击 io-pkt；锁车后整机随 CAN 休眠断电，禁止干扰车机电源管理。
-3. 内存与 eMMC 寿命红线：`/tmp` 是内存盘，严禁往 `/tmp` 塞大文件、视频或无限增长日志；严禁高频周期性写 `/mnt/app` 或 `/mnt/ota` 闪存（实时遥测主通道为无锁 Seqlock SHM `/touareg_dash_shm`，并节流镜像至 `/tmp/dash.state`，导航快照在 `/tmp/cluster_cp.state`）。
+3. 内存与 eMMC 寿命红线：`/tmp` 与 `/dev/shmem` 是内存盘，严禁往 `/tmp` 塞大文件、视频或无限增长日志；严禁高频周期性写 `/mnt/app` 或 `/mnt/ota` 闪存（实时遥测与媒体主通道为 `lo0` UDP `127.0.0.1:47201` → 无锁 Seqlock SHM `/dev/shmem/touareg_dash_shm`，仅节流镜像至 `/tmp/dash.state` 兼容诊断，导航快照在 `/tmp/cluster_cp.state`）。
 4. `/mnt/app` 默认只读：改文件前先 `mount -uw /mnt/app` 并备份原文件，用 `.new` 写完原子 `mv` 替换后立刻 `sync && mount -ur /mnt/app` 恢复只读；改完仪表配置执行 `slay -f cl_render` 秒级刷新（无需重启车机）。
 5. 渲染架构与帧率护栏（极重要）：
    - `cl_render` 的 `capture=h264` 地图模式走 NVDEC 硬解 + `screen_blit`，`dash.c` 是 CPU 软渲两侧 295×308 小框（开启 `smooth=1` 即可流畅显示数字与运动条）；严禁在 `dash.c` 里用 CPU 循环做 1920×639 全屏复杂动画，必然掉帧发卡！
-   - 若要开发全屏动效仪表、指针、音乐黑胶或同屏 CarPlay 地图自定义主题，统一使用正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS + OpenGL ES 2.0 + 独立 `own_ctx` + 单离屏 pixmap + 3 槽 CPU 缓冲 + `glTexSubImage2D` 30fps 双纹理零黑闪单画布引擎；切勿重启已证伪必黑闪的 `EGLImage` 零拷贝、`rate60` 或 `NVWSI=1`，旧版 `gles60.c` 已在 v25.0 彻底移除）。
+   - 若要开发全屏动效仪表、指针、Ultra 大字导航、黑胶音乐或同屏 CarPlay 地图自定义主题，统一使用正式的 `src/cl_render/v23_gles.c`（`v23_mode`，QuickJS 持久化 `bus` + OpenGL ES 2.0 + 独立 `own_ctx` + 单离屏暂存 pixmap + **3 槽 cached CPU 缓冲 `cpu_buf[3]` + 3 槽私有 GLES2 纹理池 `map_tex_fb[3]`**，实车稳锁 **30 fps** 零黑闪单画布引擎；切勿重启已证伪必黑闪的 `EGLImage` 零拷贝、`rate60` 或 `NVWSI=1`，旧版 `gles60.c` 已在 v25.0 彻底移除）。
    - 车机已启用 3 次崩溃安全模式熔断（`/mnt/app/eso/bin/apps/cluster/safe_mode` 或 `/tmp/vw_*_safe_mode`），改动前请先用电脑端 `tools/preview/index.html` 本地验证。
 6. 完整接口表与开发界限见公开仓库：https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/docs
 
@@ -181,9 +186,9 @@
 
 所有提交与发布前均由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 及本地唯一一键脚本 [`tools/tests/pre_release_check.sh`](../tools/tests/pre_release_check.sh) 执行六大类自动校验：
 
-1. **Go 配置器检查**：`go vet ./...` 与 `go test -count=1 -race -v ./...`（覆盖模块依赖联动、PIN 6～16 位策略、Ed25519 SSH 密钥生成、黑胶皮肤选装与 U 盘默认全关验证）。
-2. **C 主机单测（6 套件，ASan + UBSan）**：[`tools/tests/run_c_tests.sh`](../tools/tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`test_ota`、`test_netd`、`test_v23_theme`（含黑胶皮肤 0 闪烁与持久化 `bus` 回归）、`test_glitch_fixes`（含 Seqlock SHM 5,000 次多线程并发压测与白闪拦截）及 `test_vhpatch`（双 Profile 独立/共存/回滚与 `tag` 保护）。
+1. **Go 配置器检查**：`go vet ./...` 与 `go test -count=1 -race -v ./...`（覆盖模块依赖联动、PIN 6～16 位策略、Ed25519 SSH 密钥生成、Ultra / 黑胶皮肤选装、99 槽 Siri 控车模块与 U 盘默认全关验证）。
+2. **C 主机单测（6 套件，ASan + UBSan）**：[`tools/tests/run_c_tests.sh`](../tools/tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`test_ota`、`test_netd`、`test_v23_theme`（含黑胶/Ultra 皮肤 0 闪烁与持久化 `bus` 回归）、`test_glitch_fixes`（含 Seqlock SHM 5,000 次多线程并发压测与白闪拦截）及 `test_vhpatch`（双 Profile 独立/共存/回滚与 `tag` 保护）。
 3. **静态分析（`cppcheck` 7 核）**：对 `touareg_netd.c`、`clusterd.c`、`cl_probe.c`、`cl_wired.c`、`cl_wired_rg.c`、`vhpatch.c`、`carlife_probe.c` 执行 `--enable=warning,performance,portability --error-exitcode=1` 零告警门禁。
-4. **52 项遥测对齐、SHA-256 与 99 号槽位沙盒**：自动比对 `dash.c`、`package.go`、`web_ui.html` 全部 52 项遥测键名一致；校验 `VERSION` 唯一真相源、`web_ui_data.h` 逐字节 SHA-256、皮肤双副本一致、前端裸 DOM ID、`Update/*.sh` 禁重挂 `/mnt/app` 或 `/mnt/system` 只读、直跑 `VW_HUD_2` `awk` 逻辑验证 99 号槽位保护。
-5. **QNX ARMv7 ABI & IBM J9 Java 1.4 字节码门禁**：`tools/check_qnx_abi.py` 强验全部核心二进制 `ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`；`tools/check_j9_jar.py` 强验 `VWClusterNav_v6.jar` 与 `VWPopupFilter.jar` 所有 `.class` 均为 `major=48.0` 且严格落在 J2ME Foundation Profile 1.1 白名单内。
+4. **52 项遥测对齐、SHA-256 与 99 号槽位沙盒**：自动比对 `dash.c`、`package.go`、`web_ui.html` 全部 52 项遥测键名一致；校验 `tools/VERSION` 唯一真相源、`web_ui_data.h` 逐字节 SHA-256、皮肤双副本一致、前端裸 DOM ID、`Update/*.sh` 禁重挂 `/mnt/app` 或 `/mnt/system` 只读、直跑 `VW_HUD_2` 与 `VW_VoiceClimate` `awk` 逻辑验证 97/98/99 槽位正交保护。
+5. **QNX ARMv7 ABI & IBM J9 Java 1.4 字节码门禁**：`tools/check_qnx_abi.py` 强验全部核心二进制 `ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`；`tools/check_j9_jar.py` 强验 `VWClusterNav_v6.jar`、`VWPopupFilter.jar` 与 `VWVoiceClimate.jar`（`--pkg vwcn / vwpopup / vwvc`）所有 `.class` 均为 `major=48.0` 且严格落在 J2ME Foundation Profile 1.1 白名单内。
 6. **全脚本语法与 16 场景商改沙盒 + Release 签名**：全量 `sh -n` / `bash -n` 语法检査 + `tools/shop-recovery/test_shop_recovery.sh` 16 场景全绿；[`.github/workflows/release.yml`](../.github/workflows/release.yml) 现场编译双端配置器、校验 Ed25519 公私钥匹配后生成签名 OTA 包与 `SHA256SUMS.txt`。

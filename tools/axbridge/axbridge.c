@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ */
+
 // axbridge: userspace driver for ASIX AX88772(A/B/C) USB Ethernet on macOS.
 // USB (libusb) <-> utun. Answers ARP itself. Init sequence follows Linux drivers/net/usb/asix_devices.c
 // build: clang -O2 -o axbridge axbridge.c -I$(brew --prefix)/include/libusb-1.0 -L$(brew --prefix)/lib -lusb-1.0

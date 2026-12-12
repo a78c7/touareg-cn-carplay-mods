@@ -1,5 +1,57 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.1
+
+### 车主速览
+
+- **手机 `8080` 上传 `.js` 皮肤防呆升级（再也不用怕忘了开引擎）**：在 `8080 → 运维` 点击 **固化保存** 上传自定义 `.js` 皮肤时，若尚未开启 `v23 皮肤引擎`，系统会自动顺手为您开启并提醒软重启生效；使用 **内存热试跑** 且未开启引擎时，也会醒目提醒需先开启引擎或直接点固化保存，告别“传完没反应却不知道原因”。
+- **Siri / 家庭控车新增空气悬挂精准车速护栏 & 后台配对保护**：
+  - **空气悬挂最低（装载模式）**：仅在挂 P 挡驻车或车速 `≤ 5 km/h` 时允许开启，行车超速自动拦截提醒（关闭随时放行）；
+  - **空气悬挂最高（举升模式）**：保留 D 挡低速越野举升刚需，车速 `≤ 30 km/h` 正常放行、超过 `30 km/h` 代码侧直接拦截（关闭随时放行）；驾驶模式与启停开关继续保持行车随时可调；
+  - 保留开箱即用的固定配对码 `202-61-129` 与老用户无损免重配，底层静默新增连续输错配对码的冷却防试错保护（正常配对完全无感）。
+- **地图上移调节防超限联动（[#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)）& 白闪诊断更清晰（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：电脑端「改装设置」与手机 `8080` 调「常驻上移 / 开 ACC 上移」时，新增大白话实时余量提示并自动联动防超上限 `90`，彻底杜绝误填超限；`8080` 脱敏诊断包同步补齐低噪显示底层白闪排查关键词。
+- **老技术文档全面同步 `v25` 现行架构**：全量清完 `docs/01~08` 与 `docs/reference/` 中过时的旧架构叙述与站内断链，补齐全仓源码统一许可头，并将控车 C/Java 测试全面纳入云端 CI 门禁。
+- **升级建议**：
+  - **已装 `v22.1+` 和 `8080` 无线控制台、仅更新无线控制台体验的车主**：直接下载 **`touareg-ota-v25.1.tar`** 在 `8080 → 运维` 离线无线升级并软重启即可；
+  - **已装或新装「Siri / 家庭控车（99 槽）」且希望获取新版空悬精准车速护栏与后台配对保护，或需要新版桌面「改装设置」的车主**：下载 **`touareg-cn-carplay-mods-v25.1.zip`** 解压到 U 盘刷一次即可（原有配置与 HomeKit `state.dat` 配对全部自动保留，无需重配）。
+
+<details>
+<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
+
+> **`8080` 上传皮肤自动开启 `v23_mode` 防呆 + `VW_VoiceClimate` 空气悬挂精准车速护栏（装载 ≤5 km/h 或 P 挡、举升 ≤30 km/h）与 `vw_homekit` 无感配对冷却保护 + `#44` `car_up + acc_up <= 90` 前后端联动与强钳位 + `#14` `sloginfo` 分层白闪关键词 + 公仓全量同源重编 & CI 7 阶段全栈门禁 + 老文档与源码许可头彻底收口**：本次维护与加固版本在不改变任何老用户配置与 HomeKit 配对兼容性的前提下，补齐了多处高频防呆、行车安全护栏、同源可复现编译与自动化回归覆盖。
+
+- **手机 `8080` 上传皮肤自动开启 `v23_mode` 防呆（`src/touareg_netd/touareg_netd.c` + `web_ui.html` + `tools/tests/test_netd.c`）**：
+  - `POST /api/theme/save`：皮肤原子落盘成功后，在同一次 `/mnt/app` 可写挂载窗口内检测 `v23_mode` 标记缺失时自动创建并 `fsync` 落盘，返回 `{"ok":true,"auto_enabled_v23":true,...}`，前端同步勾选 `#tg_v23_mode` 并绿字提示软重启生效；已开启时返回 `auto_enabled_v23:false`；
+  - `POST /api/theme/live`：严格保持 0 次闪存写入，未开启 `v23_mode` 时返回 `{"ok":true,"v23_mode_off":true,...}` 并在前端以醒目橙字提示先开引擎或改点固化保存；顺手修复前端 401 分支未定义回调问题；`test_netd.c` 新增 4 组防呆单测全覆盖。
+- **空气悬挂代码侧精准车速护栏与 `vw_homekit` 配对冷却保护（`src/voice-climate/` + `USB/未选模块/VW_VoiceClimate/`）**：
+  - **`VehicleExtController.java` 精准车速护栏**：通过 `readFreshDashSnapshotForGuard()` 仅采信 5 秒内刷新的实时 `/tmp/dash.state`（不复用过期驻车缓存；单装 99 槽位无 `dash.state` 时交由原车底盘 ECU 互锁兜底）：`setSuspensionLoading(true)` 仅允许 P 挡驻车或车速 `<= 5 km/h` 放行，超速或非 P 挡缺车速直接拦截并返回 `409 Conflict` / HAP `-70402`；`setSuspensionLift(true)` 保留 D 挡越野举升刚需，精准限定车速 `<= 30 km/h` 放行、`> 30 km/h` 代码侧拦截；关闭操作（`false`）随时放行，驾驶模式与启停开关不加驻车锁；`VoiceClimateE2ETest` 扩充至 **259 项全绿**；
+  - **`vw_homekit.c` 无感配对冷却保护**：完整保持固定 `g_device_id = "14:72:A1:C0:71:00"`、固定配对码 `202-61-129` 与 `state.dat` v1/v2/v3 结构 100% 兼容；基于 `CLOCK_MONOTONIC` 为 `/pair-setup` M3 认证新增连续 5 次失败触发 60 秒冷却（`HAP_ERR_BUSY 0x07`，支持 `--pair-lockout-sec`）及累计 100 次上限（`HAP_ERR_MAX_TRIES 0x05`），认证成功立即清零；`test_hap_e2e.py` 扩至 **23/23 全绿**（含纯 Python 标准库 RFC 回退与 `cryptography` 双路径校验）；
+  - **公仓同源重编**：直接经公仓 `src/voice-climate/build.sh all` 重新编译产出同源 `VWVoiceClimate.jar`（`165,934 B`）与自动 strip 瘦身后的 `vw_homekit`（`186,420 B`）。
+- **社区待修项 `#44` 与 `#14` 闭环（`src/touareg_netd/` + `tools/configurator/` + `tools/tests/test_netd.c`）**：
+  - **`#44` `car_up + acc_up <= 90` 联动与强钳位**：`8080` `web_ui.html` 与桌面配置器 `index.html` 均新增大白话实时余量提示及双向防超限联动；`touareg_netd.c` 与 `tools/configurator/package.go` 在读写双端统一强钳位（各自 `[0, 90]`，相加超 90 保留 `car_up`、裁切 `acc_up = 90 - car_up`），补全 Go 与 C 边界单测；
+  - **`#14` `diag_slog_line_match()` 分层白闪排查关键词**：保留既有心跳噪声过滤，新增低风险 `"underrun"` / `"underflow"` 与中风险 `"nvhost"` / `"nvrm"` / `"nvdc"` / `"nvwsi"`（显式暂不纳入 `"lvds"` 防刷屏），并在 `test_netd.c` 补齐正反例测试。
+- **7 阶段云端/本地统一门禁、老文档同步与源码许可卫生收口**：
+  - `tools/tests/pre_release_check.sh` 升级为 7 阶段：新增 `vw_homekit` 宿主机 ASan+UBSan 编译与 23/23 HAP E2E、`cppcheck` 扩至 12 个 C 核心（纳入 `vw_homekit` 5 核心，0 告警）、新增 Java 1.4 `VoiceClimateE2ETest` 门禁（`.github/workflows/{ci,release}.yml` 接入 Temurin JDK 8 与 `python3-cryptography` 强执行）；
+  - 全量清理 `docs/01~08`、`docs/reference/R1~R5`、`CLUSTER_LAYOUT_SPEC.md`、`docs/README.md` 过时架构描述（清除 `gles60`/60fps/EGLImage 零拷贝/旧 `bcm2`/旧 `mkstubs` 误导，补齐 52 项遥测、Seqlock SHM、3 槽纹理池、97/98/99 槽位与真实 DSI 属性名，全量 100+ 站内链接 0 断链）；删除 0 引用孤儿工具 `tools/screen/{scrinfo,winlist}.c`；为 70+ 原创与改编 C/Java/Go 源码严守协议边界补齐标准 SPDX 许可头与清理过时头注释。
+- **本版车机核心产物、可选控车模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、Java `48.0` Foundation 1.1、Host ASan+UBSan、HAP 23/23 E2E、Java 259 项 E2E、Go `-race`、`cppcheck` 12 核与 16 场景商改沙盒全量门禁）**：
+  - `touareg_netd`（`194,500 B`，**本版重编**：自动开 `v23_mode` 防呆 + `#44` 钳位 + `#14` 分层日志词 + `v25.1`）：`e9c32c11656a66b9dcafa20fef000204f346a88c6a1ee0fe8812dd091ae59f95`
+  - `VWVoiceClimate.jar`（`165,934 B`，99 槽，**本版同源重编**：空悬精准车速护栏）：`4aaee2f4a212aa239d5c53fe74ba4a3df17991ab2885c23221a651c7605526d8`
+  - `vw_homekit`（`186,420 B`，QNX ARMv7 HAP-IP，**本版同源重编**：配对冷却保护 + strip 瘦身）：`76d4cd334682718dd932cabd5302ece8bf00152b533279ad7727fb7425e68c6f`
+  - `cl_render`（`1,514,060 B`，与 `v25.0` 一致）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
+  - `clusterd`（`26,364 B`，与 `v25.0` 一致）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
+  - `cl_probe.so`（`50,984 B`，与 `v25.0` 一致）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
+  - `vhpatch` / `vhpatch_carlife`（`63,048 B`，与 `v25.0` 一致）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `carlife_probe.so`（`29,992 B`，与 `v25.0` 一致）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
+  - `VWClusterNav_v6.jar`（`113,657 B`，97 槽，与 `v25.0` 一致）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
+  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权，与 `v25.0` 一致）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `ultra_dual_theme.js`（`17,975 B`，与 `v25.0` 一致）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
+  - `vinyl_music_theme.js`（`16,194 B`，与 `v25.0` 一致）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
+  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
+  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
+  - 发布压缩包（`touareg-cn-carplay-mods-v25.1.zip`、`touareg-ota-v25.1.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
+
+</details>
+
 ## v25.0
 
 ### 车主速览
@@ -170,44 +222,6 @@
 
 </details>
 
-## v24.3.1
-
-### 车主速览
-
-- **点亮 CarPlay 专辑封面与毛玻璃背景（[#19](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/19)）**：修复上版封面解码开关漏打开导致一直显示黑框音符占位图的问题。
-- **修复 `v24.3` 无线控制台无法启动与开机干等 63 秒（[#21](https://github.com/a78c7/touareg-cn-carplay-mods/issues/21)）**：重建标准 QNX 车机版 `touareg_netd`，并缩短 `P2838` 等固件开机等待无线控制台就绪的时间。
-- **全套界面明亮浅色统一 + 手机窄屏防重叠**：桌面「改装设置」顶部 12 寸模拟仪表盘吸顶对照，手机 `8080` 顶栏改为 5 列 2 字不再折行挤占，主页全套换新零隐私高清效果图。
-- **升级建议**：老用户上传 **`touareg-ota-v24.3.1.tar`** 软重启即可；如需同步修复临时热点与快速就绪脚本，U 盘覆盖刷一次 `VW_WiFi_Dev`。
-
-<details>
-<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
-
-> **实车日志锁定 3 项关键热修（`v23` 专辑封面/毛玻璃永远黑框 + `v24.3` `touareg_netd` QNX 链接器 ABI 修正 + `VW_WiFi_Dev` 临时热点被原厂 `wpa_supplicant` 拦截/180s 降频与 `P2838` 8080 启动干等 63s，Discussion #19 & Issue #21）+ 全系 CR7 浅色 UI 统一 / 吸顶模拟仪表 / 手机 5 列 2 字防重叠控制台 / 零隐私主页新图**：本补丁版直接合并了社区实车诊断包锁定的底层 Bug 热修与最新交互视觉翻新。已装 `v22.1+` 与 `8080` 无线控制台的车主上传 **`touareg-ota-v24.3.1.tar`** 并点「软重启车机」即可立刻点亮 `v23` 专辑封面毛玻璃底图并启用新版防重叠控制台（`v24.3` 误带 Linux 链接器的 `touareg_netd` 已在本版彻底重建为标准 QNX 6.6 `/usr/lib/ldqnx.so.2`）；如需同步生效「临时开启热点 / SSH」与 `P2838` 快速就绪脚本修复，请下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
-
-- **修复 `v23` 专辑封面与毛玻璃底图永远停在音符占位图（`src/cl_render/v23_gles.c` + `tests/test_v23_theme.c`，Discussion #19）**：
-  - **补齐 `allow_cover_decode` 按需解码门控**：此前结构体清零后全代码库漏将 `allow_cover_decode` 置 `1`，导致异步封面解码线程从未被唤醒、全车型封面始终黑框/音符占位。现已在主循环按用户皮肤激活状态自动开启（内置默认经典皮肤仍保持 0 开销），并在 `v23_op_draw_cover_blur()` / `v23_op_draw_cover()` 入口加兜底唤醒；
-  - **新增纯数字封面诊断字段与主机单测**：`/tmp/theme_status.json` 更新 `engine_ver: "v24.3.1-music"` 并追加零隐私诊断字段 `media_cover` / `media_dec_ok` / `media_dec_fail`；`tests/test_v23_theme.c` 新增基于 `tools/preview/apple_music_demo.js` 的 3 项音乐原语 ASan + UBSan 单元测试。
-- **修复 `v24.3` `touareg_netd` 误带 Linux 动态链接器 ABI 问题 + 精确识别受管 `wpa_supplicant` & 锁定临时热点 `5s` 快扫（`src/touareg_netd/touareg_netd.c`）**：
-  - **标准 QNX 6.6 工具链重建 `touareg_netd`**：修复 `v24.3` 二进制误带 `/usr/lib/ld.so.1` 在 QNX 6.6 车机无法启动的问题，重新通过标准交叉编译链产出 `/usr/lib/ldqnx.so.2` + `DT_HASH + GNU_HASH` 标准可执行文件，并 100% 内嵌最新 `web_ui.html`；
-  - **精确区分原厂与受管 `wpa_supplicant` 进程**：`refresh_proc_flags()` 升级为 `pidin -F '%n %A'`（512B 行缓冲）精确匹配 `wpa_supplicant` + `wifi_dev/wpa.conf`，避免把开启中控 WLAN 后的原厂空配置进程误报为 `wpa_running=1`；
-  - **按需临时热点绝不降频至 `180s`**：主循环判定 30 分钟临时热点模式（`temp_dev_remain > 0`）期间始终锁定 `SCAN_INTERVAL=5s` 快连；仅旧版常驻模式（`auto_bcm2`）在空闲满 45s 后按 CarPlay/车速节流为 `180s / 20s`；两者均为 0 时绝不干预原厂 `wpa_supplicant`。
-- **修复 `VW_WiFi_Dev` 临时热点被原厂进程拦截 & 缩短 `P2838` 8080 就绪等待（`USB/未选模块/VW_WiFi_Dev/{Persist,Update}/install.sh`，Discussion #19 & Issue #21）**：
-  - **精确接管与安全清理**：`ensure_hostapd_bcm0()` 精确匹配 `ap.config.bcm0`（兼容原车移动热点 `bcm1`）；`start_temp_dev()` 精确检查带 `wifi_dev/wpa.conf` 的受管进程，若发现原厂空配置 `wpa_supplicant` 占着 `bcm2` 先温和释放并清理控制套接字后再拉起受管进程；`stop_temp_dev()` 仅停止带 `wifi_dev/wpa.conf` 的进程并仅在确实停止过受管进程时才清 `bcm2` IP 与恢复 `bcm0`，杜绝误杀原厂进程及无故撞断 `bcm0` 4 秒；
-  - **无 `startupFinishedFlag` 车型提前就绪**：针对部分 `P2838` 固件开机不写 `/tmp/startupFinishedFlag` 导致零干扰模式干等 63s 才启 `8080` 的问题，开机满 15s 且 `bcm0` 已获 `10.x` 地址即提前结束等待并拉起 `touareg_netd`；`ota_version` 同步更新为 `v24.3.1`。
-- **全系 CR7 科技蓝明亮浅色 UI 统一、吸顶模拟仪表、手机 5 列 2 字防重叠与零隐私主页新图**：
-  - **桌面「改装设置」顶部 12 寸模拟仪表盘默认吸顶 + 滚动自动紧凑收窄**，编辑 51 项仪表数据时无需来回翻页即可实时对照；浏览器 1:1 模拟器（`tools/preview/index.html` & `web/v23_preview.html`）同步统一为 CR7 科技蓝浅色风格（默认日间地图、隐藏工程标尺与折叠高级调试）；
-  - **手机 `8080` 无线控制台窄屏排版根治**：顶栏标签改为 5 列等宽 2 字标签（`仪表 | 大屏 | 运维 | 日志 | 网络`），卡片标题增加 `flex-wrap: wrap`，彻底消除窄屏手机标签折行重叠；
-  - **全套主页与文档配图 100% 模拟零隐私零元数据翻新**：新增 `docs/img/carplay_preview.png`（真实 CR7 无边框 W-HUD + 原厂黑边对比 + 15 寸满屏 CarPlay 3D 城市场景），同步重制 `cluster.png`、`carlife_preview.png`、`configurator.png`、`wireless_console.png`，并将 CarLife 预览收拢至首页一键展开折叠区。
-- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部实测通过 `/usr/lib/ldqnx.so.2`、`DT_HASH+GNU_HASH`、ABI 与 Java `48.0` 校验）**：
-  - `cl_render`（`1,522,308 B`，修复封面解码门控 + `v24.3.1-music` 诊断字段）：`767713c5b1b547f77e331d2dc6ea65f3a49976211d20594e6bfbb52411008aff`
-  - `touareg_netd`（`145,268 B`，标准 QNX `ldqnx.so.2` 重建 + `wpa.conf` 精确识别/5s 锁频 + 5 列 2 字防重叠界面）：`d282eee1238d2b0ac120f113f1942560b3e7cd8dab6f5fa694b6eb25f48af619`
-  - `cl_probe.so`（`56,940 B`，与 `v24.2` 一致）：`e3aca05ad265b125d0e74947eb2932cd28227449bcbe8668fe460498342c2461`
-  - `clusterd`（`28,532 B`，与 `v24.2` 一致）：`bc70fbd5881aec2ddcbed5df9bd3e2df88156e60575379a0c6069436b9335174`
-  - `VWClusterNav_v6.jar`（`85,194 B`，与 `v24.2` 一致）：`d2d3b7f72c6fbb23f456475ce3999563cc223202cd3638e611f83d64d327aa39`
-  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.2` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
-
-</details>
-
 ## 历史版本归档
 
-`v24.3` 及更早（`v18` ～ `v24.3`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。
+`v24.3.1` 及更早（`v18` ～ `v24.3.1`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。

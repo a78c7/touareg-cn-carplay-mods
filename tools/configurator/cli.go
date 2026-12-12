@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+
 package main
 
 // 无界面命令行模式：供本地 AI 助手（Claude Code / Cursor / Codex / Antigravity 等）或脚本一键部署皮肤、

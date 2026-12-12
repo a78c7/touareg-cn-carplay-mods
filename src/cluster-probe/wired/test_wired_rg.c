@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ */
+
 /* Host unit test for clean-room wired iAP2 Route Guidance parser (cl_wired_rg.c). */
 #include "cl_wired_rg.h"
 #include <assert.h>

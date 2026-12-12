@@ -570,6 +570,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                   <label>背景不透明度 <span id="alphav"></span><input type="range" id="alpha" min="0" max="255"></label>
                   <label>地图上移 <span id="carupv"></span> 行<input type="range" id="carup" min="0" max="90" step="5"></label>
                   <label>开 ACC 再上移 <span id="accupv"></span> 行<input type="range" id="accup" min="0" max="90" step="5"></label>
+                  <div id="carupsum" class="hint" style="grid-column:1/-1;margin:-2px 0 2px;font-size:12px;color:var(--acc);font-weight:600">两项合计 90 / 90，还可再调 0（两项相加最多 90，调高一项超限时另一项自动让位）</div>
                   <label class="cb"><input type="checkbox" id="amapturn" checked> 高德车标自动居中（推荐）</label>
                   <label>油箱容积（升，燃油 90 / 插混 76 / 欧规 75）<input type="number" id="tank" min="0" max="200"></label>
                   <label>到达时间时区（北京 8）<input type="number" id="navtz" min="-12" max="14"></label>
@@ -976,6 +977,19 @@ function renderCockpitMeta(){
   $('featBadges').innerHTML = b.join('');
 }
 
+function updateCarUpUi(){
+  let c = Math.max(0, Math.min(90, parseInt(dash.car_up, 10) || 0));
+  let a = Math.max(0, Math.min(90, parseInt(dash.acc_up, 10) || 0));
+  if (c + a > 90) a = 90 - c;
+  dash.car_up = c;
+  dash.acc_up = a;
+  $('carup').value = c; $('carupv').textContent = c;
+  $('accup').value = a; $('accupv').textContent = a;
+  const sum = c + a, rem = 90 - sum;
+  $('carupsum').textContent = `两项合计 ${sum} / 90，还可再调 ${rem}（两项相加最多 90，调高一项超限时另一项自动让位）`;
+  $('carupsum').style.color = rem === 0 ? 'var(--warn)' : 'var(--acc)';
+}
+
 function renderDash(){
   const on = sel.cluster === 'install';
   $('dash').classList.toggle('off', !on);
@@ -1024,8 +1038,8 @@ function renderDash(){
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
   $('okmode').value = dash.ok_switch === false ? 'focus' : 'smart';
-  $('carup').value = dash.car_up; $('carupv').textContent = dash.car_up;
-  $('accup').value = dash.acc_up; $('accupv').textContent = dash.acc_up;
+  updateCarUpUi();
+  applyCockpitMapTheme();
   $('amapturn').checked = Number(dash.amap_turn == null ? 3 : dash.amap_turn) !== 0;
 }
 
@@ -1219,8 +1233,20 @@ $('okmode').addEventListener('change', e => {
   dash.ok_switch = e.target.value !== 'focus';
   renderCockpitMeta(); renderSummary();
 });
-$('carup').addEventListener('input', e => { dash.car_up = +e.target.value; $('carupv').textContent = dash.car_up; applyCockpitMapTheme(); });
-$('accup').addEventListener('input', e => { dash.acc_up = +e.target.value; $('accupv').textContent = dash.acc_up; applyCockpitMapTheme(); });
+$('carup').addEventListener('input', e => {
+  const c = Math.max(0, Math.min(90, parseInt(e.target.value, 10) || 0));
+  dash.car_up = c;
+  if (dash.car_up + (parseInt(dash.acc_up, 10) || 0) > 90) dash.acc_up = 90 - dash.car_up;
+  updateCarUpUi();
+  applyCockpitMapTheme();
+});
+$('accup').addEventListener('input', e => {
+  const a = Math.max(0, Math.min(90, parseInt(e.target.value, 10) || 0));
+  dash.acc_up = a;
+  if ((parseInt(dash.car_up, 10) || 0) + dash.acc_up > 90) dash.car_up = 90 - dash.acc_up;
+  updateCarUpUi();
+  applyCockpitMapTheme();
+});
 $('amapturn').addEventListener('change', e => { dash.amap_turn = e.target.checked ? 3 : 0; });
 $('skinpreset').addEventListener('change', e => {
   const v = e.target.value;

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+//
 // 途锐改装设置: a small program shipped at the root of the USB package. Double-click it, choose in the browser
 // which mods to install / uninstall / leave out and what the cluster info box shows, then save: it moves the
 // mod folders, writes uninstall.txt / dash.conf and removes macOS metadata files. Nothing is sent anywhere;

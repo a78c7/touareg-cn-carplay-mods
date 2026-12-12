@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * vw_homekit.c - 途锐 CR7 (QNX 6.6 ARMv7) 原生 Apple HomeKit (HAP-IP R2) 全车桥接守护进程 v2.0
  *
@@ -56,6 +57,9 @@
 /* aid 15~23 及 aid 29~34 为依赖 extViewOptsReady 的扩展控车配件 */
 #define EXT_AID_MASK      (0x00FF8000ULL | (1ULL << 29) | (1ULL << 30) | (1ULL << 31) | (1ULL << 32) | (1ULL << 33) | (1ULL << 34))
 #define SHRINK_DEBOUNCE_HITS 6 /* 非传感器配件缩容需连续 6 次独立轮询确认，杜绝瞬态抖动误删配件 */
+#define PAIR_FAIL_LOCKOUT_THRESHOLD 5   /* /pair-setup 连续 M3 认证失败 5 次进入短暂冷却（对正常车主完全无感） */
+#define PAIR_FAIL_MAX_TOTAL         100 /* HAP R2 规范：累计 100 次认证失败返回 HAP_ERR_MAX_TRIES */
+#define PAIR_LOCKOUT_DEFAULT_SEC    60  /* 默认冷却窗口 60 秒（支持 --pair-lockout-sec N 供测试） */
 
 static int64_t mono_sec(void) {
     struct timespec ts;
@@ -63,6 +67,14 @@ static int64_t mono_sec(void) {
         return (int64_t)ts.tv_sec;
     }
     return (int64_t)time(NULL);
+}
+
+static int64_t mono_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+    }
+    return (int64_t)time(NULL) * 1000LL;
 }
 
 /* ======================== 动态扩容缓冲区 (dynbuf) ======================== */
@@ -265,6 +277,10 @@ static int g_num_pairings = 0;
 
 static srp_server_ctx_t g_srp;
 static int g_srp_active = 0;
+static int g_pair_lockout_sec = PAIR_LOCKOUT_DEFAULT_SEC;
+static int g_pair_consec_fails = 0;
+static int g_pair_total_fails = 0;
+static int64_t g_pair_lockout_until_ms = 0;
 
 static hap_mdns_t g_mdns;
 static car_state_t g_car;
@@ -662,12 +678,41 @@ static void handle_pair_setup(hap_conn_t *c, const uint8_t *body, size_t body_le
         return;
     }
 
-    if (state == 0x01) {
-        if (g_num_pairings > 0) {
-            printf("[PAIR-SETUP] Rejected M1: already paired\n");
-            send_tlv_error(c, 0x02, HAP_ERR_UNAVAILABLE);
+    uint8_t err_state = (state == 0x01) ? 0x02
+                      : (state == 0x03) ? 0x04
+                      : (state == 0x05) ? 0x06
+                      : (uint8_t)(state + 1);
+
+    if (state == 0x01 && g_num_pairings > 0) {
+        printf("[PAIR-SETUP] Rejected M1: already paired\n");
+        send_tlv_error(c, 0x02, HAP_ERR_UNAVAILABLE);
+        return;
+    }
+
+    /* 防暴力试错冷却保护（不改 state.dat 与固定配对码，对正常车主完全无感） */
+    if (state == 0x01 || state == 0x03 || state == 0x05) {
+        if (g_pair_total_fails >= PAIR_FAIL_MAX_TOTAL) {
+            printf("[PAIR-SETUP] Rejected M%u: max auth failures reached (%d)\n",
+                   (unsigned)state, g_pair_total_fails);
+            send_tlv_error(c, err_state, HAP_ERR_MAX_TRIES);
             return;
         }
+        if (g_pair_lockout_until_ms > 0) {
+            int64_t now_ms = mono_ms();
+            if (now_ms < g_pair_lockout_until_ms) {
+                int64_t rem_s = (g_pair_lockout_until_ms - now_ms + 999LL) / 1000LL;
+                printf("[PAIR-SETUP] Rejected M%u: cooldown active (%lld s left)\n",
+                       (unsigned)state, (long long)rem_s);
+                send_tlv_error(c, err_state, HAP_ERR_BUSY);
+                return;
+            }
+            /* 冷却期满：解除本轮冷却并复位连续失败计数，允许重新尝试配对 */
+            g_pair_lockout_until_ms = 0;
+            g_pair_consec_fails = 0;
+        }
+    }
+
+    if (state == 0x01) {
         uint8_t salt[SRP_SALT_BYTES], rand_b[SRP_PRIV_BYTES];
         random_bytes(salt, sizeof(salt));
         random_bytes(rand_b, sizeof(rand_b));
@@ -694,17 +739,34 @@ static void handle_pair_setup(hap_conn_t *c, const uint8_t *body, size_t body_le
         uint8_t client_M1[SRP_HASH_BYTES];
         int a_len = tlv_find(body, body_len, TLV_PUBLIC_KEY, client_A, sizeof(client_A));
         int m1_len = tlv_find(body, body_len, TLV_PROOF, client_M1, sizeof(client_M1));
-        if (a_len <= 0 || m1_len != SRP_HASH_BYTES) {
-            send_tlv_error(c, 0x04, HAP_ERR_AUTHENTICATION);
-            return;
-        }
         uint8_t out_M2[SRP_HASH_BYTES];
-        if (srp3072_verify_m3(&g_srp, "Pair-Setup", client_A, (size_t)a_len, client_M1, out_M2) != 0) {
-            printf("[PAIR-SETUP] M3 SRP proof FAILED\n");
+        if (a_len <= 0 || m1_len != SRP_HASH_BYTES
+            || srp3072_verify_m3(&g_srp, "Pair-Setup", client_A, (size_t)a_len, client_M1, out_M2) != 0) {
             g_srp_active = 0;
+            crypto_wipe(&g_srp, sizeof(g_srp));
+            g_pair_consec_fails++;
+            g_pair_total_fails++;
+            if (g_pair_total_fails >= PAIR_FAIL_MAX_TOTAL) {
+                printf("[PAIR-SETUP] M3 SRP proof FAILED (total=%d >= %d -> MAX_TRIES)\n",
+                       g_pair_total_fails, PAIR_FAIL_MAX_TOTAL);
+                send_tlv_error(c, 0x04, HAP_ERR_MAX_TRIES);
+                return;
+            }
+            if (g_pair_lockout_sec > 0 && g_pair_consec_fails >= PAIR_FAIL_LOCKOUT_THRESHOLD) {
+                g_pair_lockout_until_ms = mono_ms() + (int64_t)g_pair_lockout_sec * 1000LL;
+                printf("[PAIR-SETUP] M3 SRP proof FAILED (%d consecutive, %d total): cooldown %ds\n",
+                       g_pair_consec_fails, g_pair_total_fails, g_pair_lockout_sec);
+            } else {
+                printf("[PAIR-SETUP] M3 SRP proof FAILED (%d/%d)\n",
+                       g_pair_consec_fails, PAIR_FAIL_LOCKOUT_THRESHOLD);
+            }
             send_tlv_error(c, 0x04, HAP_ERR_AUTHENTICATION);
             return;
         }
+        /* M3 验证通过：立即清零连续与累计失败计数及冷却状态 */
+        g_pair_consec_fails = 0;
+        g_pair_total_fails = 0;
+        g_pair_lockout_until_ms = 0;
         printf("[PAIR-SETUP] M3->M4 SRP verified OK!\n");
         uint8_t out[128];
         tlv_writer_t w;
@@ -2144,6 +2206,10 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--backend-port") == 0 && i + 1 < argc) backend_port = (uint16_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--state") == 0 && i + 1 < argc) snprintf(g_state_path, sizeof(g_state_path), "%s", argv[++i]);
         else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) snprintf(g_setup_code, sizeof(g_setup_code), "%s", argv[++i]);
+        else if (strcmp(argv[i], "--pair-lockout-sec") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            if (v >= 0 && v <= 3600) g_pair_lockout_sec = v;
+        }
         else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) log_path = argv[++i];
         else if (strcmp(argv[i], "--mock") == 0) { mock_mode = 1; g_allow_all_ips = 1; }
     }

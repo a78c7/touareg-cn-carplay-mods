@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * hap_tlv.h - Apple HAP R2 TLV8 编解码器（支持 >255 字节自动分片与重组）
  */

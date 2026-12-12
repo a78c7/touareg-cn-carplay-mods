@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+// Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+
 package main
 
 // The USB package model: which mod folders exist, where they are (Mods/ = flashed, 未选模块/ = left out),
@@ -423,6 +427,7 @@ func (p pkg) readDash() (dashConf, bool) {
 			}
 		}
 	}
+	d.CarUp, d.AccUp = clampCarAccUp(d.CarUp, d.AccUp)
 	d.OkSwitch = !isFile(p.switchOffPath())
 	d.AutoSSOff = isFile(p.autoSSOffPath())
 	d.Turn360On = isFile(p.turn360OnPath())
@@ -457,6 +462,7 @@ func (p pkg) writeDash(d dashConf) error {
 	if strings.EqualFold(strings.TrimSpace(d.NavSide), "left") {
 		navside = "left"
 	}
+	carUp, accUp := clampCarAccUp(d.CarUp, d.AccUp)
 	vals := []struct{ k, v string }{
 		{"items", strings.Join(d.Items, ",")},
 		{"show", strconv.Itoa(show)},
@@ -470,8 +476,8 @@ func (p pkg) writeDash(d dashConf) error {
 		{"lat_flip", strconv.Itoa(clamp(d.LatFlip, 0, 1))},
 		{"r_items", strings.Join(d.RItems, ",")},
 		{"r_show", strconv.Itoa(rshow)},
-		{"car_up", strconv.Itoa(clamp(d.CarUp, 0, 90))},
-		{"acc_up", strconv.Itoa(clamp(d.AccUp, 0, 90))},
+		{"car_up", strconv.Itoa(carUp)},
+		{"acc_up", strconv.Itoa(accUp)},
 		{"amap_turn", strconv.Itoa(clamp(d.AmapTurn, 0, 3))},
 		{"nav_box", strconv.Itoa(navbox)},
 		{"nav_side", navside},
@@ -581,6 +587,16 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// clampCarAccUp 强制保证地图常驻上移 car_up 与开 ACC 再上移 acc_up 均在 [0, 90] 且合计 <= 90（保留 car_up、裁切 acc_up）
+func clampCarAccUp(carUp, accUp int) (int, int) {
+	carUp = clamp(carUp, 0, 90)
+	accUp = clamp(accUp, 0, 90)
+	if carUp+accUp > 90 {
+		accUp = 90 - carUp
+	}
+	return carUp, accUp
 }
 
 // ---- macOS metadata files (._* AppleDouble, .DS_Store): the head unit's updater trips over them ----

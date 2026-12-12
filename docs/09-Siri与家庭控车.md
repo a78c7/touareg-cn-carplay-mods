@@ -51,7 +51,7 @@
 
 ### 第 1 步：通过电脑端 U 盘「改装设置」勾选刷入
 
-1. 下载最新版 `touareg-cn-carplay-mods-v25.0.zip` 解压到 ≤ 32 GB FAT32 格式 U 盘根目录；
+1. 下载最新版 `touareg-cn-carplay-mods-版本.zip`（如 `v25.1`）解压到 ≤ 32 GB FAT32 格式 U 盘根目录；
 2. 打开 **`改装设置（Windows）.exe`** 或 **`改装设置（Mac）.command`**：
    - 如需一步到位体验全部新特性，直接点 **「一键选：满血全功能」**（包含全屏/无线 CarPlay + HUD + 仪表地图 + 8080 无线控制台 + **Siri / 家庭控车** + 预置 **Ultra 双主题大字皮肤**）；
    - 如只需在既有方案上单独加装控车，在「① 选装功能」中将 **「Siri / 家庭控车」** 切为「安装」即可；
@@ -93,9 +93,13 @@
 - 车窗、天窗与车门状态仅来自 `ClimateController.java` 中 `updateAirconPureAirExtended` 的只读状态位；后备箱仅通过 `VehicleExtController.java` 只读订阅 `DSICarParkingSystem` 的 `ATTR_VPSVIDEOINFO` / `ATTR_PDCINFO`；
 - 日常控车控制器（`ClimateController` / `VehicleExtController`）不绑定 `DSICarComfort`（仅开发者显式调用 `/probe_all_vo` 只读探针时临时订阅其 `ViewOptions` 并在采样窗口结束后自动 `clearNotification` 释放，全程零写入调用）；`/caps` 固定返回 `hasBoot: false`，`/ext` 显式拒绝 `boot_open`，`VoiceParser.java` 拦截所有涉及车窗/天窗/车门/后备箱的控制语并返回只读检查结果；`vw_homekit.c` 34 个配件中无任何门锁（`0x45`）或窗门写入特征。
 
-### 3.2 空悬升降与驾驶模式的行车安全边界
+### 3.2 空悬升降与驾驶模式的行车安全边界（代码侧车速护栏 + 原车 ECU 双重互锁）
 
-- `VehicleExtController.java` 中切换驾驶模式（`setCharismaActiveProfile`）、控制空气悬挂最高/最低（`setSuspensionControlLiftMode` / `setSuspensionControlLoadingMode`）、自动启停、氛围灯、W-HUD 与丹拿音响时，代码层仅校验对应 DSI 服务就绪状态、`ViewOptions` 硬件配备标记与参数上下限，**代码侧未额外施加车速或挡位拦截，行车期间的限速与底盘互锁完全依赖大众原车 ECU 自身保护逻辑**；
+- **空气悬挂精准车速护栏（`VehicleExtController.java` + 大众原车底盘 ECU 双重保护）**：当车机存在实时 `/tmp/dash.state` 车速与挡位遥测（5 秒内有效刷新）时，代码侧在写入 DSI 前即主动施加精准护栏（拦截时通过 `/ext` 返回 `409 Conflict` 并附清晰中文提示，HomeKit 自动回滚状态）：
+  - **空气悬挂最低（装载模式 `setSuspensionLoading(true)`）**：仅允许 **挂 P 挡驻车或车速 ≤ 5 km/h** 开启，超速直接代码侧拦截；退出装载模式（`setSuspensionLoading(false)`）随时放行；
+  - **空气悬挂最高（举升模式 `setSuspensionLift(true)`）**：**不锁死 P 挡**（保留 D 挡低速越野举升刚需），精准限制 **车速 ≤ 30 km/h** 放行，车速 **> 30 km/h** 代码侧直接拦截；关闭举升恢复标准高度（`setSuspensionLift(false)`）随时放行；
+  - 若车主仅单装 99 槽位未安装仪表遥测（无 `/tmp/dash.state`）或遥测暂未刷新，代码侧不误伤正常使用，继续由大众原车底盘 ECU 自身硬件车速互锁兜底。
+- **驾驶模式与自动启停**：按原厂逻辑保持行车中随时可调（`setCharismaActiveProfile` / `setEAStartStop` 不加驻车锁），氛围灯、W-HUD 与丹拿音响仅校验 DSI 服务就绪状态、`ViewOptions` 硬件配备标记与参数上下限。
 - **行车安全红线**：驾驶期间请专注路况，**严禁分心操作手机遥控面板或随意切换空气悬挂高度/驾驶模式**。使用本模块的一切行车与质保风险由使用者自行承担。
 
 ### 3.3 网络访问边界（仅限车机私有 CarPlay 链路）

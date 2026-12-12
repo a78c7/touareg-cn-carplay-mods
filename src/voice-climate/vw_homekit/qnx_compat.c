@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * qnx_compat.c - QNX 6.6 ARMv7 clang 交叉编译所需的 __aeabi_* 辅助函数
  * 使用逐字节循环，禁止调用 memcpy/memset，防止 clang 尾调用自递归死循环。

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 # 构建途锐 Siri / Apple HomeKit 控车核心产物：
 #   1) out/VWVoiceClimate.jar —— 纯 Java 1.4 字节码（major=48.0，适配 MH2p IBM J9 Foundation 1.1），
 #      零原厂 JAR 依赖（仅用内置 stubs/ 编译期桩），内嵌 2 条已匿名签名快捷指令并执行 J9 字节码门禁与 E2E 回归；
@@ -134,6 +135,18 @@ build_homekit() {
                 "$L/crtend.o" "$L/crtn.o"
             ;;
     esac
+
+    STRIP_BIN="${QNX_STRIP:-}"
+    if [ -z "$STRIP_BIN" ]; then
+        if command -v ntoarm-strip >/dev/null 2>&1; then
+            STRIP_BIN="ntoarm-strip"
+        elif command -v arm-linux-gnueabi-strip >/dev/null 2>&1; then
+            STRIP_BIN="arm-linux-gnueabi-strip"
+        fi
+    fi
+    if [ -n "$STRIP_BIN" ]; then
+        "$STRIP_BIN" out/vw_homekit
+    fi
 
     chmod 755 out/vw_homekit
     echo "built: out/vw_homekit"

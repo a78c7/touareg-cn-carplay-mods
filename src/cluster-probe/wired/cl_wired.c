@@ -11,8 +11,9 @@
  *   - Disabled if /mnt/app/eso/bin/apps/cluster/wired_off, safe_mode, or /tmp/vw_dio_safe_mode exists.
  *   - If iPhone rejects patched Identify (0x1D03), writes /tmp/cl_wired_rejected and stops patching until reboot.
  *
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #define _GNU_SOURCE

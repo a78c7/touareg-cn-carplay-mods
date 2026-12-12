@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * hap_mdns.h - 途锐 CarPlay 多网卡双栈 (IPv4 + IPv6) _hap._tcp.local. mDNS 广播与自愈应答器
  */

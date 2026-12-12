@@ -1,31 +1,55 @@
 #!/bin/sh
 # One-command pre-release verification script (unified gate shared by local checks & GitHub Actions CI).
-# Runs: Go vet + Go race tests, 6 C unit test suites (ASan + UBSan), cppcheck,
+# Runs: Go vet + Go race tests, 6 C unit test suites + vw_homekit HAP R2 E2E (ASan + UBSan), cppcheck (12 C cores),
 #       52-item telemetry alignment / DOM ID / USB script / web_ui SHA-256 / VERSION / slot-99 sandbox,
-#       QNX ARMv7 ABI & IBM J9 Java 1.4 JAR bytecode gates, and full POSIX/Bash syntax + shop-recovery checks.
+#       QNX ARMv7 ABI & IBM J9 Java 1.4 JAR bytecode gates, VWVoiceClimate Java 1.4 E2E, and full POSIX/Bash syntax + shop-recovery checks.
 set -e
 cd "$(dirname "$0")/../.."
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-echo "=== [1/6] Go vet & unit tests (-count=1 -race) ==="
+echo "=== [1/7] Go vet & unit tests (-count=1 -race) ==="
 (cd tools/configurator && go vet ./... && go test -count=1 -race -v ./...)
 
-echo "=== [2/6] C unit tests (6 suites, ASan + UBSan) ==="
+echo "=== [2/7] C unit tests (6 suites + vw_homekit HAP R2 E2E, ASan + UBSan) ==="
 sh tools/tests/run_c_tests.sh
+echo "[7/7] vw_homekit HAP R2 E2E (23 scenarios + pair-setup cooldown, ASan + UBSan)..."
+(
+  VWHK_TMPDIR=$(mktemp -d /tmp/touareg_vwhk_test.XXXXXX)
+  trap 'rm -rf "$VWHK_TMPDIR"' EXIT
+  "${CC:-cc}" -Wall -Wextra -Wno-unused-parameter -O1 -g \
+    -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
+    -Isrc/voice-climate/vw_homekit \
+    src/voice-climate/vw_homekit/vw_homekit.c \
+    src/voice-climate/vw_homekit/srp3072.c \
+    src/voice-climate/vw_homekit/hap_tlv.c \
+    src/voice-climate/vw_homekit/hap_mdns.c \
+    src/voice-climate/vw_homekit/car_bridge.c \
+    src/voice-climate/vw_homekit/third_party/monocypher.c \
+    src/voice-climate/vw_homekit/third_party/monocypher-ed25519.c \
+    -o "$VWHK_TMPDIR/vw_homekit_host"
+  python3 src/voice-climate/vw_homekit/test_hap_e2e.py "$VWHK_TMPDIR/vw_homekit_host"
+)
 
-echo "=== [3/6] Static analysis (cppcheck across 7 C cores) ==="
+echo "=== [3/7] Static analysis (cppcheck across 12 C cores) ==="
 cppcheck --enable=warning,performance,portability \
   --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 \
+  -UMONOCYPHER_CPP_NAMESPACE \
   -I src/common -I src/touareg_netd -I src/cluster-probe -I src/cluster-probe/wired \
+  -I src/voice-climate/vw_homekit \
   src/touareg_netd/touareg_netd.c \
   src/clusterd/clusterd.c \
   src/cluster-probe/cl_probe.c \
   src/cluster-probe/wired/cl_wired.c \
   src/cluster-probe/wired/cl_wired_rg.c \
   src/vhpatch/vhpatch.c \
-  src/carlife/carlife_probe.c
+  src/carlife/carlife_probe.c \
+  src/voice-climate/vw_homekit/vw_homekit.c \
+  src/voice-climate/vw_homekit/srp3072.c \
+  src/voice-climate/vw_homekit/hap_tlv.c \
+  src/voice-climate/vw_homekit/hap_mdns.c \
+  src/voice-climate/vw_homekit/car_bridge.c
 
-echo "=== [4/6] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
+echo "=== [4/7] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'
 import hashlib, json, os, re, subprocess, sys, tempfile, zipfile
 
@@ -364,14 +388,62 @@ if errors:
 print(f'ALL PYTHON CHECKS PASSED ({len(c_items)} telemetry items, VERSION={ver}, web_ui SHA-256, DOM IDs, USB scripts, slot-99 sandbox, repo hygiene)')
 PY
 
-echo "=== [5/6] QNX 6.6 ARMv7 ABI & IBM J9 Java 1.4 bytecode gates ==="
+echo "=== [5/7] QNX 6.6 ARMv7 ABI & IBM J9 Java 1.4 bytecode gates ==="
 python3 tools/check_qnx_abi.py
 python3 tools/check_j9_jar.py --pkg vwcn USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoBtAuthPopup/Update/VWPopupFilter.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoSimPopup/Update/VWPopupFilter.jar
 python3 tools/check_j9_jar.py --pkg vwvc USB/未选模块/VW_VoiceClimate/Update/VWVoiceClimate.jar
 
-echo "=== [6/6] POSIX / Bash shell syntax checks & shop-recovery sandbox ==="
+echo "=== [6/7] VWVoiceClimate Java 1.4 E2E regression (VoiceClimateE2ETest) ==="
+detect_jdk8() {
+  for cand in "${JDK8:-}" "${JDK:-}" "${JAVA_HOME:-}"; do
+    if [ -n "$cand" ] && [ -x "$cand/bin/javac" ] && [ -x "$cand/bin/java" ]; then
+      if "$cand/bin/javac" -version 2>&1 | grep -q '1\.8'; then
+        printf '%s' "$cand"
+        return 0
+      fi
+    fi
+  done
+  if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+    if javac -version 2>&1 | grep -q '1\.8'; then
+      printf '%s' "PATH"
+      return 0
+    fi
+  fi
+  return 1
+}
+JDK8_FOUND=$(detect_jdk8 || true)
+if [ -n "$JDK8_FOUND" ]; then
+  (
+    VC_TMPDIR=$(mktemp -d /tmp/touareg_vc_java.XXXXXX)
+    trap 'rm -rf "$VC_TMPDIR"' EXIT
+    if [ "$JDK8_FOUND" = "PATH" ]; then
+      JAVAC_BIN=javac
+      JAVA_BIN=java
+    else
+      JAVAC_BIN="$JDK8_FOUND/bin/javac"
+      JAVA_BIN="$JDK8_FOUND/bin/java"
+    fi
+    mkdir -p "$VC_TMPDIR/stubs" "$VC_TMPDIR/classes/shortcuts" "$VC_TMPDIR/test"
+    STUB_SRCS=$(find src/voice-climate/stubs -name '*.java' ! -name '._*' | sort)
+    PROD_SRCS=$(find src/voice-climate/src -name '*.java' ! -name '._*' | sort)
+    TEST_SRCS=$(find src/voice-climate/test -name '*.java' ! -name '._*' | sort)
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -d "$VC_TMPDIR/stubs" $STUB_SRCS
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -cp "$VC_TMPDIR/stubs" -d "$VC_TMPDIR/classes" $PROD_SRCS
+    cp "src/voice-climate/shortcuts/途锐全车AI控车.shortcut" "$VC_TMPDIR/classes/shortcuts/ai_control.shortcut"
+    cp "src/voice-climate/shortcuts/途锐下车查车快照.shortcut" "$VC_TMPDIR/classes/shortcuts/parked_snapshot.shortcut"
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -cp "$VC_TMPDIR/stubs:$VC_TMPDIR/classes" -d "$VC_TMPDIR/test" $TEST_SRCS
+    "$JAVA_BIN" -cp "$VC_TMPDIR/stubs:$VC_TMPDIR/classes:$VC_TMPDIR/test" vwvc.VoiceClimateE2ETest
+  )
+elif [ "${CI:-}" = "true" ]; then
+  echo "ERROR: JDK 8 not found in CI (CI=true requires mandatory VoiceClimateE2ETest execution)" >&2
+  exit 1
+else
+  echo "SKIP: JDK 8 not found locally (set JDK8=/path/to/jdk8 to run VoiceClimateE2ETest; mandatory in CI)"
+fi
+
+echo "=== [7/7] POSIX / Bash shell syntax checks & shop-recovery sandbox ==="
 sh -n src/build.sh
 sh -n src/carlife/build.sh
 sh -n src/hud-java/build.sh

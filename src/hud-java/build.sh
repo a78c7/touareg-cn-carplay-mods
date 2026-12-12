@@ -18,7 +18,7 @@ APP_VER=$(sed 's/[[:space:]]//g' ../../tools/VERSION 2>/dev/null || echo "dev")
 
 rm -rf out && mkdir -p out/stubs out/gen/vwcn out/classes
 
-# 由根目录 VERSION 动态生成 BuildInfo.java（不污染源码树）
+# 由 tools/VERSION 动态生成 BuildInfo.java（不污染源码树）
 cat > out/gen/vwcn/BuildInfo.java <<EOF
 package vwcn;
 

@@ -1,8 +1,12 @@
 /*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ *
  * cl_nal_pack.h — cl_probe.c 共享安全动态扩容与 AVCC -> Annex-B 拆包拼装核心
  *
  * 独立为纯 C 内联头文件，同时被生产代码 (src/cluster-probe/cl_probe.c) 与
- * 宿主 ASan+UBSan 回归单测 (tests/test_glitch_fixes.c) 直接编译执行，杜绝测试与生产逻辑脱节。
+ * 宿主 ASan+UBSan 回归单测 (tools/tests/test_glitch_fixes.c) 直接编译执行，杜绝测试与生产逻辑脱节。
  */
 #ifndef CL_NAL_PACK_H
 #define CL_NAL_PACK_H

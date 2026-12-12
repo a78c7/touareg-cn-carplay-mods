@@ -1,4 +1,8 @@
 /*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ *
  * clusterd_wd.h — 行车仪表地图静止流看门狗状态机（Issue #14）
  *
  * 设计要点（实车 104 分钟阴雨夜间高速日志实锤复盘）：

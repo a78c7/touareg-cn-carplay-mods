@@ -4,9 +4,9 @@ import pathlib
 
 here = pathlib.Path(__file__).resolve().parent
 ver_file = here.parents[1] / "tools" / "VERSION"
-version = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "v25.0"
+version = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else "v25.1"
 if not version:
-    version = "v25.0"
+    version = "v25.1"
 
 src = here / "web_ui.html"
 dst = here / "web_ui_data.h"

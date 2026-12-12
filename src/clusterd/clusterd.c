@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
+ */
+
 /* clusterd: run the cluster renderer only while the phone streams the cluster video.
  * Watches flags bit0 of /cluster_h264_shm (set by cl_alt while stream 111 is live).
  * usage: clusterd <renderer path> [renderer args...] */

@@ -1,5 +1,5 @@
 /*
- * v23_sandbox.h — 途锐 MH2p v23 车机端 QuickJS 60fps 皮肤安全沙盒与数据总线核心（纯可移植 C99）
+ * v23_sandbox.h — 途锐 MH2p v23/v25 车机端 QuickJS 30fps 皮肤安全沙盒与数据总线核心（纯可移植 C99）
  *
  * 设计红线：
  *   - 零 QNX / EGL / Screen 平台依赖，既可由 cl_render (v23_gles.c) 直接包含运行在车机 Tegra K1 上，
@@ -10,8 +10,10 @@
  *   - 兼容单皮肤 (THEME + render) 与单文件多皮肤包 (const THEMES = [ ... ]，最多 8 套)。
  *   - 所有冷车未就绪信号（NaN / -999）强制兜底为有限数字 0 并提供 bus.ready.*，杜绝 .toFixed() 崩溃。
  *
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (see docs/licenses/CC-BY-NC-SA-4.0.md and docs/licenses/THIRD_PARTY_NOTICES.md)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #ifndef V23_SANDBOX_H
@@ -173,7 +175,7 @@ typedef struct {
     void (*draw_media_text)(void *u, int slot, const char *str, float x, float y, const v23_media_text_opts_t *o);
 } v23_draw_ops_t;
 
-/* 统一 60fps 车辆/导航/系统数据总线 */
+/* 统一车辆/导航/系统数据总线（v25 默认 30fps 渲染周期） */
 typedef struct {
     double rpm, rpm_raw, rpm_peak;
     double speed, speed_raw, real_speed, real_speed_raw;

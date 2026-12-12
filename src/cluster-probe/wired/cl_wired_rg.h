@@ -2,8 +2,9 @@
  * cl_wired_rg.h — Clean-room iAP2 Route Guidance TLV parser, Identify patcher,
  * and /tmp/cluster_cp.state snapshot publisher for wired CarPlay (Cinemo stack).
  *
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #ifndef CL_WIRED_RG_H

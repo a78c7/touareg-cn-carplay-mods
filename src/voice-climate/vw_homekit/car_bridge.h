@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * car_bridge.h - 本机 127.0.0.1:6001 (VWVoiceClimate.jar v2.0) 全车控车与遥测状态桥接
  */

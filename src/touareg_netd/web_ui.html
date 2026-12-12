@@ -212,7 +212,8 @@ body.live-fs main{max-width:1200px;padding:10px}
         </div>
         <div class="row"><label>高德车标自动居中 (amap_turn)<span class="sub">仅对高德导航生效，自动把偏移车标拉回时钟下方（推荐开启）</span></label><input type="checkbox" id="amap_turn" checked></div>
         <div class="row"><label>地图常驻上移 (0~90)<span class="sub">默认 35；车标被底部驾驶辅助图案挡住时调大</span></label><input type="number" id="car_up" min="0" max="90"></div>
-        <div class="row"><label>开 ACC 时再上移 (0~90)<span class="sub">默认 55；car_up + acc_up 合计最多 90</span></label><input type="number" id="acc_up" min="0" max="90"></div>
+        <div class="row"><label>开 ACC 时再上移 (0~90)<span class="sub">默认 55；与地图常驻上移合计最多 90</span></label><input type="number" id="acc_up" min="0" max="90"></div>
+        <div class="row" style="padding:4px 0 8px;border-top:none"><span id="carUpSumHint" class="sub" style="margin:0;color:var(--acc);font-weight:600">当前合计 90 / 90（还可再调 0）；两项相加最多 90，调高一项超限时另一项自动让位</span></div>
         <div class="row"><label>预计到达时区偏移 (nav_tz)<span class="sub">北京时间填 8</span></label><input type="number" id="nav_tz" min="-12" max="14"></div>
         <div class="row"><label>背景不透明度 (0~255)</label><input type="number" id="alpha" min="0" max="255"></div>
         <div class="row"><label>油箱容积 (升，0=百分比)<span class="sub">中规燃油 90 / 中规 eHybrid 76 / 欧规标配 75</span></label><input type="number" id="tank_l" min="0" max="200"></div>
@@ -491,6 +492,36 @@ function applyAccentUi(hex){
 }
 document.querySelectorAll('#accSw .sw').forEach(b=>{b.onclick=()=>applyAccentUi(b.dataset.acc);});
 document.getElementById('accent').oninput=e=>applyAccentUi(e.target.value);
+
+function clampUpNum(raw){
+  const n=parseInt(raw,10);
+  if(isNaN(n))return 0;
+  return Math.max(0,Math.min(90,n));
+}
+function syncCarAccUp(changed,normalizeSelf){
+  const carEl=document.getElementById('car_up');
+  const accEl=document.getElementById('acc_up');
+  const hintEl=document.getElementById('carUpSumHint');
+  let c=clampUpNum(carEl.value);
+  let a=clampUpNum(accEl.value);
+  if(changed==='car'){
+    if(normalizeSelf||(carEl.value!==''&&String(c)!==carEl.value.trim()))carEl.value=c;
+    if(c+a>90){a=90-c;accEl.value=a;}
+  }else if(changed==='acc'){
+    if(normalizeSelf||(accEl.value!==''&&String(a)!==accEl.value.trim()))accEl.value=a;
+    if(c+a>90){c=90-a;carEl.value=c;}
+  }else{
+    if(c+a>90)a=90-c;
+    carEl.value=c;accEl.value=a;
+  }
+  const sum=c+a,rem=90-sum;
+  hintEl.textContent='当前合计 '+sum+' / 90（还可再调 '+rem+'）；两项相加最多 90，调高一项超限时另一项自动让位';
+  hintEl.style.color=rem===0?'var(--warn)':'var(--acc)';
+}
+document.getElementById('car_up').addEventListener('input',()=>syncCarAccUp('car',false));
+document.getElementById('car_up').addEventListener('change',()=>syncCarAccUp('car',true));
+document.getElementById('acc_up').addEventListener('input',()=>syncCarAccUp('acc',false));
+document.getElementById('acc_up').addEventListener('change',()=>syncCarAccUp('acc',true));
 
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2800);}
 function copyText(s){
@@ -824,6 +855,7 @@ async function loadStatus(){
     ['car_up','acc_up','alpha','tank_l','trip_base','nav_tz'].forEach(k=>{
       if(d[k]!==undefined)document.getElementById(k).value=d[k];
     });
+    syncCarAccUp('init',true);
     document.getElementById('amap_turn').checked=Number(d.amap_turn==null?3:d.amap_turn)!==0;
     const nb=Number(d.nav_box==null?1:d.nav_box);
     document.getElementById('nav_mode').value=nb===0?'off':((d.nav_side==='left'?'left':'right')+(nb>=2?'_always':''));
@@ -888,6 +920,7 @@ document.getElementById('btnSaveDash').onclick=async()=>{
   if(busy)return;
   if(lOn&&!L.length)return toast('左信息框至少选 1 项，或取消勾选启用');
   if(rOn&&!R.length)return toast('右信息框至少选 1 项，或取消勾选启用');
+  syncCarAccUp('init',true);
   busy=true;if(S)updateHeaderStatus(S);
   try{
     const nm=document.getElementById('nav_mode').value;
@@ -1086,13 +1119,31 @@ async function uploadV23Theme(endpoint,label){
       body:f
     });
     const j=await r.json().catch(()=>({ok:false,msg:'HTTP '+r.status}));
-    if(r.status===401||j.need_pin){openPinModal(j.msg||'请输入管理口令');throw new Error(j.msg||'需要输入管理口令');}
+    if(r.status===401||j.need_pin){
+      document.getElementById('pinErr').textContent=j.msg||'请输入管理口令';
+      document.getElementById('pinModal').classList.add('on');
+      throw new Error(j.msg||'需要输入管理口令');
+    }
     if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
-    msgEl.textContent='✓ '+(j.msg||'成功');
-    toast(j.msg||'操作成功');
+    if(j.auto_enabled_v23){
+      document.getElementById('tg_v23_mode').checked=true;
+      if(S&&S.toggles)S.toggles.v23_mode=1;
+      msgEl.style.color='var(--ok)';
+      msgEl.textContent='✓ '+(j.msg||'皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效');
+      toast(j.msg||'皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效');
+    }else if(j.v23_mode_off){
+      msgEl.style.color='var(--warn)';
+      msgEl.textContent='⚠ '+(j.msg||'热试跑已传至内存，但当前尚未开启 v23 皮肤引擎；请先在上方勾选开启「v23 皮肤引擎」并软重启，或直接点「固化保存」自动开启');
+      toast(j.msg||'热试跑已传至内存，但当前尚未开启 v23 皮肤引擎');
+    }else{
+      msgEl.style.color='';
+      msgEl.textContent='✓ '+(j.msg||'成功');
+      toast(j.msg||'操作成功');
+    }
     loadStatus();
     setTimeout(loadV23ThemeStatus,1100);
   }catch(e){
+    msgEl.style.color='var(--err)';
     msgEl.textContent='✗ 失败：'+e.message;
     toast('失败: '+e.message);
   }finally{busy=false;if(S)updateHeaderStatus(S);}

@@ -90,7 +90,7 @@ if [ -n "$ZLIB_SRC" ]; then
     arm-linux-gnueabi-strip out/vhpatch
 fi
 
-# 5) touareg_netd - mDNS (touareg.local) + bcm0/bcm2:8080 wireless console daemon
+# 5) touareg_netd - CarPlay LAN (bcm0:8080) + on-demand hotspot (bcm2:8080) wireless console & mDNS daemon
 python3 touareg_netd/gen_web_header.py
 clang $CF -fvisibility=hidden -Itouareg_netd -c touareg_netd/touareg_netd.c -o out/touareg_netd.o
 arm-linux-gnueabi-ld --hash-style=both -o out/touareg_netd $EXE_START -L$L -L$UL out/touareg_netd.o -lsocket -lc $EXE_END

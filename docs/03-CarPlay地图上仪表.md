@@ -8,9 +8,9 @@
 
 ```
 iPhone ──第二路视频 stream 111（加密 H.264）──▶ cl_probe.so（钩在 dio_manager 里：声明仪表屏、收流、解密）
-        ──共享内存 /cluster_h264_shm──▶ cl_render（NvMedia 解码，画到 QNX screen 窗口 58）
+        ──共享内存 /dev/shmem/cluster_h264_shm──▶ cl_render（NvMedia 硬解，经典 screen_blit 或 30fps GLES2/QuickJS 单画布画到窗口 58）
         ──displaymanager──▶ 仪表（display 4，列表 [58, 33]）
-clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表；断流就停掉并恢复 [33]
+clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表，同时经 lo0 UDP (127.0.0.1:47201) 接收遥测/媒体写入无锁 Seqlock SHM (/dev/shmem/touareg_dash_shm)；断流就停掉并恢复 [33]
 ```
 
 ## 1. 原车仪表地图是怎么来的
@@ -47,7 +47,7 @@ clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表；断�
 用 fifthBro 公开的 `cluster.c`（CC BY-NC-SA 4.0）做 H.264 解码 + 显示（[`src/cl_render`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/src/cl_render)），改了几处：
 
 - 花屏：`cb_alloc_picture` 总是选第一个空闲 surface，dpb=1 时新帧覆盖参考帧 → 改为轮转分配。
-- 闪烁/不出图：默认的 NvMedia Mixer 在本车 `MixerRender` 直接返回错误 → 编译 `-DUSE_SCREEN_BLIT`（`screen_blit` 做 YUV→RGB）。
+- 闪烁/不出图：默认的 NvMedia Mixer 在本车 `MixerRender` 直接返回错误 → 现行代码已无条件内置 `screen_blit` 做 YUV→RGB 转换（早期曾用 `-DUSE_SCREEN_BLIT` 宏切换，`v25.0` 已彻底移除该死宏）。
 - 窗口编号可配置（环境变量 `CL_DISPID`），见第 6 节。
 - 窗口状态显示 INVISIBLE，但内容照样被合成到仪表。
 
@@ -137,9 +137,9 @@ clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表；断�
   CL_DISPID=58 cl_render capture=h264 xres=1920 yres=639 mode=stretch
   ```
 - **`v23` / `v25.0` 正式单画布 30fps OpenGL ES 2.0 + QuickJS 皮肤引擎（`src/cl_render/v23_gles.c`，启用 `v23_mode` 标记后自动接管）**：
-  - 仍复用窗口 `58`（`[58, 33]`），NVDEC 硬解 CarPlay 实时地图流经 `screen_blit` 写入单一离屏 pixmap + 3 槽无锁 CPU 缓冲，通过 `glTexSubImage2D` 稳定上传至双私有 GLES2 纹理乒乓（实车稳锁 **30 fps** + `rate30` 匹配 Tegra WFD 节拍，告别虚标 60fps 与硬件零拷贝随机黑闪）；
-  - 未装自定义皮肤时直接走纯 C 经典绘制分支 `v23_render_classic_c()`（免建常驻 QuickJS 沙箱），装有自定义皮肤（如 `v25.0` 可选装的黑胶唱片音乐皮肤 `vinyl_music_theme.js`）时复用持久化 `bus` 对象实现稳态零堆分配，复用车机原厂 TTF 字体（`ZYHei_GB18030_c.ttf` + `VWTextCarUI-Bold.ttf`）动态光栅化图集，受 QuickJS 沙盒 + 三层自动保险丝保护；坐标规范见 [`docs/reference/CLUSTER_LAYOUT_SPEC.md`](reference/CLUSTER_LAYOUT_SPEC.md)。
-  - **已证伪并彻底切除的历史方案（防踩旧坑）**：经 `v24.0`–`v24.1` 9 轮实车 A/B 测试证实，`EGL_KHR_image_pixmap` 5 槽硬件零拷贝、`rate60` 与 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1` 会引发间歇性单帧整屏黑闪；`v25.0` 已彻底移除 `EGLImage` 零拷贝、动态 ROI 状态机、`gles60.c` / `gles60_mode` 试验通道以及 `cl_probe.c` 中 8 MB `g_gop` 死缓冲，不再建议在 MH2p Tegra K1 上启用上述路径。
+  - 仍复用窗口 `58`（`[58, 33]`），NVDEC 硬解 CarPlay 实时地图流经 `screen_blit` 写入单一 nvmap 离屏暂存 pixmap（优先 VIC 16-bit `RGB565`，硬件自检失败自动回退 `RGBX8888`）→ 解码线程预拷贝进 **3 槽无锁 cached CPU 缓冲（`cpu_buf[3]`）** → GL 线程通过 `glTexSubImage2D` 稳定上传至 **3 槽私有 GLES2 纹理池（`map_tex_fb[3]`）**；左右信息框 `dash_tex[2][3]` 与导航卡 `nav_tex[3]` 同样采用 3 槽乒乓并按需惰性上传（实车稳锁 **30 fps** + `rate30` 匹配 Tegra WFD 节拍，告别虚标 60fps 与硬件零拷贝随机黑闪）；
+  - 未装自定义皮肤时直接走纯 C 经典绘制分支 `v23_render_classic_c()`（免建常驻 QuickJS 沙箱）；装有自定义皮肤（含 `v25.0` 官方可选装的 **Ultra 双主题大字皮肤 `ultra_dual_theme.js`** 与 **黑胶唱片音乐皮肤 `vinyl_music_theme.js`**）时通过 **QuickJS 持久化 `bus` 主对象 + 6 个子对象 + 预缓存 JSAtom** 消除稳态每帧 130+ 次堆分配，遥测与媒体直读无锁 Seqlock 共享内存 `/dev/shmem/touareg_dash_shm`，复用车机原厂 TTF 字体（`ZYHei_GB18030_c.ttf` + `VWTextCarUI-Bold.ttf`）动态光栅化图集，全程受 QuickJS 沙盒 + 三层自动保险丝保护；坐标规范见 [`docs/reference/CLUSTER_LAYOUT_SPEC.md`](reference/CLUSTER_LAYOUT_SPEC.md)。
+  - **已证伪并彻底切除的历史方案（防踩旧坑，严禁重新启用）**：经 `v24.0`–`v24.1` 9 轮实车 A/B 测试证实，`EGL_KHR_image_pixmap` 5 槽硬件零拷贝、`rate60` 与 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1` 会引发间歇性单帧整屏黑闪；`v25.0` 已彻底删除 `EGLImage` 零拷贝、动态 ROI 状态机、`gles60.c` / `gles60_mode` 试验通道、早期 2 秒开机动画 `canim`（`boot_canim_data.h` 已于 `v23.0` 移除）以及 `cl_probe.c` 中 8 MB `g_gop` 死缓冲，不再建议在 MH2p Tegra K1 上启用上述路径。
   - **多固件 `DSIDisplayManagementListener` 前缀在位守卫（`Rebind.java`）**：在 `P2869` 等固件上，底层原车地图 `33` 不可见时 `showDisplayablesResult(4, ...)` 仅回报可见前缀 `[58]`；`Rebind.isActivePrefix()` 将非空前缀匹配视为顶层 `58` 在位，消除 `[58] != [58, 33]` 引起的 `2 Hz` 周期重刷闪屏（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）。
 - **预渲染字库与跨编译适配**：`src/cl_render/dash_font.h` 基于 Noto Sans CJK SC（SIL OFL 1.1）预生成，重新生成命令为 `python3 src/cl_render/gen_dash_font.py > src/cl_render/dash_font.h`；`glchar.h` / `shim.c` / `src/common/aeabi_shim.h` 用于适配 Clang + QNX 6.6 libc 交叉编译。版权署名与 CC BY-NC-SA 4.0 许可声明见 [`docs/licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
 
@@ -152,6 +152,6 @@ clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表；断�
    - **最终定案**：按 `si[4]` 分配 `max_refs >= 8`、12 槽 YV12 `{W, align16(H)}` 表面池，并在 `cb_display_picture` 显式执行 `SurfaceWait` + `SurfaceLock/Unlock` 内存控制器栅栏（弥补 `screen-nvidia.so` 对 NVDEC 栅栏失明）；同时在 `cl_probe.so` 接入原厂 `chacha20_poly1305_decrypt_all_64x64` 128B 包头 AEAD 验签 + 12B 帧尾双哨兵消除扣帧延迟。
 2. **整屏单帧黑闪的排雷与最终定案（为何放弃 60fps 零拷贝）**：
    - `v23.4` 先把 GL 线程与解码线程拆成独立 `own_ctx` 消除了跨线程 `screen_context_t` 碰撞；`v23.7` 一度尝试 `EGL_KHR_image_pixmap` 5 槽纯 `OPENGL_ES2` 零拷贝 + `rate60` + `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1`。
-   - 经 `v24.0`–`v24.1` 9 轮长途实车 A/B 实测，确认 **`EGL_KHR_image_pixmap` 跨进程零拷贝纹理、`rate60` 与 `NVWSI=1` 正是偶发单帧黑闪的唯一诱因**。最终收敛为：**合成器 `rate30`（可经 8080 `v23_rate10` 开关做对照）、`NVWSI=0`、单离屏 pixmap + 3 槽 CPU 缓冲 + `glTexSubImage2D` 30fps 双纹理稳态上传**，彻底实现 0 黑闪。
+   - 经 `v24.0`–`v24.1` 9 轮长途实车 A/B 实测，确认 **`EGL_KHR_image_pixmap` 跨进程零拷贝纹理、`rate60` 与 `NVWSI=1` 正是偶发单帧黑闪的唯一诱因**。`v25.0` 最终收敛为：**合成器 `rate30`（可经 8080 `v23_rate10` 开关做对照）、`NVWSI=0`、单离屏暂存 pixmap + 3 槽 cached CPU 缓冲（`cpu_buf[3]`）+ 3 槽私有 GLES2 纹理池（`map_tex_fb[3]`）+ `glTexSubImage2D` 30fps 稳态上传**，彻底实现 0 黑闪。
 3. **高德白天浅色城区/留湖泊白闪穿透根治（`v25.0`）**：
    - 针对 iPhone 高德白天重绘偶发瞬态全白/留蓝湖半清空空帧，`v23_white_streak.h` 引入同坐标逐像素底图纯白蒸发判据 `v23_detect_white_evap()`（保留 650 ms 超时放行护栏），并补齐 `dash_tex[2][3]` / `nav_tex[3]` 3 槽乒乓纹理池与退出防抖，彻底消除闪框与闪白。

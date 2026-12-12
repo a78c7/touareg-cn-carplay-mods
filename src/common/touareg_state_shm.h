@@ -7,6 +7,7 @@
  *   - clusterd 单写者写入本 Seqlock 共享内存并节流镜像至 /tmp/dash.state（兼容旧读端与诊断），
  *     cl_render 与 touareg_netd 零 syscall、零 O_TRUNC 半写撕裂直读最新一致快照。
  *
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 OR CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
  * Dual-licensed:
  *   - PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (standalone / original components)

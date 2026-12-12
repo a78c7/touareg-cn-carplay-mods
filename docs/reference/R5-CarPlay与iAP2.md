@@ -23,7 +23,7 @@
 | `AirPlayReceiverSessionSendCommand` | 车机给手机发命令。途锐上是 4 个参数：会话、命令、完成回调、上下文 |
 | `AirPlayReceiverSessionPlatformControl` | 手机发给车机的命令（比如 `suggestUI`） |
 | `AirPlayReceiverSessionSetNightMode` | 日夜模式切换 |
-| `AirPlayReceiverSessionSetHomeKitSecurityContext` | 写入配对会话 |
+| `AirPlayReceiverSessionSetHomeKitSecurityContext` | 写入配对会话（自 `v21.1` 起直接 PLT Hook 此函数动态捕获配对会话指针，不再依赖 `session + 0x3E4` 等硬编码偏移） |
 | `PairingSessionDeriveKey` | 派生各路流的密钥 |
 
 - `AirPlayCopyServerInfo`、`AirPlayReceiverSessionSetup` 实际只用前 3 个参数。【途锐实测】
@@ -59,7 +59,7 @@
 4. 收到的包：op=1 是明文 avcC（SPS/PPS，NAL 长度 4 字节），op=0 是加密的视频帧（约 20 帧/秒），op=5 每秒一个（约 370 字节）。
 5. 视频是 H.264 High@3.2，1920×640，关键帧很少（38 秒只有 2 个）。发 `forceKeyFrame` 命令能要到一个关键帧。
 
-加密：途锐这版 libairplay 是 **ChaCha20-Poly1305**，不是网上旧版本的 AES-CTR。密钥派生和 nonce 格式见 [03 篇](../03-CarPlay地图上仪表.md) 第 3 节。【MH2p 通用（同版本 libairplay）】
+加密：途锐这版 libairplay 是 **ChaCha20-Poly1305**，不是网上旧版本的 AES-CTR。配对会话指针自 `v21.1` 起改为 PLT Hook `AirPlayReceiverSessionSetHomeKitSecurityContext` 动态截获（废除早期硬编码偏移 `0x3E4`），密钥派生和 nonce 格式见 [03 篇](../03-CarPlay地图上仪表.md) 第 3 节。【MH2p 通用（同版本 libairplay）】
 
 ## 5. 车机能发的命令
 
@@ -108,4 +108,4 @@
 
 ## 8. CarPlay Ultra
 
-纸面调研的结论：在这个平台上做不了完整的 Ultra。主题资产由苹果按车厂的 MFi 证书和资产编号下发，本地渲染器和资产格式不公开，新的同步、车辆状态协议也没有公开文档；这版 libairplay 也不包含这些功能。能做的只是一些子集，比如在仪表地图上叠加自绘的车辆数据。【未验证：没上车试】
+纸面调研的结论：在这个平台上做不了完整的原生 Apple CarPlay Ultra。主题资产由苹果按车厂的 MFi 证书和资产编号下发，本地渲染器和资产格式不公开，新的同步、车辆状态协议也没有公开文档；这版 libairplay 也不包含这些功能。可工程实现的"子集"分为两块：仪表地图上叠加 52 项实车数据与 30fps 自定义皮肤（见 [04 篇](../04-仪表信息框.md)），以及通过独立 99 槽位 HAP-IP 桥接实现 Siri / Apple「家庭」34 配件语音控车（见 [09 篇](../09-Siri与家庭控车.md)）。【原生 Ultra 协议未上车试；自研子集均已途锐实测】

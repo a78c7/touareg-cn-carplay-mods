@@ -3,8 +3,10 @@
  *   1. 单帧纯白横条突变检测（Issue #14 B 轮 GLITCH_TRAP wrows>=1 主动护盾）；
  *   2. 专辑封面缩放（降采样走盒式平均，低清小图放大走双线性插值，Issue #32）。
  *
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (see docs/licenses/CC-BY-NC-SA-4.0.md and docs/licenses/THIRD_PARTY_NOTICES.md)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #ifndef V23_WHITE_STREAK_H

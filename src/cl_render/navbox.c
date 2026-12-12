@@ -1,4 +1,8 @@
 /*
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+ *
  * navbox.c - 仪表 CarPlay 地图右侧导航信息框（适配高德、百度、苹果地图）。
  *
  * 工作方式：

@@ -17,7 +17,7 @@
 
 - 第一版直接分发一份改好的 `viewhandler.zip`（14.6 MB，里面是大众编译后的界面程序），后来又附带一份原厂文件用于卸载。这等于在网上传播大众的程序，不妥，于是改成在车上就地修改。
 - 对比原厂和改装版，`mkpatch.py` 把 `P2878` 差异写成补丁表（条目名、大小、改前/改后 CRC-32、"偏移 原值 新值"），**只有这些数字进仓库**。
-- `vhpatch`（C，zlib 静态编进去，只依赖 libc，[`src/vhpatch`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/src/vhpatch)）：
+- `vhpatch`（C，zlib 静态编进去，只依赖 libc，统一多 Profile 源码 [`src/vhpatch/vhpatch.c`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/src/vhpatch)——自 `v25.0` 起已合并 CarPlay 与 CarLife 两个独立 Profile，`--profile=carplay` 改 `Am.jxe`/`Cm_0409.jxe` 共 38 字节，`--profile=carlife` 改 `Cm_429C.jxe` 共 19 字节，亦可按 `argv[0]` 自动切换，不再维护两套重复补丁器源码）：
   - **精确模式（`P2878`）**：读车上的 zip，按中央目录核对两个条目的大小和 CRC，判断"原厂 / 已改 / 未知"；解压逐字节核对原值、改完核对新 CRC、重新压缩，其余条目原样拷贝。
   - **跨版本指纹模式（其他国行 15 寸 `P` 版）**：当精确表不命中时，全包扫描 `.jxe` 自动定位 CarPlay / Android Auto 的 `1152×592` / `1224×656` 矩形与边框透明度字节码模式（抗偏移漂移、常量池重排、文件改名及图库 ID 变动），写前独立重扫结果 zip 双重自检；遇任何歧义、半改或非 15 寸屏均直接返回 `unknown` 不动文件；同时提供 `vhpatch probe` 只读诊断日志。
 - 安装流程：先把车上原文件按当前固件版本号分存到 U 盘（`backup/viewhandler_${RELEASE_VERSION}.zip` 与 `info_${RELEASE_VERSION}.txt`，防止同一根 U 盘刷多台不同固件车辆时串车还原），改好的文件先写在 U 盘上自检，再拷到车机同分区 `viewhandler.zip.new` 复核补丁有效后才原子 `mv -f` 替换原厂包，失败不破坏原文件且可随时按本版本备份恢复。
@@ -27,7 +27,7 @@
 ## 3. 其它改动都能原地还原
 
 - `smartphone_integrator.json`：去掉我们加的 LD_PRELOAD。
-- `bundles.properties`：自 `v25.0` 起弹窗过滤已整合进 97 号插件（`VWClusterNav`，安装时自动安全退役自有 98 号槽位且绝不触碰 99 号及第三方槽位）；仅在未装 97 号插件（纯弹窗过滤独立装机）或兼容旧版 `v24.x` 车机时按需使用 98 号共享弹窗过滤插件（`VWPopupFilter`）。
+- `bundles.properties`：自 `v25.0` 起弹窗过滤已整合进 97 号插件（`VWClusterNav`，安装时自动安全退役自有 98 号槽位且绝不触碰 99 号及第三方槽位）；仅在未装 97 号插件（纯弹窗过滤独立装机）或兼容旧版 `v24.x` 车机时按需使用 98 号共享弹窗过滤插件（`VWPopupFilter`）；可选装的 Siri / Apple「家庭」控车插件 `VWVoiceClimate.jar` 独占 99 号槽位，与 97/98 双向正交隔离（见 [09 篇](09-Siri与家庭控车.md)）。
 - 无线 CarPlay / Android Auto 的功能授权由 LawPaul 的模块写入，车上有它自己的 `granted.fecs.bak`。
 
 ## 4. ModKit 的机制（写模块前要知道）
@@ -39,7 +39,7 @@
 
 ## 5. 「改装设置」程序
 
-- 改配置文件、删文件夹对多数人太麻烦，于是在 U 盘根目录放一个小程序（Go 写的，Windows / Mac 通用版，[`tools/configurator`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/tools/configurator)）：双击后在本机 127.0.0.1 起一个只有本次有效口令的网页，选功能（安装 / 卸载 / 不处理）、信息框项目和顺序；保存时把不刷的模块移出 `Mods`（ModKit 只跑 `Mods/*`）、给卸载的模块放 `uninstall.txt`、改写 `dash.conf`（保留注释），并清掉 Mac 的隐藏文件。
+- 改配置文件、删文件夹对多数人太麻烦，于是在 U 盘根目录放一个小程序（Go 写的，Windows / Mac 通用版，[`tools/configurator`](https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/tools/configurator)）：双击后在本机 127.0.0.1 起一个只有本次有效口令的网页，提供「驾驶推荐全套」与「满血全功能」（含 99 槽 Siri 控车与 Ultra 皮肤）两档快捷预设，支持逐项选功能（安装 / 卸载 / 不处理）、实时联动 12 寸模拟屏配置 52 项遥测与原车便利增强（自动关启停 / 低速转向 360，默认关闭）；保存时把不刷的模块移出 `Mods`（ModKit 只跑 `Mods/*`）、给卸载的模块放 `uninstall.txt`、改写 `dash.conf`（保留注释），并清掉 Mac 的隐藏文件。
 - 依赖在程序里强制：装仪表地图或短按 Siri 必须同时装 HUD（插件版本要配套）；卸载 HUD 会同步卸载仪表地图与短按 Siri。
 - 为什么不用纯网页：网页改不了 U 盘上的文件夹（只有 Chrome/Edge 的文件系统接口能做，而且对 U 盘根目录有限制），Safari 用户更做不到；本地程序 + 浏览器界面两个系统都能用，代价是第一次打开有系统安全提示。
 

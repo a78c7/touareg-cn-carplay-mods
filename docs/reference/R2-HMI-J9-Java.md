@@ -21,27 +21,32 @@
   - `Bundle.Activator.<编号> = <激活器类的全名>`
   - 把编号加进 `Bundle.Startup.Lateload = ...` 列表
 - 界面准备好以后，启动线程按列表**顺序**逐个启动。某个插件启动时抛异常，后面的就都不启动了。所以自己的插件一定放在 Lateload 列表**最后**，否则会连累原车的模块（途锐上放第一位时，语音模块没起来）。【途锐实测】
-- 途锐原厂 Lateload 是 `61,62,95`，97 号没被占用。别的车先查一下自己的文件，别撞号。【途锐实测】
+- 途锐原厂 Lateload 是 `61,62,95`，`97 / 98 / 99` 号均未被原厂占用。别的车先查一下自己的文件，别撞号。【途锐实测】
+- 本项目 `v25.0` 的 OSGi 槽位分配（三槽位双向正交隔离，安装与卸载脚本均通过 POSIX `awk` 精确校验，防误覆盖第三方槽位）：
+  - **97 槽位（`VWClusterNav_v6.jar` / `vwcn.Activator`）**：核心主插件，涵盖 CarPlay/CarLife HUD 导航、仪表切屏事件驱动守护（`Rebind`）、52 项实车遥测（`Dash`/`ExtraDSI`，含真航向角 `directionAngle`）、CarPlay 媒体封面桥接（`MediaBridge`）、原车便利增强（`AutoStartStop` 走 `DSICarEco`、`TurnAssist360` 走 `DSICarParkingSystem`）、短按语音键唤 Siri（`SiriShort`），并自 **`v25.0` 起直接整合三类原厂弹窗过滤（`PopupFilter`，静态直调 `DirectSender implements SystemEventSender` 零 Proxy 装箱开销，覆盖 `no_sim_dataonly` / `no_bt_auth` / `no_online_main_user`）**。
+  - **98 槽位（`VWPopupFilter.jar` / `vwpopup.Activator`，自有退役 / 安全过渡壳）**：安装 97 槽位 `VW_HUD_2` 时自动安全退役自有 98 槽位；且新版 `VWPopupFilter.jar` 启动检测到车机已装新版 97 槽位（含 `vwcn/PopupFilter.class`）时会直接委托退让（0 线程、0 Proxy 零开销），仅在未装 97 槽位的纯弹窗过滤独立装机或兼容旧版 `v24.x` 时接管三类弹窗过滤。
+  - **99 槽位（`VWVoiceClimate.jar` / `vwvc.Activator`，可选装独立控车插件）**：独占 99 槽位、与 97/98 完全解耦零冲突（对未知第三方 99 槽位设防覆盖/防误删拦截），提供 Siri / Apple「家庭」34 配件控车（联动原生守护进程 `vw_homekit`）、车窗/天窗/车门/后备箱纯只读忘关检测与 `:6001` 遥控面板，详见 **[09 篇：Siri 与家庭控车](../09-Siri与家庭控车.md)**。
 - 激活器用 `Class.forName` 加载，附加 jar 在 bootclasspath 上，能找到。【途锐实测】
 
 ## 3. 编译要求
 
 - **class 文件版本必须 ≤ 48（Java 1.4）**。车机自带的附加 jar 全部 ≤ 48。版本 49 的类会**静默**加载失败，日志里一行都没有。【MH2p 通用】
 - 用 JDK 8：`javac -source 1.4 -target 1.4 -bootclasspath <lsd.jar 或 J9 的 jcl.jar>`。不能用 `StringBuilder`、泛型、自动装箱等 1.5 以后的语法。
-- 没有导出的 `lsd.jar` 时，使用仓库内置极简手写编译期接口桩（`src/hud-java/stubs/`）加 `tools/check_j9_jar.py` 字节码门禁即可零依赖编译（[01 篇](../01-调试环境与工具.md) 第 7 节）。
+- 没有导出的 `lsd.jar` 时，使用仓库内置极简手写编译期接口桩（`src/hud-java/stubs/`、`src/popup-filter-java/stubs/` 与 `src/voice-climate/stubs/`）加 `tools/check_j9_jar.py`（`--pkg vwcn / vwpopup / vwvc`）字节码门禁即可零依赖编译（[01 篇](../01-调试环境与工具.md) 第 7 节）。
 - 桩类里没有的字段，用反射按名字读：读不到就返回空，不会崩。
 
 ## 4. 启动时机
 
 - 插件启动后，CarPlay 无线连接可能在开机 30 秒左右就完成，各种服务也未必都准备好了。不要一启动就长时间 sleep 再开始工作，要尽早开始，服务没就绪就隔一秒重试。【途锐实测】
-- 原生程序和插件之间用 `/tmp` 里的文件通信时，**比较文件内容，不要比较修改时间**：QNX 的修改时间精度是 1 秒，同一秒写两次会漏掉后一次。【途锐实测】
+- 高频遥测与媒体通道（`v25.0` 主通道）：利用实车 `pf` 首条 `pass quick on lo0 all`，Java 插件通过 `UdpBridge.java` 向本机 `127.0.0.1:47201` 无连接发送单包 UDP（`D` 遥测、`M` 媒体、`K` 按键），由 `clusterd` 单写者无锁写入 Seqlock 共享内存 **`/dev/shmem/touareg_dash_shm`**（同时节流镜像至 `/tmp/dash.state` 兼容诊断读取），彻底消除高频 `/tmp` 文件开闭与半写撕裂；当 SHM 不存在时自动回退单次覆写文件。
+- 低频状态/指令文件（如 `/tmp/cluster_cp.state`、切屏请求）仍经 `/tmp` 通信时，**比较文件内容，不要比较修改时间**：QNX 的修改时间精度是 1 秒，同一秒写两次会漏掉后一次。【途锐实测】
 
 ## 5. 读车辆数据（DSI）
 
 - 获取服务：`DSIProxyFactory.getDSIProxyAPI().getDSIProxy().getService(null, <接口>.class)`。
 - 订阅：`setNotification(int[] 属性编号, 监听器)`；取消：`clearNotification(...)`。监听器可以继承大众自带的 `...Adapter` 类，只重写需要的回调。
 - 回调的第二个参数是有效标志，`1` 才是有效数据。
-- 各属性的编号、字段、单位见 [R3](R3-车辆数据接口.md)。
+- 各属性的编号、字段、单位（含 `v25.0` 新增的 `DSICarEco` 自动启停、`DSICarParkingSystem` 低速转向 360 与只读 `trunkOpen`、`DSIPositionInformation` 真航向角 `directionAngle`，以及 99 槽位 `VWVoiceClimate.jar` 控车 DSI 索引）见 [R3](R3-车辆数据接口.md) 与 [09 篇](../09-Siri与家庭控车.md)。
 
 ## 6. ASL datapool 和列表（导航相关）
 

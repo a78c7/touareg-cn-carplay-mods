@@ -1,4 +1,5 @@
 /*
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 fifthBro
  * https://fifthbro.github.io
  *
@@ -9,8 +10,8 @@
 
 /*
  * Shared memory ring buffer for cluster H.264 stream.
- * Writer: aa_navimg_hook.so (in gal process)
- * Reader: aa_cluster_decoder (separate process)
+ * Writer: cl_probe.so (in dio_manager; adapted from aa_navimg_hook.so)
+ * Reader: cl_render (separate process)
  */
 #ifndef CLUSTER_H264_SHM_H
 #define CLUSTER_H264_SHM_H

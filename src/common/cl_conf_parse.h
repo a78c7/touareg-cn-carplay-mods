@@ -7,6 +7,7 @@
  *   被直接截断丢弃。本头统一改为逐行 fgets 流式读取，对整文件体积零上限，
  *   遇超长行自动排空至行尾（杜绝超长注释半行误匹配有效键）并可上报非注释行截断告警。
  *
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 OR CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
  * Dual-licensed:
  *   - PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (standalone / original components)

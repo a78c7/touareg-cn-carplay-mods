@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 package vwvc;
 
 import java.io.BufferedReader;
@@ -1313,9 +1314,42 @@ final class VehicleExtController {
         }
     }
 
+    // 空气悬挂代码侧精准车速护栏阈值与实时遥测有效期
+    private static final double SUSP_LIFT_MAX_KMH = 30.0;
+    private static final double SUSP_LOADING_MAX_KMH = 5.0;
+    private static final long DASH_GUARD_MAX_AGE_MS = 5000L;
+
+    /**
+     * 供底盘安全护栏使用的实时遥测读取：
+     * 仅当 /tmp/dash.state 存在且在最近 5 秒内有刷新时才采信其车速/挡位，绝不复用过期的 lastValidDash 缓存
+     * （避免切原车地图暂停写文件后拿历史驻车记录误判当前行驶态）；
+     * 若未装 97 槽位仪表遥测（无 dash.state）或文件超时未更新，则不误伤，交由大众原车 ECU 互锁兜底。
+     */
+    private DashSnapshot readFreshDashSnapshotForGuard() {
+        String path = dashStatePath;
+        if (path == null || path.length() == 0) return new DashSnapshot();
+        File f = new File(path);
+        if (!f.exists()) return new DashSnapshot();
+        long mtime = f.lastModified();
+        long now = System.currentTimeMillis();
+        long age = now - mtime;
+        if (mtime <= 0L || age > DASH_GUARD_MAX_AGE_MS || age < -60000L) {
+            return new DashSnapshot();
+        }
+        return readDashSnapshot(false);
+    }
+
     String setSuspensionLift(boolean on) {
         if (driveSvc == null) return "空气悬架服务尚未就绪";
         if (!isAirSuspensionSupported()) return "本车未配备空气悬架";
+        if (on) {
+            /* 举升模式保留 D 挡低速越野刚需（不锁死 P 挡），精准限制车速 <= 30 km/h 放行、> 30 km/h 代码侧拦截 */
+            DashSnapshot ds = readFreshDashSnapshotForGuard();
+            if (ds.valid && ds.hasSpeed && ds.speedKmh > SUSP_LIFT_MAX_KMH + 0.05) {
+                VoiceLog.log("EXT setSuspensionLift blocked: speed=" + formatOneDecimal(ds.speedKmh) + " gear=" + ds.gearLabel);
+                return "安全拦截：当前车速" + formatOneDecimal(ds.speedKmh) + "km/h，超过30km/h禁止开启空气悬挂最高（举升模式）";
+            }
+        }
         synchronized (writeLock) {
             try {
                 VoiceLog.log("EXT setSuspensionLift: on=" + on);
@@ -1333,6 +1367,24 @@ final class VehicleExtController {
     String setSuspensionLoading(boolean on) {
         if (driveSvc == null) return "空气悬架服务尚未就绪";
         if (!isAirSuspensionSupported()) return "本车未配备空气悬架";
+        if (on) {
+            /* 装卸降低模式仅允许挂 P 挡驻车或车速 <= 5 km/h 放行（关闭装载模式随时放行） */
+            DashSnapshot ds = readFreshDashSnapshotForGuard();
+            if (ds.valid) {
+                boolean speedOk = ds.hasSpeed && ds.speedKmh <= SUSP_LOADING_MAX_KMH + 0.05;
+                boolean parkedOk = ds.hasGear && ds.gearMode == 1 && (!ds.hasSpeed || ds.speedKmh <= SUSP_LOADING_MAX_KMH + 0.05);
+                if (!parkedOk && !speedOk) {
+                    if (ds.hasSpeed) {
+                        VoiceLog.log("EXT setSuspensionLoading blocked: speed=" + formatOneDecimal(ds.speedKmh) + " gear=" + ds.gearLabel);
+                        return "安全拦截：当前车速" + formatOneDecimal(ds.speedKmh) + "km/h，空气悬挂最低（装载模式）仅支持P挡驻车或5km/h以下开启";
+                    }
+                    if (ds.hasGear) {
+                        VoiceLog.log("EXT setSuspensionLoading blocked: non-P gear=" + ds.gearLabel + " without speed");
+                        return "安全拦截：当前为" + ds.gearLabel + "挡且未获取到实时车速，空气悬挂最低（装载模式）仅支持P挡驻车或5km/h以下开启";
+                    }
+                }
+            }
+        }
         synchronized (writeLock) {
             try {
                 VoiceLog.log("EXT setSuspensionLoading: on=" + on);

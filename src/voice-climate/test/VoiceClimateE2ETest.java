@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 package vwvc;
 
 import java.io.ByteArrayOutputStream;
@@ -382,20 +383,66 @@ public final class VoiceClimateE2ETest {
             assertReply("氛围灯亮度调高到80%", ctrl, "把氛围灯亮度调高到80%", "氛围灯亮度已调到80%", -1);
             assertReply("氛围灯亮度调低到20%", ctrl, "把氛围灯亮度调低到20%", "氛围灯亮度已调到20%", -1);
             assertReply("副驾敲击按摩3档", ctrl, "打开副驾敲击按摩3档", "副驾座椅按摩已打开（敲击3档）", -1);
-            assertReply("运动模式", ctrl, "切换运动模式", "驾驶模式已切换为运动模式", 1);
+            assertReply("运动模式(48.5km/h行车放行)", ctrl, "切换运动模式", "驾驶模式已切换为运动模式", 1);
             check("Sport mode sends real MH2p DYNAMIC=3", MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0, MockDsiEnv.calls.toString());
             assertReply("关闭运动模式退回标准", ctrl, "关闭运动模式", "驾驶模式已切换为标准模式", 1);
             check("Close sport mode sends NORMAL=2", MockDsiEnv.calls.toString().indexOf("driveMode(2)") >= 0, MockDsiEnv.calls.toString());
-            assertReply("越野模式", ctrl, "切换越野模式", "驾驶模式已切换为越野模式", 1);
+            assertReply("越野模式(48.5km/h行车放行)", ctrl, "切换越野模式", "驾驶模式已切换为越野模式", 1);
             check("Offroad mode sends real MH2p OFFROAD=4", MockDsiEnv.calls.toString().indexOf("driveMode(4)") >= 0, MockDsiEnv.calls.toString());
-            assertReply("空悬升高", ctrl, "把底盘升高", "空气悬挂举升模式已打开", 1);
-            assertReply("空气悬挂口语升高", ctrl, "打开空气悬挂", "空气悬挂举升模式已打开", 1);
-            assertReply("空气悬挂口语关闭", ctrl, "关闭空气悬挂", "空气悬挂已恢复标准高度", 1);
-            assertReply("空气悬挂最高打开", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
-            assertReply("空气悬挂最高关闭", ctrl, "关闭空气悬挂最高", "空气悬挂已恢复标准高度", 1);
-            assertReply("装卸降低模式", ctrl, "打开装卸模式", "空气悬挂装卸降低模式已打开", 1);
-            assertReply("空气悬挂最低打开", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
-            assertReply("空气悬挂最低关闭", ctrl, "关闭空气悬挂最低", "空气悬挂已退出装卸模式", 1);
+            assertReply("关闭自动启停(48.5km/h行车放行)", ctrl, "关闭自动启停", "自动启停已关闭", 1);
+            assertReply("打开自动启停(48.5km/h行车放行)", ctrl, "打开自动启停", "自动启停已打开", 1);
+
+            // 15.6c 空气悬挂精准车速护栏全边界回归（高车速拦截 + 关闭随时放行 + D挡低速<=30km/h举升放行 + P挡/<=5km/h装载放行 + 无/过期dash.state兜底）
+            // 1) 当前 48.5 km/h (D4)：开启举升(>30)与开启装载(>5)均必须拦截且 0 DSI 写；关闭举升/关闭装载随时放行！
+            assertReply("空悬最高48.5km/h拦截", ctrl, "打开空气悬挂最高", "安全拦截", 0);
+            assertReply("空悬升高48.5km/h拦截", ctrl, "把底盘升高", "安全拦截", 0);
+            assertReply("空悬最低48.5km/h拦截", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            assertReply("装卸模式48.5km/h拦截", ctrl, "打开装卸模式", "安全拦截", 0);
+            assertReply("空气悬挂最高关闭(48.5km/h随时放行)", ctrl, "关闭空气悬挂最高", "空气悬挂已恢复标准高度", 1);
+            assertReply("空气悬挂最低关闭(48.5km/h随时放行)", ctrl, "关闭空气悬挂最低", "空气悬挂已退出装卸模式", 1);
+
+            // 2) 30.5 km/h (D3)：超过 30km/h 拦截举升与装载
+            writeTextFile(tmpDash, "n=101 spd=30.5 gm=4 gc=3 rpm=1500 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            assertReply("空悬最高30.5km/h拦截", ctrl, "打开空气悬挂最高", "安全拦截", 0);
+            assertReply("空悬最低30.5km/h拦截", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+
+            // 3) 30.0 km/h (D3) & 25.0 km/h (D2)：D 挡 <=30km/h 举升放行（绝不锁死 P 挡！），但装载仍拦截(>5km/h)
+            writeTextFile(tmpDash, "n=102 spd=30.0 gm=4 gc=3 rpm=1450 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            assertReply("空悬最高D挡30.0km/h放行", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
+            assertReply("空悬升高D挡30.0km/h放行", ctrl, "把底盘升高", "空气悬挂举升模式已打开", 1);
+            assertReply("空悬口语升高D挡30.0km/h放行", ctrl, "打开空气悬挂", "空气悬挂举升模式已打开", 1);
+            assertReply("空悬口语关闭", ctrl, "关闭空气悬挂", "空气悬挂已恢复标准高度", 1);
+            assertReply("空悬最低30.0km/h仍拦截", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+
+            // 4) 5.5 km/h (D1)：装载模式 >5km/h 拦截；5.0 km/h (D1)：装载模式 <=5km/h 放行
+            writeTextFile(tmpDash, "n=103 spd=5.5 gm=4 gc=1 rpm=900 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            assertReply("空悬最低5.5km/h拦截", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            writeTextFile(tmpDash, "n=104 spd=5.0 gm=4 gc=1 rpm=850 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            assertReply("空悬最低5.0km/h放行", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
+            assertReply("空悬最低关闭", ctrl, "关闭空气悬挂最低", "空气悬挂已退出装卸模式", 1);
+
+            // 5) P 挡驻车 (spd=0.0 gm=1)：举升与装载均放行
+            writeTextFile(tmpDash, "n=105 spd=0.0 gm=1 gc=0 rpm=750 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+            assertReply("装卸降低模式(P挡放行)", ctrl, "打开装卸模式", "空气悬挂装卸降低模式已打开", 1);
+            assertReply("空气悬挂最低打开(P挡放行)", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
+            assertReply("空气悬挂最低关闭(P挡)", ctrl, "关闭空气悬挂最低", "空气悬挂已退出装卸模式", 1);
+            assertReply("空气悬挂最高打开(P挡放行)", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
+            assertReply("空气悬挂最高关闭(P挡)", ctrl, "关闭空气悬挂最高", "空气悬挂已恢复标准高度", 1);
+
+            // 6) 单装 99 槽位（无 dash.state）与过期 dash.state（15s 前旧高速记录）：不误伤、交由原车 ECU 互锁兜底
+            writeTextFile(tmpDash, "n=106 spd=80.0 gm=4 gc=5 rpm=2100\n");
+            tmpDash.setLastModified(System.currentTimeMillis() - 15000L);
+            assertReply("过期dash.state不误伤空悬举升", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
+            assertReply("过期dash.state不误伤空悬装载", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
+            String savedDashPath = VehicleExtController.dashStatePath;
+            VehicleExtController.dashStatePath = tmpDash.getAbsolutePath() + ".missing";
+            assertReply("无dash.state(单装99槽位)不误伤空悬举升", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
+            assertReply("无dash.state(单装99槽位)不误伤空悬装载", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
+            VehicleExtController.dashStatePath = savedDashPath;
+
+            // 恢复 48.5 km/h 遥测继续后续三温/油量与 HUD 回归
+            writeTextFile(tmpDash,
+                "n=10 spd=48.5 gm=4 gc=4 rpm=1650 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
             assertReply("关闭自动启停", ctrl, "关闭自动启停", "自动启停已关闭", 1);
             assertReply("HUD雪地模式", ctrl, "打开HUD雪地模式", "HUD雪地蓝配色已打开", 1);
             check("HUD snow mode sends setHUDColour(design=0, col=1)", MockDsiEnv.calls.toString().indexOf("hudColor(0,1)") >= 0, MockDsiEnv.calls.toString());
@@ -663,6 +710,28 @@ public final class VoiceClimateE2ETest {
                 check("HTTP POST /ext boot_open honestly returns 400 unsupported",
                     extBootResp.indexOf("400 Bad Request") >= 0 && extBootResp.indexOf("\"ok\":false") >= 0
                     && extBootResp.indexOf("\"unsupported\":true") >= 0, extBootResp);
+
+                // 验证 HTTP POST /ext 空气悬挂车速护栏返回 409 Conflict + ok:false 且 0 DSI 写，关闭随时返回 200 OK
+                writeTextFile(tmpDash, "n=200 spd=45.0 gm=4 gc=4 rpm=1600 oil=90 cool=89 gbt=75 cab=22.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
+                MockDsiEnv.clearCalls();
+                String extLiftBlk = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"suspension_lift\",\"v\":\"1\"}");
+                check("HTTP POST /ext suspension_lift=1 at 45km/h -> 409 Conflict & 0 DSI writes",
+                    extLiftBlk.indexOf("409 Conflict") >= 0 && extLiftBlk.indexOf("\"ok\":false") >= 0
+                    && extLiftBlk.indexOf("安全拦截") >= 0 && MockDsiEnv.callCount() == 0, extLiftBlk);
+                MockDsiEnv.clearCalls();
+                String extLoadBlk = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"suspension_loading\",\"v\":\"1\"}");
+                check("HTTP POST /ext suspension_loading=1 at 45km/h -> 409 Conflict & 0 DSI writes",
+                    extLoadBlk.indexOf("409 Conflict") >= 0 && extLoadBlk.indexOf("\"ok\":false") >= 0
+                    && extLoadBlk.indexOf("安全拦截") >= 0 && MockDsiEnv.callCount() == 0, extLoadBlk);
+                MockDsiEnv.clearCalls();
+                String extLiftOffOk = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"suspension_lift\",\"v\":\"0\"}");
+                String extLoadOffOk = httpReq(port2, "POST", "/ext", "application/json", "{\"k\":\"suspension_loading\",\"v\":\"0\"}");
+                check("HTTP POST /ext suspension off at 45km/h -> 200 OK",
+                    extLiftOffOk.indexOf("200 OK") >= 0 && extLiftOffOk.indexOf("\"ok\":true") >= 0
+                    && extLoadOffOk.indexOf("200 OK") >= 0 && extLoadOffOk.indexOf("\"ok\":true") >= 0
+                    && MockDsiEnv.callCount() == 2, extLiftOffOk + " | " + extLoadOffOk);
+                // 恢复 P 挡 0 km/h
+                writeTextFile(tmpDash, "n=201 spd=0.0 gm=1 gc=0 rpm=750 oil=90 cool=89 gbt=75 cab=22.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
 
                 // ---- 低配车硬件自适应过滤回归（关闭氛围灯/按摩/空悬/HUD/丹拿/尾门，保留驾驶模式与启停）----
                 MockDsiEnv.pushExtViewOptions(

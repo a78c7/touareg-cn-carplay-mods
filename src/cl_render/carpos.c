@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (https://creativecommons.org/licenses/by-nc-sa/4.0/).
+ */
+
 /* v19.4: find the AMap car icon on the cluster map (read by clusterd, amap_turn=3).
  * AMap draws the car at the centre of the safe area or ~213 px left/right of it, and the side follows the destination
  * direction, which the head unit never gets. So instead of guessing, look at the picture: once a second the renderer

@@ -21,7 +21,9 @@
  *      回调，阻止 CarLife 抢占 RESOURCE_AUDIO_MEDIA 顶掉蓝牙听歌（VW BT），同时保持 USB PCM
  *      导航语音播报（TTS -> ANN_M）100% 直通。
  *
- * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md.
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+ * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
+ * Licensed under PolyForm Noncommercial 1.0.0 + LICENSE.ADDITIONAL-TERMS.md (https://github.com/a78c7/touareg-cn-carplay-mods).
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>

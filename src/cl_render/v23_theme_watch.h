@@ -7,8 +7,10 @@
  *   2) 即使因真正崩溃触发 skip_persisted_on_boot=1，也仅跳过启动当时的坏文件指纹（mtime/size/ino），
  *      运行中一旦检测到用户在 8080 重新点击「固化保存」更新了 my_theme.js，立即清零锁死状态并热加载。
  *
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
- * Licensed under CC BY-NC-SA 4.0 (see LICENSES/CC-BY-NC-SA-4.0.md and LICENSES/THIRD_PARTY_NOTICES.md)
+ * Derived from fifthBro/mh2p-cluster; licensed under CC BY-NC-SA 4.0
+ * (see docs/licenses/CC-BY-NC-SA-4.0.md and docs/licenses/THIRD_PARTY_NOTICES.md)
  * FREE & OPEN SOURCE — STRICTLY PROHIBITED FOR COMMERCIAL SALE.
  */
 #ifndef V23_THEME_WATCH_H

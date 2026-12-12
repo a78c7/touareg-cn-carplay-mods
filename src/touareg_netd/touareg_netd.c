@@ -1,4 +1,5 @@
 /*
+ * SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
  * Copyright (c) 2026 a78c7 (https://github.com/a78c7/touareg-cn-carplay-mods)
  * Licensed under PolyForm Noncommercial License 1.0.0 + LICENSE.ADDITIONAL-TERMS.md
  *
@@ -72,7 +73,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.0"
+#define NETD_VERSION "v25.1"
 #endif
 
 static int g_dry_test = 0;
@@ -401,6 +402,23 @@ static const char *get_auto_bcm2_path(void) {
 static const char *get_cluster_dir(void) {
     const char *p = getenv("NETD_CLUSTER_DIR");
     return (p && p[0]) ? p : CLUSTER_DIR;
+}
+
+static const char *get_dash_conf_path(char *buf, size_t sz) {
+    const char *dir = get_cluster_dir();
+    if (strcmp(dir, CLUSTER_DIR) == 0) return DASH_CONF_PATH;
+    int n = snprintf(buf, sz, "%s/dash.conf", dir);
+    if (n <= 0 || (size_t)n >= sz) return DASH_CONF_PATH;
+    return buf;
+}
+
+static void get_v23_mode_path(char *buf, size_t sz) {
+    const char *cl_env = getenv("NETD_CLUSTER_DIR");
+    if (cl_env && cl_env[0]) {
+        snprintf(buf, sz, "%s/v23_mode", cl_env);
+    } else {
+        snprintf(buf, sz, "%s/eso/bin/apps/cluster/v23_mode", get_app_root());
+    }
 }
 
 static const char *get_popup_filter_dir(void) {
@@ -1243,6 +1261,7 @@ static int        g_dash_cfg_valid = 0;
 static time_t     g_dash_cfg_mtime = 0;
 static off_t      g_dash_cfg_size  = 0;
 static ino_t      g_dash_cfg_ino   = 0;
+static char       g_dash_cfg_path[384];
 static dash_cfg_t g_dash_cfg_cache;
 
 static void invalidate_dash_conf_cache(void) {
@@ -1250,9 +1269,12 @@ static void invalidate_dash_conf_cache(void) {
 }
 
 static void parse_dash_conf(dash_cfg_t *c) {
+    char dpath_buf[384];
+    const char *dpath = get_dash_conf_path(dpath_buf, sizeof(dpath_buf));
     struct stat st;
-    int has_st = (stat(DASH_CONF_PATH, &st) == 0);
+    int has_st = (stat(dpath, &st) == 0);
     if (has_st && g_dash_cfg_valid &&
+        strcmp(dpath, g_dash_cfg_path) == 0 &&
         st.st_mtime == g_dash_cfg_mtime &&
         st.st_size == g_dash_cfg_size &&
         st.st_ino == g_dash_cfg_ino) {
@@ -1267,7 +1289,7 @@ static void parse_dash_conf(dash_cfg_t *c) {
     c->amap_turn = 3; c->alpha = 200; c->tank_l = 90; c->lat_flip = 0;
     c->nav_box = 1; c->nav_tz = 8;
     c->trip_base = 0.0;
-    FILE *fp = fopen(DASH_CONF_PATH, "r");
+    FILE *fp = fopen(dpath, "r");
     if (!fp) {
         g_dash_cfg_valid = 0;
         return;
@@ -1293,8 +1315,8 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "bars") == 0) c->bars = atoi(v);
         else if (strcmp(k, "smooth") == 0) c->smooth = atoi(v);
         else if (strcmp(k, "accent") == 0) norm_accent(v, c->accent);
-        else if (strcmp(k, "car_up") == 0) c->car_up = atoi(v);
-        else if (strcmp(k, "acc_up") == 0) c->acc_up = atoi(v);
+        else if (strcmp(k, "car_up") == 0) c->car_up = clamp_int(v, 0, 90, c->car_up);
+        else if (strcmp(k, "acc_up") == 0) c->acc_up = clamp_int(v, 0, 90, c->acc_up);
         else if (strcmp(k, "amap_turn") == 0) c->amap_turn = atoi(v);
         else if (strcmp(k, "alpha") == 0) c->alpha = atoi(v);
         else if (strcmp(k, "tank_l") == 0) c->tank_l = atoi(v);
@@ -1305,11 +1327,18 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "trip_base") == 0) c->trip_base = strtod(v, NULL);
     }
     fclose(fp);
+    /* Issue #44: 强钳位 car_up、acc_up 均在 [0, 90] 且合计 <= 90（保留常驻上移 car_up、裁切 acc_up） */
+    if (c->car_up < 0) c->car_up = 0;
+    else if (c->car_up > 90) c->car_up = 90;
+    if (c->acc_up < 0) c->acc_up = 0;
+    else if (c->acc_up > 90) c->acc_up = 90;
+    if (c->car_up + c->acc_up > 90) c->acc_up = 90 - c->car_up;
     if (has_st) {
         g_dash_cfg_cache = *c;
         g_dash_cfg_mtime = st.st_mtime;
         g_dash_cfg_size = st.st_size;
         g_dash_cfg_ino = st.st_ino;
+        snprintf(g_dash_cfg_path, sizeof(g_dash_cfg_path), "%s", dpath);
         g_dash_cfg_valid = 1;
     }
 }
@@ -1341,7 +1370,9 @@ static int count_wifi_networks(void) {
 }
 
 static int save_dash_conf(const char *body) {
-    if (!file_exists(DASH_CONF_PATH)) return -3;
+    char dpath_buf[384];
+    const char *dpath = get_dash_conf_path(dpath_buf, sizeof(dpath_buf));
+    if (!file_exists(dpath)) return -3;
     char items[256], r_items[256], bufv[64];
     form_get(body, "items", items, sizeof(items));
     form_get(body, "r_items", r_items, sizeof(r_items));
@@ -1353,6 +1384,8 @@ static int save_dash_conf(const char *body) {
     int smooth = clamp_int(form_get(body, "smooth", bufv, sizeof(bufv)) ? bufv : "1", 0, 1, 1);
     int car_up = clamp_int(form_get(body, "car_up", bufv, sizeof(bufv)) ? bufv : "35", 0, 90, 35);
     int acc_up = clamp_int(form_get(body, "acc_up", bufv, sizeof(bufv)) ? bufv : "55", 0, 90, 55);
+    /* Issue #44: 保证 car_up + acc_up <= 90（保留常驻上移 car_up、裁切 acc_up），绝不写出非法超限配置 */
+    if (car_up + acc_up > 90) acc_up = 90 - car_up;
     int amap_turn = clamp_int(form_get(body, "amap_turn", bufv, sizeof(bufv)) ? bufv : "3", 0, 3, 3);
     int alpha = clamp_int(form_get(body, "alpha", bufv, sizeof(bufv)) ? bufv : "200", 0, 255, 200);
     int tank_l = clamp_int(form_get(body, "tank_l", bufv, sizeof(bufv)) ? bufv : "90", 0, 200, 90);
@@ -1400,7 +1433,7 @@ static int save_dash_conf(const char *body) {
     if (!out) return -1;
     size_t ol = 0;
 
-    FILE *fp = fopen(DASH_CONF_PATH, "r");
+    FILE *fp = fopen(dpath, "r");
     if (fp) {
         char line[512];
         while (fgets(line, sizeof(line), fp) && ol + 600 < 65536) {
@@ -1440,7 +1473,7 @@ static int save_dash_conf(const char *body) {
     }
 
     mount_app_rw();
-    int rc = atomic_write_file(DASH_CONF_PATH, out, ol, 0644);
+    int rc = atomic_write_file(dpath, out, ol, 0644);
     mount_app_ro();
     free(out);
     if (rc == 0) {
@@ -2081,10 +2114,22 @@ static int diag_slog_is_heartbeat_noise(const char *line) {
 
 static int diag_slog_line_match(const char *line) {
     if (diag_slog_is_heartbeat_noise(line)) return 0;
+    /* Issue #14: 按风险分层匹配白闪/合成器/GPU 驱动相关 sloginfo 行：
+     *   - 核心既有词：screen / displaymanager / nvmap / wfd / dio_manager / cl_render /
+     *                 clusterd / airplay / carplay / carlife / dumper / sigsegv / crash / oom / fault / timeout
+     *   - 低风险补充：underrun / underflow（显示管线欠载/下溢异常，噪声极低）
+     *   - 中风险补充：nvhost / nvrm / nvdc / nvwsi（Tegra K1 显示与同步点驱动层关键词）
+     *   - 显式暂不纳入："lvds"（部分车机周期性链路巡检噪音偏高，待实车验证前暂不放开） */
     static const char *const kws[] = {
+        /* 原有核心关键词 */
         "screen", "displaymanager", "nvmap", "wfd", "dio_manager",
         "cl_render", "clusterd", "airplay", "carplay", "carlife",
-        "dumper", "sigsegv", "crash", "oom", "fault", "timeout", NULL
+        "dumper", "sigsegv", "crash", "oom", "fault", "timeout",
+        /* Issue #14 低风险补充 */
+        "underrun", "underflow",
+        /* Issue #14 中风险补充（Tegra K1 显示/图形栈；显式暂不纳入 "lvds"） */
+        "nvhost", "nvrm", "nvdc", "nvwsi",
+        NULL
     };
     for (int i = 0; kws[i]; i++) {
         if (diag_contains_ci(line, kws[i])) return 1;
@@ -2322,7 +2367,8 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     }
 
     /* Include dash.conf & cl.conf (non-sensitive display config) */
-    const char *cfgs[] = { DASH_CONF_PATH, CL_CONF_PATH, NULL };
+    char dash_p[384];
+    const char *cfgs[] = { get_dash_conf_path(dash_p, sizeof(dash_p)), CL_CONF_PATH, NULL };
     for (int i = 0; cfgs[i] && l + 1024 < CAP; i++) {
         FILE *fp = fopen(cfgs[i], "r");
         if (!fp) continue;
@@ -2390,7 +2436,8 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     dash_tele_t tele;
     read_dash_state_ext(&tele);
-    int has_cl = g_dry_test ? 1 : (file_exists(DASH_CONF_PATH) ? 1 : 0);
+    char dash_p[384];
+    int has_cl = g_dry_test ? 1 : (file_exists(get_dash_conf_path(dash_p, sizeof(dash_p))) ? 1 : 0);
     /* v25.0 起弹窗屏蔽并入 Bundle 97（VWClusterNav_v6.jar），同时兼容独立 VWPopupFilter.jar */
     int has_pf = g_dry_test ? 1 : ((file_exists(POPUP_FILTER_JAR) || file_exists(CLUSTER_NAV_JAR)) ? 1 : 0);
     int ssh_on = g_dry_test ? 1 : (file_exists(WIFI_DIR "/no_ssh") ? 0 : 1);
@@ -2849,8 +2896,17 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 if (sl > 0) (void)write_all_fd(sfd, sb, (size_t)sl, NULL);
                 close(sfd);
             }
-            nlog("theme live ok: bytes=%lu seq=%lu", (unsigned long)clen, s_theme_live_seq);
-            send_json(cfd, 200, 1, "已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效");
+            char v23_flag_path[384];
+            get_v23_mode_path(v23_flag_path, sizeof(v23_flag_path));
+            int v23_on = file_exists(v23_flag_path) ? 1 : 0;
+            nlog("theme live ok: bytes=%lu seq=%lu v23=%d", (unsigned long)clen, s_theme_live_seq, v23_on);
+            if (v23_on) {
+                const char *jb = "{\"ok\":true,\"v23_mode_off\":false,\"msg\":\"已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            } else {
+                const char *jb = "{\"ok\":true,\"v23_mode_off\":true,\"msg\":\"热试跑已传至内存，但当前尚未开启 v23 皮肤引擎；请先在上方勾选开启「v23 皮肤引擎」并软重启，或直接点「固化保存」自动开启\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            }
             return 0;
         }
         char dst_path[384], write_path[400];
@@ -2933,12 +2989,28 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         } else {
             unlink(write_path);
         }
+        int auto_enabled_v23 = 0;
         if (commit_ok) {
+            char v23_flag_path[384];
+            get_v23_mode_path(v23_flag_path, sizeof(v23_flag_path));
+            /* 固化保存皮肤且 v23_mode 尚未开启时，在同一次 /mnt/app 可写挂载窗口内顺手自动开启，防呆免漏勾 */
+            if (!file_exists(v23_flag_path)) {
+                int vfd = open(v23_flag_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (vfd >= 0) {
+                    fsync(vfd);
+                    close(vfd);
+                    auto_enabled_v23 = 1;
+                }
+            }
             unlink(live_path);
             unlink(get_theme_live_seq_path());
             unlink("/tmp/v23_theme_loading");
+            if (auto_enabled_v23) unlink("/tmp/v23_fallback_v22");
         }
         mount_app_ro();
+        if (commit_ok && auto_enabled_v23 && !g_dry_test) {
+            run_const_cmd("slay -f cl_render >/dev/null 2>&1");
+        }
         if (!io_ok || written != clen) {
             if (!g_dry_test) {
                 fprintf(stderr, "[netd %lu] theme save truncated: written=%lu/%lu errno=%d\n",
@@ -2954,8 +3026,14 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
             send_json(cfd, 500, 0, "替换皮肤文件失败");
         } else {
-            nlog("theme save ok: bytes=%lu", (unsigned long)clen);
-            send_json(cfd, 200, 1, "已固化保存 my_theme.js 到车机，约 1 秒自动热加载");
+            nlog("theme save ok: bytes=%lu auto_v23=%d", (unsigned long)clen, auto_enabled_v23);
+            if (auto_enabled_v23) {
+                const char *jb = "{\"ok\":true,\"auto_enabled_v23\":true,\"msg\":\"皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            } else {
+                const char *jb = "{\"ok\":true,\"auto_enabled_v23\":false,\"msg\":\"已固化保存 my_theme.js 到车机，约 1 秒自动热加载\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            }
         }
         return 0;
     }

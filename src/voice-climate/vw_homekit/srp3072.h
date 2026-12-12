@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0 */
 /*
  * srp3072.h - Apple HAP R2 专用 RFC 5054 3072-bit SRP-6a (SHA-512) 服务端实现
  * 零外部大数库依赖，仅使用 Monocypher SHA-512 与固定 3072 位 Montgomery 模乘。

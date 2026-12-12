@@ -1,4 +1,5 @@
 /*
+ * SPDX-License-Identifier: CC-BY-NC-SA-4.0
  * Copyright (c) 2026 fifthBro
  * https://fifthbro.github.io
  *
@@ -25,7 +26,7 @@
 #include <dlfcn.h>                /* h264 mode: dlopen NvMedia/parser */
 #include "cluster_h264_shm.h"
 /* Embedded 2s boot splash removed for instant map startup;
- * CC BY-NC-SA 4.0 credit is preserved in README and LICENSES/THIRD_PARTY_NOTICES.md. */
+ * CC BY-NC-SA 4.0 credit is preserved in README and docs/licenses/THIRD_PARTY_NOTICES.md. */
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <signal.h>
@@ -207,8 +208,7 @@ static const char *get_arg_s(int argc, char **argv, const char *key, const char 
     return def;
 }
 
-/* Non-static so aa_cluster_decoder.c (linked into the same binary)
- * can declare it `extern` and gate its own LOG calls on the same flag. */
+/* Verbose log level (set from verbose= arg, gates LOG() stdout output). */
 int g_verbose = 0;
 /* v19.4: the renderer runs with stdout on /dev/null, so a start-up that never gets its window left no trace. Until the
  * window exists, every LOG line also goes to /tmp/cl_render_dbg (appended per run with a pid header, kept < 64 KB). */
@@ -282,11 +282,9 @@ static void log_open(void) {
     fprintf(stderr, "[log] no writable fs found, falling back to console\n");
 }
 
-/* Forward declaration — h264 mode is defined in cluster_mirror_h264.c, which
- * wraps the proven aa_cluster_decoder.c (v5). Reads raw H.264 from
- * /dev/shmem/cluster_h264_shm (filled by gal0 hook with AA_HOOK_DECODE=0),
- * NvMedia decodes, screen_blit YV12 → RGBA into the cluster window's buffer,
- * screen_post. No GL/EGL — VIC HW does the YUV→RGB conversion. */
+/* Forward declaration — h264/v23 decode entry defined below. Reads raw H.264 from
+ * /dev/shmem/cluster_h264_shm (filled by cl_probe.so), NvMedia decodes to YV12,
+ * and either blits via QNX Screen (h264 mode) or hands off to the v23 GLES2 thread. */
 int run_h264_mode(int argc, char **argv);
 static const cluster_h264_shm_base_t *g_shm_ro = NULL;
 static volatile uint32_t g_shm_last_total = 0;
@@ -338,7 +336,7 @@ int main(int argc, char **argv) {
             auto_ok ? "ok" : "fail", auto_w, auto_h);
     }
 
-    /* capture= 渲染模式选择（v25.0 仅保留 h264 经典硬解 + v23/v23_idle 60fps GLES2 引擎） */
+    /* capture= 渲染模式选择（v25.0 仅保留 h264 经典硬解 + v23/v23_idle 30fps GLES2 引擎） */
     const char *capture = get_arg_s(argc, argv, "capture", "h264");
     if (strcmp(capture, "h264") == 0) {
         return run_h264_mode(argc, argv);
@@ -355,7 +353,7 @@ int main(int argc, char **argv) {
     LOG("unsupported capture mode: '%s' (supported: h264, v23, v23_idle)\n", capture);
     return 2;
 }
-/* Args populated by run_h264_mode (or the STANDALONE main below). Read
+/* Args populated by run_h264_mode(). Read
  * inside cb_display_picture to compute SCREEN_BLIT_* attribs from
  * mode / zoom / pan. */
 struct h264_args {
@@ -638,7 +636,7 @@ static int setup_screen(int width, int height) {
     /* --- Post window: replicate DINT setup exactly (same as gal's video window) ---
      * v23.4 根治跨线程 screen_context_t 并发重入竞态：
      * QNX libscreen 的 screen_context_t 命令环形队列并非线程安全。当 g_v23_mode==1 时，
-     * 60fps OpenGL ES 2.0 线程若绑定在 g_dec.scr_ctx 创建的 post_win 上调用 eglSwapBuffers，
+     * 30fps OpenGL ES 2.0 线程若绑定在 g_dec.scr_ctx 创建的 post_win 上调用 eglSwapBuffers，
      * 会与解码线程的 screen_blit(g_dec.scr_ctx, ...) + cl_flush_blits_idle() 无锁并发写同一上下文
      * （实车黑匣子 7 分钟捕获 5,911 次碰撞），引发偶发 0.1s 扫描线白横条纹或 UV 色块。
      * 因此在 v23_mode 下不在 g_dec.scr_ctx 上创建 post_win，改由 GL 线程自建独立 own_ctx + 4 缓冲 own_win。 */
@@ -793,7 +791,7 @@ static int setup_screen(int width, int height) {
 
 #ifdef USE_DASH
     if (g_v23_mode) {
-        /* All main-thread setup on post_win is finished; now create offscreen pixmaps and spawn 60fps EGL thread. */
+        /* Main-thread screen setup finished; now create offscreen pixmaps and spawn 30fps EGL thread. */
         if (v23_map_setup(width, height) != 0) {
             LOG("v23_map_setup failed\n");
             sigprocmask(SIG_SETMASK, &old_sig_mask, NULL);
@@ -1003,7 +1001,7 @@ static uint8_t g_surf_decode_bad[MAX_SURFACES];
  *   1. 将 bs_desc 与 nv_pi[1024] 按目标表面槽位 [MAX_SURFACES] 独立隔离，彻底杜绝单次 ParserParse 含多帧突发时
  *      后一帧覆写前一帧尚未被 TVMR 异步工作线程消费完的描述符；
  *   2. DecoderRender 提交后立即对 target_surface 执行 SurfaceWait 同步等待硬解完成（~1.5~2.5ms，仅占 20fps 解码线程预算 <5%，
- *      60fps GLES2 UI 运行在独立线程零阻塞），确保 ParserParse 返回并 free(chunk) 前硬解 DMA 已 100% 读完码流并落盘 YV12。 */
+ *      30fps GLES2 UI 运行在独立线程零阻塞），确保 ParserParse 返回并 free(chunk) 前硬解 DMA 已 100% 读完码流并落盘 YV12。 */
 static int cb_decode_picture(void* user, void* pic_info) {
     (void)user;
     if (!pic_info || !g_dec.decoder || !nv.DecoderRender) return 1;
@@ -1940,16 +1938,9 @@ static uint64_t now_us(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Entry point — h264 capture mode                                   */
-/*                                                                    */
-/*  When linked into cluster_mirror, called as run_h264_mode(argc,    */
-/*  argv) from cluster_mirror.c's main() after capture=h264 dispatch. */
-/*  When built standalone (-DSTANDALONE), the wrapper at the bottom   */
-/*  defines main and provides a g_verbose definition.                 */
+/*  Entry point — h264 / v23 capture mode                             */
+/*  Called from main() after capture=h264 or capture=v23 dispatch.    */
 /* ------------------------------------------------------------------ */
-
-/* get_arg_f / get_arg_s already defined earlier in this file (used by both
- * display and h264 modes — same arg names + defaults across modes). */
 
 int run_h264_mode(int argc, char** argv) {
     int dump_mode = (argc > 1 && strcmp(argv[1], "dump") == 0);
@@ -1979,8 +1970,7 @@ int run_h264_mode(int argc, char** argv) {
     }
 
     /* Pull mode/zoom/pan/xres/yres from argv into g_h264_args so
-     * cb_display_picture's blit-rect computation honors them. Same arg
-     * names as cluster_mirror.c's display mode. */
+     * cb_display_picture's blit-rect computation honors them. */
     g_h264_args.mode  = get_arg_s(argc, argv, "mode", "letter");
     g_h264_args.zoomX = get_arg_f(argc, argv, "zoomX", 1.0f);
     g_h264_args.zoomY = get_arg_f(argc, argv, "zoomY", 1.0f);
@@ -2287,8 +2277,3 @@ int run_h264_mode(int argc, char** argv) {
 #ifdef USE_DASH
 #include "v23_gles.c"
 #endif
-
-/* When built as the standalone aa_cluster_decoder binary (-DSTANDALONE),
- * define g_verbose ourselves and provide a small main() wrapper.
- * When linked into cluster_mirror, this section is omitted and
- * cluster_mirror.c provides g_verbose + main + dispatch. */
