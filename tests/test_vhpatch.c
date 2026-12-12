@@ -234,7 +234,7 @@ int main(int argc, char **argv) {
     /* Symlink vhpatch_carlife to verify argv[0] profile auto-detection */
     assert(symlink(vhbin, cl_link) == 0);
 
-    char cmd[2048], out[1024];
+    char cmd[4096], out[1024];
 
     /* 1) CarPlay profile check/apply/re-apply-reject */
     snprintf(cmd, sizeof(cmd), "'%s' --profile=carplay check '%s' '%s'", vhbin, zip_stock, patch_path);
