@@ -183,4 +183,4 @@
 
 ## 历史版本归档
 
-`v24.3` 及更早（`v18` ～ `v24.3`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](docs/CHANGELOG_ARCHIVE.md)**。
+`v24.3` 及更早（`v18` ～ `v24.3`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。

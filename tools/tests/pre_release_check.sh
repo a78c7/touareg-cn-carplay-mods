@@ -4,14 +4,14 @@
 #       52-item telemetry alignment / DOM ID / USB script / web_ui SHA-256 / VERSION / slot-99 sandbox,
 #       QNX ARMv7 ABI & IBM J9 Java 1.4 JAR bytecode gates, and full POSIX/Bash syntax + shop-recovery checks.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 echo "=== [1/6] Go vet & unit tests (-count=1 -race) ==="
 (cd tools/configurator && go vet ./... && go test -count=1 -race -v ./...)
 
 echo "=== [2/6] C unit tests (6 suites, ASan + UBSan) ==="
-sh tests/run_c_tests.sh
+sh tools/tests/run_c_tests.sh
 
 echo "=== [3/6] Static analysis (cppcheck across 7 C cores) ==="
 cppcheck --enable=warning,performance,portability \
@@ -80,7 +80,7 @@ for root, _, fs in os.walk('USB'):
 
 # 4) 禁本机私人路径 & 禁配置器构建二进制滞留工作区
 forbidden_paths = ['/' + 'Users/', '.gemini/' + 'antigravity']
-for folder in ['src', 'tools', 'docs', 'tests', 'USB']:
+for folder in ['src', 'tools', 'docs', 'USB']:
     for root, _, fs in os.walk(folder):
         for f in fs:
             if not f.endswith(('.sh', '.py', '.go', '.c', '.h', '.java', '.md', '.html', '.js')):
@@ -95,12 +95,12 @@ for forbidden in ['USB/改装设置（Mac）.command', 'USB/改装设置（Windo
         errors.append(f'{forbidden}: configurator release binary must NOT remain in working tree / git')
 
 # 5) VERSION 唯一真相源对齐检查
-ver = read('VERSION').strip()
+ver = read('tools/VERSION').strip()
 if not re.match(r'^v\d+\.\d+(\.\d+)?(-[A-Za-z0-9.]+)?$', ver):
-    errors.append(f'VERSION invalid: {ver!r}')
-rn_m = re.search(r'^##\s+(v[^\s]+)', read('RELEASE_NOTES.md'), re.M)
+    errors.append(f'tools/VERSION invalid: {ver!r}')
+rn_m = re.search(r'^##\s+(v[^\s]+)', read('docs/RELEASE_NOTES.md'), re.M)
 if not rn_m or rn_m.group(1) != ver:
-    errors.append(f'RELEASE_NOTES.md top heading {rn_m.group(1) if rn_m else None!r} != VERSION {ver!r}')
+    errors.append(f'docs/RELEASE_NOTES.md top heading {rn_m.group(1) if rn_m else None!r} != tools/VERSION {ver!r}')
 wifi_upd = read('USB/未选模块/VW_WiFi_Dev/Update/install.sh')
 if f'echo "{ver}"' not in wifi_upd and f"echo '{ver}'" not in wifi_upd and f'echo {ver}' not in wifi_upd:
     errors.append(f'VW_WiFi_Dev/Update/install.sh ota_version does not match VERSION {ver!r}')
@@ -127,8 +127,8 @@ if open('tools/preview/vinyl_music_theme.js', 'rb').read() != open('tools/config
 tpl_m = re.search(r'^window\.MY_THEME_TEMPLATE\s*=\s*(".*");$', read('tools/preview/index.html'), re.M)
 if not tpl_m or json.loads(tpl_m.group(1)) != read('tools/preview/my_theme.js'):
     errors.append('tools/preview/index.html window.MY_THEME_TEMPLATE out of sync with tools/preview/my_theme.js')
-if not os.path.isfile('LICENSE.ADDITIONAL-TERMS.md'):
-    errors.append('missing LICENSE.ADDITIONAL-TERMS.md')
+if not os.path.isfile('docs/licenses/LICENSE.ADDITIONAL-TERMS.md'):
+    errors.append('missing docs/licenses/LICENSE.ADDITIONAL-TERMS.md')
 jar_bt = 'USB/未选模块/VW_NoBtAuthPopup/Update/VWPopupFilter.jar'
 jar_sim = 'USB/未选模块/VW_NoSimPopup/Update/VWPopupFilter.jar'
 if open(jar_bt, 'rb').read() != open(jar_sim, 'rb').read():
@@ -252,8 +252,8 @@ sh -n src/popup-filter-java/build.sh
 sh -n tools/configurator/build.sh
 sh -n tools/make_release.sh
 sh -n tools/shop-recovery/test_shop_recovery.sh
-sh -n tests/run_c_tests.sh
-sh -n tests/pre_release_check.sh
+sh -n tools/tests/run_c_tests.sh
+sh -n tools/tests/pre_release_check.sh
 bash -n tools/deploy_eth.sh
 find USB -name '*.sh' -print0 | xargs -0 -n1 sh -n
 sh tools/shop-recovery/test_shop_recovery.sh >/dev/null

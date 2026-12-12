@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build and run all host C unit tests with AddressSanitizer + UndefinedBehaviorSanitizer.
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 CC=${CC:-cc}
 SAN_FLAGS="-Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
@@ -17,12 +17,12 @@ $CC $SAN_FLAGS -Isrc/cluster-probe/wired \
 
 echo "[2/6] test_ota (SHA-256 + Ed25519 + OTA security + diag redaction, ASan + UBSan)..."
 $CC $SAN_FLAGS -I. -Isrc/touareg_netd \
-    tests/test_ota.c -o "$TMPDIR_TESTS/test_ota"
+    tools/tests/test_ota.c -o "$TMPDIR_TESTS/test_ota"
 "$TMPDIR_TESTS/test_ota"
 
 echo "[3/6] test_netd (fail-closed PIN + per-IP rate limit + HTTP routing, ASan + UBSan)..."
 $CC $SAN_FLAGS -I. -Isrc/common -Isrc/touareg_netd \
-    tests/test_netd.c -lpthread -o "$TMPDIR_TESTS/test_netd"
+    tools/tests/test_netd.c -lpthread -o "$TMPDIR_TESTS/test_netd"
 "$TMPDIR_TESTS/test_netd"
 
 echo "[4/6] test_v23_theme (QuickJS 30fps sandbox + 7 fuses + cold-start + 72KB/140KB + night, ASan + UBSan)..."
@@ -32,7 +32,7 @@ for qf in quickjs dtoa libregexp libunicode cutils; do
         -Isrc/cl_render/quickjs -c "src/cl_render/quickjs/$qf.c" -o "$TMPDIR_TESTS/qjs_$qf.o"
 done
 $CC $SAN_FLAGS -DNDEBUG -DQJS_NO_ATOMICS -Isrc/cl_render \
-    -c tests/test_v23_theme.c -o "$TMPDIR_TESTS/test_v23_theme.o"
+    -c tools/tests/test_v23_theme.c -o "$TMPDIR_TESTS/test_v23_theme.o"
 $CC -fsanitize=address,undefined \
     "$TMPDIR_TESTS/test_v23_theme.o" "$TMPDIR_TESTS"/qjs_*.o \
     -lm -o "$TMPDIR_TESTS/test_v23_theme"
@@ -40,14 +40,14 @@ $CC -fsanitize=address,undefined \
 
 echo "[5/6] test_glitch_fixes (SHM V2 ABI + cl_probe NAL/AEAD + Seqlock SHM + Issue #44 streaming conf, ASan + UBSan)..."
 $CC $SAN_FLAGS -fno-sanitize-recover=all -Isrc/common -Isrc/cl_render -Isrc/cluster-probe -Isrc/clusterd \
-    tests/test_glitch_fixes.c -lpthread -o "$TMPDIR_TESTS/test_glitch_fixes"
+    tools/tests/test_glitch_fixes.c -lpthread -o "$TMPDIR_TESTS/test_glitch_fixes"
 "$TMPDIR_TESTS/test_glitch_fixes"
 
 echo "[6/6] test_vhpatch (unified CarPlay + CarLife profiles, tag guard, coexistence & lossless revert, ASan + UBSan)..."
 $CC $SAN_FLAGS -fno-sanitize-recover=all -Isrc/common \
     src/vhpatch/vhpatch.c -lz -o "$TMPDIR_TESTS/vhpatch_host"
 $CC $SAN_FLAGS -fno-sanitize-recover=all \
-    tests/test_vhpatch.c -lz -o "$TMPDIR_TESTS/test_vhpatch"
+    tools/tests/test_vhpatch.c -lz -o "$TMPDIR_TESTS/test_vhpatch"
 "$TMPDIR_TESTS/test_vhpatch" "$TMPDIR_TESTS/vhpatch_host"
 
 echo "ALL 6 C UNIT TESTS PASSED (ASan + UBSan clean)."

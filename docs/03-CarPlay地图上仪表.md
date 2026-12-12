@@ -141,7 +141,7 @@ clusterd：有流就拉起 cl_render、通知 Java 插件切仪表列表；断�
   - 未装自定义皮肤时直接走纯 C 经典绘制分支 `v23_render_classic_c()`（免建常驻 QuickJS 沙箱），装有自定义皮肤（如 `v25.0` 可选装的黑胶唱片音乐皮肤 `vinyl_music_theme.js`）时复用持久化 `bus` 对象实现稳态零堆分配，复用车机原厂 TTF 字体（`ZYHei_GB18030_c.ttf` + `VWTextCarUI-Bold.ttf`）动态光栅化图集，受 QuickJS 沙盒 + 三层自动保险丝保护；坐标规范见 [`docs/reference/CLUSTER_LAYOUT_SPEC.md`](reference/CLUSTER_LAYOUT_SPEC.md)。
   - **已证伪并彻底切除的历史方案（防踩旧坑）**：经 `v24.0`–`v24.1` 9 轮实车 A/B 测试证实，`EGL_KHR_image_pixmap` 5 槽硬件零拷贝、`rate60` 与 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1` 会引发间歇性单帧整屏黑闪；`v25.0` 已彻底移除 `EGLImage` 零拷贝、动态 ROI 状态机、`gles60.c` / `gles60_mode` 试验通道以及 `cl_probe.c` 中 8 MB `g_gop` 死缓冲，不再建议在 MH2p Tegra K1 上启用上述路径。
   - **多固件 `DSIDisplayManagementListener` 前缀在位守卫（`Rebind.java`）**：在 `P2869` 等固件上，底层原车地图 `33` 不可见时 `showDisplayablesResult(4, ...)` 仅回报可见前缀 `[58]`；`Rebind.isActivePrefix()` 将非空前缀匹配视为顶层 `58` 在位，消除 `[58] != [58, 33]` 引起的 `2 Hz` 周期重刷闪屏（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）。
-- **预渲染字库与跨编译适配**：`src/cl_render/dash_font.h` 基于 Noto Sans CJK SC（SIL OFL 1.1）预生成，重新生成命令为 `python3 src/cl_render/gen_dash_font.py > src/cl_render/dash_font.h`；`glchar.h` / `shim.c` / `src/common/aeabi_shim.h` 用于适配 Clang + QNX 6.6 libc 交叉编译。版权署名与 CC BY-NC-SA 4.0 许可声明见 [`LICENSES/THIRD_PARTY_NOTICES.md`](../LICENSES/THIRD_PARTY_NOTICES.md)。
+- **预渲染字库与跨编译适配**：`src/cl_render/dash_font.h` 基于 Noto Sans CJK SC（SIL OFL 1.1）预生成，重新生成命令为 `python3 src/cl_render/gen_dash_font.py > src/cl_render/dash_font.h`；`glchar.h` / `shim.c` / `src/common/aeabi_shim.h` 用于适配 Clang + QNX 6.6 libc 交叉编译。版权署名与 CC BY-NC-SA 4.0 许可声明见 [`docs/licenses/THIRD_PARTY_NOTICES.md`](licenses/THIRD_PARTY_NOTICES.md)。
 
 ## 18. 排坑实录：根治 0.1 秒大面积花屏、黑闪与高德白闪（`v23.4` → `v25.0`）
 

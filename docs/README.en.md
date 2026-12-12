@@ -2,7 +2,7 @@
 
 # VW Touareg CarPlay & Cockpit Mod Kit
 
-<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional)" width="126">For 2019–2023 China-spec VW Touareg CR (15" Discover Premium + 12" Digital Cockpit)<br>Single USB flash, no disassembly, no head-unit firmware upgrade required.</p>
+<p><img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional)" width="126">For 2019–2023 China-spec VW Touareg CR (15" Discover Premium + 12" Digital Cockpit)<br>Single USB flash, no disassembly, no head-unit firmware upgrade required.</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download Latest</b></a> ·
@@ -11,7 +11,7 @@
   <a href="#faq">FAQ &amp; Advanced</a> ·
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/discussions">Discussions</a> ·
   <a href="RELEASE_NOTES.md">Changelog</a> ·
-  <a href="README.md">中文</a> ·
+  <a href="../README.md">中文</a> ·
   <a href="README.de.md">Deutsch</a>
 </p>
 
@@ -22,7 +22,7 @@
 <br clear="right">
 
 <div align="center">
-  <img src="docs/img/cluster.png" alt="VW Touareg 12-inch Digital Cockpit layout preview with CarPlay map, telemetry and turn card" width="94%">
+  <img src="img/cluster.png" alt="VW Touareg 12-inch Digital Cockpit layout preview with CarPlay map, telemetry and turn card" width="94%">
   <br>
   <sub>12" Digital Cockpit layout preview: centered CarPlay map with symmetrical live telemetry and turn-by-turn navigation card.</sub>
 </div>
@@ -59,7 +59,7 @@
 ## 4-Step Install
 
 <div align="center">
-  <img src="docs/img/configurator.png" alt="Desktop Configurator UI" width="94%">
+  <img src="img/configurator.png" alt="Desktop Configurator UI" width="94%">
   <br>
   <sub>Double-click the Configurator on the USB drive, choose the recommended preset, set a PIN, and save — no manual file editing.</sub>
 </div>
@@ -90,7 +90,7 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
   - USB drive not recognized: verify ≤ 32 GB FAT32 and top-level `Data`/`Meta` (`Filename too long` in `_ModKit_Update.log` is harmless);
   - Wired works but wireless CarPlay fails after a P2878 upgrade: enable **5GHz Fix** and re-pair both sides ([#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7));
   - Cluster occasionally opens on stock map: disconnect and reconnect CarPlay once;
-  - Commercial shop-mod conflict check: see [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10), [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16), and [`docs/07`](docs/07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥).
+  - Commercial shop-mod conflict check: see [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10), [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16), and [`docs/07`](07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥).
 - **Submitting logs**: Export the auto-sanitized `touareg_diag_sanitized.txt` from `http://10.174.189.1:8080` → **Logs** (or, without the wireless console, create an empty `cluster_logs` folder at USB root and plug in for 2 minutes). **Never upload your car's `backup/` folder or unsanitized raw `/tmp` logs publicly.**
 
 </details>
@@ -99,17 +99,17 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 <summary><b>Wireless OTA Updates, Vinyl Music Theme, CarLife / Android Auto &amp; EU MH2p</b></summary>
 
 - **Offline wireless OTA**: On v22.1+, download `touareg-ota-<ver>.tar` from [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) and upload it at `http://10.174.189.1:8080` → **Maintenance** (verified with an official digital signature and supports one-click rollback). Earlier versions should update once via `.zip` on USB (existing settings are preserved).
-- **Vinyl music theme & custom themes (off by default)**: Enable the built-in spinning **Vinyl Music Theme** (`vinyl_music_theme.js`, ~0.5 s lyric sync delay due to head-unit media bus pacing) in one click inside the Configurator, or author your own themes with AI using `v23皮肤模板/` and the browser sandbox [`tools/preview/index.html`](tools/preview/index.html) (locked to flicker-free 30fps on hardware). Share themes in **[Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)** (third-party packs at your own risk). For optional 10Hz telemetry CSV recording, toggle USB drive mode in Configurator → USB Tools.
+- **Vinyl music theme & custom themes (off by default)**: Enable the built-in spinning **Vinyl Music Theme** (`vinyl_music_theme.js`, ~0.5 s lyric sync delay due to head-unit media bus pacing) in one click inside the Configurator, or author your own themes with AI using `v23皮肤模板/` and the browser sandbox [`tools/preview/index.html`](../tools/preview/index.html) (locked to flicker-free 30fps on hardware). Share themes in **[Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)** (third-party packs at your own risk). For optional 10Hz telemetry CSV recording, toggle USB drive mode in Configurator → USB Tools.
 
 <div align="center">
-  <img src="docs/img/v23_skin_demo.jpg" alt="Built-in optional Vinyl Music Theme preview with synced lyrics and turn card" width="90%">
+  <img src="img/v23_skin_demo.jpg" alt="Built-in optional Vinyl Music Theme preview with synced lyrics and turn card" width="90%">
   <br>
   <sub>Optional bundled dual-theme <code>vinyl_music_theme.js</code> preview (off by default; hardware runs at 30fps with ~0.5 s lyric sync delay).</sub>
 </div>
 
 <br>
 
-- **Android projection (Baidu CarLife+ & Android Auto)**: Enable **Fullscreen Baidu CarLife+ Enhancement** for 1664×736@20fps wired USB fullscreen, crash guard, and optional HUD arrows (coexists with CarPlay; cluster stays stock — see [`docs/08`](docs/08-全屏百度CarLife增强.md)); or enable the optional **Android Auto** unlock module for EU/global Android phones.
+- **Android projection (Baidu CarLife+ & Android Auto)**: Enable **Fullscreen Baidu CarLife+ Enhancement** for 1664×736@20fps wired USB fullscreen, crash guard, and optional HUD arrows (coexists with CarPlay; cluster stays stock — see [`docs/08`](08-全屏百度CarLife增强.md)); or enable the optional **Android Auto** unlock module for EU/global Android phones.
 - **EU Touareg & MH2p siblings**: On EU Touareg (e.g. P2869, see the German [Touareg-Freunde thread](https://www.touareg-freunde.de/forum/thread/30309-geschafft-apple-carplay-im-digitalen-kombiinstrument-des-touareg-cr-mh2p-p2869/)) and MH2p Audi, Porsche PCM 5, Bentley, and Lamborghini units, CN-specific patches skip safely while the wireless console and technical docs remain reusable.
 
 </details>
@@ -120,7 +120,7 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 <br>
 
 <div align="center">
-  <img src="docs/img/wireless_console.png" alt="Mobile Wireless Console UI (52 telemetry items, OEM assists, and live dashboard)" width="92%">
+  <img src="img/wireless_console.png" alt="Mobile Wireless Console UI (52 telemetry items, OEM assists, and live dashboard)" width="92%">
   <br>
   <sub>Mobile Web Console (<code>http://10.174.189.1:8080</code>): runs directly over the wireless CarPlay LAN (<code>bcm0</code>) with no hotspot scanning, firewall edits, or always-on SSH by default; writable while parked (≤ 3 km/h) and read-only while driving.</sub>
 </div>
@@ -129,14 +129,14 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/arch_dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/img/arch_light.svg">
-  <img src="docs/img/arch_light.svg" alt="VW Touareg MH2p Mod Architecture" width="96%">
+  <source media="(prefers-color-scheme: dark)" srcset="img/arch_dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="img/arch_light.svg">
+  <img src="img/arch_light.svg" alt="VW Touareg MH2p Mod Architecture" width="96%">
 </picture>
 </div>
 
-- **On-demand wireless SSH (`:2012`)**: Enable SSH in the Configurator (exports a per-car Ed25519 private key to your Desktop, never stored on USB), then click **Temporary Hotspot / SSH (30 min)** under `8080` → **Network** when needed (auto-closes on timeout or reboot; hardware guardrails in [`docs/07`](docs/07-无线控制台与SSH开发.md)).
-- **Docs & source**: Build logs in [`docs/01~08`](docs/README.md) (Chinese), platform reference in [`docs/reference/`](docs/reference/README.md), native & Java source under [`src/`](src), desktop Configurator & theme sandbox under [`tools/`](tools).
+- **On-demand wireless SSH (`:2012`)**: Enable SSH in the Configurator (exports a per-car Ed25519 private key to your Desktop, never stored on USB), then click **Temporary Hotspot / SSH (30 min)** under `8080` → **Network** when needed (auto-closes on timeout or reboot; hardware guardrails in [`docs/07`](07-无线控制台与SSH开发.md)).
+- **Docs & source**: Build logs in [`docs/01~08`](README.md) (Chinese), platform reference in [`docs/reference/`](reference/README.md), native & Java source under [`src/`](../src), desktop Configurator & theme sandbox under [`tools/`](../tools).
 - **Credits**: Thanks to [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot) ([#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)), [massif-01](https://github.com/massif-01) ([#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)), [sy6904](https://github.com/sy6904) ([#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)), [Lovingwatchcat](https://github.com/Lovingwatchcat) ([#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)), and upstream authors [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit), [fifthBro/mh2p-cluster](https://github.com/fifthBro/mh2p-cluster) & [mh2p-ssh-access](https://github.com/fifthBro/mh2p-ssh-access), [davecozens/touareg-carplay](https://github.com/davecozens/touareg-carplay), and [luka-dev](https://github.com/luka-dev).
 
 </details>
@@ -147,4 +147,4 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 
 100% free and open source — **commercial use, reselling, paid installation, or bundling is strictly prohibited**. If you paid for this software, demand a refund immediately. This repository contains no copyrighted OEM files and is not affiliated with Volkswagen AG, Audi, Porsche, Bentley, Lamborghini, Apple, Google, AMap, or Baidu. Use at your own risk.
 
-Original components are licensed under **[PolyForm Noncommercial 1.0.0](LICENSE) + [Additional Terms](LICENSE.ADDITIONAL-TERMS.md)**; `src/cl_render/` and its compiled `cl_render` binary (including dual-licensed `src/common/*.h` headers compiled into it) and upstream modules are licensed under **[CC BY-NC-SA 4.0](LICENSES/CC-BY-NC-SA-4.0.md)** without additional terms; `docs/` text is under **CC BY-SA 4.0**; full notices in **[THIRD_PARTY_NOTICES.md](LICENSES/THIRD_PARTY_NOTICES.md)**.
+Original components are licensed under **[PolyForm Noncommercial 1.0.0](../LICENSE) + [Additional Terms](licenses/LICENSE.ADDITIONAL-TERMS.md)**; `src/cl_render/` and its compiled `cl_render` binary (including dual-licensed `src/common/*.h` headers compiled into it) and upstream modules are licensed under **[CC BY-NC-SA 4.0](licenses/CC-BY-NC-SA-4.0.md)** without additional terms; `docs/` text is under **CC BY-SA 4.0**; full notices in **[THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md)**.

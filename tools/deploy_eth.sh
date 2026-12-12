@@ -12,7 +12,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VER="$(tr -d '\r\n' < "$REPO_DIR/VERSION" 2>/dev/null || echo v25.0)"
+VER="$(tr -d '\r\n' < "$REPO_DIR/tools/VERSION" 2>/dev/null || echo v25.0)"
 USB_DIR="$REPO_DIR/USB"
 find_mod() {
     if [ -e "$USB_DIR/Mods/$1" ]; then

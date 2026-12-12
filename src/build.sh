@@ -12,7 +12,7 @@ set -e
 : ${QNX_TARGET:?set QNX_TARGET to .../sdp/target/qnx6}
 : ${SCREEN_INC:=$QNX_TARGET/usr/include}
 cd "$(dirname "$0")"; mkdir -p out
-V="$(tr -d '\r\n' < ../VERSION 2>/dev/null || echo v25.0)"
+V="$(tr -d '\r\n' < ../tools/VERSION 2>/dev/null || echo v25.0)"
 [ -n "$V" ] || V="v25.0"
 L=$QNX_TARGET/armle-v7/lib; UL=$QNX_TARGET/armle-v7/usr/lib
 CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -DTOUAREG_VERSION=\"$V\" -DNETD_VERSION=\"$V\" -nostdinc -Icommon -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"

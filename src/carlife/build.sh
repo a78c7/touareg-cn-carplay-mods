@@ -28,7 +28,7 @@ L="$QNX_TARGET/armle-v7/lib"
 UL="$QNX_TARGET/armle-v7/usr/lib"
 RES_INC="$(clang -print-resource-dir)/include"
 
-V="$(tr -d '\r\n' < "$(dirname "$0")/../../VERSION" 2>/dev/null || echo v25.0)"
+V="$(tr -d '\r\n' < "$(dirname "$0")/../../tools/VERSION" 2>/dev/null || echo v25.0)"
 CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -O2 -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -DTOUAREG_VERSION=\"$V\" -nostdinc -I. -I../common -isystem $RES_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format"
 EXE_START="--dynamic-linker=/usr/lib/ldqnx.so.2 $L/crt1.o $L/crti.o $L/crtbegin.o"
 EXE_END="$L/crtend.o $L/crtn.o"

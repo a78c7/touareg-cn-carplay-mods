@@ -179,10 +179,10 @@
 
 ## 13. 自动化测试、静态分析与 CI 门禁（v25.0 统一门禁）
 
-所有提交与发布前均由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 及本地唯一一键脚本 [`tests/pre_release_check.sh`](../tests/pre_release_check.sh) 执行六大类自动校验：
+所有提交与发布前均由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 及本地唯一一键脚本 [`tools/tests/pre_release_check.sh`](../tools/tests/pre_release_check.sh) 执行六大类自动校验：
 
 1. **Go 配置器检查**：`go vet ./...` 与 `go test -count=1 -race -v ./...`（覆盖模块依赖联动、PIN 6～16 位策略、Ed25519 SSH 密钥生成、黑胶皮肤选装与 U 盘默认全关验证）。
-2. **C 主机单测（6 套件，ASan + UBSan）**：[`tests/run_c_tests.sh`](../tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`test_ota`、`test_netd`、`test_v23_theme`（含黑胶皮肤 0 闪烁与持久化 `bus` 回归）、`test_glitch_fixes`（含 Seqlock SHM 5,000 次多线程并发压测与白闪拦截）及 `test_vhpatch`（双 Profile 独立/共存/回滚与 `tag` 保护）。
+2. **C 主机单测（6 套件，ASan + UBSan）**：[`tools/tests/run_c_tests.sh`](../tools/tests/run_c_tests.sh) 以 `-Wall -Wextra -Werror -fsanitize=address,undefined` 编译运行 `test_wired_rg`、`test_ota`、`test_netd`、`test_v23_theme`（含黑胶皮肤 0 闪烁与持久化 `bus` 回归）、`test_glitch_fixes`（含 Seqlock SHM 5,000 次多线程并发压测与白闪拦截）及 `test_vhpatch`（双 Profile 独立/共存/回滚与 `tag` 保护）。
 3. **静态分析（`cppcheck` 7 核）**：对 `touareg_netd.c`、`clusterd.c`、`cl_probe.c`、`cl_wired.c`、`cl_wired_rg.c`、`vhpatch.c`、`carlife_probe.c` 执行 `--enable=warning,performance,portability --error-exitcode=1` 零告警门禁。
 4. **52 项遥测对齐、SHA-256 与 99 号槽位沙盒**：自动比对 `dash.c`、`package.go`、`web_ui.html` 全部 52 项遥测键名一致；校验 `VERSION` 唯一真相源、`web_ui_data.h` 逐字节 SHA-256、皮肤双副本一致、前端裸 DOM ID、`Update/*.sh` 禁重挂 `/mnt/app` 或 `/mnt/system` 只读、直跑 `VW_HUD_2` `awk` 逻辑验证 99 号槽位保护。
 5. **QNX ARMv7 ABI & IBM J9 Java 1.4 字节码门禁**：`tools/check_qnx_abi.py` 强验全部核心二进制 `ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`；`tools/check_j9_jar.py` 强验 `VWClusterNav_v6.jar` 与 `VWPopupFilter.jar` 所有 `.class` 均为 `major=48.0` 且严格落在 J2ME Foundation Profile 1.1 白名单内。

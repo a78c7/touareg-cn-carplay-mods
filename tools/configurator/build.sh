@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build 「改装设置」 for Windows (x64) and macOS (universal: Intel + Apple Silicon) into the USB package root.
-# Needs Go 1.22+ and lipo / llvm-lipo. usage: sh build.sh [version] (defaults to ../../VERSION)
+# Needs Go 1.22+ and lipo / llvm-lipo. usage: sh build.sh [version] (defaults to ../VERSION)
 set -e
 cd "$(dirname "$0")"
-V=${1:-$(awk 'NF{gsub(/\r/,"");print $1;exit}' ../../VERSION 2>/dev/null || echo v25.0)}
+V=${1:-$(awk 'NF{gsub(/\r/,"");print $1;exit}' ../VERSION 2>/dev/null || echo v25.0)}
 
 # 0) 同步公开版黑胶音乐皮肤模板到内嵌目录（单真相源：tools/preview/vinyl_music_theme.js）
 cp ../preview/vinyl_music_theme.js web/vinyl_music_theme.js

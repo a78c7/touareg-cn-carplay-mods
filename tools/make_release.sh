@@ -13,7 +13,7 @@
 #   -> SHA256SUMS.txt
 set -e
 cd "$(dirname "$0")/.."
-V=${1:-$(tr -d '\r\n' < VERSION)}
+V=${1:-$(tr -d '\r\n' < tools/VERSION)}
 MODE=${2:-}
 python3 - "$V" "$MODE" <<'PY'
 import hashlib, io, os, re, shutil, subprocess, sys, tarfile, tempfile, zipfile
@@ -202,13 +202,18 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             p = os.path.join(d, f)
             arc = os.path.relpath(p, 'USB')
             add_file(z, p, arc)
-    for lic in ('LICENSE', 'LICENSE.ADDITIONAL-TERMS.md'):
-        if os.path.isfile(lic):
-            add_file(z, lic, lic, 0o644)
-    if os.path.isdir('LICENSES'):
-        for f in sorted(os.listdir('LICENSES')):
-            p = os.path.join('LICENSES', f)
-            if os.path.isfile(p) and not f.startswith('.'):
+    for src_lic, arc_lic in (
+        ('LICENSE', 'LICENSE'),
+        ('docs/licenses/LICENSE.ADDITIONAL-TERMS.md', 'LICENSE.ADDITIONAL-TERMS.md'),
+    ):
+        if os.path.isfile(src_lic):
+            add_file(z, src_lic, arc_lic, 0o644)
+    if os.path.isdir('docs/licenses'):
+        for f in sorted(os.listdir('docs/licenses')):
+            if f.startswith('.') or f == 'LICENSE.ADDITIONAL-TERMS.md':
+                continue
+            p = os.path.join('docs/licenses', f)
+            if os.path.isfile(p):
                 add_file(z, p, os.path.join('LICENSES', f), 0o644)
     for src_p, arc_p in (
         ('tools/preview/index.html', 'v23皮肤模板/preview.html'),

@@ -11,7 +11,7 @@ if [ ! -x "$JDK8/bin/javac" ] || [ ! -x "$JDK8/bin/jar" ]; then
     exit 1
 fi
 
-APP_VER=$(sed 's/[[:space:]]//g' ../../VERSION 2>/dev/null || echo "dev")
+APP_VER=$(sed 's/[[:space:]]//g' ../../tools/VERSION 2>/dev/null || echo "dev")
 [ -n "$APP_VER" ] || APP_VER="dev"
 
 rm -rf out && mkdir -p out/stubs out/gen/vwpopup out/classes

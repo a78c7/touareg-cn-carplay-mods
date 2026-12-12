@@ -14,5 +14,5 @@ jobs:
           go-version: '1.23'
       - name: Install native verification dependencies
         run: sudo apt-get update && sudo apt-get install -y cppcheck zlib1g-dev
-      - name: Run unified pre-release gate (tests/pre_release_check.sh)
-        run: CC=gcc sh tests/pre_release_check.sh
+      - name: Run unified pre-release gate (tools/tests/pre_release_check.sh)
+        run: CC=gcc sh tools/tests/pre_release_check.sh
