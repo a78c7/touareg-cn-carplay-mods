@@ -26,46 +26,15 @@ _OTA="${TAKEOVER_OTA_ROOT:-/mnt/ota}"
 _PERSIST="${TAKEOVER_PERSIST_ROOT:-/mnt/persist_new}"
 _SKIP_MOUNT="${TAKEOVER_SKIP_MOUNT:-0}"
 
-# 1) 固件校验（仅放行国行 15 寸 P 系）
-case "$RELEASE_VERSION" in
-    MH2p_CN_VWG36_P*) ;;
-    *)
-        echo "abort: built for CN VW Touareg P-series (MH2p_CN_VWG36_P*), this unit is '${RELEASE_VERSION:-unknown}'"
-        exit 0
-        ;;
-esac
-echo "firmware: $RELEASE_VERSION"
-
-# 2) 定位 U 盘根目录并确认可写
-USB_ROOT="$MEDIA_PATH"
-if [ -z "$USB_ROOT" ] && [ -n "$MOD_PATH" ]; then
-    _t1="${MOD_PATH%/Update}"
-    _t2="${_t1%/*}"
-    USB_ROOT="${_t2%/Mods}"
-fi
-if [ -z "$USB_ROOT" ] || [ ! -d "$USB_ROOT" ]; then
-    echo "abort: cannot determine writable USB root (MEDIA_PATH=$MEDIA_PATH MOD_PATH=$MOD_PATH)"
-    exit 0
-fi
-
-# 防呆：禁止同时将接管包与回滚包放进 Mods/
-if [ -d "$USB_ROOT/Mods/VW_ShopTakeover" ] && [ -d "$USB_ROOT/Mods/VW_ShopRollback" ]; then
-    echo "abort: DO NOT place VW_ShopTakeover and VW_ShopRollback in Mods/ at the same time!"
-    exit 0
-fi
-
-touch "$USB_ROOT/.takeover_write_test" 2>/dev/null
-if [ ! -e "$USB_ROOT/.takeover_write_test" ]; then
-    echo "abort: USB drive $USB_ROOT is write protected"
-    exit 0
-fi
-rm -f "$USB_ROOT/.takeover_write_test"
-
-# 3) 确保车机分区已挂载（绝不执行 mount -ur /mnt/app）
-if [ "$_SKIP_MOUNT" != "1" ]; then
-    [ ! -e "$_APP/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 "$_APP" 2>/dev/null || true
-    [ ! -e "$_OTA" ] && mount -t qnx6 /dev/mnanda0t177.16 "$_OTA" 2>/dev/null || true
-fi
+# ---- 目标路径 ----
+_BIN="$_APP/eso/bin"
+_APPS="$_APP/eso/bin/apps"
+_ENTRY="$_BIN/servicemgrmibhigh"
+_ENTRY0="$_BIN/servicemgrmibhigh0"
+_ORGAPP="$_BIN/servicemgrmibhigh_orgapp"
+_DIO="$_APPS/dio_manager"
+_DIO_ORG="$_APPS/dio_manager.org"
+_AK="$_APP/root/.ssh/authorized_keys"
 
 # ---- 工具函数（纯 QNX 6.6 兼容，不用 tr/wc/stat/find/sed -i/local） ----
 
@@ -115,15 +84,58 @@ files_match() {
     return 0
 }
 
-# ---- 目标路径 ----
-_BIN="$_APP/eso/bin"
-_APPS="$_APP/eso/bin/apps"
-_ENTRY="$_BIN/servicemgrmibhigh"
-_ENTRY0="$_BIN/servicemgrmibhigh0"
-_ORGAPP="$_BIN/servicemgrmibhigh_orgapp"
-_DIO="$_APPS/dio_manager"
-_DIO_ORG="$_APPS/dio_manager.org"
-_AK="$_APP/root/.ssh/authorized_keys"
+# 任意校验/防呆中止时，若当前非标准 ModKit 入口且存在 ELF servicemgrmibhigh0 或原厂 ELF servicemgrmibhigh，
+# 移除本轮临时解压的 $_PERSIST/servicemgrmibhigh.sh 触发上游 modkit_install.sh L107 保护性退出，
+# 防止 modkit_install.sh L116-136 在未完成备份与 dio_manager.org 还原的情况下覆写 servicemgrmibhigh（Issue #43）。
+abort_safe() {
+    echo "$1"
+    _as_modkit=0
+    if ! is_elf "$_ENTRY" && is_regular_nonlink "$_ENTRY" && grep -q "modkit_persist" "$_ENTRY" 2>/dev/null; then
+        _as_modkit=1
+    fi
+    if [ "$_as_modkit" != "1" ] && { is_elf "$_ENTRY0" || is_elf "$_ENTRY"; } && [ -f "$_PERSIST/servicemgrmibhigh.sh" ]; then
+        rm -f "$_PERSIST/servicemgrmibhigh.sh"
+        echo "safety guard: removed staged $_PERSIST/servicemgrmibhigh.sh to prevent partial ModKit entry overwrite"
+    fi
+    exit 0
+}
+
+# 1) 固件校验（仅放行国行 15 寸 P 系）
+case "$RELEASE_VERSION" in
+    MH2p_CN_VWG36_P*) ;;
+    *)
+        abort_safe "abort: built for CN VW Touareg P-series (MH2p_CN_VWG36_P*), this unit is '${RELEASE_VERSION:-unknown}'"
+        ;;
+esac
+echo "firmware: $RELEASE_VERSION"
+
+# 2) 确保车机分区已挂载（绝不执行 mount -ur /mnt/app）
+if [ "$_SKIP_MOUNT" != "1" ]; then
+    [ ! -e "$_APP/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 "$_APP" 2>/dev/null || true
+    [ ! -e "$_OTA" ] && mount -t qnx6 /dev/mnanda0t177.16 "$_OTA" 2>/dev/null || true
+fi
+
+# 3) 定位 U 盘根目录并确认可写
+USB_ROOT="$MEDIA_PATH"
+if [ -z "$USB_ROOT" ] && [ -n "$MOD_PATH" ]; then
+    _t1="${MOD_PATH%/Update}"
+    _t2="${_t1%/*}"
+    USB_ROOT="${_t2%/Mods}"
+fi
+if [ -z "$USB_ROOT" ] || [ ! -d "$USB_ROOT" ]; then
+    abort_safe "abort: cannot determine writable USB root (MEDIA_PATH=$MEDIA_PATH MOD_PATH=$MOD_PATH)"
+fi
+
+# 防呆：禁止同时将接管包与回滚包放进 Mods/
+if [ -d "$USB_ROOT/Mods/VW_ShopTakeover" ] && [ -d "$USB_ROOT/Mods/VW_ShopRollback" ]; then
+    abort_safe "abort: DO NOT place VW_ShopTakeover and VW_ShopRollback in Mods/ at the same time!"
+fi
+
+touch "$USB_ROOT/.takeover_write_test" 2>/dev/null
+if [ ! -e "$USB_ROOT/.takeover_write_test" ]; then
+    abort_safe "abort: USB drive $USB_ROOT is write protected"
+fi
+rm -f "$USB_ROOT/.takeover_write_test"
 
 echo "--- [1/5] Preflight verification (read-only) ---"
 
@@ -148,34 +160,33 @@ if [ "$_entry_is_elf" = "1" ] && [ "$_dio_is_elf" = "1" ] && [ "$_dio_sz" -ge 80
     exit 0
 fi
 
-# 5) 严格核验当前确为目标商业包现场
+# 5) 严格核验当前确为目标商业包现场（同时支持单层变体 B 与两层叠包合法态，Issue #43）
+_STACKED_TWO_LAYER=0
 if [ "$_entry_is_modkit" = "0" ]; then
     if [ "$_entry_is_elf" = "1" ]; then
-        echo "abort: unexpected state - servicemgrmibhigh is stock ELF while dio_manager is small (${_dio_sz} B). Nothing touched."
-        exit 0
+        abort_safe "abort: unexpected state - servicemgrmibhigh is stock ELF while dio_manager is small (${_dio_sz} B). Nothing touched."
     fi
     if ! is_regular_nonlink "$_ENTRY"; then
-        echo "abort: $_ENTRY missing or not a regular file. Nothing touched."
-        exit 0
+        abort_safe "abort: $_ENTRY missing or not a regular file. Nothing touched."
     fi
     if ! grep -q "servicemgrmibhigh_orgapp" "$_ENTRY" 2>/dev/null; then
-        echo "abort: $_ENTRY does not reference servicemgrmibhigh_orgapp (unknown third-party variant). Nothing touched."
-        exit 0
+        abort_safe "abort: $_ENTRY does not reference servicemgrmibhigh_orgapp (unknown third-party variant). Nothing touched."
     fi
-    if ! is_elf "$_ORGAPP"; then
-        echo "abort: $_ORGAPP is missing or NOT an ELF binary! Refusing to proceed."
-        exit 0
-    fi
-    _orgapp_sz=$(file_size "$_ORGAPP")
-    if [ "$_orgapp_sz" -lt 400000 ]; then
-        echo "abort: $_ORGAPP size (${_orgapp_sz} B) is unexpectedly small (<400000 B). Nothing touched."
-        exit 0
-    fi
-    echo "verified stock entry backup: $_ORGAPP (ELF, ${_orgapp_sz} B)"
+    if is_elf "$_ORGAPP"; then
+        _orgapp_sz=$(file_size "$_ORGAPP")
+        if [ "$_orgapp_sz" -lt 400000 ]; then
+            abort_safe "abort: $_ORGAPP size (${_orgapp_sz} B) is unexpectedly small (<400000 B). Nothing touched."
+        fi
+        echo "verified stock entry backup: $_ORGAPP (ELF, ${_orgapp_sz} B)"
 
-    if [ -e "$_ENTRY0" ] && ! is_elf "$_ENTRY0"; then
-        echo "abort: $_ENTRY0 already exists and is NOT an ELF binary. Nothing touched."
-        exit 0
+        if [ -e "$_ENTRY0" ] && { ! is_elf "$_ENTRY0" || [ "$(file_size "$_ENTRY0")" -lt 400000 ]; }; then
+            abort_safe "abort: $_ENTRY0 already exists and is NOT a valid stock ELF (>=400KB). Nothing touched."
+        fi
+    elif is_regular_nonlink "$_ORGAPP" && is_elf "$_ENTRY0" && [ "$(file_size "$_ENTRY0")" -ge 400000 ]; then
+        _STACKED_TWO_LAYER=1
+        echo "detected two-layer stacked shop entry: non-ELF $_ORGAPP ($(file_size "$_ORGAPP") B) + stock ELF $_ENTRY0 ($(file_size "$_ENTRY0") B)"
+    else
+        abort_safe "abort: $_ORGAPP is missing or NOT an ELF binary (and no valid stock ELF $_ENTRY0)! Refusing to proceed."
     fi
 fi
 
@@ -184,13 +195,11 @@ _NEED_RESTORE_DIO=0
 if [ "$_dio_is_elf" = "0" ] || [ "$_dio_sz" -lt 800000 ]; then
     _NEED_RESTORE_DIO=1
     if ! is_elf "$_DIO_ORG"; then
-        echo "abort: $_DIO is non-stock (${_dio_sz} B) but $_DIO_ORG is missing or NOT ELF! Nothing touched."
-        exit 0
+        abort_safe "abort: $_DIO is non-stock (${_dio_sz} B) but $_DIO_ORG is missing or NOT ELF! Nothing touched."
     fi
     _dio_org_sz=$(file_size "$_DIO_ORG")
     if [ "$_dio_org_sz" -lt 800000 ]; then
-        echo "abort: $_DIO_ORG size (${_dio_org_sz} B) is unexpectedly small (<800000 B). Nothing touched."
-        exit 0
+        abort_safe "abort: $_DIO_ORG size (${_dio_org_sz} B) is unexpectedly small (<800000 B). Nothing touched."
     fi
     echo "verified stock dio_manager backup: $_DIO_ORG (ELF, ${_dio_org_sz} B) vs current shop wrapper (${_dio_sz} B)"
 else
@@ -269,6 +278,19 @@ else
         fi
     fi
 
+    if [ "$_bk_ok" = "1" ] && [ "$_STACKED_TWO_LAYER" = "1" ]; then
+        echo "STACKED_TWO_LAYER=1" >> "$_mf"
+        cp -f "$_ORGAPP" "$BK_ORIG/servicemgrmibhigh_orgapp"
+        if ! files_match "$_ORGAPP" "$BK_ORIG/servicemgrmibhigh_orgapp"; then
+            echo "abort: backup verification failed for servicemgrmibhigh_orgapp! Nothing touched."
+            _bk_ok=0
+        else
+            echo "ORGAPP_SIZE=$(file_size "$BK_ORIG/servicemgrmibhigh_orgapp")" >> "$_mf"
+            echo "ORGAPP_CKSUM=$(file_cksum "$BK_ORIG/servicemgrmibhigh_orgapp")" >> "$_mf"
+            echo "backed up two-layer servicemgrmibhigh_orgapp ($(file_size "$BK_ORIG/servicemgrmibhigh_orgapp") B)"
+        fi
+    fi
+
     if [ "$_bk_ok" = "1" ] && [ "$_NEED_RESTORE_DIO" = "1" ]; then
         cp -f "$_DIO" "$BK_ORIG/dio_manager"
         if ! files_match "$_DIO" "$BK_ORIG/dio_manager"; then
@@ -296,7 +318,7 @@ else
     sync
     if [ "$_bk_ok" != "1" ]; then
         rm -f "$_mf"
-        exit 0
+        abort_safe "abort: USB backup failed verification! Nothing touched."
     fi
     echo "USB backup verified and synced: $BK_ORIG"
 fi
@@ -313,8 +335,7 @@ if [ "$_NEED_RESTORE_DIO" = "1" ]; then
     cp -f "$_DIO_ORG" "$_DIO.new"
     if ! is_elf "$_DIO.new" || ! files_match "$_DIO_ORG" "$_DIO.new"; then
         rm -f "$_DIO.new"
-        echo "abort: staging copy of dio_manager.org failed verification! Nothing touched."
-        exit 0
+        abort_safe "abort: staging copy of dio_manager.org failed verification! Nothing touched."
     fi
     chmod 755 "$_DIO.new"
     mv -f "$_DIO.new" "$_DIO"
@@ -323,7 +344,7 @@ if [ "$_NEED_RESTORE_DIO" = "1" ]; then
         echo "ERROR: dio_manager post-move verify failed, attempting auto-rollback of dio_manager!"
         cp -f "$BK_ORIG/dio_manager" "$_DIO.rb" && chmod 755 "$_DIO.rb" && mv -f "$_DIO.rb" "$_DIO"
         sync
-        exit 0
+        abort_safe "abort: dio_manager post-move verification failed!"
     fi
     _RESTORED_DIO_NOW=1
     echo "restored stock dio_manager ($(file_size "$_DIO") B); dio_manager.org preserved"
@@ -355,8 +376,8 @@ fi
 
 # 步骤 5/5：从 servicemgrmibhigh_orgapp 建立原厂 servicemgrmibhigh0，交由后续 modkit_install.sh 自动挂载标准入口
 echo "--- [5/5] Staging stock servicemgrmibhigh0 for ModKit handoff ---"
-if is_elf "$_ENTRY0"; then
-    echo "servicemgrmibhigh0 already ELF ($(file_size "$_ENTRY0") B), keeping as-is"
+if is_elf "$_ENTRY0" && [ "$(file_size "$_ENTRY0")" -ge 400000 ]; then
+    echo "servicemgrmibhigh0 already stock ELF ($(file_size "$_ENTRY0") B), keeping as-is"
 else
     cp -f "$_ORGAPP" "$_ENTRY0.new"
     if ! is_elf "$_ENTRY0.new" || ! files_match "$_ORGAPP" "$_ENTRY0.new"; then
@@ -365,8 +386,7 @@ else
             echo "rolling back dio_manager to keep pre-takeover state consistent..."
             cp -f "$BK_ORIG/dio_manager" "$_DIO.rb" && chmod 755 "$_DIO.rb" && mv -f "$_DIO.rb" "$_DIO" && sync
         fi
-        echo "abort: staging copy of servicemgrmibhigh_orgapp failed verification!"
-        exit 0
+        abort_safe "abort: staging copy of servicemgrmibhigh_orgapp failed verification!"
     fi
     chmod 755 "$_ENTRY0.new"
     mv -f "$_ENTRY0.new" "$_ENTRY0"
@@ -377,8 +397,7 @@ else
             echo "rolling back dio_manager to keep pre-takeover state consistent..."
             cp -f "$BK_ORIG/dio_manager" "$_DIO.rb" && chmod 755 "$_DIO.rb" && mv -f "$_DIO.rb" "$_DIO" && sync
         fi
-        echo "abort: servicemgrmibhigh0 post-move verification failed!"
-        exit 0
+        abort_safe "abort: servicemgrmibhigh0 post-move verification failed!"
     fi
     echo "created stock ELF $_ENTRY0 ($(file_size "$_ENTRY0") B); servicemgrmibhigh_orgapp preserved"
 fi

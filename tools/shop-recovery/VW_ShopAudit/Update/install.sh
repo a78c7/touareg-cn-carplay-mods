@@ -314,11 +314,19 @@ F1="$OUT/01_boot_entry.txt"
     elif [ "$_entry_elf" = "0" ] && [ ! -f "$_entry0" ]; then
         echo "servicemgrmibhigh0: MISSING (upstream modkit_install.sh will abort with 'unknown patch state')"
         add_warn "servicemgrmibhigh0 is MISSING while servicemgrmibhigh is non-ELF (blocks ModKit Persist)"
-        if [ -f "$_orgapp" ]; then
-            if is_elf "$_orgapp"; then
-                echo "servicemgrmibhigh_orgapp: ELF ($(file_size_bytes "$_orgapp") B)"
-            else
-                echo "servicemgrmibhigh_orgapp: NOT ELF ($(file_size_bytes "$_orgapp") B)"
+    fi
+
+    if [ "$_entry_elf" = "0" ] && [ -f "$_orgapp" ]; then
+        if is_elf "$_orgapp"; then
+            echo "servicemgrmibhigh_orgapp: ELF ($(file_size_bytes "$_orgapp") B)"
+        else
+            echo "servicemgrmibhigh_orgapp: NOT ELF ($(file_size_bytes "$_orgapp") B)"
+            if [ "$_entry0_elf" = "1" ]; then
+                if grep -q "modkit_persist" "$_entry" 2>/dev/null; then
+                    echo "note: residual non-ELF servicemgrmibhigh_orgapp alongside active ModKit entry + stock ELF servicemgrmibhigh0"
+                else
+                    add_warn "two-layer stacked entry: servicemgrmibhigh_orgapp is non-ELF while servicemgrmibhigh0 is stock ELF"
+                fi
             fi
         fi
     fi
@@ -410,6 +418,12 @@ F1="$OUT/01_boot_entry.txt"
         echo ""
         echo "-- servicemgrmibhigh0 content (sanitized, first 60 lines) --"
         dump_sanitized "$_entry0" 60
+    fi
+
+    if [ -f "$_orgapp" ] && ! is_elf "$_orgapp"; then
+        echo ""
+        echo "-- servicemgrmibhigh_orgapp content (sanitized, first 60 lines) --"
+        dump_sanitized "$_orgapp" 60
     fi
 
     if [ -e "$_bin/del" ]; then

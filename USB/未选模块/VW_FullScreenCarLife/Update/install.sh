@@ -58,7 +58,14 @@ stock)
     if [ "$(vh_state $MOD_PATH/backup/viewhandler_cl.new.zip)" != "patched" ]; then
         echo "abort: patching failed, nothing touched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
     fi
-    cp -v $MOD_PATH/backup/viewhandler_cl.new.zip $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH
+    rm -f $VH.new
+    cp -v $MOD_PATH/backup/viewhandler_cl.new.zip $VH.new
+    sync
+    if [ "$(vh_state $VH.new)" != "patched" ]; then
+        rm -f $VH.new; sync
+        echo "abort: staging copy to /mnt/app failed verification, original untouched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
+    fi
+    chmod 644 $VH.new && mv -f $VH.new $VH
     sync
     if [ "$(vh_state $VH)" != "patched" ]; then
         echo "copy failed, restoring original"; cp -v $BK_VH $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH; sync; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0

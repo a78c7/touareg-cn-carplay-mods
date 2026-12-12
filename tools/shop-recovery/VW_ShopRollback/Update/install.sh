@@ -18,40 +18,15 @@ echo "=== VW_ShopRollback (restore original pre-takeover backup, Issue #16) ==="
 
 _APP="${TAKEOVER_APP_ROOT:-/mnt/app}"
 _OTA="${TAKEOVER_OTA_ROOT:-/mnt/ota}"
+_PERSIST="${TAKEOVER_PERSIST_ROOT:-/mnt/persist_new}"
 _SKIP_MOUNT="${TAKEOVER_SKIP_MOUNT:-0}"
 
-# 1) 固件校验
-case "$RELEASE_VERSION" in
-    MH2p_CN_VWG36_P*) ;;
-    *)
-        echo "abort: built for CN VW Touareg P-series (MH2p_CN_VWG36_P*), this unit is '${RELEASE_VERSION:-unknown}'"
-        exit 0
-        ;;
-esac
-echo "firmware: $RELEASE_VERSION"
-
-# 2) 定位 U 盘根目录
-USB_ROOT="$MEDIA_PATH"
-if [ -z "$USB_ROOT" ] && [ -n "$MOD_PATH" ]; then
-    _t1="${MOD_PATH%/Update}"
-    _t2="${_t1%/*}"
-    USB_ROOT="${_t2%/Mods}"
-fi
-if [ -z "$USB_ROOT" ] || [ ! -d "$USB_ROOT" ]; then
-    echo "abort: cannot determine USB root (MEDIA_PATH=$MEDIA_PATH MOD_PATH=$MOD_PATH)"
-    exit 0
-fi
-
-# 防呆：禁止同时放置接管包与回滚包
-if [ -d "$USB_ROOT/Mods/VW_ShopTakeover" ] && [ -d "$USB_ROOT/Mods/VW_ShopRollback" ]; then
-    echo "abort: DO NOT place VW_ShopTakeover and VW_ShopRollback in Mods/ at the same time!"
-    exit 0
-fi
-
-if [ "$_SKIP_MOUNT" != "1" ]; then
-    [ ! -e "$_APP/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 "$_APP" 2>/dev/null || true
-    [ ! -e "$_OTA" ] && mount -t qnx6 /dev/mnanda0t177.16 "$_OTA" 2>/dev/null || true
-fi
+_BIN="$_APP/eso/bin"
+_APPS="$_APP/eso/bin/apps"
+_ENTRY="$_BIN/servicemgrmibhigh"
+_ENTRY0="$_BIN/servicemgrmibhigh0"
+_ORGAPP="$_BIN/servicemgrmibhigh_orgapp"
+_DIO="$_APPS/dio_manager"
 
 # ---- 工具函数 ----
 is_symlink() {
@@ -104,50 +79,94 @@ manifest_val() {
     awk -F= -v k="$2" '$1 == k { sub(/\r$/, "", $2); print $2; exit }' "$1" 2>/dev/null
 }
 
+# 任意校验/防呆中止时，若车机非标准 ModKit 入口且存在 ELF servicemgrmibhigh0 或原厂 ELF servicemgrmibhigh，
+# 移除本轮临时解压的 $_PERSIST/servicemgrmibhigh.sh，防止同轮 modkit_install.sh 零备份覆写入口（Issue #43）。
+abort_safe() {
+    echo "$1"
+    _as_modkit=0
+    if ! is_elf "$_ENTRY" && is_regular_nonlink "$_ENTRY" && grep -q "modkit_persist" "$_ENTRY" 2>/dev/null; then
+        _as_modkit=1
+    fi
+    if [ "$_as_modkit" != "1" ] && { is_elf "$_ENTRY0" || is_elf "$_ENTRY"; } && [ -f "$_PERSIST/servicemgrmibhigh.sh" ]; then
+        rm -f "$_PERSIST/servicemgrmibhigh.sh"
+        echo "safety guard: removed staged $_PERSIST/servicemgrmibhigh.sh to prevent partial ModKit entry overwrite"
+    fi
+    exit 0
+}
+
+# 1) 固件校验
+case "$RELEASE_VERSION" in
+    MH2p_CN_VWG36_P*) ;;
+    *)
+        abort_safe "abort: built for CN VW Touareg P-series (MH2p_CN_VWG36_P*), this unit is '${RELEASE_VERSION:-unknown}'"
+        ;;
+esac
+echo "firmware: $RELEASE_VERSION"
+
+if [ "$_SKIP_MOUNT" != "1" ]; then
+    [ ! -e "$_APP/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 "$_APP" 2>/dev/null || true
+    [ ! -e "$_OTA" ] && mount -t qnx6 /dev/mnanda0t177.16 "$_OTA" 2>/dev/null || true
+fi
+
+# 2) 定位 U 盘根目录
+USB_ROOT="$MEDIA_PATH"
+if [ -z "$USB_ROOT" ] && [ -n "$MOD_PATH" ]; then
+    _t1="${MOD_PATH%/Update}"
+    _t2="${_t1%/*}"
+    USB_ROOT="${_t2%/Mods}"
+fi
+if [ -z "$USB_ROOT" ] || [ ! -d "$USB_ROOT" ]; then
+    abort_safe "abort: cannot determine USB root (MEDIA_PATH=$MEDIA_PATH MOD_PATH=$MOD_PATH)"
+fi
+
+# 防呆：禁止同时放置接管包与回滚包
+if [ -d "$USB_ROOT/Mods/VW_ShopTakeover" ] && [ -d "$USB_ROOT/Mods/VW_ShopRollback" ]; then
+    abort_safe "abort: DO NOT place VW_ShopTakeover and VW_ShopRollback in Mods/ at the same time!"
+fi
+
 # ---- 校验 U 盘备份完整性 ----
 BK_ORIG="$USB_ROOT/ShopBackup/orig"
 MF="$BK_ORIG/MANIFEST.txt"
-_BIN="$_APP/eso/bin"
-_APPS="$_APP/eso/bin/apps"
-_ENTRY="$_BIN/servicemgrmibhigh"
-_ENTRY0="$_BIN/servicemgrmibhigh0"
-_ORGAPP="$_BIN/servicemgrmibhigh_orgapp"
-_DIO="$_APPS/dio_manager"
 
 echo "--- [1/4] Verifying USB backup & target integrity ---"
 
 if [ ! -f "$MF" ]; then
-    echo "abort: backup manifest $MF not found! Please use the SAME USB drive that ran VW_ShopTakeover."
-    exit 0
+    abort_safe "abort: backup manifest $MF not found! Please use the SAME USB drive that ran VW_ShopTakeover."
 fi
 
 _bk_fw=$(manifest_val "$MF" "RELEASE_VERSION")
 if [ -n "$_bk_fw" ] && [ "$_bk_fw" != "$RELEASE_VERSION" ]; then
-    echo "abort: backup firmware ($_bk_fw) does not match this unit ($RELEASE_VERSION)! Refusing cross-unit restore."
-    exit 0
+    abort_safe "abort: backup firmware ($_bk_fw) does not match this unit ($RELEASE_VERSION)! Refusing cross-unit restore."
 fi
 
-# 确认车机上 servicemgrmibhigh_orgapp 仍完好（旧商业脚本依赖它拉起车机服务）
-if ! is_elf "$_ORGAPP" || [ "$(file_size "$_ORGAPP")" -lt 400000 ]; then
-    echo "abort: $_ORGAPP is missing or invalid ELF on car! Refusing to restore script that invokes it."
-    exit 0
+_STACKED_TWO_LAYER=$(manifest_val "$MF" "STACKED_TWO_LAYER")
+# 确认底层启动链完好（单层要求 servicemgrmibhigh_orgapp 为原厂 ELF；两层叠包要求 _orgapp 为普通文件且 servicemgrmibhigh0 为原厂 ELF）
+if [ "$_STACKED_TWO_LAYER" = "1" ]; then
+    if ! is_regular_nonlink "$_ORGAPP"; then
+        abort_safe "abort: two-layer rollback requires $_ORGAPP to remain present on car!"
+    fi
+    if ! is_elf "$_ENTRY0" || [ "$(file_size "$_ENTRY0")" -lt 400000 ]; then
+        abort_safe "abort: two-layer rollback requires stock ELF $_ENTRY0 (>=400KB) on car!"
+    fi
+    echo "verified two-layer target chain: $_ORGAPP ($(file_size "$_ORGAPP") B) + stock ELF $_ENTRY0 ($(file_size "$_ENTRY0") B)"
+else
+    if ! is_elf "$_ORGAPP" || [ "$(file_size "$_ORGAPP")" -lt 400000 ]; then
+        abort_safe "abort: $_ORGAPP is missing or invalid ELF on car! Refusing to restore script that invokes it."
+    fi
 fi
 
 # 校验备份的 servicemgrmibhigh 脚本
 _BK_ENTRY="$BK_ORIG/servicemgrmibhigh"
 if ! is_regular_nonlink "$_BK_ENTRY" || is_elf "$_BK_ENTRY"; then
-    echo "abort: backup $_BK_ENTRY missing or invalid."
-    exit 0
+    abort_safe "abort: backup $_BK_ENTRY missing or invalid."
 fi
 if ! grep -q "servicemgrmibhigh_orgapp" "$_BK_ENTRY" 2>/dev/null; then
-    echo "abort: backup $_BK_ENTRY does not reference servicemgrmibhigh_orgapp."
-    exit 0
+    abort_safe "abort: backup $_BK_ENTRY does not reference servicemgrmibhigh_orgapp."
 fi
 _exp_sm_sz=$(manifest_val "$MF" "SERVICEMGR_SIZE")
 _cur_sm_sz=$(file_size "$_BK_ENTRY")
 if [ -n "$_exp_sm_sz" ] && [ "$_exp_sm_sz" != "$_cur_sm_sz" ]; then
-    echo "abort: backup servicemgrmibhigh size mismatch (expected=$_exp_sm_sz actual=$_cur_sm_sz)."
-    exit 0
+    abort_safe "abort: backup servicemgrmibhigh size mismatch (expected=$_exp_sm_sz actual=$_cur_sm_sz)."
 fi
 _exp_sm_crc=$(manifest_val "$MF" "SERVICEMGR_CKSUM")
 if [ -n "$_exp_sm_crc" ] && command -v cksum >/dev/null 2>&1; then
@@ -156,8 +175,7 @@ if [ -n "$_exp_sm_crc" ] && command -v cksum >/dev/null 2>&1; then
         *)
             _cur_sm_crc=$(file_cksum "$_BK_ENTRY")
             if [ "$_exp_sm_crc" != "$_cur_sm_crc" ]; then
-                echo "abort: backup servicemgrmibhigh checksum mismatch!"
-                exit 0
+                abort_safe "abort: backup servicemgrmibhigh checksum mismatch!"
             fi
             ;;
     esac
@@ -171,13 +189,11 @@ _exp_dio_sz=$(manifest_val "$MF" "DIO_SIZE")
 if [ -n "$_exp_dio_sz" ]; then
     _HAS_BK_DIO=1
     if ! is_regular_nonlink "$_BK_DIO"; then
-        echo "abort: manifest records dio_manager backup but $_BK_DIO is missing!"
-        exit 0
+        abort_safe "abort: manifest records dio_manager backup but $_BK_DIO is missing!"
     fi
     _cur_dio_sz=$(file_size "$_BK_DIO")
     if [ "$_exp_dio_sz" != "$_cur_dio_sz" ]; then
-        echo "abort: backup dio_manager size mismatch (expected=$_exp_dio_sz actual=$_cur_dio_sz)."
-        exit 0
+        abort_safe "abort: backup dio_manager size mismatch (expected=$_exp_dio_sz actual=$_cur_dio_sz)."
     fi
     _exp_dio_crc=$(manifest_val "$MF" "DIO_CKSUM")
     if [ -n "$_exp_dio_crc" ] && command -v cksum >/dev/null 2>&1; then
@@ -186,8 +202,7 @@ if [ -n "$_exp_dio_sz" ]; then
             *)
                 _cur_dio_crc=$(file_cksum "$_BK_DIO")
                 if [ "$_exp_dio_crc" != "$_cur_dio_crc" ]; then
-                    echo "abort: backup dio_manager checksum mismatch!"
-                    exit 0
+                    abort_safe "abort: backup dio_manager checksum mismatch!"
                 fi
                 ;;
         esac
@@ -207,8 +222,7 @@ if [ "$_HAS_BK_DIO" = "1" ]; then
     cp -f "$_BK_DIO" "$_DIO.rb"
     if ! files_match "$_BK_DIO" "$_DIO.rb"; then
         rm -f "$_DIO.rb"
-        echo "abort: failed to stage dio_manager backup on /mnt/app!"
-        exit 0
+        abort_safe "abort: failed to stage dio_manager backup on /mnt/app!"
     fi
     chmod 755 "$_DIO.rb"
     mv -f "$_DIO.rb" "$_DIO"
@@ -218,13 +232,16 @@ else
     echo "skipped (dio_manager was not replaced during takeover)"
 fi
 
-# 步骤 3/4：恢复原商业启动脚本 servicemgrmibhigh，并在验证通过后移除 servicemgrmibhigh0
-echo "--- [3/4] Restoring backed-up servicemgrmibhigh & removing servicemgrmibhigh0 ---"
+# 步骤 3/4：恢复原商业启动脚本 servicemgrmibhigh，并在验证通过后阻止后续 ModKit 再次覆写
+if [ "$_STACKED_TWO_LAYER" = "1" ]; then
+    echo "--- [3/4] Restoring backed-up servicemgrmibhigh (preserving stock ELF servicemgrmibhigh0) ---"
+else
+    echo "--- [3/4] Restoring backed-up servicemgrmibhigh & removing servicemgrmibhigh0 ---"
+fi
 cp -f "$_BK_ENTRY" "$_ENTRY.rb"
 if ! files_match "$_BK_ENTRY" "$_ENTRY.rb"; then
     rm -f "$_ENTRY.rb"
-    echo "abort: failed to stage servicemgrmibhigh backup on /mnt/app!"
-    exit 0
+    abort_safe "abort: failed to stage servicemgrmibhigh backup on /mnt/app!"
 fi
 chmod 755 "$_ENTRY.rb"
 mv -f "$_ENTRY.rb" "$_ENTRY"
@@ -235,9 +252,17 @@ if ! files_match "$_BK_ENTRY" "$_ENTRY"; then
     exit 0
 fi
 
-# 确认还原后的 servicemgrmibhigh 与原厂 servicemgrmibhigh_orgapp 均完整后，移除接管时新建的 servicemgrmibhigh0
-# 这样后续 modkit_install.sh 会报 'error: unknown patch state' 并中止，不会再覆写刚还原的脚本！
-if [ -e "$_ENTRY0" ]; then
+# 确认还原后的 servicemgrmibhigh 完整后阻止后续 modkit_install.sh 再次覆写：
+# - 单层变体 B：移除接管时新建的 servicemgrmibhigh0（modkit_install.sh L127 报 'unknown patch state' 退出）；
+# - 两层叠包：绝不删除原厂 ELF servicemgrmibhigh0（旧链 servicemgrmibhigh -> _orgapp -> servicemgrmibhigh0 依赖它启动），
+#   改为移除本轮临时解压的 $_PERSIST/servicemgrmibhigh.sh（触发 modkit_install.sh L107 保护性退出）。
+if [ "$_STACKED_TWO_LAYER" = "1" ]; then
+    echo "two-layer rollback: preserving stock ELF $_ENTRY0"
+    if [ -f "$_PERSIST/servicemgrmibhigh.sh" ]; then
+        rm -f "$_PERSIST/servicemgrmibhigh.sh"
+        echo "removed staged $_PERSIST/servicemgrmibhigh.sh (expected: modkit_install.sh will abort at L107 so restored entry stays intact)"
+    fi
+elif [ -e "$_ENTRY0" ]; then
     rm -f "$_ENTRY0"
     echo "removed $_ENTRY0 (expected: modkit_install.sh will report 'unknown patch state' next so restored entry stays intact)"
 fi
@@ -252,5 +277,9 @@ else
 fi
 
 sync
-echo "=== VW_ShopRollback done (NOTE: 'error: unknown patch state' at end of _ModKit_Update.log is EXPECTED & protects your rollback) ==="
+if [ "$_STACKED_TWO_LAYER" = "1" ]; then
+    echo "=== VW_ShopRollback done (NOTE: 'error: servicemgrmibhigh.sh not found' at end of _ModKit_Update.log is EXPECTED & protects your two-layer rollback) ==="
+else
+    echo "=== VW_ShopRollback done (NOTE: 'error: unknown patch state' at end of _ModKit_Update.log is EXPECTED & protects your rollback) ==="
+fi
 echo "=== Tip: if you previously installed VW_HUD_1~5, also uninstall VW_HUD_1~5 via Configurator to avoid conflict with .j ==="

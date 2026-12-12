@@ -49,9 +49,17 @@ if [ -n "$VP" ]; then
         rm -f $REV_OUT
         $VP revert $VH $P $REV_OUT
         if [ "$(vh_state $REV_OUT)" = "stock" ]; then
-            cp -v $REV_OUT $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH
+            rm -f $VH.new
+            cp -v $REV_OUT $VH.new
             sync
-            echo "viewhandler.zip CarLife now: $(vh_state $VH)"
+            if [ "$(vh_state $VH.new)" = "stock" ]; then
+                chmod 644 $VH.new && mv -f $VH.new $VH
+                sync
+                echo "viewhandler.zip CarLife now: $(vh_state $VH)"
+            else
+                rm -f $VH.new; sync
+                echo "staging copy to /mnt/app failed verification, viewhandler.zip not touched"
+            fi
         else
             echo "revert failed, viewhandler.zip not touched"
         fi

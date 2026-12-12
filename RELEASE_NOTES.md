@@ -27,20 +27,20 @@
   - **越野罗盘真航向角与非空悬降级（`ExtraDSI.java` + `Dash.java` + `dash.c`）**：接入实车实锤 `DSIPositionInformation.directionAngle`（`0°～359°`，同步输出第 52 项遥测 `heading`/`航向` 及 `bus.heading`、`bus.ready.heading`），订阅 `ATTR_TADVIEWOPTIONS` 输出 `incok`/`bus.ready.incline`，无空悬车型俯仰/侧倾自动降级不显示假 `0°`。
   - **原厂 360 低速转向联动（`TurnAssist360.java`）**：缓存 400ms 实车 `blinkingState` 脉冲并设 **1.2s 去抖保持窗**（≥2 脉冲或持续 ≥600ms 触发，屏蔽高速 3 闪 `highwayBlinkingState` 与双闪后 2s 锁）；仅限前进挡（`D/S/M/E/B`）且车速 `≤ 15 km/h` 生效，挂倒挡主动放弃控制权不误关倒车影像，原地静止超 15s 自动收起并锁定当前红灯停滞周期（直到灭灯或车辆重新起步解除），手动关屏后锁定当前周期并进入 15s 冷却，单次结束冷却 2.5s；主控路径直调实车字节码实锤的 `DSICarParkingSystem.setPDCPLASystemState`（纯 VPS 车型自动回退 `setVPSSystemState`），并基于真实泊车硬件态（`pdcActive / vpsActive / disp0Has17`）设置关闭卡死超 3s 兜底与会话级熔断，不以退出后常驻 Display 0 `[16]` 误触发熔断。
 - **无线控制台、黑胶选装皮肤、桌面配置器与 U 盘脚本加固（`src/touareg_netd/` + `tools/configurator/` + `tools/preview/` + `USB/`）**：
-  - **`touareg_netd` 瘦身与安全硬化**：切除 12 个已完结 Discussion #19 `wpa_ctrl` 诊断探测（含 1.8s 阻塞抓包），保留核心零杀进程热注入与 `our_managed` 保护；新增 Fail-Safe 行车锁（车速信号未知时对 OTA 上传/回滚/软重启要求显式确认 `X-Confirm-Parked: 1`）、客户端 `O_NONBLOCK` 防慢连接拖死、`/var/run/touareg_app.lock` 跨进程 `flock`、`CLOCK_MONOTONIC` 计时、无偏随机 PIN 与 `auto_ss_off`/`turn_360_on` 硬件能力门控开关；自动清理 13 项退役开关（含 `gles60_mode`）。
+  - **`touareg_netd` 瘦身、安全硬化与社区实车排障补盲（Issue #14 / Discussion #35）**：切除 12 个已完结 Discussion #19 `wpa_ctrl` 诊断探测（含 1.8s 阻塞抓包），保留核心零杀进程热注入与 `our_managed` 保护；新增 Fail-Safe 行车锁（车速信号未知时对 OTA 上传/回滚/软重启要求显式确认 `X-Confirm-Parked: 1`）、客户端 `O_NONBLOCK` 防慢连接拖死、`/var/run/touareg_app.lock` 跨进程 `flock`、`CLOCK_MONOTONIC` 计时、无偏随机 PIN 与 `auto_ss_off`/`turn_360_on` 硬件能力门控开关；自动清理 13 项退役开关（含 `gles60_mode`）；`/api/diag` 采集 `sloginfo` 过滤 4 类高频 1Hz/5s 心跳噪声（保留异常逃生阀）并将读取上限提至 `8 MB` / 超时 `2.5s` 且显式标出 `read_capped` 截断；`/api/live` 文件回退路径补齐 `CLOCK_MONOTONIC` 帧号 `n=` 递增活性判定，免疫 1970→2026 授时跳变误报离线。
   - **公开版黑胶音乐皮肤选装化（`tools/preview/vinyl_music_theme.js`）**：保持默认经典全屏导航不变，在桌面「改装设置」新增「可选装：黑胶音乐皮肤」开关，固定 `blurOpt` 与 `coverSpin.alpha = 1.0` 彻底根治播放/暂停毛玻璃亮度闪烁，并在界面与说明中显式提示「约 0.5 秒歌词延迟」。
-  - **桌面配置器瘦身与 U 盘脚本原子化**：删除配置器内嵌的 ~2,850 行重复预览文件，统一读取发布包 `v23皮肤模板/`；全仓统一单一版本真相源 `VERSION`；删除 2 个空 `Post/` 目录（每次 U 盘刷机省 ~40s）；全套 `USB/**/*.sh` 升级原子 `.new -> mv` 写入、`VW_HUD_2` 仅安全退役自有 Bundle 98 绝不触碰 99 号槽位、`VW_WiFi_Dev` 独立隔离无线 `sshd`（不误杀有线 `172.16.250.248:2012` SSH）并快照还原 `pf` 防火墙规则。
+  - **桌面配置器瘦身、HUD 车道哨兵修复与 U 盘/商改脚本原子化（Discussion #35 / Issue #42 / Issue #43）**：删除配置器内嵌的 ~2,850 行重复预览文件，统一读取发布包 `v23皮肤模板/`；全仓统一单一版本真相源 `VERSION`；删除 2 个空 `Post/` 目录（每次 U 盘刷机省 ~40s）；修复 `Lane.resolveMainAngle()` 处理非推荐车道 `dir=1000` 哨兵值时误算非法 BAP 字节导致 HUD 缺箭头的缺陷；全套 `USB/**/*.sh` 升级原子 `.new -> mv` 写入（`VW_FullScreenCarPlay`/`CarLife` 改先写 `$VH.new` 落盘验补丁成功后再覆盖原厂 `viewhandler.zip`，防止首刷碰松 U 盘破坏原包）、`VW_HUD_2` 仅安全退役自有 Bundle 98 绝不触碰 99 号槽位、`VW_WiFi_Dev` 独立隔离无线 `sshd`（不误杀有线 `172.16.250.248:2012` SSH）并快照还原 `pf` 防火墙规则；商改三件套（`VW_ShopTakeover`/`Rollback`/`Audit`）补齐双层嵌套入口支持、`abort_safe` 中止保护与回滚保留原厂 `servicemgrmibhigh0`（沙盒扩至 16 场景）。
 - **全套测试、QNX ABI 与 J9 字节码自动化门禁（`tests/` + `tools/check_{qnx_abi,j9_jar}.py` + `.github/workflows/`）**：
   - 新增 `test_vhpatch`（ASan+UBSan，验证双 Profile 独立安装/共存/无损回滚与 `tag` 保护）、多线程 Seqlock SHM 5,000 次并发无损压测、黑胶皮肤 0 闪烁与持久化 `bus` 回归测试、`bundles.properties` 99 号槽位保护沙盒测试；新增 `check_qnx_abi.py` 与 `check_j9_jar.py` 并统一 CI 与本地 `tests/pre_release_check.sh` 唯一门禁。
-- **车机核心产物校验和与验证（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`、`clusterd` `libsocket`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 14 场景商改沙盒全量门禁）**：
+- **车机核心产物校验和与验证（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 `libz`/0 直接 `gl*`、`clusterd` `libsocket`、Java `48.0` Foundation 1.1、Host ASan+UBSan 6 套件、Go `-race`、`cppcheck` 与 16 场景商改沙盒全量门禁）**：
   - `cl_render`（`1,514,060 B`）：`284abff1c0878ec6aa406cfef8ec6cc5c4e652033d4ed90f6cd0fdaa84e37e45`
-  - `touareg_netd`（`186,300 B`）：`16e67e635d31e39fbb3d5ab9029f6012372050ce4b9d9da716b385955ab0f5b2`
+  - `touareg_netd`（`186,304 B`）：`408d243ae13bc39bcb602a036a5e5dd973b25cf8ea99a17a24572939f5b0be8f`
   - `clusterd`（`26,364 B`）：`29f14796b71f2573457dcdb57be392f41ef7cc36c1cdd2569551a1f2f3d4e708`
   - `cl_probe.so`（`50,984 B`）：`877386a8f07ed93b05d9d1873341f86ee0384fe7b1bfc24d83082cb2e6eb04f1`
   - `vhpatch`（`63,048 B`）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `vhpatch_carlife`（`63,048 B`，与 `vhpatch` 同源码自动按 `argv[0]` 切 Profile）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
   - `carlife_probe.so`（`29,992 B`）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
-  - `VWClusterNav_v6.jar`（`113,500 B`）：`ddeecd5afb7b4a084db6bfecdb16aa1e34e7753e2e4eb078608edba0a5b4d210`
+  - `VWClusterNav_v6.jar`（`113,657 B`）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
   - `VWPopupFilter.jar`（`5,626 B`）：`e75314ba94f9fc7d4a6ba0568f9e27f0361c4700ce95bcaa5186c419518ddaf6`
   - 发布压缩包（`touareg-cn-carplay-mods-v25.0.zip`、`touareg-ota-v25.0.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
 

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utime.h>
 
 #include "src/touareg_netd/touareg_netd.c"
 
@@ -426,6 +427,110 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "rspd=83.1") != NULL);
         assert(strstr(resp, "cab=24.5") != NULL);
         assert(strstr(resp, "\"accent\":\"#22d3ee\"") != NULL);
+
+        /* 11b) Discussion #35: 1970->2026 GPS 授时跳变导致 st_mtime 严重落后 now 时，
+         *      凭借 CLOCK_MONOTONIC 追踪帧号 n= 进度仍准确判活；真正停更陈旧文件仍判离线。 */
+        {
+            struct utimbuf ut;
+            ut.actime = (time_t)100;
+            ut.modtime = (time_t)100;
+            assert(utime(st_path, &ut) == 0);
+            /* 刚经历跳变的宽限期内：仍应判活 */
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":true") != NULL);
+            assert(strstr(resp, "rspd=83.1") != NULL);
+
+            /* 生产者写入新帧 n=8 且文件 mtime 仍停在 1970：观测到 n 递增，继续判活 */
+            sf = fopen(st_path, "w");
+            assert(sf != NULL);
+            fputs("n=8 pok=0 tqok=0 spd=52.0 rspd=50.4 yaw=1.1 cab=23.0\n", sf);
+            fclose(sf);
+            ut.actime = (time_t)101;
+            ut.modtime = (time_t)101;
+            assert(utime(st_path, &ut) == 0);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":true") != NULL);
+            assert(strstr(resp, "rspd=50.4") != NULL);
+
+            /* 全新路径上真正陈旧的离线文件（mtime=now-60 且 n 不变）：两次请求均必须判离线 */
+            char stale_path[320];
+            snprintf(stale_path, sizeof(stale_path), "%s/dash_stale.state", tmpdir);
+            sf = fopen(stale_path, "w");
+            assert(sf != NULL);
+            fputs("n=500 spd=0.0 rspd=0.0\n", sf);
+            fclose(sf);
+            ut.actime = time(NULL) - 60;
+            ut.modtime = ut.actime;
+            assert(utime(stale_path, &ut) == 0);
+            setenv("NETD_DASH_STATE_PATH", stale_path, 1);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":false") != NULL);
+            assert(strstr(resp, "\"raw\":\"\"") != NULL);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":false") != NULL);
+            assert(strstr(resp, "\"raw\":\"\"") != NULL);
+
+            /* 反例 1：14s 陈旧文件经 /api/live (15s窗) 读取后，绝不可污染 driving_lock_state (5s窗) */
+            char old14_path[320];
+            snprintf(old14_path, sizeof(old14_path), "%s/dash_old14.state", tmpdir);
+            sf = fopen(old14_path, "w");
+            assert(sf != NULL);
+            fputs("n=100 spd=0.0 rspd=0.0\n", sf);
+            fclose(sf);
+            ut.actime = time(NULL) - 14;
+            ut.modtime = ut.actime;
+            assert(utime(old14_path, &ut) == 0);
+            setenv("NETD_DASH_STATE_PATH", old14_path, 1);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":true") != NULL);
+            assert(driving_lock_state() == -1);
+
+            /* 反例 2：先前观测过 n=8 后经历超窗盲区（模拟 SHM 切回或长暂停），遇到停更 60s 的 n=50 必须判离线 */
+            setenv("NETD_DASH_STATE_PATH", st_path, 1);
+            sf = fopen(st_path, "w");
+            assert(sf != NULL);
+            fputs("n=8 spd=0.0 rspd=0.0\n", sf);
+            fclose(sf);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":true") != NULL);
+            assert(g_dash_mon_last_obs_ms > 20000ULL);
+            g_dash_mon_last_obs_ms -= 20000ULL;
+            sf = fopen(st_path, "w");
+            assert(sf != NULL);
+            fputs("n=50 spd=0.0 rspd=0.0\n", sf);
+            fclose(sf);
+            ut.actime = time(NULL) - 60;
+            ut.modtime = ut.actime;
+            assert(utime(st_path, &ut) == 0);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":false") != NULL);
+            assert(strstr(resp, "\"raw\":\"\"") != NULL);
+            assert(driving_lock_state() == -1);
+
+            /* 反例 3：未来时间戳（mtime = now + 3600）下，n 不变必判离线，窗口内 n 递增则判活 */
+            char fut_path[320];
+            snprintf(fut_path, sizeof(fut_path), "%s/dash_future.state", tmpdir);
+            sf = fopen(fut_path, "w");
+            assert(sf != NULL);
+            fputs("n=200 spd=10.0 rspd=10.0\n", sf);
+            fclose(sf);
+            ut.actime = time(NULL) + 3600;
+            ut.modtime = ut.actime;
+            assert(utime(fut_path, &ut) == 0);
+            setenv("NETD_DASH_STATE_PATH", fut_path, 1);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":false") != NULL);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":false") != NULL);
+            sf = fopen(fut_path, "w");
+            assert(sf != NULL);
+            fputs("n=201 spd=12.0 rspd=12.0\n", sf);
+            fclose(sf);
+            assert(utime(fut_path, &ut) == 0);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"live\":true") != NULL);
+            assert(strstr(resp, "rspd=12.0") != NULL);
+        }
         unsetenv("NETD_DASH_STATE_PATH");
     }
 
@@ -1456,6 +1561,60 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
         assert(strstr(resp, "--- sloginfo ") == NULL);
+
+        /* 6d) Issue #14 回归：4 类 1Hz/5s 高频常规心跳必须被过滤，绝不能顶出早期真实异常；
+         *     含 error/fail 的异常行不可被心跳黑名单误杀；命中读取上限须在头行标注 read_capped */
+        {
+            char mock_hb[320];
+            snprintf(mock_hb, sizeof(mock_hb), "%s/mock_sloginfo_hb.sh", tmpdir);
+            FILE *hbf = fopen(mock_hb, "wb");
+            assert(hbf != NULL);
+            fputs("#!/bin/sh\n"
+                  "echo 'Jan 01 00:07:30    2 10208     0 /sbin/screen WFD_COMMIT_ENTIRE_DEVICE early_real_event_marker'\n"
+                  "echo 'Jan 01 00:07:31    2 10208     0 displaymanager nvmap early_glitch_marker'\n"
+                  "i=1\n"
+                  "while [ $i -le 120 ]; do\n"
+                  "  echo \"Jan 01 00:24:43    4 10208     0 [CQNXScreenRenderDM] [operator()]<SCREEN_RENDER> Frames: $i | buffer: 78b96ba0\"\n"
+                  "  echo \"Jan 01 00:24:43    4 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: $i / Video Frames: $i) | type= kAirPlayScreenOpCode_VideoFrame, len = 4467\"\n"
+                  "  echo \"Jan 01 00:24:44    4 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: $i / Video Frames: $i) | type= kAirPlayScreenOpCode_KeepAliveWithBody, len = 376\"\n"
+                  "  echo \"Jan 01 00:24:44    3 10208     0 [AirPlay] [_UpdateEstimatedRate]<AUDIO> Main: Estimated rate: 47999.109\"\n"
+                  "  echo \"Jan 01 00:24:46    5 10113     1 HB: mnt/app/eso/bin/apps/cluster/cl_render (3494019) 24.52%: unnamed thread (2) 14.30% [9]\"\n"
+                  "  i=$((i + 1))\n"
+                  "done\n"
+                  "echo 'Jan 01 00:25:00    2 10208     0 [CQNXScreenRenderDM] [operator()]<SCREEN_RENDER> Frames: error=-11 escape_valve_marker'\n"
+                  "echo 'Jan 01 00:25:01    2 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: 999) timeout_escape_marker'\n", hbf);
+            fclose(hbf);
+            assert(chmod(mock_hb, 0755) == 0);
+
+            setenv("NETD_SLOGINFO_CMD", mock_hb, 1);
+            run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+            assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+            const char *hs = strstr(resp, "--- sloginfo (sanitized filtered tail, matched=4 kept=4) ---");
+            assert(hs != NULL);
+            const char *he = strstr(hs + 10, "\n--- /tmp/");
+            assert(he != NULL);
+            size_t hlen = (size_t)(he - hs);
+            char *htxt = (char *)malloc(hlen + 1u);
+            assert(htxt != NULL);
+            memcpy(htxt, hs, hlen);
+            htxt[hlen] = '\0';
+            assert(strstr(htxt, "early_real_event_marker") != NULL);
+            assert(strstr(htxt, "early_glitch_marker") != NULL);
+            assert(strstr(htxt, "escape_valve_marker") != NULL);
+            assert(strstr(htxt, "timeout_escape_marker") != NULL);
+            assert(strstr(htxt, "kAirPlayScreenOpCode_VideoFrame") == NULL);
+            assert(strstr(htxt, "kAirPlayScreenOpCode_KeepAliveWithBody") == NULL);
+            assert(strstr(htxt, "_UpdateEstimatedRate") == NULL);
+            assert(strstr(htxt, "HB: mnt/app") == NULL);
+            free(htxt);
+
+            /* 命中读取上限时必须在头行透明标注 read_capped */
+            setenv("NETD_SLOGINFO_MAX_READ", "2048", 1);
+            run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+            assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+            assert(strstr(resp, "read_capped") != NULL);
+            unsetenv("NETD_SLOGINFO_MAX_READ");
+        }
 
         unsetenv("NETD_SLOGINFO_CMD");
     }

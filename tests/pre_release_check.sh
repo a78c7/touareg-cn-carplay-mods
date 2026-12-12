@@ -256,6 +256,6 @@ sh -n tests/pre_release_check.sh
 bash -n tools/deploy_eth.sh
 find USB -name '*.sh' -print0 | xargs -0 -n1 sh -n
 sh tools/shop-recovery/test_shop_recovery.sh >/dev/null
-echo "shop-recovery 14-scenario sandbox test: PASSED"
+echo "shop-recovery 16-scenario sandbox test: PASSED"
 
 echo "ALL PRE-RELEASE CHECKS PASSED!"

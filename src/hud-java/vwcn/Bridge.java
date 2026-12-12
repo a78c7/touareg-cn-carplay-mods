@@ -170,6 +170,7 @@ public final class Bridge implements Runnable {
         int laneCount = 0;
         int[] lanePos = new int[MAX_LANES];
         int[] laneDir = new int[MAX_LANES];
+        for (int i = 0; i < MAX_LANES; i++) laneDir[i] = 1000;
         int[] laneStatus = new int[MAX_LANES];
         String[] laneAngles = new String[MAX_LANES];
 
@@ -237,7 +238,7 @@ public final class Bridge implements Runnable {
                         if (f.equals("pos")) {
                             lanePos[li] = toInt(val, li);
                         } else if (f.equals("dir")) {
-                            laneDir[li] = toInt(val, 0);
+                            laneDir[li] = toInt(val, 1000);
                         } else if (f.equals("status")) {
                             laneStatus[li] = toInt(val, 0);
                         } else if (f.equals("angles")) {
@@ -501,7 +502,7 @@ public final class Bridge implements Runnable {
         key.append(n);
         for (int i = 0; i < n; i++) {
             int li = idx[i];
-            int d = Lane.angleToBap(dir[li]);
+            int d = Lane.resolveMainAngle(dir[li], angles[li]);
             int g = status[li];
             if (g < 0) g = 0;
             if (g > 2) g = 2;

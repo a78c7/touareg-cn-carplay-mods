@@ -537,5 +537,168 @@ RPT14C="$S14/usb/ShopAudit/audit_3/REPORT.txt"
 grep -q "compare(dio_manager vs dio_manager.org): IDENTICAL (cksum+size match, cmp unavailable)" "$RPT14C" || fail "S14c (no-cmp) failed cksum fallback or falsely reported DIFFERENT!"
 pass "VW_ShopAudit dio_manager.real + slot 97 + cmp/cksum (DIFFERENT, IDENTICAL & no-cmp fallback) verified"
 
+# ==============================================================================
+# Scenario 15: 两层叠包（91B 非 ELF servicemgrmibhigh_orgapp + 原厂 ELF servicemgrmibhigh0）
+#              安全接管、幂等、安全回滚（绝不删 servicemgrmibhigh0）及异常中止保护防半接管（Issue #43）
+# ==============================================================================
+S15="$TMP/s15"
+mkdir -p "$S15/app/eso/bin/apps" "$S15/app/eso/hmi/lsd" "$S15/app/root/.ssh" \
+         "$S15/ota/modkit" "$S15/persist_new" "$S15/usb/Mods/VW_ShopTakeover/Update"
+printf '#!/bin/ksh\n/mnt/app/eso/bin/servicemgrmibhigh_orgapp &\n' > "$S15/app/eso/bin/servicemgrmibhigh"
+printf '#!/bin/ksh\n# stacked 91B wrapper\n/mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/app/eso/bin/servicemgrmibhigh_orgapp"
+mk_elf "$S15/app/eso/bin/servicemgrmibhigh0" 493000 "STOCK_ENTRY0_STACKED"
+mk_elf "$S15/app/eso/bin/apps/dio_manager" 109456 "SHOP_DIO_STACKED"
+mk_elf "$S15/app/eso/bin/apps/dio_manager.org" 958480 "STOCK_DIO_STACKED"
+printf 'ssh-rsa AAAA_SHOP_KEY rsa-key-20210318\n' > "$S15/app/root/.ssh/authorized_keys"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+
+# 15a) 先测试真正异常中止（缺 dio_manager.org）时 abort_safe 必须清理 staged servicemgrmibhigh.sh 防止半接管
+mv "$S15/app/eso/bin/apps/dio_manager.org" "$S15/dio_org_hold"
+OUT15A=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopTakeover/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$TAKEOVER_SH")
+echo "$OUT15A" | grep -q "safety guard: removed staged" || fail "S15a abort_safe did not remove staged servicemgrmibhigh.sh"
+[ ! -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15a staged servicemgrmibhigh.sh still exists after abort"
+[ ! -f "$S15/usb/ShopBackup/orig/MANIFEST.txt" ] || fail "S15a should not write backup on preflight abort"
+
+# 15b) 补回 dio_manager.org 与 staged servicemgrmibhigh.sh，执行两层叠包正常接管
+mv "$S15/dio_org_hold" "$S15/app/eso/bin/apps/dio_manager.org"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+OUT15B=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopTakeover/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$TAKEOVER_SH")
+echo "$OUT15B" | grep -q "detected two-layer stacked shop entry" || fail "S15b did not detect two-layer stacked entry"
+[ -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15b staged servicemgrmibhigh.sh unexpectedly removed on success"
+grep -q "STACKED_TWO_LAYER=1" "$S15/usb/ShopBackup/orig/MANIFEST.txt" || fail "S15b manifest missing STACKED_TWO_LAYER=1"
+[ -f "$S15/usb/ShopBackup/orig/servicemgrmibhigh_orgapp" ] || fail "S15b missing backup of servicemgrmibhigh_orgapp"
+cmp -s "$S15/app/eso/bin/apps/dio_manager" "$S15/app/eso/bin/apps/dio_manager.org" || fail "S15b dio_manager not restored"
+! grep -q "rsa-key-20210318" "$S15/app/root/.ssh/authorized_keys" || fail "S15b shop key not removed"
+[ "$(dd if="$S15/app/eso/bin/servicemgrmibhigh0" bs=1 skip=1 count=3 2>/dev/null)" = "ELF" ] || fail "S15b servicemgrmibhigh0 corrupted"
+
+# 模拟后续 modkit_install.sh 覆盖 servicemgrmibhigh 为标准 ModKit 入口
+printf '#!/bin/ksh\n/mnt/ota/modkit/modkit_persist.sh &\n/mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/app/eso/bin/servicemgrmibhigh"
+touch "$S15/ota/modkit/modkit_persist.sh"
+
+# 15c) 执行两层叠包回滚：必须保留原厂 ELF servicemgrmibhigh0，并移除 staged servicemgrmibhigh.sh 阻止 modkit 覆写
+rm -rf "$S15/usb/Mods/VW_ShopTakeover"
+mkdir -p "$S15/usb/Mods/VW_ShopRollback/Update"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+OUT15C=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopRollback/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$ROLLBACK_SH")
+echo "$OUT15C" | grep -q "two-layer rollback: preserving stock ELF" || fail "S15c missing two-layer rollback log"
+echo "$OUT15C" | grep -q "error: servicemgrmibhigh.sh not found" || fail "S15c missing accurate two-layer expected log note"
+[ -f "$S15/app/eso/bin/servicemgrmibhigh0" ] || fail "S15c MUST NOT delete stock ELF servicemgrmibhigh0 on two-layer rollback!"
+[ "$(dd if="$S15/app/eso/bin/servicemgrmibhigh0" bs=1 skip=1 count=3 2>/dev/null)" = "ELF" ] || fail "S15c servicemgrmibhigh0 lost ELF"
+[ ! -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15c staged servicemgrmibhigh.sh not removed on two-layer rollback"
+[ ! -f "$S15/ota/modkit/modkit_persist.sh" ] || fail "S15c modkit_persist.sh not removed"
+grep -q "servicemgrmibhigh_orgapp" "$S15/app/eso/bin/servicemgrmibhigh" || fail "S15c servicemgrmibhigh script not restored"
+cmp -s "$S15/app/eso/bin/apps/dio_manager" "$S15/usb/ShopBackup/orig/dio_manager" || fail "S15c shop dio_manager not restored"
+
+# 15d) 两层叠包车机同时放入 VW_ShopTakeover + VW_ShopRollback：双方均必须触发 abort_safe 清理 staged servicemgrmibhigh.sh
+mkdir -p "$S15/usb/Mods/VW_ShopTakeover/Update" "$S15/usb/Mods/VW_ShopRollback/Update"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+OUT15D1=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopTakeover/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$TAKEOVER_SH")
+echo "$OUT15D1" | grep -q "DO NOT place VW_ShopTakeover and VW_ShopRollback" || fail "S15d1 dual-mod guard did not trigger"
+[ ! -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15d1 Takeover dual-mod abort did NOT remove staged servicemgrmibhigh.sh!"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+OUT15D2=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopRollback/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$ROLLBACK_SH")
+echo "$OUT15D2" | grep -q "DO NOT place VW_ShopTakeover and VW_ShopRollback" || fail "S15d2 dual-mod guard did not trigger"
+[ ! -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15d2 Rollback dual-mod abort did NOT remove staged servicemgrmibhigh.sh!"
+
+# 15e) 未接管的两层叠包车机误放 VW_ShopRollback（无备份清单）：必须清理 staged servicemgrmibhigh.sh
+rm -rf "$S15/usb/Mods/VW_ShopTakeover" "$S15/usb/ShopBackup"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15/persist_new/servicemgrmibhigh.sh"
+OUT15E=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15/usb" \
+    MOD_PATH="$S15/usb/Mods/VW_ShopRollback/Update" \
+    TAKEOVER_APP_ROOT="$S15/app" \
+    TAKEOVER_OTA_ROOT="$S15/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$ROLLBACK_SH")
+echo "$OUT15E" | grep -q "safety guard: removed staged" || fail "S15e Rollback missing-manifest abort_safe did not trigger"
+[ ! -f "$S15/persist_new/servicemgrmibhigh.sh" ] || fail "S15e Rollback missing-manifest did NOT remove staged servicemgrmibhigh.sh!"
+
+# 15f) 原厂 ELF servicemgrmibhigh（无 servicemgrmibhigh0）但 dio_manager 异常小时：abort_safe 也必须清理 staged servicemgrmibhigh.sh
+S15F="$TMP/s15f"
+mkdir -p "$S15F/app/eso/bin/apps" "$S15F/ota" "$S15F/persist_new" "$S15F/usb/Mods/VW_ShopTakeover/Update"
+mk_elf "$S15F/app/eso/bin/servicemgrmibhigh" 493000 "STOCK_ENTRY_ELF"
+mk_elf "$S15F/app/eso/bin/apps/dio_manager" 109456 "SMALL_DIO"
+printf '#!/bin/ksh\nexec /mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S15F/persist_new/servicemgrmibhigh.sh"
+OUT15F=$(RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    MEDIA_PATH="$S15F/usb" \
+    MOD_PATH="$S15F/usb/Mods/VW_ShopTakeover/Update" \
+    TAKEOVER_APP_ROOT="$S15F/app" \
+    TAKEOVER_OTA_ROOT="$S15F/ota" \
+    TAKEOVER_PERSIST_ROOT="$S15F/persist_new" \
+    TAKEOVER_SKIP_MOUNT=1 \
+    sh "$TAKEOVER_SH")
+echo "$OUT15F" | grep -q "unexpected state - servicemgrmibhigh is stock ELF" || fail "S15f unexpected state abort did not trigger"
+[ ! -f "$S15F/persist_new/servicemgrmibhigh.sh" ] || fail "S15f stock-ELF abort_safe did NOT remove staged servicemgrmibhigh.sh!"
+pass "Two-layer stacked VW_ShopTakeover + VW_ShopRollback (all abort_safe paths, backup, takeover, rollback preserving servicemgrmibhigh0) verified"
+
+# ==============================================================================
+# Scenario 16: VW_ShopAudit 检出两层叠包（非 ELF servicemgrmibhigh_orgapp + 原厂 ELF servicemgrmibhigh0）
+# ==============================================================================
+S16="$TMP/s16"
+mkdir -p "$S16/app/eso/bin/apps" "$S16/ota" "$S16/sys/etc/eso/production" \
+         "$S16/persist_new" "$S16/crash" "$S16/misc1" "$S16/swup" \
+         "$S16/usb/Mods/VW_ShopAudit/Update"
+printf '#!/bin/ksh\n/mnt/app/eso/bin/servicemgrmibhigh_orgapp &\n' > "$S16/app/eso/bin/servicemgrmibhigh"
+printf '#!/bin/ksh\n/mnt/app/eso/bin/servicemgrmibhigh0 "$@"\n' > "$S16/app/eso/bin/servicemgrmibhigh_orgapp"
+mk_elf "$S16/app/eso/bin/servicemgrmibhigh0" 493000 "STOCK_ENTRY0_AUDIT"
+mk_elf "$S16/app/eso/bin/apps/dio_manager" 958480 "STOCK_DIO_AUDIT"
+AUDIT16_ERR="$S16/audit16.err"
+RELEASE_VERSION="MH2p_CN_VWG36_P2878" \
+    REGION="CN" OEM="VW" TYPE="G36" RELEASE_TYPE="P" SOFTWARE_VERSION="2878" \
+    MEDIA_PATH="$S16/usb" \
+    MOD_PATH="$S16/usb/Mods/VW_ShopAudit/Update" \
+    AUDIT_APP_ROOT="$S16/app" \
+    AUDIT_OTA_ROOT="$S16/ota" \
+    AUDIT_SYSTEM_ROOT="$S16/sys" \
+    AUDIT_PERSIST_ROOT="$S16/persist_new" \
+    AUDIT_CRASH_ROOT="$S16/crash" \
+    AUDIT_MISC_ROOT="$S16/misc1" \
+    AUDIT_SWUP_ROOT="$S16/swup" \
+    AUDIT_SKIP_MOUNT=1 \
+    sh "$AUDIT_SH" >/dev/null 2>"$AUDIT16_ERR"
+RPT16="$S16/usb/ShopAudit/audit_1/REPORT.txt"
+[ -f "$RPT16" ] || fail "S16 REPORT.txt not generated"
+[ ! -s "$AUDIT16_ERR" ] || fail "S16 VW_ShopAudit wrote stderr: $(cat "$AUDIT16_ERR")"
+grep -q "servicemgrmibhigh_orgapp: NOT ELF" "$RPT16" || fail "S16 missing servicemgrmibhigh_orgapp NOT ELF line"
+grep -q "two-layer stacked entry: servicemgrmibhigh_orgapp is non-ELF while servicemgrmibhigh0 is stock ELF" "$RPT16" || fail "S16 missing two-layer stacked warning"
+grep -q -- "-- servicemgrmibhigh_orgapp content" "$S16/usb/ShopAudit/audit_1/01_boot_entry.txt" || fail "S16 missing sanitized dump of non-ELF servicemgrmibhigh_orgapp"
+pass "VW_ShopAudit two-layer stacked entry detection, warning & sanitized dump verified"
+
 echo ""
-echo "ALL 14 SANDBOX SCENARIOS PASSED!"
+echo "ALL 16 SANDBOX SCENARIOS PASSED!"

@@ -531,7 +531,35 @@ static const touareg_state_shm_t *get_dash_shm(void) {
     return g_dash_shm;
 }
 
-/* 优先无锁读取 Seqlock SHM（以 mono_ms 判断新鲜度），未挂载/超时则自动回退 /tmp/dash.state（对称差值防无符号下溢）。
+static int parse_dash_seq_n(const char *s, long *out_n) {
+    if (!s || !out_n) return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (s[0] != 'n' || s[1] != '=') return 0;
+    char *end = NULL;
+    long v = strtol(s + 2, &end, 10);
+    if (!end || end == s + 2) return 0;
+    *out_n = v;
+    return 1;
+}
+
+static char     g_dash_mon_path[256];
+static long     g_dash_mon_last_n = -1;
+static uint64_t g_dash_mon_change_ms = 0;
+static uint64_t g_dash_mon_last_obs_ms = 0;
+static int      g_dash_mon_has_n = 0;
+static int      g_dash_mon_progress_ok = 0;
+
+static void reset_dash_mon_state(void) {
+    g_dash_mon_last_n = -1;
+    g_dash_mon_change_ms = 0;
+    g_dash_mon_last_obs_ms = 0;
+    g_dash_mon_has_n = 0;
+    g_dash_mon_progress_ok = 0;
+}
+
+/* 优先无锁读取 Seqlock SHM（以 mono_ms 判断新鲜度），未挂载/超时则自动回退 /tmp/dash.state
+ * （对称差值防 QNX 32 位无符号 time_t 下溢，并结合 CLOCK_MONOTONIC 观测帧号 n= 进度免疫 1970->2026 授时跳变；
+ *  严格约束观测间隔 <= max_age_ms 且扣除已知墙钟老化，杜绝盲区/SHM 切回后陈旧死文件误判存活或绕过行车锁）。
  * 若测试注入了 NETD_DASH_STATE_PATH，则直读该文件以便单元测试精准控制。 */
 static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
     if (!out || out_cap < 2u) return 0;
@@ -548,7 +576,11 @@ static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
             if (mono_ms > 0 && age_ms <= max_age_ms) {
                 char *nl = strpbrk(out, "\r\n");
                 if (nl) *nl = '\0';
-                if (out[0]) return 1;
+                if (out[0]) {
+                    /* SHM 存活期间清空文件回退基线，防止后续 SHM 失效切回文件时拿过期 n 误判递增 */
+                    reset_dash_mon_state();
+                    return 1;
+                }
             }
             out[0] = '\0';
         }
@@ -556,21 +588,126 @@ static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
 
     const char *st_path = has_env_path ? env_path : DASH_STATE_PATH;
     struct stat st;
-    if (stat(st_path, &st) != 0 || st.st_size <= 0) return 0;
-    time_t now = time(NULL);
-    /* QNX 6.6 ARMv7 下 time_t 为 32 位无符号整型，须先比较大小做对称差值，避免无符号下溢 */
-    time_t diff = (now >= st.st_mtime) ? (now - st.st_mtime) : (st.st_mtime - now);
-    time_t max_sec = (time_t)(max_age_ms / 1000ULL);
-    if (max_sec < 1) max_sec = 1;
-    if (diff > max_sec) return 0;
+    if (stat(st_path, &st) != 0 || st.st_size <= 0) {
+        reset_dash_mon_state();
+        return 0;
+    }
     FILE *fp = fopen(st_path, "r");
-    if (!fp) return 0;
+    if (!fp) {
+        reset_dash_mon_state();
+        return 0;
+    }
     size_t n = fread(out, 1, out_cap - 1u, fp);
     fclose(fp);
     out[n] = '\0';
     char *nl = strpbrk(out, "\r\n");
     if (nl) *nl = '\0';
-    return out[0] != '\0' ? 1 : 0;
+    if (!out[0]) {
+        reset_dash_mon_state();
+        return 0;
+    }
+
+    if (strcmp(g_dash_mon_path, st_path) != 0) {
+        snprintf(g_dash_mon_path, sizeof(g_dash_mon_path), "%s", st_path);
+        reset_dash_mon_state();
+    }
+
+    long cur_n = -1;
+    int has_n = parse_dash_seq_n(out, &cur_n);
+    uint64_t now_ms = diag_mono_ms();
+    int obs_fresh = (g_dash_mon_has_n &&
+                     now_ms >= g_dash_mon_last_obs_ms &&
+                     (now_ms - g_dash_mon_last_obs_ms) <= max_age_ms);
+
+    time_t now = time(NULL);
+    /* QNX 6.6 ARMv7 下 time_t 为 32 位无符号整型，须先比较大小做对称差值，避免无符号下溢 */
+    time_t diff = (now >= st.st_mtime) ? (now - st.st_mtime) : (st.st_mtime - now);
+    time_t max_sec = (time_t)(max_age_ms / 1000ULL);
+    if (max_sec < 1) max_sec = 1;
+    if (diff <= max_sec) {
+        if (!has_n) {
+            reset_dash_mon_state();
+            return 1;
+        }
+        if (obs_fresh && cur_n != g_dash_mon_last_n) {
+            uint64_t est_ms = g_dash_mon_last_obs_ms;
+            int est_valid = 1;
+            if (now >= st.st_mtime) {
+                uint64_t age_ms = (uint64_t)(now - st.st_mtime) * 1000ULL;
+                if (now_ms >= age_ms) {
+                    uint64_t wall_est = now_ms - age_ms;
+                    if (wall_est < est_ms) est_ms = wall_est;
+                } else {
+                    est_valid = 0;
+                }
+            }
+            g_dash_mon_last_n = cur_n;
+            g_dash_mon_change_ms = est_valid ? est_ms : 0;
+            g_dash_mon_last_obs_ms = now_ms;
+            g_dash_mon_has_n = 1;
+            g_dash_mon_progress_ok = est_valid;
+        } else if (!g_dash_mon_has_n || !obs_fresh) {
+            g_dash_mon_last_n = cur_n;
+            g_dash_mon_last_obs_ms = now_ms;
+            g_dash_mon_has_n = 1;
+            if (now >= st.st_mtime) {
+                uint64_t age_ms = (uint64_t)(now - st.st_mtime) * 1000ULL;
+                if (now_ms >= age_ms) {
+                    g_dash_mon_change_ms = now_ms - age_ms;
+                    g_dash_mon_progress_ok = 1;
+                } else {
+                    g_dash_mon_change_ms = 0;
+                    g_dash_mon_progress_ok = 0;
+                }
+            } else {
+                g_dash_mon_change_ms = 0;
+                g_dash_mon_progress_ok = 0;
+            }
+        } else {
+            /* 同一帧号持续观测：仅刷新观测时刻，绝不虚延 change_ms */
+            g_dash_mon_last_obs_ms = now_ms;
+            if (now >= st.st_mtime && g_dash_mon_progress_ok) {
+                uint64_t age_ms = (uint64_t)(now - st.st_mtime) * 1000ULL;
+                if (now_ms >= age_ms && (now_ms - age_ms) < g_dash_mon_change_ms) {
+                    g_dash_mon_change_ms = now_ms - age_ms;
+                }
+            }
+        }
+        return 1;
+    }
+
+    /* 墙钟差超限时（如冷启 GPS 1970->2026 授时跳变），仅凭 CLOCK_MONOTONIC 观测到帧号 n= 真实推进判活 */
+    if (!has_n) {
+        reset_dash_mon_state();
+        out[0] = '\0';
+        return 0;
+    }
+    if (g_dash_mon_has_n && cur_n == g_dash_mon_last_n) {
+        g_dash_mon_last_obs_ms = now_ms;
+        if (g_dash_mon_progress_ok &&
+            now_ms >= g_dash_mon_change_ms &&
+            (now_ms - g_dash_mon_change_ms) <= max_age_ms) {
+            return 1;
+        }
+        out[0] = '\0';
+        return 0;
+    }
+    if (obs_fresh && cur_n != g_dash_mon_last_n) {
+        uint64_t prev_obs_ms = g_dash_mon_last_obs_ms;
+        g_dash_mon_last_n = cur_n;
+        g_dash_mon_change_ms = prev_obs_ms;
+        g_dash_mon_last_obs_ms = now_ms;
+        g_dash_mon_progress_ok = 1;
+        return 1;
+    }
+    /* 首次观测或观测盲区已超 max_age_ms：只锚定基线，待窗口内再次观测到推进才判活 */
+    g_dash_mon_last_n = cur_n;
+    g_dash_mon_change_ms = 0;
+    g_dash_mon_last_obs_ms = now_ms;
+    g_dash_mon_has_n = 1;
+    g_dash_mon_progress_ok = 0;
+    out[0] = '\0';
+    return 0;
 }
 
 static void parse_dash_tele(const char *buf, dash_tele_t *t) {
@@ -1912,7 +2049,35 @@ static const char *diag_resolve_sloginfo_bin(void) {
     return NULL;
 }
 
+/* 排除实车 1 Hz / 5 s 常规周期心跳刷屏行（Issue #14：防止 20 秒内顶满 12 KB 尾窗）；
+ * 若同行夹带严重异常词（error/fail/sigsegv/crash/oom/fault/dumper/abort/panic）则绝不丢弃。 */
+static int diag_slog_is_heartbeat_noise(const char *line) {
+    static const char *const hb_noise[] = {
+        "<screen_render> frames:",
+        "<screen> frames (",
+        "[_updateestimatedrate]",
+        " hb: ",
+        NULL
+    };
+    int is_hb = 0;
+    for (int i = 0; hb_noise[i]; i++) {
+        if (diag_contains_ci(line, hb_noise[i])) {
+            is_hb = 1;
+            break;
+        }
+    }
+    if (!is_hb) return 0;
+    static const char *const sev_keep[] = {
+        "error", "fail", "timeout", "sigsegv", "crash", "oom", "fault", "dumper", "abort", "panic", NULL
+    };
+    for (int i = 0; sev_keep[i]; i++) {
+        if (diag_contains_ci(line, sev_keep[i])) return 0;
+    }
+    return 1;
+}
+
 static int diag_slog_line_match(const char *line) {
+    if (diag_slog_is_heartbeat_noise(line)) return 0;
     static const char *const kws[] = {
         "screen", "displaymanager", "nvmap", "wfd", "dio_manager",
         "cl_render", "clusterd", "airplay", "carplay", "carlife",
@@ -1924,24 +2089,29 @@ static int diag_slog_line_match(const char *line) {
     return 0;
 }
 
-/* 脱敏采集 QNX sloginfo 关键尾段（仅匹配 screen/displaymanager/nvmap/WFD/dio_manager 等关键词），
- * 采用 execv + 非阻塞 pipe + poll 硬超时（默认 1500ms）+ 固定环形行缓冲（单块上限 12KB），
- * 非 QNX 或命令不可用时静默跳过，绝不阻塞 8080 控制台、绝不泄露隐私、绝不越界总缓冲 CAP。 */
+/* 脱敏采集 QNX sloginfo 关键尾段（仅匹配 screen/displaymanager/nvmap/WFD/dio_manager 等关键词，
+ * 自动剔除 1 Hz / 5 s 高频常规心跳刷屏行），采用 execv + 非阻塞 pipe + poll 硬超时（默认 2500ms）
+ * + 固定环形行缓冲（单块上限 12KB），非 QNX 或命令不可用时静默跳过，绝不阻塞 8080 控制台、绝不泄露隐私。 */
 static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     const size_t SLOG_RING_SLOTS = 96u;
     const size_t SLOG_LINE_CAP   = 256u;
     const size_t SLOG_MAX_OUT    = 12288u;
-    const size_t SLOG_MAX_READ   = 2u * 1024u * 1024u;
+    size_t slog_max_read         = 8u * 1024u * 1024u;
 
     if (!buf || !l || *l + 1024u >= cap) return;
     const char *bin = diag_resolve_sloginfo_bin();
     if (!bin) return;
 
-    int timeout_ms = 1500;
+    int timeout_ms = 2500;
     const char *to_env = getenv("NETD_SLOGINFO_TIMEOUT_MS");
     if (to_env && to_env[0]) {
         int v = atoi(to_env);
-        if (v >= 50 && v <= 5000) timeout_ms = v;
+        if (v >= 50 && v <= 8000) timeout_ms = v;
+    }
+    const char *mr_env = getenv("NETD_SLOGINFO_MAX_READ");
+    if (mr_env && mr_env[0]) {
+        unsigned long mv = strtoul(mr_env, NULL, 10);
+        if (mv >= 1024ul && mv <= 32ul * 1024ul * 1024ul) slog_max_read = (size_t)mv;
     }
 
     int pfd[2];
@@ -1997,6 +2167,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     unsigned matched = 0;
     size_t ring_head = 0, ring_cnt = 0;
     int timed_out = 0;
+    int read_capped = 0;
     int got_eof = 0;
     uint64_t deadline = diag_mono_ms() + (uint64_t)timeout_ms;
 
@@ -2048,11 +2219,11 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
                 else rline_drop = 1;
             }
         }
-        if (total_read >= SLOG_MAX_READ) break;
+        if (total_read >= slog_max_read) { read_capped = 1; break; }
     }
 
     /* 处理末行无换行符的残余行 */
-    if (!timed_out && rline_n > 0) {
+    if (!timed_out && !read_capped && rline_n > 0) {
         size_t tn = diag_utf8_trim_incomplete(raw_line, rline_n);
         raw_line[tn] = '\n';
         raw_line[tn + 1] = '\0';
@@ -2080,7 +2251,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
 
     /* 从最新行倒推计算能在 12 KB 单块与全局 CAP 内完整容纳的起始槽位，保证保留最新尾段 */
-    if (ring_cnt > 0 || timed_out) {
+    if (ring_cnt > 0 || timed_out || read_capped) {
         size_t start_idx = (ring_head + SLOG_RING_SLOTS - ring_cnt) % SLOG_RING_SLOTS;
         size_t avail = (cap > *l + 512u) ? (cap - *l - 512u) : 0u;
         size_t budget = (avail < SLOG_MAX_OUT) ? avail : SLOG_MAX_OUT;
@@ -2093,9 +2264,11 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
             keep++;
         }
         size_t emit_start = (start_idx + (ring_cnt - keep)) % SLOG_RING_SLOTS;
-        char hdr[160];
-        snprintf(hdr, sizeof(hdr), "\n--- sloginfo (sanitized filtered tail, matched=%u kept=%u%s) ---\n",
-                 matched, (unsigned)keep, timed_out ? ", timeout" : "");
+        char hdr[192];
+        snprintf(hdr, sizeof(hdr), "\n--- sloginfo (sanitized filtered tail, matched=%u kept=%u%s%s) ---\n",
+                 matched, (unsigned)keep,
+                 timed_out ? ", timeout" : "",
+                 read_capped ? ", read_capped" : "");
         if (diag_buf_append_str(buf, l, cap, hdr)) {
             for (size_t k = 0; k < keep; k++) {
                 size_t idx = (emit_start + k) % SLOG_RING_SLOTS;

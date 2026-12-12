@@ -30,6 +30,30 @@ public final class Lane implements INavLaneGuidanceDataNavBap {
         return (d * 256 + 180) / 360 & 0xff;
     }
 
+    /**
+     * 解析车道主方向 BAP 字节（Discussion #35）：
+     * 当非推荐车道无高亮主方向而传入哨兵值 1000 时，不可直接调 angleToBap(1000)（会算出非法字节 57 / 0x39
+     * 导致 HUD 该车道丢失箭头），自动回退取 angles 列表中的首个合法方向，全无则回退直行 0。
+     */
+    static int resolveMainAngle(int dir, String anglesCsv) {
+        if (dir != 1000) {
+            return angleToBap(dir);
+        }
+        if (anglesCsv != null && anglesCsv.length() > 0) {
+            java.util.StringTokenizer st = new java.util.StringTokenizer(anglesCsv, ",");
+            while (st.hasMoreTokens()) {
+                try {
+                    int a = Integer.parseInt(st.nextToken().trim());
+                    if (a != 1000) {
+                        return angleToBap(a);
+                    }
+                } catch (Throwable t) {
+                }
+            }
+        }
+        return 0;
+    }
+
     /** Other legal directions of a lane (faded arrows), excluding the main one. */
     static byte[] sideStreets(String csv, int primary) {
         if (csv == null || csv.length() == 0) return new byte[0];
