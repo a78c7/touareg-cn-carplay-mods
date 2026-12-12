@@ -1548,6 +1548,7 @@ static double abs_d(double x) { return x < 0.0 ? -x : x; }
 static void emit_state_diff_events(const hap_conn_t *exclude, const car_state_t *a, const car_state_t *b) {
     ev_sub_t chg[96];
     int n = 0;
+    memset(chg, 0, sizeof(chg));
 
     if (a->drv_seat_heat != b->drv_seat_heat) { add_changed(chg, &n, 64, 2, 10); add_changed(chg, &n, 64, 2, 11); }
     if (a->hvac_on != b->hvac_on) { add_changed(chg, &n, 64, 3, 10); add_changed(chg, &n, 64, 3, 11); add_changed(chg, &n, 64, 5, 10); add_changed(chg, &n, 64, 5, 11); add_changed(chg, &n, 64, 12, 10); }
