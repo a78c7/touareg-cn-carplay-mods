@@ -430,6 +430,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
             <label class="switch"><input type="checkbox" id="turn360_1"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
             <p class="hint">前进挡低速打转向灯自动拉起原厂 360（1.2 秒去抖，倒挡/三闪不误触）；无 360 自动跳过。</p>
           </div>
+          <div class="assist-item" id="assistItemRadar360">
+            <label class="switch"><input type="checkbox" id="radar360_1"> <span>雷达近距红区联动原厂 360 全景（radar_360_on）</span></label>
+            <p class="hint">前进挡低速行进（0.5–12 km/h）前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹。</p>
+          </div>
         </div>
       </div>
       <div class="sec-label">其他扩展与弹窗修复</div>
@@ -508,6 +512,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <option value="focus">专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）</option>
               </select>
               <p class="hint" style="margin-top:6px">已内置于仪表地图模块（无需另装独立模块）；未装自定义皮肤或跑经典通道时，默认模式自动 0 延迟双击 OK 切原车地图。</p>
+              <div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
+                <label class="switch"><input type="checkbox" id="udtheme"> <span>方向盘上下键直接切皮肤（ud_theme）</span></label>
+                <p class="hint" style="margin-top:3px">自定义皮肤下用方向盘上下键（▲/▼）直接切上/下一套皮肤（替代地图缩放，无需双击 OK）；无自定义皮肤或切原车地图自动回退缩放。</p>
+              </div>
             </div>
 
             <div class="subcard" style="border-color:#bae6fd;background:linear-gradient(135deg,#f8fbff,#f0f9ff)">
@@ -520,6 +528,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <div style="border-top:1px solid #e0f2fe;padding-top:10px">
                   <label class="switch"><input type="checkbox" id="turn360"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
                   <p class="hint" style="margin-top:3px">低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过。</p>
+                </div>
+                <div style="border-top:1px solid #e0f2fe;padding-top:10px">
+                  <label class="switch"><input type="checkbox" id="radar360"> <span>雷达近距红区联动原厂 360 全景（radar_360_on）</span></label>
+                  <p class="hint" style="margin-top:3px">前进挡低速行进（0.5–12 km/h）遇前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹。</p>
                 </div>
               </div>
             </div>
@@ -840,6 +852,7 @@ function applyFeatPreset(kind){
   if (kind === 'none' && dash) {
     dash.auto_ss_off = false;
     dash.turn_360_on = false;
+    dash.radar_360_on = false;
   }
   renderAll();
 }
@@ -968,6 +981,8 @@ function renderCockpitMeta(){
   if (clusterOn) b.push(`<span class="fbadge on">${dash.ok_switch === false ? 'OK: 专注切皮肤' : 'OK: 智能切换'}</span>`);
   if (clusterOn && dash.auto_ss_off) b.push('<span class="fbadge on">✓ 开机自动关启停</span>');
   if (clusterOn && dash.turn_360_on) b.push('<span class="fbadge on">✓ 转向联动360</span>');
+  if (clusterOn && dash.radar_360_on) b.push('<span class="fbadge on">✓ 雷达红区360</span>');
+  if (clusterOn && dash.ud_theme) b.push('<span class="fbadge on">✓ 上下键切皮肤</span>');
   if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ 全屏 CarLife</span>');
   if (sel.voice === 'install') b.push('<span class="fbadge on">✓ Siri/家庭控车 (99槽)</span>');
   else if (sel.voice === 'uninstall') b.push('<span class="fbadge bad">✕ 卸载 Siri/家庭控车</span>');
@@ -1030,14 +1045,18 @@ function renderDash(){
   $('tank').value = dash.tank_l; $('latflip').checked = !!dash.lat_flip;
   $('autoss').checked = !!dash.auto_ss_off;
   $('turn360').checked = !!dash.turn_360_on;
+  $('radar360').checked = !!dash.radar_360_on;
   $('autoss1').checked = !!dash.auto_ss_off;
   $('turn360_1').checked = !!dash.turn_360_on;
+  $('radar360_1').checked = !!dash.radar_360_on;
   $('assistItemSS').classList.toggle('on', !!dash.auto_ss_off);
   $('assistItem360').classList.toggle('on', !!dash.turn_360_on);
+  $('assistItemRadar360').classList.toggle('on', !!dash.radar_360_on);
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
   $('okmode').value = dash.ok_switch === false ? 'focus' : 'smart';
+  $('udtheme').checked = !!dash.ud_theme;
   updateCarUpUi();
   applyCockpitMapTheme();
   $('amapturn').checked = Number(dash.amap_turn == null ? 3 : dash.amap_turn) !== 0;
@@ -1092,6 +1111,8 @@ function renderSummary(){
       const extras = [];
       if (dash.auto_ss_off) extras.push('自动关启停');
       if (dash.turn_360_on) extras.push('转向360');
+      if (dash.radar_360_on) extras.push('雷达360');
+      if (dash.ud_theme) extras.push('上下键切皮肤');
       if (v23Cfg.ultraSkin) extras.push('Ultra双主题皮肤');
       else if (v23Cfg.vinylSkin) extras.push('黑胶音乐皮肤');
       else if (v23Cfg.enabled) extras.push('自定义皮肤');
@@ -1220,8 +1241,10 @@ function toggleAssistFlag(key, checked){
 }
 $('autoss').addEventListener('change', e => toggleAssistFlag('auto_ss_off', e.target.checked));
 $('turn360').addEventListener('change', e => toggleAssistFlag('turn_360_on', e.target.checked));
+$('radar360').addEventListener('change', e => toggleAssistFlag('radar_360_on', e.target.checked));
 $('autoss1').addEventListener('change', e => toggleAssistFlag('auto_ss_off', e.target.checked));
 $('turn360_1').addEventListener('change', e => toggleAssistFlag('turn_360_on', e.target.checked));
+$('radar360_1').addEventListener('change', e => toggleAssistFlag('radar_360_on', e.target.checked));
 $('navmode').addEventListener('change', e => {
   const v = e.target.value;
   dash.nav_box = v === 'off' ? 0 : (v.endsWith('_always') ? 2 : 1);
@@ -1231,6 +1254,10 @@ $('navmode').addEventListener('change', e => {
 });
 $('okmode').addEventListener('change', e => {
   dash.ok_switch = e.target.value !== 'focus';
+  renderCockpitMeta(); renderSummary();
+});
+$('udtheme').addEventListener('change', e => {
+  dash.ud_theme = e.target.checked;
   renderCockpitMeta(); renderSummary();
 });
 $('carup').addEventListener('input', e => {
@@ -1351,7 +1378,7 @@ $('save').addEventListener('click', async () => {
   try {
     const r = await api('/api/apply', {
       features: sel,
-      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on},
+      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, ok_switch: dash.ok_switch !== false, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on, radar_360_on: !!dash.radar_360_on, ud_theme: !!dash.ud_theme},
       v23: {enabled: !!v23Cfg.enabled, vinylSkin: !!v23Cfg.vinylSkin, ultraSkin: !!v23Cfg.ultraSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });

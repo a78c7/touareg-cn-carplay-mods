@@ -1,6 +1,22 @@
-# 历史版本说明归档（v18 ～ v24.3.1）
+# 历史版本说明归档（v18 ～ v24.3.2）
 
-[← 返回近期版本说明（v24.3.2+）](RELEASE_NOTES.md)
+[← 返回近期版本说明（v24.3.3+）](RELEASE_NOTES.md)
+
+## v24.3.2
+
+> **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速（3 槽缓存内存预拷贝 + 3 槽私有纹理池）+ SHM V2 防覆盖/防假死全链路加固 + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，彻底消除临时热点闪断 CarPlay，Discussion #19）+ 老用户覆盖升级复用既有主机密钥修复（Issue #21）**：本版一次性合并 5 个车机核心组件的底层提速、抗白闪与网络稳定性大升级。
+
+- **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速与稳定性全链路加固（`src/cl_render/v23_gles.c` + `cluster.c` + `v23_media.h`）**：新增 `tile_whiteout` 突变检测（最长护盾 650 ms / 20 帧）；非零拷贝路径升级为 1 块 `nvmap` 暂存 + 3 槽常规 cached 内存（`cpu_buf[3]`）+ 3 槽私有 GL 纹理池省 ~15 MB 显存；新增字形图集 75% 高水位预重置与 `BeginSequence` 分辨率变化优雅重启。
+- **SHM V2 防写入中覆盖扩展区 + `cl_probe.so v24.3.2` 防回绕/防假死硬化**：新增 100% 向后兼容 `ext_magic` + `write_begin` 尾部扩展区、独立 `cl_nal_pack.h` 防御 32 位回绕与 30 s 假死重连。
+- **`VWClusterNav_v6.jar` 与 `clusterd v24.3.2` 防误抢屏精修**：`Rebind.java` 增补 `RESTORE_LOCK` 与后台实时核验 `getActiveDisplayables(4)` 防无谓重绘。
+- **`touareg_netd v24.3.2` + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（#19）与升级旧密钥复用修复（#21）**：禁止 `kill` 原厂 `wpa_supplicant` 改为 `/var/run/wpa_supplicant/bcm2` 动态热注入与显式 `AP_SCAN 1` + 零隐私 `wpa_diag`；覆盖升级自动复用既有 `$D/ssh_host_ed25519_key`。
+- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和**：
+  - `cl_render`（`1,526,440 B`）：`d37491bf85414fcc49030e4e0118797765b2f8f1c34320a0803254293264be44`
+  - `cl_probe.so`（`56,900 B`）：`6b494d0a59b182490dc08fbf284ce344081009874eb2d6667621b03dad2b2914`
+  - `clusterd`（`28,532 B`）：`04d59e4ab005e4f08ca45df0a6184be2237ec46ce2c72c3256cb9a843d430d6f`
+  - `VWClusterNav_v6.jar`（`85,717 B`）：`a73433ad6ba2a1dd9d63a1b714e506d2b8d8f5ea523a11646461c41e42493d4a`
+  - `touareg_netd`（`157,564 B`）：`04703251c8f7d123b77c1ec67d3e31c0f09638030a5a8a19b7ca3dcf32856114`
+  - `VWPopupFilter.jar`（`4,536 B`）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
 
 ## v24.3.1
 

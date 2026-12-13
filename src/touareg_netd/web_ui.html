@@ -330,12 +330,14 @@ body.live-fs main{max-width:1200px;padding:10px}
       <h2>原车便利增强<span class="sub-tag">默认关闭 · 自动识别硬件</span></h2>
       <div class="row" id="row_auto_ss_off"><label>开机自动关闭自动启停 (auto_ss_off)<span class="sub" id="ssHint">冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过</span></label><input type="checkbox" id="tg_auto_ss_off" onchange="doToggle('auto_ss_off',this.checked)"></div>
       <div class="row" id="row_turn_360_on"><label>低速转向联动原厂 360 全景 (turn_360_on)<span class="sub" id="p360Hint">低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过</span></label><input type="checkbox" id="tg_turn_360_on" onchange="doToggle('turn_360_on',this.checked)"></div>
+      <div class="row" id="row_radar_360_on"><label>雷达近距红区联动原厂 360 全景 (radar_360_on)<span class="sub" id="r360Hint">前进挡低速行进（0.5–12 km/h）遇前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹，无 360 自动跳过</span></label><input type="checkbox" id="tg_radar_360_on" onchange="doToggle('radar_360_on',this.checked)"></div>
     </div>
     <div id="ctrlToggles" class="card">
       <h2>仪表功能开关</h2>
       <div class="row cl-only"><label>停用仪表地图 (disable)<span class="sub">勾上后下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
       <div class="row cl-only"><label>方向盘缩放键反向 (zoom_flip)<span class="sub">仪表 CarPlay 地图上下键缩放方向反转（苹果/高德/百度均生效）</span></label><input type="checkbox" id="tg_zoom_flip" class="write-act" onchange="doToggle('zoom_flip',this.checked)"></div>
       <div class="row cl-only"><label>专注切皮肤模式 (switch_off)<span class="sub">默认关闭（智能切换）：有自定义皮肤时双击 OK 切皮肤、三击切原车，无皮肤时 0 延迟双击切原车；开启后禁用 OK 切原车，双击 OK 0 延迟切皮肤</span></label><input type="checkbox" id="tg_switch_off" class="write-act" onchange="doToggle('switch_off',this.checked)"></div>
+      <div class="row cl-only"><label>方向盘上下键直接切皮肤 (ud_theme)<span class="sub">自定义皮肤下用方向盘上下键（▲/▼）直接切上/下一套皮肤（替代地图缩放，无需双击 OK）；无自定义皮肤或切回原车地图时自动回退正常缩放</span></label><input type="checkbox" id="tg_ud_theme" class="write-act" onchange="doToggle('ud_theme',this.checked)"></div>
       <div class="row cl-only"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" class="write-act" onchange="doToggle('siri_short',this.checked)"></div>
       <div class="row cl-only"><label>v23 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑经典直贴通道）；开启后支持黑胶音乐皮肤与自定义皮肤（30fps 双纹理稳态），方向盘默认双击 OK 盲切皮肤、三击切原车，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装仪表/弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" class="write-act" onchange="doToggle('no_online_main_user',this.checked)"></div>
@@ -769,6 +771,8 @@ function updateHeaderStatus(j){
   if(ssEl)ssEl.disabled=driving||busy||(j.ssok===0&&!ssEl.checked);
   const p360El=document.getElementById('tg_turn_360_on');
   if(p360El)p360El.disabled=driving||busy||(j.p360ok===0&&!p360El.checked);
+  const r360El=document.getElementById('tg_radar_360_on');
+  if(r360El)r360El.disabled=driving||busy||(j.p360ok===0&&!r360El.checked);
   document.getElementById('verTxt').textContent=j.ota_ver||j.version||'__TOUAREG_VERSION__';
   document.getElementById('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'__TOUAREG_VERSION__');
   const b0=j.bcm0_ip||'10.174.189.1';
@@ -870,6 +874,7 @@ async function loadStatus(){
     const tg=S.toggles||{};
     document.getElementById('tg_auto_ss_off').checked=!!tg.auto_ss_off;
     document.getElementById('tg_turn_360_on').checked=!!tg.turn_360_on;
+    document.getElementById('tg_radar_360_on').checked=!!tg.radar_360_on;
     const noSs=(S.ssok===0);
     const no360=(S.p360ok===0);
     document.getElementById('row_auto_ss_off').style.opacity=noSs?'0.52':'1';
@@ -880,9 +885,14 @@ async function loadStatus(){
     document.getElementById('p360Hint').textContent=no360
       ?'本车未配备原厂 360 全景，已自动禁用'
       :'低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过';
+    document.getElementById('row_radar_360_on').style.opacity=no360?'0.52':'1';
+    document.getElementById('r360Hint').textContent=no360
+      ?'本车未配备原厂 360 全景，已自动禁用'
+      :'前进挡低速行进（0.5–12 km/h）遇前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹，无 360 自动跳过';
     document.getElementById('tg_disable').checked=!!tg.disable;
     document.getElementById('tg_zoom_flip').checked=!!tg.zoom_flip;
     document.getElementById('tg_switch_off').checked=!!tg.switch_off;
+    document.getElementById('tg_ud_theme').checked=!!tg.ud_theme;
     document.getElementById('tg_siri_short').checked=!!tg.siri_short;
     document.getElementById('tg_v23_mode').checked=!!tg.v23_mode;
     document.getElementById('tg_no_online_main_user').checked=!!tg.no_online_main_user;

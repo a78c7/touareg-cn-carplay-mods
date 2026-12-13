@@ -79,7 +79,7 @@ final class VoiceHttpServer implements Runnable {
             ss.setReuseAddress(true);
             ss.bind(new InetSocketAddress(port), 8);
             this.server = ss;
-            VoiceLog.log("VoiceHttpServer listening on 0.0.0.0:" + port + " (HTTP/1.1 keep-alive)");
+            VoiceLog.log("VoiceHttpServer listening on *:" + ss.getLocalPort() + " (HTTP/1.1 keep-alive; IPv6 bridged by vw_homekit on QNX)");
             while (!stopFlag && !ClimateController.isBypassed()) {
                 Socket sock = null;
                 try {
@@ -109,7 +109,10 @@ final class VoiceHttpServer implements Runnable {
 
     private boolean isAuthorized(InetAddress peer, String givenTok) {
         if (peer == null) return false;
-        boolean carplayPeer = (mdns != null) ? mdns.isCarPlayPeer(peer) : "127.0.0.1".equals(peer.getHostAddress());
+        String ip = peer.getHostAddress();
+        boolean carplayPeer = (mdns != null)
+            ? mdns.isCarPlayPeer(peer)
+            : ("127.0.0.1".equals(ip) || "::1".equals(ip) || "0:0:0:0:0:0:0:1".equals(ip));
         if (carplayPeer) {
             if (!new File(REQUIRE_TOKEN_FLAG).exists()) {
                 return true;
@@ -117,9 +120,8 @@ final class VoiceHttpServer implements Runnable {
             String expected = loadToken();
             return expected != null && expected.equals(givenTok);
         }
-        // 非 CarPlay 网卡（例如 192.168.* 热点/外部 Wi-Fi）：仅允许私有网段且必须提供有效调试口令
-        String ip = peer.getHostAddress();
-        if (ip == null || !(ip.startsWith("192.168.") || ip.startsWith("10."))) {
+        // 非 CarPlay 网卡（例如 192.168.* / 172.20.* 热点或外部 Wi-Fi）：仅允许私有网段且必须提供有效调试口令
+        if (ip == null || !(ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172."))) {
             return false;
         }
         String expected = loadToken();
@@ -261,7 +263,11 @@ final class VoiceHttpServer implements Runnable {
                 Hashtable params = parseQuery(query);
                 String givenTok = (String) params.get("t");
                 if (!isAuthorized(sock.getInetAddress(), givenTok)) {
-                    sendResponse(out, "403 Forbidden", "text/plain; charset=utf-8", "仅允许本车 CarPlay 连接访问", false);
+                    String peerIp = (sock.getInetAddress() != null) ? sock.getInetAddress().getHostAddress() : "null";
+                    String ifs = (mdns != null) ? mdns.describeCarPlayInterfaces() : "none";
+                    VoiceLog.log("HTTP 403 denied peer=" + peerIp + " path=" + path + " ifs=[" + ifs + "]");
+                    sendResponse(out, "403 Forbidden", "text/plain; charset=utf-8",
+                        "仅允许本车 CarPlay 私有链路访问（若已开启手机热点，请改用无线 CarPlay 地址 http://10.174.189.1:6001/）", false);
                     break;
                 }
 

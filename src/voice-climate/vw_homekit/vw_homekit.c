@@ -171,7 +171,7 @@ typedef struct {
 
 typedef struct {
     int fd;
-    char peer_ip[32];
+    char peer_ip[64];
     int64_t last_active;
 
     uint8_t raw_buf[CONN_BUF_CAP];
@@ -2154,6 +2154,175 @@ static int peer_ip_allowed(uint32_t peer_ip_be, const char *ip) {
     return 0;
 }
 
+static int peer_ip_allowed_v6(const struct sockaddr_in6 *peer) {
+    if (g_allow_all_ips) return 1;
+    return hap_mdns_peer_allowed_v6(&g_mdns, peer);
+}
+
+/*
+ * QNX 6.6 IBM J9 Foundation 1.1 的 java.net.ServerSocket 底层仅支持 IPv4（bind [::]:6001 报 EADDRNOTAVAIL）；
+ * 在 C 语言单进程 poll() 中补充轻量级 IPv6 -> 127.0.0.1:6001 透明代理，复用同一 CarPlay IPv6 接口白名单，
+ * 使有线 CarPlay 纯 IPv6 (fe80::) 客户端可直接访问 http://touareg.local:6001/（零线程、零阻塞、非 CarPlay 返回 403）。
+ */
+#define MAX_V6_PROXIES   4
+#define V6P_C2B_CAP      2048
+#define V6P_B2C_CAP      4096
+#define V6P_IDLE_SEC     30
+typedef struct {
+    int cfd;
+    int bfd;
+    int64_t last_active;
+    size_t c2b_len;
+    size_t b2c_len;
+    uint8_t c2b[V6P_C2B_CAP];
+    uint8_t b2c[V6P_B2C_CAP];
+} v6proxy_t;
+static v6proxy_t g_v6p[MAX_V6_PROXIES];
+
+static void v6p_close(v6proxy_t *p) {
+    if (p->cfd >= 0) { close(p->cfd); p->cfd = -1; }
+    if (p->bfd >= 0) { close(p->bfd); p->bfd = -1; }
+    p->c2b_len = 0;
+    p->b2c_len = 0;
+    p->last_active = 0;
+}
+
+static void v6p_set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static void v6p_accept(int lfd_v6p, uint16_t backend_port, int64_t now) {
+    struct sockaddr_in6 peer6;
+    socklen_t plen6 = sizeof(peer6);
+    int cfd = accept(lfd_v6p, (struct sockaddr *)&peer6, &plen6);
+    if (cfd < 0) return;
+    char ipbuf[64];
+    inet_ntop(AF_INET6, &peer6.sin6_addr, ipbuf, sizeof(ipbuf));
+    if (!peer_ip_allowed_v6(&peer6)) {
+        printf("[VOICE6] Denied non-CarPlay peer %s (scope=%u)\n", ipbuf, (unsigned)peer6.sin6_scope_id);
+        static const char forbid[] =
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n"
+            "仅允许 CarPlay 车载直连访问，请优先使用无线 CarPlay 地址 http://10.174.189.1:6001/\n";
+        (void)send(cfd, forbid, sizeof(forbid) - 1, 0);
+        close(cfd);
+        return;
+    }
+    int bfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (bfd < 0) { close(cfd); return; }
+    v6p_set_nonblock(cfd);
+    v6p_set_nonblock(bfd);
+    struct sockaddr_in bsa;
+    memset(&bsa, 0, sizeof(bsa));
+    bsa.sin_family = AF_INET;
+    bsa.sin_port = htons(backend_port);
+    bsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int cr = connect(bfd, (struct sockaddr *)&bsa, sizeof(bsa));
+    if (cr < 0 && errno != EINPROGRESS) {
+        printf("[VOICE6] Connect 127.0.0.1:%u failed (%s) for %s\n",
+               (unsigned)backend_port, strerror(errno), ipbuf);
+        close(bfd);
+        close(cfd);
+        return;
+    }
+    int slot = -1;
+    for (int i = 0; i < MAX_V6_PROXIES; i++) {
+        if (g_v6p[i].cfd < 0) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < MAX_V6_PROXIES; i++) {
+            if (g_v6p[i].last_active < g_v6p[slot].last_active) slot = i;
+        }
+        v6p_close(&g_v6p[slot]);
+    }
+    g_v6p[slot].cfd = cfd;
+    g_v6p[slot].bfd = bfd;
+    g_v6p[slot].c2b_len = 0;
+    g_v6p[slot].b2c_len = 0;
+    g_v6p[slot].last_active = now;
+    printf("[VOICE6] Bridged %s (scope=%u) -> 127.0.0.1:%u (slot=%d)\n",
+           ipbuf, (unsigned)peer6.sin6_scope_id, (unsigned)backend_port, slot);
+}
+
+static void v6p_step_io(v6proxy_t *p, int is_client, short revents, int64_t now) {
+    if (p->cfd < 0) return;
+    if (revents & (POLLERR | POLLNVAL)) { v6p_close(p); return; }
+    if (is_client) {
+        if ((revents & POLLOUT) && p->b2c_len > 0) {
+            ssize_t w = send(p->cfd, p->b2c, p->b2c_len, 0);
+            if (w > 0) {
+                size_t uw = (size_t)w;
+                if (uw < p->b2c_len) memmove(p->b2c, p->b2c + uw, p->b2c_len - uw);
+                p->b2c_len -= uw;
+                p->last_active = now;
+            } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                v6p_close(p); return;
+            }
+        }
+        if ((revents & (POLLIN | POLLHUP)) && p->bfd >= 0 && p->c2b_len < V6P_C2B_CAP) {
+            ssize_t r = recv(p->cfd, p->c2b + p->c2b_len, V6P_C2B_CAP - p->c2b_len, 0);
+            if (r > 0) {
+                p->c2b_len += (size_t)r;
+                p->last_active = now;
+            } else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                v6p_close(p); return;
+            }
+        }
+    } else if (p->bfd >= 0) {
+        if ((revents & POLLOUT) && p->c2b_len > 0) {
+            ssize_t w = send(p->bfd, p->c2b, p->c2b_len, 0);
+            if (w > 0) {
+                size_t uw = (size_t)w;
+                if (uw < p->c2b_len) memmove(p->c2b, p->c2b + uw, p->c2b_len - uw);
+                p->c2b_len -= uw;
+                p->last_active = now;
+            } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                v6p_close(p); return;
+            }
+        }
+        if ((revents & (POLLIN | POLLHUP)) && p->b2c_len < V6P_B2C_CAP) {
+            ssize_t r = recv(p->bfd, p->b2c + p->b2c_len, V6P_B2C_CAP - p->b2c_len, 0);
+            if (r > 0) {
+                p->b2c_len += (size_t)r;
+                p->last_active = now;
+            } else if (r == 0) {
+                if (p->b2c_len == 0) { v6p_close(p); return; }
+                close(p->bfd);
+                p->bfd = -1;
+                return;
+            } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                v6p_close(p); return;
+            }
+        }
+    }
+    if (p->bfd < 0 && p->b2c_len == 0) {
+        v6p_close(p);
+    }
+}
+
+static void accept_into_slot(int cfd, const char *ipbuf, int64_t now, const char *proto_tag) {
+    int nodelay = 1;
+    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    int slot = -1;
+    for (int s = 0; s < MAX_CONNS; s++) {
+        if (g_conns[s].fd < 0) { slot = s; break; }
+    }
+    if (slot < 0) {
+        int oldest = 0;
+        for (int s = 1; s < MAX_CONNS; s++) {
+            if (g_conns[s].last_active < g_conns[oldest].last_active) oldest = s;
+        }
+        conn_close(&g_conns[oldest]);
+        slot = oldest;
+    }
+    memset(&g_conns[slot], 0, sizeof(g_conns[slot]));
+    g_conns[slot].fd = cfd;
+    snprintf(g_conns[slot].peer_ip, sizeof(g_conns[slot].peer_ip), "%s", ipbuf);
+    g_conns[slot].last_active = now;
+    printf("[%s] Accepted %s (slot=%d)\n", proto_tag, ipbuf, slot);
+}
+
 static void handle_conn_read(hap_conn_t *c) {
     if (c->raw_len >= CONN_BUF_CAP - 1) {
         conn_close(c);
@@ -2258,6 +2427,10 @@ int main(int argc, char **argv) {
     }
 
     for (int i = 0; i < MAX_CONNS; i++) g_conns[i].fd = -1;
+    for (int i = 0; i < MAX_V6_PROXIES; i++) {
+        g_v6p[i].cfd = -1;
+        g_v6p[i].bfd = -1;
+    }
 
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
     if (lfd < 0) { perror("tcp socket"); return 1; }
@@ -2277,6 +2450,52 @@ int main(int argc, char **argv) {
         perror("tcp listen");
         close(lfd);
         return 1;
+    }
+
+    /* 通配监听时尽力补充独立 IPv6 监听套接字（[::]:hap_port, IPV6_V6ONLY=1），支持有线 CarPlay 纯 IPv6 直连 */
+    int lfd6 = -1;
+    int lfd_v6p = -1;
+    if (strcmp(bind_ip, "0.0.0.0") == 0) {
+        int fd6 = socket(AF_INET6, SOCK_STREAM, 0);
+        if (fd6 >= 0) {
+            setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+            int v6only = 1;
+            setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+            struct sockaddr_in6 lsa6;
+            memset(&lsa6, 0, sizeof(lsa6));
+            lsa6.sin6_family = AF_INET6;
+            lsa6.sin6_port = htons(hap_port);
+            if (bind(fd6, (struct sockaddr *)&lsa6, sizeof(lsa6)) == 0 && listen(fd6, 8) == 0) {
+                lfd6 = fd6;
+            } else {
+                printf("[VW_HOMEKIT] IPv6 tcp listen [::]:%u skipped (%s), IPv4 unaffected\n",
+                       (unsigned)hap_port, strerror(errno));
+                close(fd6);
+            }
+        }
+        /* 生产车机（非 mock）同步在 [::]:backend_port (6001) 开启 IPv6 -> 127.0.0.1:6001 透明代理，
+         * 弥补 QNX IBM J9 ServerSocket 仅支持 IPv4 的限制 */
+        if (!mock_mode && backend_port > 0 && backend_port != hap_port) {
+            int fdp = socket(AF_INET6, SOCK_STREAM, 0);
+            if (fdp >= 0) {
+                setsockopt(fdp, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+                int v6only = 1;
+                setsockopt(fdp, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+                struct sockaddr_in6 lsa_p;
+                memset(&lsa_p, 0, sizeof(lsa_p));
+                lsa_p.sin6_family = AF_INET6;
+                lsa_p.sin6_port = htons(backend_port);
+                if (bind(fdp, (struct sockaddr *)&lsa_p, sizeof(lsa_p)) == 0 && listen(fdp, 8) == 0) {
+                    lfd_v6p = fdp;
+                    printf("[VOICE6] IPv6 proxy listening on [::]:%u -> 127.0.0.1:%u\n",
+                           (unsigned)backend_port, (unsigned)backend_port);
+                } else {
+                    printf("[VOICE6] IPv6 proxy [::]:%u skipped (%s)\n",
+                           (unsigned)backend_port, strerror(errno));
+                    close(fdp);
+                }
+            }
+        }
     }
 
     int want_mdns = (iface && strcmp(iface, "none") != 0);
@@ -2303,11 +2522,17 @@ int main(int argc, char **argv) {
     int64_t last_cap_poll = mono_sec();
 
     while (!g_stop) {
-        struct pollfd pfds[3 + MAX_CONNS];
-        int pmap[3 + MAX_CONNS];
+        struct pollfd pfds[5 + MAX_CONNS + MAX_V6_PROXIES * 2];
+        int pmap[5 + MAX_CONNS + MAX_V6_PROXIES * 2];
         int nfds = 0;
 
         pfds[nfds].fd = lfd; pfds[nfds].events = POLLIN; pmap[nfds] = -1; nfds++;
+        if (lfd6 >= 0) {
+            pfds[nfds].fd = lfd6; pfds[nfds].events = POLLIN; pmap[nfds] = -4; nfds++;
+        }
+        if (lfd_v6p >= 0) {
+            pfds[nfds].fd = lfd_v6p; pfds[nfds].events = POLLIN; pmap[nfds] = -5; nfds++;
+        }
         if (g_mdns.enabled && g_mdns.u4_fd >= 0) {
             pfds[nfds].fd = g_mdns.u4_fd; pfds[nfds].events = POLLIN; pmap[nfds] = -2; nfds++;
         }
@@ -2322,9 +2547,39 @@ int main(int argc, char **argv) {
                 nfds++;
             }
         }
+        for (int i = 0; i < MAX_V6_PROXIES; i++) {
+            if (g_v6p[i].cfd >= 0) {
+                short cev = 0;
+                if (g_v6p[i].bfd >= 0 && g_v6p[i].c2b_len < V6P_C2B_CAP) cev |= POLLIN;
+                if (g_v6p[i].b2c_len > 0) cev |= POLLOUT;
+                if (cev) {
+                    pfds[nfds].fd = g_v6p[i].cfd;
+                    pfds[nfds].events = cev;
+                    pmap[nfds] = 100 + i * 2;
+                    nfds++;
+                }
+            }
+            if (g_v6p[i].bfd >= 0) {
+                short bev = 0;
+                if (g_v6p[i].b2c_len < V6P_B2C_CAP) bev |= POLLIN;
+                if (g_v6p[i].c2b_len > 0) bev |= POLLOUT;
+                if (bev) {
+                    pfds[nfds].fd = g_v6p[i].bfd;
+                    pfds[nfds].events = bev;
+                    pmap[nfds] = 100 + i * 2 + 1;
+                    nfds++;
+                }
+            }
+        }
 
         int r = poll(pfds, (nfds_t)nfds, 1000);
         int64_t now = mono_sec();
+
+        for (int i = 0; i < MAX_V6_PROXIES; i++) {
+            if (g_v6p[i].cfd >= 0 && (now - g_v6p[i].last_active) >= V6P_IDLE_SEC) {
+                v6p_close(&g_v6p[i]);
+            }
+        }
 
         /* 后台轮询：有订阅者时每 2 秒推送 EVENT/1.0，无订阅者时每 5 秒检查硬件能力表变更并自动递增 c# */
         if (!mock_mode) {
@@ -2371,7 +2626,7 @@ int main(int argc, char **argv) {
         if (r <= 0) continue;
 
         for (int i = 0; i < nfds; i++) {
-            if (!(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            if (!(pfds[i].revents & (POLLIN | POLLOUT | POLLHUP | POLLERR | POLLNVAL))) continue;
             int tag = pmap[i];
             if (tag == -1) {
                 struct sockaddr_in peer;
@@ -2385,38 +2640,46 @@ int main(int argc, char **argv) {
                         close(cfd);
                         continue;
                     }
-                    int nodelay = 1;
-                    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-                    int slot = -1;
-                    for (int s = 0; s < MAX_CONNS; s++) {
-                        if (g_conns[s].fd < 0) { slot = s; break; }
-                    }
-                    if (slot < 0) {
-                        int oldest = 0;
-                        for (int s = 1; s < MAX_CONNS; s++) {
-                            if (g_conns[s].last_active < g_conns[oldest].last_active) oldest = s;
-                        }
-                        conn_close(&g_conns[oldest]);
-                        slot = oldest;
-                    }
-                    memset(&g_conns[slot], 0, sizeof(g_conns[slot]));
-                    g_conns[slot].fd = cfd;
-                    snprintf(g_conns[slot].peer_ip, sizeof(g_conns[slot].peer_ip), "%s", ipbuf);
-                    g_conns[slot].last_active = now;
-                    printf("[TCP] Accepted %s (slot=%d)\n", ipbuf, slot);
+                    accept_into_slot(cfd, ipbuf, now, "TCP");
                 }
+            } else if (tag == -4) {
+                struct sockaddr_in6 peer6;
+                socklen_t plen6 = sizeof(peer6);
+                int cfd = accept(lfd6, (struct sockaddr *)&peer6, &plen6);
+                if (cfd >= 0) {
+                    char ipbuf[64];
+                    inet_ntop(AF_INET6, &peer6.sin6_addr, ipbuf, sizeof(ipbuf));
+                    if (!peer_ip_allowed_v6(&peer6)) {
+                        printf("[TCP6] Denied non-CarPlay peer %s (scope=%u)\n",
+                               ipbuf, (unsigned)peer6.sin6_scope_id);
+                        close(cfd);
+                        continue;
+                    }
+                    accept_into_slot(cfd, ipbuf, now, "TCP6");
+                }
+            } else if (tag == -5) {
+                v6p_accept(lfd_v6p, backend_port, now);
             } else if (tag == -2) {
                 hap_mdns_handle_v4(&g_mdns);
             } else if (tag == -3) {
                 hap_mdns_handle_v6(&g_mdns);
-            } else if (tag >= 0) {
+            } else if (tag >= 100) {
+                int idx = (tag - 100) / 2;
+                int is_cli = ((tag - 100) % 2) == 0;
+                if (idx >= 0 && idx < MAX_V6_PROXIES) {
+                    v6p_step_io(&g_v6p[idx], is_cli, pfds[i].revents, now);
+                }
+            } else if (tag >= 0 && tag < MAX_CONNS) {
                 handle_conn_read(&g_conns[tag]);
             }
         }
     }
 
+    for (int i = 0; i < MAX_V6_PROXIES; i++) v6p_close(&g_v6p[i]);
     for (int i = 0; i < MAX_CONNS; i++) conn_close(&g_conns[i]);
     hap_mdns_close(&g_mdns);
+    if (lfd_v6p >= 0) close(lfd_v6p);
+    if (lfd6 >= 0) close(lfd6);
     close(lfd);
     printf("[VW_HOMEKIT] Clean shutdown.\n");
     return 0;

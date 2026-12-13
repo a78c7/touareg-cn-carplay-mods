@@ -25,6 +25,8 @@ final class NavZoom implements InvocationHandler {
     static final String V23_SELECT = "/tmp/v23_theme_select";
     static final File FLIP = new File("/mnt/app/eso/bin/apps/cluster/zoom_flip");
     static final File SWITCH_OFF = new File("/mnt/app/eso/bin/apps/cluster/switch_off");
+    static final File UD_THEME = new File("/mnt/app/eso/bin/apps/cluster/ud_theme");
+    static final File UD_THEME_TMP = new File("/tmp/vwcn_ud_theme");
     static final File V23_MODE = new File("/mnt/app/eso/bin/apps/cluster/v23_mode");
     static final File V23_MODE_TMP = new File("/tmp/v23_mode");
     static final File V23_FALLBACK = new File("/tmp/v23_fallback_v22");
@@ -39,6 +41,7 @@ final class NavZoom implements InvocationHandler {
     static final long TRIPLE_WAIT_MS = 500L;
     static final long MAP_COOLDOWN_MS = 2500L;
     static final long THEME_COOLDOWN_MS = 800L;
+    static final long UD_THEME_DEBOUNCE_MS = 300L;
     static final long ZOOM_MERGE_MS = 150L;
 
     static volatile NavZoom activeInstance;
@@ -46,12 +49,14 @@ final class NavZoom implements InvocationHandler {
     // 由 vwcn-svc 每 2s 刷新的 Flash 开关缓存，避免回调线程执行 Flash stat()
     private static volatile boolean cfgZoomFlip;
     private static volatile boolean cfgFocusTheme;
+    private static volatile boolean cfgUdTheme;
     private static volatile boolean cfgV23Flash;
     private static volatile boolean cfgCustomPersist;
 
     final Object delegate;
     private int pendingZoom;
     private long lastZoomSentAt;
+    private long lastUdThemeAt;
     private int zoomSeq;
     private int themeSeq;
     private boolean firstZoomLogged;
@@ -83,6 +88,7 @@ final class NavZoom implements InvocationHandler {
     static void refreshConfig() {
         cfgZoomFlip = FLIP.exists();
         cfgFocusTheme = SWITCH_OFF.exists();
+        cfgUdTheme = UD_THEME.exists() || UD_THEME_TMP.exists();
         cfgV23Flash = V23_MODE.exists();
         cfgCustomPersist = CUSTOM_THEME_PERSIST.exists() && CUSTOM_THEME_PERSIST.length() > 0L;
     }
@@ -120,6 +126,10 @@ final class NavZoom implements InvocationHandler {
     }
 
     private void fireV23NextTheme(String reason) {
+        fireV23ThemeStep("next", reason);
+    }
+
+    private void fireV23ThemeStep(String dir, String reason) {
         int curSeq;
         synchronized (this) {
             curSeq = ++themeSeq;
@@ -127,10 +137,10 @@ final class NavZoom implements InvocationHandler {
         FileWriter fw = null;
         try {
             fw = new FileWriter(V23_SELECT, false);
-            fw.write("next #" + curSeq + "\n");
+            fw.write(dir + " #" + curSeq + "\n");
             fw.close();
             fw = null;
-            Log.log("switch: " + reason + " -> v23 next theme #" + curSeq);
+            Log.log("switch: " + reason + " -> v23 " + dir + " theme #" + curSeq);
         } catch (Throwable t) {
             Log.log("switch: write " + V23_SELECT + " failed: " + t);
         } finally {
@@ -138,6 +148,30 @@ final class NavZoom implements InvocationHandler {
                 try { fw.close(); } catch (Throwable ig) {}
             }
         }
+    }
+
+    /** 方向盘上下键直接切皮肤（仅 ud_theme 开启且 v23 自定义皮肤在位时接管，300ms 防抖并吞掉伴随的 deactivateAutozoom）。 */
+    private boolean tryHandleUdThemeKey(int step) {
+        if (!cfgUdTheme || !isV23Active() || !hasCustomTheme()) {
+            return false;
+        }
+        long now = MonoTick.nowMs();
+        boolean fire = false;
+        synchronized (this) {
+            pendingDeactAt = 0L; // 吞掉按完上下键后原车紧跟的 deactivateAutozoom，绝不误计 OK 按键
+            if (lastUdThemeAt == 0L || (now - lastUdThemeAt) >= UD_THEME_DEBOUNCE_MS) {
+                lastUdThemeAt = now;
+                fire = true;
+            }
+        }
+        if (fire) {
+            boolean goNext = step > 0;
+            if (cfgZoomFlip) goNext = !goNext;
+            String dir = goNext ? "next" : "prev";
+            String src = (step > 0) ? "inc" : "dec";
+            fireV23ThemeStep(dir, "theme-ud: " + src);
+        }
+        return true;
     }
 
     /**
@@ -152,9 +186,13 @@ final class NavZoom implements InvocationHandler {
      */
     private void recordOkTap(long ts, int act, boolean[] fireImmediateThemeOut) {
         boolean focusTheme = cfgFocusTheme;
+        boolean udTheme = cfgUdTheme;
         boolean v23On = isV23Active();
         boolean customTheme = v23On && hasCustomTheme();
-        if (focusTheme && !customTheme) {
+        // 开启 ud_theme 时由上下键直接切皮肤，不再占用 OK 双击切皮肤：
+        // 若同时开启 switch_off（focusTheme）则 OK 不切原车地图；否则双击 OK 0 延迟直接切原车地图
+        boolean okThemeMode = customTheme && !udTheme;
+        if (focusTheme && !okThemeMode) {
             resetOkState();
             return;
         }
@@ -186,7 +224,7 @@ final class NavZoom implements InvocationHandler {
             }
         }
         if (okTapCount == 1 && lastOkTapAt > 0L && dt >= 100L && dt <= DOUBLE_TAP_MAX_MS) {
-            if (customTheme) {
+            if (okThemeMode) {
                 if (focusTheme) {
                     resetOkState();
                     cooldownUntil = ts + THEME_COOLDOWN_MS;
@@ -211,7 +249,8 @@ final class NavZoom implements InvocationHandler {
             lastOkAct = act;
             pendingDoubleAt = 0L;
             Log.log("switch: OK tap #1 act=" + act + " cpHold=" + (Rebind.hold != null ? 1 : 0)
-                + " customTheme=" + (customTheme ? 1 : 0) + " focusTheme=" + (focusTheme ? 1 : 0));
+                + " customTheme=" + (customTheme ? 1 : 0) + " focusTheme=" + (focusTheme ? 1 : 0)
+                + " udTheme=" + (udTheme ? 1 : 0));
         }
     }
 
@@ -306,7 +345,9 @@ final class NavZoom implements InvocationHandler {
         }
         if ("incrementZoomIndex".equals(name)) {
             if (Rebind.hold != null) {
-                pressZoom(+1);
+                if (!tryHandleUdThemeKey(+1)) {
+                    pressZoom(+1);
+                }
                 return null;
             }
             onZoomKeyNative();
@@ -314,7 +355,9 @@ final class NavZoom implements InvocationHandler {
         }
         if ("decrementZoomIndex".equals(name)) {
             if (Rebind.hold != null) {
-                pressZoom(-1);
+                if (!tryHandleUdThemeKey(-1)) {
+                    pressZoom(-1);
+                }
                 return null;
             }
             onZoomKeyNative();

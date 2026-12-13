@@ -118,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     char resp[131072];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.1 UI with Discussion #19 OK-key copy */
+    /* 1) Landing page "/" does not require PIN and serves v25.2 UI with Discussion #19 OK-key copy */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.1") != NULL);
+    assert(strstr(resp, "v25.2") != NULL);
     assert(strstr(resp, "专注切皮肤模式") != NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);
@@ -371,7 +371,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.1\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.2\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -662,7 +662,7 @@ static void test_http_security_and_routing(void) {
 
     /* 14) v25.0 开关矩阵：保留 v23_rate10 / v23_fps20，新增 auto_ss_off / turn_360_on，拒绝已退役僵尸开关，同步 status + diag + Fail-Safe 行车锁 */
     {
-        char cl_dir[320], pf_dir[320], f_r10[384], f_20[384], f_ss[384], f_360[384], f_pf[384];
+        char cl_dir[320], pf_dir[320], f_r10[384], f_20[384], f_ss[384], f_360[384], f_r360[384], f_ud[384], f_pf[384];
         snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
         snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
         assert(mkdir(cl_dir, 0755) == 0);
@@ -670,6 +670,8 @@ static void test_http_security_and_routing(void) {
         snprintf(f_20, sizeof(f_20), "%s/v23_fps20", cl_dir);
         snprintf(f_ss, sizeof(f_ss), "%s/auto_ss_off", cl_dir);
         snprintf(f_360, sizeof(f_360), "%s/turn_360_on", cl_dir);
+        snprintf(f_r360, sizeof(f_r360), "%s/radar_360_on", cl_dir);
+        snprintf(f_ud, sizeof(f_ud), "%s/ud_theme", cl_dir);
         snprintf(f_pf, sizeof(f_pf), "%s/no_online_main_user", pf_dir);
         setenv("NETD_CLUSTER_DIR", cl_dir, 1);
         setenv("NETD_POPUP_FILTER_DIR", pf_dir, 1);
@@ -680,6 +682,8 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "\"v23_fps20\":0") != NULL);
         assert(strstr(resp, "\"auto_ss_off\":0") != NULL);
         assert(strstr(resp, "\"turn_360_on\":0") != NULL);
+        assert(strstr(resp, "\"radar_360_on\":0") != NULL);
+        assert(strstr(resp, "\"ud_theme\":0") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":0") != NULL);
 
         const char *req_dead =
@@ -718,6 +722,18 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_360, strlen(req_360), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_360));
 
+        const char *req_r360 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nname=radar_360_on&val=1";
+        run_http_req(req_r360, strlen(req_r360), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_r360));
+
+        const char *req_ud =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=ud_theme&val=1";
+        run_http_req(req_ud, strlen(req_ud), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ud));
+
         const char *req_pf =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=no_online_main_user&val=1";
@@ -729,12 +745,15 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "\"v23_fps20\":1") != NULL);
         assert(strstr(resp, "\"auto_ss_off\":1") != NULL);
         assert(strstr(resp, "\"turn_360_on\":1") != NULL);
+        assert(strstr(resp, "\"radar_360_on\":1") != NULL);
+        assert(strstr(resp, "\"ud_theme\":1") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":1") != NULL);
 
         const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(strstr(resp, "v23_rate10=1 v23_fps20=1 auto_ss_off=1 turn_360_on=1 no_online_main_user=1") != NULL);
+        assert(strstr(resp, "ud_theme=1") != NULL);
+        assert(strstr(resp, "v23_rate10=1 v23_fps20=1 auto_ss_off=1 turn_360_on=1 radar_360_on=1 no_online_main_user=1") != NULL);
 
         const char *req_rb_no =
             "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -845,6 +864,18 @@ static void test_http_security_and_routing(void) {
             "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=turn_360_on&val=0";
         run_http_req(req_3600, strlen(req_3600), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_360));
+
+        const char *req_r3600 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nname=radar_360_on&val=0";
+        run_http_req(req_r3600, strlen(req_r3600), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_r360));
+
+        const char *req_ud0 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=ud_theme&val=0";
+        run_http_req(req_ud0, strlen(req_ud0), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ud));
 
         const char *req_pf0 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -1076,13 +1107,15 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "SecretSinger") == NULL);
         assert(strstr(resp, "SecretAlbum") == NULL);
 
-        /* 核验 /tmp/v23_cover.log 与 /tmp/carlife_probe.log 均已纳入 SYS_LOG_ALLOW（同步进入 /api/diag 与 /api/dl 白名单） */
-        int found_cover_log = 0, found_carlife_log = 0;
+        /* 核验 /tmp/v23_cover.log、/tmp/carlife_probe.log 及 99 槽位控车日志均已纳入 SYS_LOG_ALLOW（同步进入 /api/diag 与 /api/dl 白名单） */
+        int found_cover_log = 0, found_carlife_log = 0, found_vc_log = 0, found_hk_log = 0;
         for (int i = 0; SYS_LOG_ALLOW[i]; i++) {
             if (strcmp(SYS_LOG_ALLOW[i], "v23_cover.log") == 0) found_cover_log = 1;
             if (strcmp(SYS_LOG_ALLOW[i], "carlife_probe.log") == 0) found_carlife_log = 1;
+            if (strcmp(SYS_LOG_ALLOW[i], "vw_voice_climate.log") == 0) found_vc_log = 1;
+            if (strcmp(SYS_LOG_ALLOW[i], "vw_homekit.log") == 0) found_hk_log = 1;
         }
-        assert(found_cover_log == 1 && found_carlife_log == 1);
+        assert(found_cover_log == 1 && found_carlife_log == 1 && found_vc_log == 1 && found_hk_log == 1);
 
         unsetenv("NETD_MEDIA_STATE_PATH");
     }

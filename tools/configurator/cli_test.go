@@ -221,6 +221,8 @@ func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
 		"--vinyl-skin", "on",
 		"--auto-ss-off", "on",
 		"--turn-360", "on",
+		"--radar-360", "on",
+		"--ud-theme", "on",
 		"--verify", "--json",
 	}); code != 0 {
 		t.Fatalf("expected v25 CLI flags to succeed, got %d", code)
@@ -238,13 +240,19 @@ func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
 	if !isFile(p.turn360OnPath()) || isFile(p.turn360OffPath()) {
 		t.Fatalf("expected turn_360_on present and turn_360_off absent")
 	}
+	if !isFile(p.radar360OnPath()) || isFile(p.radar360OffPath()) {
+		t.Fatalf("expected radar_360_on present and radar_360_off absent")
+	}
+	if !isFile(p.udThemePath()) || isFile(p.udThemeOffPath()) {
+		t.Fatalf("expected ud_theme present and ud_theme_off absent")
+	}
 	v23 := p.readV23()
 	if !v23.Enabled || !v23.VinylSkin || !v23.HasTheme {
 		t.Fatalf("expected VinylSkin enabled via CLI, got %+v", v23)
 	}
 	dash, _ := p.readDash()
-	if !dash.AutoSSOff || !dash.Turn360On {
-		t.Fatalf("expected AutoSSOff=true Turn360On=true via CLI, got %+v", dash)
+	if !dash.AutoSSOff || !dash.Turn360On || !dash.Radar360On || !dash.UdTheme {
+		t.Fatalf("expected AutoSSOff/Turn360On/Radar360On/UdTheme true via CLI, got %+v", dash)
 	}
 
 	// 2. 通过 CLI 全部关闭回默认状态
@@ -253,6 +261,8 @@ func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
 		"--vinyl-skin", "off",
 		"--auto-ss-off", "off",
 		"--turn-360", "off",
+		"--radar-360", "off",
+		"--ud-theme", "off",
 		"--verify",
 	}); code != 0 {
 		t.Fatalf("expected v25 CLI off flags to succeed, got %d", code)
@@ -262,6 +272,12 @@ func TestCLIV25AssistFlagsAndVinylSkin(t *testing.T) {
 	}
 	if isFile(p.turn360OnPath()) || !isFile(p.turn360OffPath()) {
 		t.Fatalf("expected turn_360_on removed and turn_360_off present")
+	}
+	if isFile(p.radar360OnPath()) || !isFile(p.radar360OffPath()) {
+		t.Fatalf("expected radar_360_on removed and radar_360_off present")
+	}
+	if isFile(p.udThemePath()) || !isFile(p.udThemeOffPath()) {
+		t.Fatalf("expected ud_theme removed and ud_theme_off present")
 	}
 	v23Off := p.readV23()
 	if v23Off.Enabled || v23Off.VinylSkin || v23Off.UltraSkin || v23Off.HasTheme {
@@ -296,8 +312,8 @@ func TestCLIPresetMaxAndUltraSkin(t *testing.T) {
 		t.Fatalf("expected UltraSkin enabled after --preset max, got %+v", v23)
 	}
 	dash, _ := p.readDash()
-	if dash.AutoSSOff || dash.Turn360On {
-		t.Fatalf("expected --preset max to keep AutoSSOff/Turn360On default OFF, got %+v", dash)
+	if dash.AutoSSOff || dash.Turn360On || dash.Radar360On {
+		t.Fatalf("expected --preset max to keep AutoSSOff/Turn360On/Radar360On default OFF, got %+v", dash)
 	}
 
 	// 3. --ultra-skin off 恢复经典通道，不影响已装模块

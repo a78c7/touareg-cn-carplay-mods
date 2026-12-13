@@ -94,8 +94,9 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			NavSide:  "right",
 			NavTz:    8,
 			OkSwitch: true,
-			AutoSSOff: false,
-			Turn360On: false,
+			AutoSSOff:  false,
+			Turn360On:  false,
+			Radar360On: false,
 		},
 	}
 
@@ -125,12 +126,15 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	if isFile(filepath.Join(clUpd, "turn_360_on")) || !isFile(filepath.Join(clUpd, "turn_360_off")) {
 		t.Fatalf("expected turn_360_on absent and turn_360_off present by default")
 	}
+	if isFile(filepath.Join(clUpd, "radar_360_on")) || !isFile(filepath.Join(clUpd, "radar_360_off")) {
+		t.Fatalf("expected radar_360_on absent and radar_360_off present by default")
+	}
 
 	got, found := p.readDash()
 	if !found {
 		t.Fatalf("expected dash.conf to be found")
 	}
-	if !got.Bars || !got.Smooth || !got.OkSwitch || got.AutoSSOff || got.Turn360On || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
+	if !got.Bars || !got.Smooth || !got.OkSwitch || got.AutoSSOff || got.Turn360On || got.Radar360On || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
 		t.Fatalf("unexpected dash fields: %+v", got)
 	}
 	if strings.Join(got.Items, ",") != "realspeed,rpm,yaw,cabin,cond" {
@@ -140,9 +144,10 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected right items: %v", got.RItems)
 	}
 
-	// 开启两项原车便利增强（auto_ss_off / turn_360_on）并验证显式 on/off 互斥落盘与读取往返
+	// 开启三项原车便利增强（auto_ss_off / turn_360_on / radar_360_on）并验证显式 on/off 互斥落盘与读取往返
 	req.Dash.AutoSSOff = true
 	req.Dash.Turn360On = true
+	req.Dash.Radar360On = true
 	if _, _, err := p.apply(req); err != nil {
 		t.Fatalf("apply assist flags failed: %v", err)
 	}
@@ -152,13 +157,17 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	if !isFile(filepath.Join(clUpd, "turn_360_on")) || isFile(filepath.Join(clUpd, "turn_360_off")) {
 		t.Fatalf("expected turn_360_on present and turn_360_off absent when Turn360On=true")
 	}
-	if gotAssist, _ := p.readDash(); !gotAssist.AutoSSOff || !gotAssist.Turn360On {
-		t.Fatalf("expected AutoSSOff=true Turn360On=true, got %+v", gotAssist)
+	if !isFile(filepath.Join(clUpd, "radar_360_on")) || isFile(filepath.Join(clUpd, "radar_360_off")) {
+		t.Fatalf("expected radar_360_on present and radar_360_off absent when Radar360On=true")
+	}
+	if gotAssist, _ := p.readDash(); !gotAssist.AutoSSOff || !gotAssist.Turn360On || !gotAssist.Radar360On {
+		t.Fatalf("expected AutoSSOff=true Turn360On=true Radar360On=true, got %+v", gotAssist)
 	}
 
-	// 再次关闭原车便利增强，确认切回显式关闭标志（auto_ss_on / turn_360_off）
+	// 再次关闭原车便利增强，确认切回显式关闭标志（auto_ss_on / turn_360_off / radar_360_off）
 	req.Dash.AutoSSOff = false
 	req.Dash.Turn360On = false
+	req.Dash.Radar360On = false
 	if _, _, err := p.apply(req); err != nil {
 		t.Fatalf("disable assist flags failed: %v", err)
 	}
@@ -167,6 +176,9 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	}
 	if isFile(filepath.Join(clUpd, "turn_360_on")) || !isFile(filepath.Join(clUpd, "turn_360_off")) {
 		t.Fatalf("expected turn_360_on removed and turn_360_off restored")
+	}
+	if isFile(filepath.Join(clUpd, "radar_360_on")) || !isFile(filepath.Join(clUpd, "radar_360_off")) {
+		t.Fatalf("expected radar_360_on removed and radar_360_off restored")
 	}
 
 	// 关闭运动条、平滑动画并切换 OK 键为「专注切皮肤模式」（写入 switch_off、删 switch_on）
@@ -244,9 +256,9 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	if !st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
 		t.Fatalf("expected OkSwitch=true (smart switch default), Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
 	}
-	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.V23.VinylSkin || st.V23.UltraSkin || st.V23.Enabled {
-		t.Fatalf("expected AutoSSOff/Turn360On/VinylSkin/UltraSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v VinylSkin=%v UltraSkin=%v V23=%v",
-			st.Dash.AutoSSOff, st.Dash.Turn360On, st.V23.VinylSkin, st.V23.UltraSkin, st.V23.Enabled)
+	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.Dash.Radar360On || st.V23.VinylSkin || st.V23.UltraSkin || st.V23.Enabled {
+		t.Fatalf("expected AutoSSOff/Turn360On/Radar360On/VinylSkin/UltraSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v Radar360On=%v VinylSkin=%v UltraSkin=%v V23=%v",
+			st.Dash.AutoSSOff, st.Dash.Turn360On, st.Dash.Radar360On, st.V23.VinylSkin, st.V23.UltraSkin, st.V23.Enabled)
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)

@@ -138,6 +138,11 @@ public final class VoiceClimateE2ETest {
         check("CarPlay peer bcm1", mdns.isCarPlayPeer(InetAddress.getByName("10.173.189.9")), "bcm1");
         check("CarPlay peer wired", mdns.isCarPlayPeer(InetAddress.getByName("169.254.10.20")), "carplay0");
         check("CarPlay peer lo", mdns.isCarPlayPeer(InetAddress.getByName("127.0.0.1")), "lo");
+        check("CarPlay peer lo v6", mdns.isCarPlayPeer(InetAddress.getByName("::1")), "lo6");
+        check("CarPlay peer wired v6 scope carplay0", mdns.isCarPlayPeerV6Scope("carplay0"), "v6-carplay0");
+        check("CarPlay peer wired v6 scope ncm0", mdns.isCarPlayPeerV6Scope("ncm0"), "v6-ncm0");
+        check("Reject hotspot v6 scope bcm2", !mdns.isCarPlayPeerV6Scope("bcm2"), "v6-bcm2");
+        check("Reject cellular v6 scope ecm0", !mdns.isCarPlayPeerV6Scope("ecm0"), "v6-ecm0");
         check("Reject 192.168 LAN", !mdns.isCarPlayPeer(InetAddress.getByName("192.168.1.100")), "lan");
         check("Reject public IP", !mdns.isCarPlayPeer(InetAddress.getByName("8.8.8.8")), "public");
 
@@ -1093,6 +1098,9 @@ public final class VoiceClimateE2ETest {
         ptt.setTestForceEnabled(true);
         boolean hooked = ptt.installOnSystemKeyUtil(sku, 1, "de.vw.mib.asl.api.system.KeyListener");
         check("PTT v4 IntObjectMultimap hook installed", hooked, "hooked=" + hooked);
+        check("PTT sets vw.ptt.siri.hooked=1 for SiriShort yield",
+            "1".equals(System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED)),
+            "prop=" + System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED));
 
         // 场景 1: CarPlay 已连、Siri 空闲 -> 短按应吞掉大众语音并唤起 Siri
         sku.dispatchPressed(PTT_KEY);
@@ -1120,6 +1128,9 @@ public final class VoiceClimateE2ETest {
 
         // 场景 4: restoreAllHooks 还原原始代理
         ptt.restoreAllHooks();
+        check("PTT restoreAllHooks clears vw.ptt.siri.hooked",
+            !"1".equals(System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED)),
+            "prop=" + System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED));
         props.connected = true;
         sku.dispatchPressed(PTT_KEY);
         sku.dispatchReleased(PTT_KEY);
@@ -1154,6 +1165,25 @@ public final class VoiceClimateE2ETest {
         byte[] respAAAA = MdnsResponder.buildMdnsResponse(0x5678, ip4, false, true, true);
         check("mDNS AAAA unicast txId", MdnsResponder.readU16(respAAAA, 0) == 0x5678, "id");
         check("mDNS AAAA NSEC ANCOUNT=1", MdnsResponder.readU16(respAAAA, 6) == 1, "an");
+
+        // 纯 IPv6 有线 CarPlay 链路本地 AAAA 应答验证
+        byte[] ip6 = new byte[] {
+            (byte) 0xFE, (byte) 0x80, 0, 0, 0, 0, 0, 0,
+            0x02, 0x11, 0x22, (byte) 0xFF, (byte) 0xFE, 0x33, 0x44, 0x55
+        };
+        byte[] respV6Only = MdnsResponder.buildMdnsResponse(0x2233, null, ip6, false, true, true);
+        check("mDNS v6-only ANCOUNT=1", MdnsResponder.readU16(respV6Only, 6) == 1, "an=" + MdnsResponder.readU16(respV6Only, 6));
+        check("mDNS v6-only ARCOUNT=1 (NSEC)", MdnsResponder.readU16(respV6Only, 10) == 1, "ar=" + MdnsResponder.readU16(respV6Only, 10));
+        int[] pos6 = new int[] { 12 };
+        String dec6 = MdnsResponder.decodeDnsName(respV6Only, 0, respV6Only.length, pos6);
+        check("mDNS v6-only decode touareg.local", "touareg.local".equals(dec6), "dec=" + dec6);
+        check("mDNS v6-only type=28 (AAAA)", MdnsResponder.readU16(respV6Only, pos6[0]) == 28, "t=" + MdnsResponder.readU16(respV6Only, pos6[0]));
+        check("mDNS v6-only rdlen=16", MdnsResponder.readU16(respV6Only, pos6[0] + 8) == 16, "l=" + MdnsResponder.readU16(respV6Only, pos6[0] + 8));
+
+        // 双栈 A + AAAA 应答验证
+        byte[] respDual = MdnsResponder.buildMdnsResponse(0x3344, ip4, ip6, true, true, false);
+        check("mDNS dual ANCOUNT=2 (A+AAAA)", MdnsResponder.readU16(respDual, 6) == 2, "an=" + MdnsResponder.readU16(respDual, 6));
+        check("mDNS dual ARCOUNT=1 (NSEC)", MdnsResponder.readU16(respDual, 10) == 1, "ar=" + MdnsResponder.readU16(respDual, 10));
     }
 
     private static void testKeepAliveReuse(int port) throws Exception {

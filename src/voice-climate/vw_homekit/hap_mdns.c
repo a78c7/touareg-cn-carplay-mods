@@ -83,6 +83,7 @@ static int scan_target_interfaces(const hap_mdns_t *m, hap_mdns_if_t out[], int 
     }
 
     int cnt = 0;
+    /* 第一遍：采集所有匹配的 IPv4 网卡（保持既有优先级与单网卡去重行为） */
     for (struct ifaddrs *ifa = ifap; ifa != NULL && cnt < max_out; ifa = ifa->ifa_next) {
         if (!ifa->ifa_name || !ifa->ifa_addr) continue;
         if (ifa->ifa_addr->sa_family != AF_INET) continue;
@@ -108,7 +109,7 @@ static int scan_target_interfaces(const hap_mdns_t *m, hap_mdns_if_t out[], int 
         /* 去重同一 (name, ip_be) */
         int dup = 0;
         for (int k = 0; k < cnt; k++) {
-            if (out[k].ip_be == ip_be && strcmp(out[k].name, ifa->ifa_name) == 0) {
+            if (out[k].has_v4 && out[k].ip_be == ip_be && strcmp(out[k].name, ifa->ifa_name) == 0) {
                 dup = 1;
                 break;
             }
@@ -118,6 +119,7 @@ static int scan_target_interfaces(const hap_mdns_t *m, hap_mdns_if_t out[], int 
         hap_mdns_if_t *dst = &out[cnt];
         memset(dst, 0, sizeof(*dst));
         snprintf(dst->name, sizeof(dst->name), "%s", ifa->ifa_name);
+        dst->has_v4 = 1;
         dst->ip_be = ip_be;
         dst->if_idx = idx;
         if (ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET) {
@@ -130,6 +132,61 @@ static int scan_target_interfaces(const hap_mdns_t *m, hap_mdns_if_t out[], int 
         cnt++;
     }
 
+    /* 第二遍：为已有 CarPlay 网卡补充链路本地 IPv6（fe80::），并收录纯 IPv6 有线 CarPlay 网卡（无 IPv4） */
+    if (!have_req_ip) {
+        for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+            if (ifa->ifa_addr->sa_family != AF_INET6) continue;
+            if ((ifa->ifa_flags & IFF_UP) == 0) continue;
+
+            if (m->auto_mode) {
+                if (!is_carplay_iface_name(ifa->ifa_name)) continue;
+            } else {
+                if (strcmp(ifa->ifa_name, m->req_iface) != 0) continue;
+            }
+
+            const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+            if (!IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr)) continue;
+
+            unsigned int idx = if_nametoindex(ifa->ifa_name);
+            if (idx == 0) continue;
+
+            uint8_t clean6[16];
+            memcpy(clean6, sin6->sin6_addr.s6_addr, 16);
+            /* BSD/QNX/macOS KAME 内核会在链路本地地址 byte[2..3] 嵌入 scope_id，写入 DNS AAAA 前必须清零 */
+            clean6[2] = 0;
+            clean6[3] = 0;
+
+            int matched = -1;
+            for (int k = 0; k < cnt; k++) {
+                if (strcmp(out[k].name, ifa->ifa_name) == 0) {
+                    matched = k;
+                    break;
+                }
+            }
+            if (matched >= 0) {
+                if (!out[matched].has_v6) {
+                    out[matched].has_v6 = 1;
+                    memcpy(out[matched].ip6, clean6, 16);
+                    struct in6_addr tmp6;
+                    memcpy(tmp6.s6_addr, clean6, 16);
+                    inet_ntop(AF_INET6, &tmp6, out[matched].ip6_str, sizeof(out[matched].ip6_str));
+                }
+            } else if (cnt < max_out) {
+                hap_mdns_if_t *dst = &out[cnt];
+                memset(dst, 0, sizeof(*dst));
+                snprintf(dst->name, sizeof(dst->name), "%s", ifa->ifa_name);
+                dst->has_v6 = 1;
+                dst->if_idx = idx;
+                memcpy(dst->ip6, clean6, 16);
+                struct in6_addr tmp6;
+                memcpy(tmp6.s6_addr, clean6, 16);
+                inet_ntop(AF_INET6, &tmp6, dst->ip6_str, sizeof(dst->ip6_str));
+                cnt++;
+            }
+        }
+    }
+
     freeifaddrs(ifap);
     return cnt;
 }
@@ -139,8 +196,11 @@ static int iface_sets_equal(const hap_mdns_if_t *a, int na, const hap_mdns_if_t 
     for (int i = 0; i < na; i++) {
         int found = 0;
         for (int j = 0; j < nb; j++) {
-            if (a[i].ip_be == b[j].ip_be
+            if (a[i].has_v4 == b[j].has_v4
+                && a[i].ip_be == b[j].ip_be
                 && a[i].mask_be == b[j].mask_be
+                && a[i].has_v6 == b[j].has_v6
+                && memcmp(a[i].ip6, b[j].ip6, 16) == 0
                 && a[i].if_idx == b[j].if_idx
                 && strcmp(a[i].name, b[j].name) == 0) {
                 found = 1;
@@ -168,133 +228,167 @@ static int bind_and_join_candidates(hap_mdns_t *m, const hap_mdns_if_t cand[], i
     if (ncand <= 0) return -1;
 
     uint16_t mport = m->mdns_port ? m->mdns_port : 5353;
-
-    int u4 = socket(AF_INET, SOCK_DGRAM, 0);
-    if (u4 < 0) {
-        printf("[MDNS] socket(AF_INET) failed: %s\n", strerror(errno));
-        return -1;
-    }
     int yes = 1;
-    if (setsockopt(u4, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
-        printf("[MDNS] v4 SO_REUSEADDR failed: %s\n", strerror(errno));
-    }
-#ifdef SO_REUSEPORT
-    if (setsockopt(u4, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes)) < 0) {
-        printf("[MDNS] v4 SO_REUSEPORT failed: %s\n", strerror(errno));
-    }
-#endif
-    struct sockaddr_in b4;
-    memset(&b4, 0, sizeof(b4));
-    b4.sin_family = AF_INET;
-    b4.sin_port = htons(mport);
-    b4.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(u4, (struct sockaddr *)&b4, sizeof(b4)) < 0) {
-        printf("[MDNS] v4 bind(*:%u) failed: %s\n", (unsigned)mport, strerror(errno));
-        close(u4);
-        return -1;
-    }
-    unsigned char ttl = 255;
-    if (setsockopt(u4, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) < 0) {
-        printf("[MDNS] v4 IP_MULTICAST_TTL failed: %s\n", strerror(errno));
+
+    int any_v4_cand = 0;
+    for (int i = 0; i < ncand; i++) {
+        if (cand[i].has_v4) any_v4_cand = 1;
     }
 
-    struct in_addr mcast4;
-    inet_aton("224.0.0.251", &mcast4);
-
+    int u4 = -1;
     int joined_v4 = 0;
-    for (int i = 0; i < ncand && joined_v4 < HAP_MDNS_MAX_IFS; i++) {
-        struct in_addr if_addr;
-        if_addr.s_addr = cand[i].ip_be;
+    int v4_ok[HAP_MDNS_MAX_IFS];
+    memset(v4_ok, 0, sizeof(v4_ok));
 
-        struct ip_mreq mr;
-        memset(&mr, 0, sizeof(mr));
-        mr.imr_multiaddr = mcast4;
-        mr.imr_interface = if_addr;
-
-        if (setsockopt(u4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) < 0) {
-            printf("[MDNS] IP_ADD_MEMBERSHIP failed on %s (%s): %s\n",
-                   cand[i].name, cand[i].ip_str, strerror(errno));
-            continue;
-        }
-        if (setsockopt(u4, IPPROTO_IP, IP_MULTICAST_IF, &if_addr, sizeof(if_addr)) < 0) {
-            printf("[MDNS] IP_MULTICAST_IF failed on %s (%s): %s\n",
-                   cand[i].name, cand[i].ip_str, strerror(errno));
-            continue;
-        }
-        m->ifs[joined_v4] = cand[i];
-        m->ifs[joined_v4].v4_joined = 1;
-        m->ifs[joined_v4].v6_joined = 0;
-        joined_v4++;
-    }
-
-    if (joined_v4 == 0) {
-        close(u4);
-        return -1;
-    }
-
-    m->u4_fd = u4;
-    m->num_ifs = joined_v4;
-    m->if_idx = m->ifs[0].if_idx;
-    m->ip_be = m->ifs[0].ip_be;
-    snprintf(m->ip_str, sizeof(m->ip_str), "%s", m->ifs[0].ip_str);
-
-    /* 尽力开启 IPv6 ff02::fb 监听（无线 CarPlay iPhone 也会发 IPv6 mDNS 查询） */
-    int u6 = socket(AF_INET6, SOCK_DGRAM, 0);
-    if (u6 >= 0) {
-        setsockopt(u6, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    if (any_v4_cand) {
+        u4 = socket(AF_INET, SOCK_DGRAM, 0);
+        if (u4 < 0) {
+            printf("[MDNS] socket(AF_INET) failed: %s\n", strerror(errno));
+        } else {
+            if (setsockopt(u4, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) < 0) {
+                printf("[MDNS] v4 SO_REUSEADDR failed: %s\n", strerror(errno));
+            }
 #ifdef SO_REUSEPORT
-        setsockopt(u6, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+            if (setsockopt(u4, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes)) < 0) {
+                printf("[MDNS] v4 SO_REUSEPORT failed: %s\n", strerror(errno));
+            }
+#endif
+            struct sockaddr_in b4;
+            memset(&b4, 0, sizeof(b4));
+            b4.sin_family = AF_INET;
+            b4.sin_port = htons(mport);
+            b4.sin_addr.s_addr = htonl(INADDR_ANY);
+            if (bind(u4, (struct sockaddr *)&b4, sizeof(b4)) < 0) {
+                printf("[MDNS] v4 bind(*:%u) failed: %s\n", (unsigned)mport, strerror(errno));
+                close(u4);
+                u4 = -1;
+            } else {
+                unsigned char ttl = 255;
+                if (setsockopt(u4, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl)) < 0) {
+                    printf("[MDNS] v4 IP_MULTICAST_TTL failed: %s\n", strerror(errno));
+                }
+                struct in_addr mcast4;
+                inet_aton("224.0.0.251", &mcast4);
+
+                for (int i = 0; i < ncand && i < HAP_MDNS_MAX_IFS; i++) {
+                    if (!cand[i].has_v4) continue;
+                    struct in_addr if_addr;
+                    if_addr.s_addr = cand[i].ip_be;
+
+                    struct ip_mreq mr;
+                    memset(&mr, 0, sizeof(mr));
+                    mr.imr_multiaddr = mcast4;
+                    mr.imr_interface = if_addr;
+
+                    if (setsockopt(u4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr)) < 0) {
+                        printf("[MDNS] IP_ADD_MEMBERSHIP failed on %s (%s): %s\n",
+                               cand[i].name, cand[i].ip_str, strerror(errno));
+                        continue;
+                    }
+                    if (setsockopt(u4, IPPROTO_IP, IP_MULTICAST_IF, &if_addr, sizeof(if_addr)) < 0) {
+                        printf("[MDNS] IP_MULTICAST_IF failed on %s (%s): %s\n",
+                               cand[i].name, cand[i].ip_str, strerror(errno));
+                        continue;
+                    }
+                    v4_ok[i] = 1;
+                    joined_v4++;
+                }
+                if (joined_v4 == 0) {
+                    close(u4);
+                    u4 = -1;
+                }
+            }
+        }
+    }
+
+    /* 开启 IPv6 ff02::fb 监听（适配纯 IPv6 有线 CarPlay 及无线双栈 iPhone） */
+    int u6 = -1;
+    int joined_v6 = 0;
+    int v6_ok[HAP_MDNS_MAX_IFS];
+    memset(v6_ok, 0, sizeof(v6_ok));
+
+    int fd6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd6 >= 0) {
+        setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#ifdef SO_REUSEPORT
+        setsockopt(fd6, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
 #endif
         int v6only = 1;
-        setsockopt(u6, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+        setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
 #ifdef IPV6_MULTICAST_HOPS
         int hops = 255;
-        setsockopt(u6, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof(hops));
+        setsockopt(fd6, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof(hops));
 #endif
         struct sockaddr_in6 b6;
         memset(&b6, 0, sizeof(b6));
         b6.sin6_family = AF_INET6;
         b6.sin6_port = htons(mport);
-        if (bind(u6, (struct sockaddr *)&b6, sizeof(b6)) == 0) {
-            int joined_v6 = 0;
-            for (int i = 0; i < m->num_ifs; i++) {
-                if (m->ifs[i].if_idx == 0) continue;
+        if (bind(fd6, (struct sockaddr *)&b6, sizeof(b6)) == 0) {
+            for (int i = 0; i < ncand && i < HAP_MDNS_MAX_IFS; i++) {
+                if (cand[i].if_idx == 0) continue;
+                if (!v4_ok[i] && !cand[i].has_v6) continue;
                 struct ipv6_mreq mr6;
                 memset(&mr6, 0, sizeof(mr6));
                 inet_pton(AF_INET6, "ff02::fb", &mr6.ipv6mr_multiaddr);
-                mr6.ipv6mr_interface = m->ifs[i].if_idx;
-                if (setsockopt(u6, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mr6, sizeof(mr6)) == 0) {
-                    m->ifs[i].v6_joined = 1;
+                mr6.ipv6mr_interface = cand[i].if_idx;
+                if (setsockopt(fd6, IPPROTO_IPV6, IPV6_JOIN_GROUP, &mr6, sizeof(mr6)) == 0) {
+                    v6_ok[i] = 1;
                     joined_v6++;
                 } else {
                     printf("[MDNS] IPV6_JOIN_GROUP skipped on %s (idx=%u): %s\n",
-                           m->ifs[i].name, m->ifs[i].if_idx, strerror(errno));
+                           cand[i].name, cand[i].if_idx, strerror(errno));
                 }
             }
             if (joined_v6 > 0) {
-                m->u6_fd = u6;
+                u6 = fd6;
             } else {
-                close(u6);
+                close(fd6);
             }
         } else {
             printf("[MDNS] v6 bind([::]:%u) skipped: %s\n", (unsigned)mport, strerror(errno));
-            close(u6);
+            close(fd6);
         }
     }
+
+    int out_cnt = 0;
+    for (int i = 0; i < ncand && i < HAP_MDNS_MAX_IFS && out_cnt < HAP_MDNS_MAX_IFS; i++) {
+        if (!v4_ok[i] && !v6_ok[i]) continue;
+        m->ifs[out_cnt] = cand[i];
+        m->ifs[out_cnt].v4_joined = v4_ok[i];
+        m->ifs[out_cnt].v6_joined = v6_ok[i];
+        out_cnt++;
+    }
+
+    if (out_cnt == 0) {
+        if (u4 >= 0) close(u4);
+        if (u6 >= 0) close(u6);
+        return -1;
+    }
+
+    m->u4_fd = u4;
+    m->u6_fd = u6;
+    m->num_ifs = out_cnt;
+    m->if_idx = m->ifs[0].if_idx;
+    m->ip_be = m->ifs[0].ip_be;
+    snprintf(m->ip_str, sizeof(m->ip_str), "%s",
+             m->ifs[0].has_v4 ? m->ifs[0].ip_str : m->ifs[0].ip6_str);
 
     m->enabled = 1;
     m->needs_refresh = 0;
     m->log_wait_suppressed = 0;
 
-    char summary[256];
+    char summary[384];
     size_t pos = 0;
     summary[0] = '\0';
-    for (int i = 0; i < m->num_ifs && pos + 48 < sizeof(summary); i++) {
+    for (int i = 0; i < m->num_ifs && pos + 80 < sizeof(summary); i++) {
+        const char *addr_lbl = m->ifs[i].has_v4 ? m->ifs[i].ip_str : m->ifs[i].ip6_str;
         pos += (size_t)snprintf(summary + pos, sizeof(summary) - pos,
-                                "%s%s=%s(idx=%u,v6=%d)",
+                                "%s%s=%s%s%s(idx=%u,v4=%d,v6=%d)",
                                 i > 0 ? ", " : "",
-                                m->ifs[i].name, m->ifs[i].ip_str,
-                                m->ifs[i].if_idx, m->ifs[i].v6_joined);
+                                m->ifs[i].name, addr_lbl,
+                                (m->ifs[i].has_v4 && m->ifs[i].has_v6) ? "+" : "",
+                                (m->ifs[i].has_v4 && m->ifs[i].has_v6) ? m->ifs[i].ip6_str : "",
+                                m->ifs[i].if_idx, m->ifs[i].v4_joined, m->ifs[i].v6_joined);
     }
     printf("[MDNS] Ready (count=%d port=%u): [%s] hap=%u id=%s sh=%s sf=%d c#=%u\n",
            m->num_ifs, (unsigned)mport, summary, (unsigned)m->hap_port,
@@ -332,16 +426,25 @@ static int write_txt_kv(uint8_t *buf, int off, int cap, const char *kv) {
     return off + (int)len;
 }
 
-static int build_hap_mdns_packet(const hap_mdns_t *m, uint32_t ip_be, uint8_t *buf, int cap, uint16_t txid) {
+static int build_hap_mdns_packet(const hap_mdns_t *m, const hap_mdns_if_t *lif, int include_v6, uint8_t *buf, int cap, uint16_t txid) {
+    if (!m || !lif) return -1;
+    int emit_v4 = lif->has_v4 ? 1 : 0;
+    int emit_v6 = (include_v6 && lif->has_v6) ? 1 : ((!emit_v4 && lif->has_v6) ? 1 : 0);
+    if (!emit_v4 && !emit_v6) return -1;
+
     char fq_svc[128], fq_host[128];
     snprintf(fq_svc, sizeof(fq_svc), "%s._hap._tcp.local", m->instance_name);
     snprintf(fq_host, sizeof(fq_host), "%s.local", m->host_label);
+    /* 同时为有线 CarPlay 纯 IPv6 场景补发 touareg.local 的 A / AAAA 记录，
+     * 解决 QNX IBM J9 MdnsResponder 无法发现纯 IPv6 carplay0 接口导致 http://touareg.local:6001/ 一直转圈的问题 */
+    int emit_alias = (strcmp(fq_host, "touareg.local") != 0);
+    int extra_recs = emit_alias ? (emit_v4 + emit_v6) : 0;
 
     memset(buf, 0, 12);
     put16(buf + 0, txid);
     put16(buf + 2, 0x8400); /* Response + Authoritative */
     put16(buf + 4, 0);      /* QDCOUNT */
-    put16(buf + 6, 4);      /* ANCOUNT: PTR, SRV, TXT, A */
+    put16(buf + 6, (uint16_t)(3 + emit_v4 + emit_v6 + extra_recs)); /* ANCOUNT: PTR, SRV, TXT + host/alias A & AAAA */
     put16(buf + 8, 0);
     put16(buf + 10, 0);
 
@@ -405,15 +508,51 @@ static int build_hap_mdns_packet(const hap_mdns_t *m, uint32_t ip_be, uint8_t *b
     if (off < 0) return -1;
     put16(buf + rdlen_pos, (uint16_t)(off - rstart));
 
-    /* 4. A: <host>.local -> 本网卡真实 IPv4 */
-    off = write_labels(buf, off, cap, fq_host);
-    if (off < 0 || off + 14 > cap) return -1;
-    put16(buf + off, 1);      off += 2; /* A */
-    put16(buf + off, 0x8001); off += 2; /* IN + cache-flush */
-    put32(buf + off, 120);    off += 4;
-    put16(buf + off, 4);      off += 2;
-    memcpy(buf + off, &ip_be, 4);
-    off += 4;
+    /* 4. A: <host>.local -> 本网卡真实 IPv4（若存在） */
+    if (emit_v4) {
+        off = write_labels(buf, off, cap, fq_host);
+        if (off < 0 || off + 14 > cap) return -1;
+        put16(buf + off, 1);      off += 2; /* A */
+        put16(buf + off, 0x8001); off += 2; /* IN + cache-flush */
+        put32(buf + off, 120);    off += 4;
+        put16(buf + off, 4);      off += 2;
+        memcpy(buf + off, &lif->ip_be, 4);
+        off += 4;
+    }
+
+    /* 5. AAAA: <host>.local -> 本网卡链路本地 IPv6（用于纯 IPv6 有线 CarPlay 与 IPv6 应答） */
+    if (emit_v6) {
+        off = write_labels(buf, off, cap, fq_host);
+        if (off < 0 || off + 26 > cap) return -1;
+        put16(buf + off, 28);     off += 2; /* AAAA */
+        put16(buf + off, 0x8001); off += 2; /* IN + cache-flush */
+        put32(buf + off, 120);    off += 4;
+        put16(buf + off, 16);     off += 2;
+        memcpy(buf + off, lif->ip6, 16);
+        off += 16;
+    }
+
+    /* 6. touareg.local 别名 A / AAAA（直连 :6001 网页与快捷指令，兼容纯 IPv6 carplay0） */
+    if (emit_alias && emit_v4) {
+        off = write_labels(buf, off, cap, "touareg.local");
+        if (off < 0 || off + 14 > cap) return -1;
+        put16(buf + off, 1);      off += 2; /* A */
+        put16(buf + off, 0x8001); off += 2; /* IN + cache-flush */
+        put32(buf + off, 120);    off += 4;
+        put16(buf + off, 4);      off += 2;
+        memcpy(buf + off, &lif->ip_be, 4);
+        off += 4;
+    }
+    if (emit_alias && emit_v6) {
+        off = write_labels(buf, off, cap, "touareg.local");
+        if (off < 0 || off + 26 > cap) return -1;
+        put16(buf + off, 28);     off += 2; /* AAAA */
+        put16(buf + off, 0x8001); off += 2; /* IN + cache-flush */
+        put32(buf + off, 120);    off += 4;
+        put16(buf + off, 16);     off += 2;
+        memcpy(buf + off, lif->ip6, 16);
+        off += 16;
+    }
 
     return off;
 }
@@ -478,6 +617,7 @@ static int query_matches_hap(const hap_mdns_t *m, const uint8_t *rx, int n, int 
 
         if (strstr(qname, "_hap._tcp") != NULL
             || strstr(qname, "_services._dns-sd._udp") != NULL
+            || strcmp(qname, "touareg.local") == 0
             || (inst_lc[0] && strstr(qname, inst_lc) != NULL)
             || (host_lc[0] && strstr(qname, host_lc) != NULL)) {
             matched = 1;
@@ -489,7 +629,7 @@ static int query_matches_hap(const hap_mdns_t *m, const uint8_t *rx, int n, int 
 
 static int find_if_for_peer_v4(const hap_mdns_t *m, uint32_t peer_be) {
     for (int i = 0; i < m->num_ifs; i++) {
-        if (!m->ifs[i].v4_joined) continue;
+        if (!m->ifs[i].has_v4 || !m->ifs[i].v4_joined) continue;
         if ((peer_be & m->ifs[i].mask_be) == (m->ifs[i].ip_be & m->ifs[i].mask_be)) {
             return i;
         }
@@ -502,41 +642,79 @@ int hap_mdns_peer_allowed(const hap_mdns_t *m, uint32_t peer_ip_be) {
     return find_if_for_peer_v4(m, peer_ip_be) >= 0 ? 1 : 0;
 }
 
+int hap_mdns_peer_allowed_v6(const hap_mdns_t *m, const struct sockaddr_in6 *peer) {
+    if (!peer) return 0;
+    if (IN6_IS_ADDR_LOOPBACK(&peer->sin6_addr)) return 1;
+    if (IN6_IS_ADDR_V4MAPPED(&peer->sin6_addr)) {
+        uint32_t v4_be = 0;
+        memcpy(&v4_be, peer->sin6_addr.s6_addr + 12, 4);
+        if (m && hap_mdns_peer_allowed(m, v4_be)) return 1;
+        uint32_t h = ntohl(v4_be);
+        uint8_t b0 = (uint8_t)((h >> 24) & 0xFF);
+        uint8_t b1 = (uint8_t)((h >> 16) & 0xFF);
+        uint8_t b2 = (uint8_t)((h >> 8) & 0xFF);
+        if (b0 == 127) return 1;
+        if (b0 == 10 && (b1 == 174 || b1 == 173) && b2 == 189) return 1;
+        if (b0 == 169 && b1 == 254) return 1;
+        return 0;
+    }
+    if (IN6_IS_ADDR_LINKLOCAL(&peer->sin6_addr)) {
+        unsigned int scope = peer->sin6_scope_id;
+        if (scope != 0) {
+            if (m) {
+                for (int i = 0; i < m->num_ifs; i++) {
+                    if (m->ifs[i].if_idx == scope) return 1;
+                }
+            }
+            char ifname[IF_NAMESIZE];
+            if (if_indextoname(scope, ifname) != NULL && is_carplay_iface_name(ifname)) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
 static int announce_on_iface(hap_mdns_t *m, int idx, uint16_t txid) {
     if (idx < 0 || idx >= m->num_ifs) return -1;
     const hap_mdns_if_t *lif = &m->ifs[idx];
     uint16_t mport = m->mdns_port ? m->mdns_port : 5353;
 
-    uint8_t pkt[768];
-    int len = build_hap_mdns_packet(m, lif->ip_be, pkt, (int)sizeof(pkt), txid);
-    if (len <= 0) return -1;
-
     int sent_ok = 0;
-    if (m->u4_fd >= 0 && lif->v4_joined) {
-        struct in_addr if_addr;
-        if_addr.s_addr = lif->ip_be;
-        if (setsockopt(m->u4_fd, IPPROTO_IP, IP_MULTICAST_IF, &if_addr, sizeof(if_addr)) == 0) {
-            struct sockaddr_in dst4;
-            memset(&dst4, 0, sizeof(dst4));
-            dst4.sin_family = AF_INET;
-            dst4.sin_port = htons(mport);
-            inet_aton("224.0.0.251", &dst4.sin_addr);
-            if (sendto(m->u4_fd, pkt, (size_t)len, 0, (struct sockaddr *)&dst4, sizeof(dst4)) >= 0) {
-                sent_ok = 1;
+    if (m->u4_fd >= 0 && lif->v4_joined && lif->has_v4) {
+        uint8_t pkt4[768];
+        int len4 = build_hap_mdns_packet(m, lif, 0, pkt4, (int)sizeof(pkt4), txid);
+        if (len4 > 0) {
+            struct in_addr if_addr;
+            if_addr.s_addr = lif->ip_be;
+            if (setsockopt(m->u4_fd, IPPROTO_IP, IP_MULTICAST_IF, &if_addr, sizeof(if_addr)) == 0) {
+                struct sockaddr_in dst4;
+                memset(&dst4, 0, sizeof(dst4));
+                dst4.sin_family = AF_INET;
+                dst4.sin_port = htons(mport);
+                inet_aton("224.0.0.251", &dst4.sin_addr);
+                if (sendto(m->u4_fd, pkt4, (size_t)len4, 0, (struct sockaddr *)&dst4, sizeof(dst4)) >= 0) {
+                    sent_ok = 1;
+                }
             }
         }
     }
     if (m->u6_fd >= 0 && lif->v6_joined && lif->if_idx > 0) {
-        unsigned int if_idx = lif->if_idx;
-        if (setsockopt(m->u6_fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &if_idx, sizeof(if_idx)) == 0) {
-            struct sockaddr_in6 dst6;
-            memset(&dst6, 0, sizeof(dst6));
-            dst6.sin6_family = AF_INET6;
-            dst6.sin6_port = htons(mport);
-            inet_pton(AF_INET6, "ff02::fb", &dst6.sin6_addr);
-            dst6.sin6_scope_id = lif->if_idx;
-            if (sendto(m->u6_fd, pkt, (size_t)len, 0, (struct sockaddr *)&dst6, sizeof(dst6)) >= 0) {
-                sent_ok = 1;
+        uint8_t pkt6[768];
+        int len6 = build_hap_mdns_packet(m, lif, 1, pkt6, (int)sizeof(pkt6), txid);
+        if (len6 > 0) {
+            unsigned int if_idx = lif->if_idx;
+            if (setsockopt(m->u6_fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &if_idx, sizeof(if_idx)) == 0) {
+                struct sockaddr_in6 dst6;
+                memset(&dst6, 0, sizeof(dst6));
+                dst6.sin6_family = AF_INET6;
+                dst6.sin6_port = htons(mport);
+                inet_pton(AF_INET6, "ff02::fb", &dst6.sin6_addr);
+                dst6.sin6_scope_id = lif->if_idx;
+                if (sendto(m->u6_fd, pkt6, (size_t)len6, 0, (struct sockaddr *)&dst6, sizeof(dst6)) >= 0) {
+                    sent_ok = 1;
+                }
             }
         }
     }
@@ -689,7 +867,7 @@ void hap_mdns_handle_v4(hap_mdns_t *m) {
 
     uint16_t txid = (uint16_t)((rx[0] << 8) | rx[1]);
     uint8_t rsp[768];
-    int rlen = build_hap_mdns_packet(m, m->ifs[idx].ip_be, rsp, (int)sizeof(rsp), want_uni ? txid : 0);
+    int rlen = build_hap_mdns_packet(m, &m->ifs[idx], 0, rsp, (int)sizeof(rsp), want_uni ? txid : 0);
     if (rlen <= 0) return;
 
     struct in_addr if_addr;
@@ -736,7 +914,7 @@ void hap_mdns_handle_v6(hap_mdns_t *m) {
         if (want_uni || ntohs(src.sin6_port) != mport) {
             uint16_t txid = (uint16_t)((rx[0] << 8) | rx[1]);
             uint8_t rsp[768];
-            int rlen = build_hap_mdns_packet(m, m->ifs[matched_idx].ip_be, rsp, (int)sizeof(rsp), want_uni ? txid : 0);
+            int rlen = build_hap_mdns_packet(m, &m->ifs[matched_idx], 1, rsp, (int)sizeof(rsp), want_uni ? txid : 0);
             if (rlen > 0) {
                 sendto(m->u6_fd, rsp, (size_t)rlen, 0, (struct sockaddr *)&src, slen);
             }

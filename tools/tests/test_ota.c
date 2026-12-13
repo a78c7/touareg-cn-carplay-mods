@@ -628,9 +628,9 @@ static void test_ota_cleanup_retired_flags(void) {
         "gles60_mode"
     };
     static const char *const preserved_flags[] = {
-        "v23_fps20", "v23_mode", "auto_ss_off", "turn_360_on",
+        "v23_fps20", "v23_mode", "auto_ss_off", "turn_360_on", "radar_360_on",
         "v23_rate10", "v23_rate60", "v23_no_white_shield",
-        "switch_off", "siri_short", "zoom_flip", "ka_off", "disable", "safe_mode"
+        "switch_off", "ud_theme", "siri_short", "zoom_flip", "ka_off", "disable", "safe_mode"
     };
     const size_t n_retired = sizeof(retired_flags) / sizeof(retired_flags[0]);
     const size_t n_preserved = sizeof(preserved_flags) / sizeof(preserved_flags[0]);

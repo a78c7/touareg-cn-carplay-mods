@@ -36,6 +36,7 @@ final class PttSiriInterceptor implements Runnable {
     private static final String FLAG_APP = "/mnt/app/eso/bin/apps/cluster/siri_short";
     private static final String FLAG_TMP = "/tmp/vwcn_siri_short";
     private static final String OFF_TMP  = "/tmp/vw_ptt_siri_off";
+    static final String PROP_PTT_HOOKED  = "vw.ptt.siri.hooked";
     private static final long COOLDOWN_MS = 900L;
 
     private volatile boolean stopFlag = false;
@@ -165,11 +166,13 @@ final class PttSiriInterceptor implements Runnable {
             attempts++;
             try {
                 if (tryInstallHook(attempts)) {
+                    try { System.setProperty(PROP_PTT_HOOKED, "1"); } catch (Throwable ignored) {}
                     VoiceLog.log("PttSiriInterceptor HOOKED! count=" + hookRecords.size()
                         + " carplayKeyId=" + carplayKeyId
                         + " carplayEntry=" + carplayListEntry.getClass().getName()
                         + " propsBound=" + (mPropsIsConnected != null)
-                        + " speechBound=" + (mSpeechIsCarplayActive != null));
+                        + " speechBound=" + (mSpeechIsCarplayActive != null)
+                        + " prop=1");
                     return;
                 }
             } catch (Throwable t) {
@@ -461,7 +464,11 @@ final class PttSiriInterceptor implements Runnable {
                     + " multimap=" + cand.isMultimap + ": " + describeEntry(cand.entry));
             }
         }
-        return hookRecords.size() > 0;
+        if (hookRecords.size() > 0) {
+            try { System.setProperty(PROP_PTT_HOOKED, "1"); } catch (Throwable ignored) {}
+            return true;
+        }
+        return false;
     }
 
     private static boolean swapInMultimap(Object mapObj, int keyId, Object oldVal, Object newVal) {
@@ -559,6 +566,7 @@ final class PttSiriInterceptor implements Runnable {
             } catch (Throwable ignored) {}
         }
         hookRecords.removeAllElements();
+        try { System.setProperty(PROP_PTT_HOOKED, "0"); } catch (Throwable ignored) {}
     }
 
     private final class SingleHookHandler implements InvocationHandler {

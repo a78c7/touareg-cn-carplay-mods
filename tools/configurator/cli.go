@@ -25,8 +25,10 @@ type verifyReport struct {
 	Vol       volInfo           `json:"vol"`
 	States    map[string]string `json:"states"`
 	V23       v23State          `json:"v23"`
-	AutoSSOff bool              `json:"autoSSOff"`
-	Turn360On bool              `json:"turn360On"`
+	AutoSSOff  bool              `json:"autoSSOff"`
+	Turn360On  bool              `json:"turn360On"`
+	Radar360On bool              `json:"radar360On"`
+	UdTheme    bool              `json:"udTheme"`
 	MacJunk   int               `json:"macJunk"`
 	Logs      []string          `json:"logs,omitempty"`
 	Errors    []string          `json:"errors,omitempty"`
@@ -151,8 +153,10 @@ func (p pkg) verify() verifyReport {
 		Vol:       volumeInfo(p.Root),
 		States:    map[string]string{},
 		V23:       p.readV23(),
-		AutoSSOff: dash.AutoSSOff,
-		Turn360On: dash.Turn360On,
+		AutoSSOff:  dash.AutoSSOff,
+		Turn360On:  dash.Turn360On,
+		Radar360On: dash.Radar360On,
+		UdTheme:    dash.UdTheme,
 		MacJunk:   len(p.macJunk()),
 	}
 
@@ -261,6 +265,8 @@ func printCLIUsage(w io.Writer) {
   --ok-mode <smart|focus> 方向盘 OK 键二态：smart（默认智能切换）| focus（专注切皮肤，禁用 OK 切原车）
   --auto-ss-off <on|off> 开机自动关闭自动启停（冷启静默关闭一次，无启停车型自动跳过，默认关闭）
   --turn-360 <on|off>    低速转向联动原厂 360 全景（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过，默认关闭）
+  --radar-360 <on|off>   雷达近距红区联动原厂 360 全景（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过，默认关闭）
+  --ud-theme <on|off>    方向盘上下键直接切换自定义皮肤（自定义皮肤下上下键切上/下一套皮肤，替代地图缩放，默认关闭）
   --vinyl-skin <on|off>  选装公开版黑胶音乐皮肤（默认关闭保持经典全屏导航+原版左右框；开启自动装入 vinyl_music_theme.js 并启用 v23_mode，注意：CarPlay 歌词存在约 0.5 秒延迟）
   --ultra-skin <on|off>  选装 Ultra 双主题大字皮肤（≥24px 高对比度大字：全屏地图 + 苹果大封面黑胶音乐，默认关闭；开启自动装入 ultra_dual_theme.js 并启用 v23_mode）
   --deploy-theme <路径>  校验并写入自定义 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
@@ -288,6 +294,8 @@ func runCLI(args []string) int {
 		okModeFlag    string
 		autoSSFlag    string
 		turn360Flag   string
+		radar360Flag  string
+		udThemeFlag   string
 		vinylSkinFlag string
 		ultraSkinFlag string
 		deployTheme   string
@@ -308,6 +316,8 @@ func runCLI(args []string) int {
 	fs.StringVar(&okModeFlag, "ok-mode", "", "方向盘 OK 键手势模式：smart | focus")
 	fs.StringVar(&autoSSFlag, "auto-ss-off", "", "开机自动关闭自动启停：on | off")
 	fs.StringVar(&turn360Flag, "turn-360", "", "低速转向联动原厂 360 全景：on | off")
+	fs.StringVar(&radar360Flag, "radar-360", "", "雷达近距红区联动原厂 360 全景：on | off")
+	fs.StringVar(&udThemeFlag, "ud-theme", "", "方向盘上下键直接切换自定义皮肤：on | off")
 	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
 	fs.StringVar(&ultraSkinFlag, "ultra-skin", "", "选装 Ultra 双主题大字皮肤（≥24px 高对比度大字）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
@@ -370,6 +380,16 @@ func runCLI(args []string) int {
 		return 1
 	}
 	turn360Val, hasTurn360, perr := parseOnOff("--turn-360", turn360Flag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	radar360Val, hasRadar360, perr := parseOnOff("--radar-360", radar360Flag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	udThemeVal, hasUdTheme, perr := parseOnOff("--ud-theme", udThemeFlag)
 	if perr != nil {
 		emitCLIError(jsonFlag, perr.Error())
 		return 1
@@ -589,6 +609,50 @@ func runCLI(args []string) int {
 		}
 		mutated = true
 	}
+	if hasRadar360 {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --radar-360")
+			return 1
+		}
+		if radar360Val {
+			_ = os.Remove(p.radar360OffPath())
+			if err := writeFileSync(p.radar360OnPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 radar_360_on 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "雷达近距红区联动原厂 360 全景（radar_360_on）：开启（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过）")
+		} else {
+			_ = os.Remove(p.radar360OnPath())
+			if err := writeFileSync(p.radar360OffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 radar_360_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "雷达近距红区联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
+		}
+		mutated = true
+	}
+	if hasUdTheme {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --ud-theme")
+			return 1
+		}
+		if udThemeVal {
+			_ = os.Remove(p.udThemeOffPath())
+			if err := writeFileSync(p.udThemePath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 ud_theme 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "方向盘上下键直接切皮肤（ud_theme）：开启（自定义皮肤下上下键切上/下一套皮肤，无需双击 OK）")
+		} else {
+			_ = os.Remove(p.udThemePath())
+			if err := writeFileSync(p.udThemeOffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 ud_theme_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "方向盘上下键直接切皮肤（ud_theme）：关闭（上下键保持地图缩放）")
+		}
+		mutated = true
+	}
 
 	// 3. 处理 v23 开关、内置双主题皮肤选装与自定义皮肤写入
 	if deployTheme != "" || v23Flag != "" || clearTheme || hasVinyl || hasUltra {
@@ -755,8 +819,8 @@ func printVerifyText(rep verifyReport) {
 	} else {
 		fmt.Println("  v23 自定义皮肤引擎：未启用（默认保持经典全屏导航 + 原版左右信息框）")
 	}
-	if rep.AutoSSOff || rep.Turn360On {
-		fmt.Printf("  原车便利增强：开机自动关启停=%v · 低速转向360=%v\n", rep.AutoSSOff, rep.Turn360On)
+	if rep.AutoSSOff || rep.Turn360On || rep.Radar360On {
+		fmt.Printf("  原车便利增强：开机自动关启停=%v · 低速转向360=%v · 雷达红区360=%v\n", rep.AutoSSOff, rep.Turn360On, rep.Radar360On)
 	}
 	if len(rep.Warnings) > 0 {
 		fmt.Println("【提示】")

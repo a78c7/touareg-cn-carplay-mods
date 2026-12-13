@@ -1,5 +1,53 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.2
+
+### 车主速览
+
+- **新增雷达近距自动弹原厂 360（默认关闭）**：前进低速靠近前/前侧障碍物、雷达响起并逼近到约 45 厘米时自动弹出 360 全景，驶离或挂 P 挡自动收起；等红灯停着不误弹，手动点关后不再反复弹出，在手机 `8080 → 运维` 或电脑「改装设置」里勾选即可开启。
+- **新增方向盘上下键直接切皮肤（默认关闭）**：装有自定义皮肤时，按方向盘右侧上下键直接切换上/下一套皮肤，不用再双击 `OK` 键；未装皮肤或切回原车地图时自动恢复正常地图缩放。
+- **优化方向盘语音键短按直唤 Siri**：同时装了 Siri 控车时彻底消除新老功能打架，短按一下直接唤出 Siri 且不弹原厂大众语音，再短按一下正常关闭。
+- **修复插线有线 CarPlay 下控车面板打不开（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：插线使用有线 CarPlay 时，手机打开控车网页和苹果「家庭」控车全部秒连可用；`8080` 诊断包同步补收控车日志方便排障。
+- **怎么升级**：需要更新 Siri / 家庭有线控车或新版电脑工具的车主，下载 **`touareg-cn-carplay-mods-v25.2.zip`** 拷进 U 盘刷一次（老配置与家庭配对自动保留）；只升级雷达 360 与方向盘上下键切皮肤的老车主，直接上传 **`touareg-ota-v25.2.tar`** 手机在线升级即可。
+
+<details>
+<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
+
+> **雷达近距红区/45 cm 自动弹原厂 360（`radar_360_on`，7 重防误触 + 实车毫秒级日志标定）+ 方向盘上下键直接切皮肤（`ud_theme`）+ 方向盘语音键短按直唤 Siri 97/99 槽位防双触发让位 + Issue `#14` 有线 CarPlay 纯 IPv6 全链路打通（`vw_homekit` `carplay0` IPv6 mDNS + `touareg.local` `AAAA` 广播 + 单进程 `poll()` `[::]:6001 -> 127.0.0.1:6001` 透明代理 + 403 源 IP 日志 + `8080` 诊断包补收控车日志）**：本版全部核心能力均经途锐 CR7 实车有线 + 无线全链路实测验收。
+
+- **雷达近距自动弹原厂 360（`src/hud-java/vwcn/TurnAssist360.java` + `src/touareg_netd/` + `tools/configurator/` + `USB/未选模块/VW_HUD_3_CarPlayCluster/Update/install.sh`）**：
+  - 与「低速转向联动 360」共享单状态机，新增独立默认关闭开关 `radar_360_on`（未开启时不订阅雷达 16 探头与蜂鸣器回调，零额外总线开销；支持 `/tmp/radar360_probe` 诊断日志）；
+  - **7 重防误触 + 实车毫秒级标定**：仅前进挡行进中（`0.5–12 km/h`，等红灯静止绝不弹）+ 蜂鸣发声（`DSIGeneralVehicleStates.ATTR_ACOUSTICPARKINGSYSTEM=6`）+ 前/前侧 8 探头精确匹配（排除 `11..15` 故障/越界码）：极近红区 `level==3`（`≤29 cm`）`100 ms` 瞬弹、中近橙区 `level==2` 且精确距离 `1..45 cm` 持续 `250 ms` 提前弹出；
+  - 原厂已弹左侧 OPS 小雷达条（`popup=4`）时直接调用 `showParkingPopup(8/3, 2, 2, 15, 0)` 一步升级 360（实车实测 34 cm 触发后 `279 ms` 点亮四路影像，800 ms 未亮自动补发 `setPDCPLASystemState` 兜底）；R 挡/PLA 绝对放手；手动关闭后锁死至车速 `≥20 km/h` 或 60 秒且离开近距区；退场时若仍在黄/橙区优雅降回 OPS 小条，挂 P/N 挡立即收起。
+- **方向盘上下键直接切换自定义皮肤（`src/hud-java/vwcn/NavZoom.java` + `src/touareg_netd/` + `tools/configurator/` + `install.sh`）**：
+  - 新增默认关闭开关 `ud_theme`（持久化 `/mnt/app/eso/bin/apps/cluster/ud_theme` + 临时 `/tmp/vwcn_ud_theme`，`refreshConfig()` 每 2s 刷新，回调线程零 Flash `stat()`）；
+  - 在 `v23` 自定义皮肤激活态下，截获方向盘右侧上下键 `incrementZoomIndex` / `decrementZoomIndex`（300 ms 单调时钟防抖，同步吞掉伴随的 `deactivateAutozoom` 防误计 OK 键），直接写 `"next #seq"` / `"prev #seq"` 至 `/tmp/v23_theme_select`（遵循 `zoom_flip` 方向设置）；开启后 OK 键双击不再占用切皮肤等待窗，未启 `switch_off` 时 0 延迟双击切原车地图；无自定义皮肤或切回原车地图时自动回退正常地图缩放。
+- **方向盘语音键短按直唤 Siri 97/99 槽位协同让位（`src/voice-climate/src/vwvc/PttSiriInterceptor.java` + `src/hud-java/vwcn/SiriShort.java` + `VoiceClimateE2ETest.java`）**：
+  - 槽位 99 `PttSiriInterceptor` 成功 hook `SystemKeyUtil.mapKeyId2Listeners` 拦截原厂大众语音后，设置同 JVM 属性 `vw.ptt.siri.hooked=1`（`restoreAllHooks()` 时置 `"0"`）；
+  - 槽位 97 `SiriShort` 检测到该属性时静默让位，根治双装 97+99 槽位且开启 `siri_short` 时二次触发把 Siri 秒关的冲突；仅装 97 槽位的老用户仍走 `SiriShort` 兜底，100% 向后兼容；`VoiceClimateE2ETest` 扩充至 **273 项全绿**。
+- **Issue `#14` 有线 CarPlay 纯 IPv6 全链路打通与控车诊断补盲（`src/voice-climate/` + `src/touareg_netd/touareg_netd.c` + `tools/tests/`）**：
+  - **实车定位 QNX 6.6 + IBM J9 `foun11` 双重限制**：实车实测有线 CarPlay 私有口 `carplay0` 为纯 IPv6 链路本地接口（`v4=0, v6=1`），且 QNX `net.inet6.ip6.v6only=1` 下原厂 J9 `ServerSocket` 仅支持 IPv4、Java `MdnsResponder` 亦无法发现纯 IPv6 `carplay0`；
+  - **C 层 `vw_homekit` 全栈治本**：`hap_mdns.c` 自动发现纯 IPv6 `carplay0`/`ncm*`（清零 BSD/QNX KAME 嵌入 scope_id）、广播 `AAAA` 并补发 `touareg.local` 别名 `A`/`AAAA` 应答；`vw_homekit.c` 新增独立 `[::]:7100` HAP 监听及单进程非阻塞 `poll()` 透明代理 `[::]:6001 -> 127.0.0.1:6001`（最多 4 路并发、30s 空闲回收，复用 CarPlay IPv6 scope 白名单，非 CarPlay 接口直接回 403 并记源 IP）；实车有线 CarPlay 验证 `fe80::` 直连 `:7100` 与 `:6001` 全部秒通；
+  - **`VoiceHttpServer.java` & `MdnsResponder.java` 同步加固**：兼容 IPv6 链路本地/`::1`/IPv4-mapped 鉴权与 `AAAA` 编码，403 拒绝时精确记录源 IP 与网卡并在响应中提示无线地址；`touareg_netd.c` 的 `SYS_LOG_ALLOW` 纳入 `vw_voice_climate.log` 与 `vw_homekit.log`，随 `8080` 诊断包自动脱敏采集。
+- **本版车机核心产物、可选控车模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、Java `48.0` Foundation 1.1、Host ASan+UBSan、HAP 23/23 E2E、Java 273 项 E2E、Go `-race`、`cppcheck` 12 核与 16 场景商改沙盒全量门禁）**：
+  - `VWClusterNav_v6.jar`（`122,424 B`，97 槽，**本版重编**：雷达 45 cm 提前弹 360 + 上下键切皮肤 `ud_theme` + `SiriShort` 让位 + `v25.2`）：`ec3de3bfdc0847871d10422da4d2269af8de6a769944dab64a3f216e92809395`
+  - `touareg_netd`（`194,500 B`，**本版重编**：`radar_360_on`/`ud_theme` 开关 + 诊断包补收控车日志 + `v25.2`）：`6ae603fcf9c29d62f5ea023269118511058b3ffd310800b7c0c467b7275dfe96`
+  - `VWVoiceClimate.jar`（`169,733 B`，99 槽，**本版同源重编**：`PttSiriInterceptor` 协同标志 + IPv6/403 源 IP 日志）：`93139176b764cf06060523e6bc8068e8c5b947d8dd13da26013e4d265d642c1f`
+  - `vw_homekit`（`194,620 B`，QNX ARMv7 HAP-IP，**本版同源重编**：纯 IPv6 `carplay0` mDNS + `touareg.local` `AAAA` + `[::]:7100` & `[::]:6001` 透明代理）：`09239361c83f2e23529312fc7bbf20f3df6859e786bbc8a2fd98453df9aa5de8`
+  - `cl_render`（`1,514,060 B`，与 `v25.0` 一致）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
+  - `clusterd`（`26,364 B`，与 `v25.0` 一致）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
+  - `cl_probe.so`（`50,984 B`，与 `v25.0` 一致）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
+  - `vhpatch` / `vhpatch_carlife`（`63,048 B`，与 `v25.0` 一致）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `carlife_probe.so`（`29,992 B`，与 `v25.0` 一致）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
+  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权，与 `v25.0` 一致）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `ultra_dual_theme.js`（`17,975 B`，与 `v25.0` 一致）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
+  - `vinyl_music_theme.js`（`16,194 B`，与 `v25.0` 一致）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
+  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
+  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
+  - 发布压缩包（`touareg-cn-carplay-mods-v25.2.zip`、`touareg-ota-v25.2.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
+
+</details>
+
 ## v25.1
 
 ### 车主速览
@@ -159,45 +207,6 @@
 
 </details>
 
-## v24.3.2
-
-### 车主速览
-
-- **高德白天白闪护盾 + 仪表渲染大提速**：新增针对高德白天瓦片重绘纯白闪的自动稳帧护盾；升级缓存内存预拷贝与 3 槽纹理池，降低仪表帧率抖动并节省约 15 MB 显存。
-- **彻底消除临时热点闪断 CarPlay（[#19](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/19)）**：改用原厂 `wpa_supplicant` 零杀进程热注入连热点，不再重启网卡顶断无线 CarPlay。
-- **修复老用户覆盖升级 8080 拒连（[#21](https://github.com/a78c7/touareg-cn-carplay-mods/issues/21)）**：覆盖升级 `VW_WiFi_Dev` 时自动复用车机已有密钥，不再误报缺密钥退出。
-- **升级建议**：老用户上传 **`touareg-ota-v24.3.2.tar`** 软重启即可；如需同步生效零杀进程热点脚本，顺手 U 盘覆盖刷一次 `VW_WiFi_Dev`。
-
-<details>
-<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
-
-> **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速（3 槽缓存内存预拷贝 + 3 槽私有纹理池）+ SHM V2 防覆盖/防假死全链路加固 + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，彻底消除临时热点闪断 CarPlay，Discussion #19）+ 老用户覆盖升级复用既有主机密钥修复（Issue #21）**：本版一次性合并 5 个车机核心组件的底层提速、抗白闪与网络稳定性大升级。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.2.tar`** 并点「软重启车机」即可无缝更新全部 5 个核心组件；如需同步生效零杀进程 `bcm2` 开机守护脚本与升级旧密钥复用修复，建议顺手下载本版 `zip` 包通过 U 盘覆盖刷入一次 **`VW_WiFi_Dev`**。
-
-- **高德白天纯白闪护盾 v2 + `v23` 仪表渲染大提速与稳定性全链路加固（`src/cl_render/v23_gles.c` + `cluster.c` + `v23_media.h`）**：
-  - **高德纯白瓦片重绘护盾 v2（`WHITE_SHIELD`，经典 `v22` 与 `v23` 共用）**：针对实车抓拍证实的高德白天瓦片重绘瞬间突变为 99% 纯白帧现象，在经典白底空帧规则外新增 `tile_whiteout` 突变检测（高亮度 ≥ 240、亮像素 ≥ 94%、边缘锐减至上帧 1/3 以下且亮占比骤增 ≥ 15%），最长护盾保持 650 ms / 20 帧无缝稳住上一有效帧；持续超 650 ms 的正常浅白界面自动放行防卡死；默认禁止解码线程同步写 PPM（仅显式建 `/tmp/v23_dump_shield` 时抓拍）；
-  - **渲染路径大提速（卸载 GL 非缓存读阻塞 + 省 ~15 MB 显存）**：非零拷贝路径升级为 **1 块 `nvmap` 暂存 + 3 槽常规 cached 内存（`cpu_buf[3]`）**，由解码线程完成 uncached VRAM → cached RAM 预拷贝，配合 **3 槽私有 GL 纹理池**与默认全图直传（建 `v23_map_roi` 可启实验局部 ROI），大幅降低单帧地图上传耗时；`/tmp/theme_status.json` 升级 `engine_ver: "v24.3.2-music"` 并新增 `map_copy_ms` / `map_roi_mode` / `shm_overruns` 字段；
-  - **GL 与硬解边界加固**：新增字形图集帧头 75% 高水位预重置并孤立旧存储（`v23_atlas_orphan_and_reset`）杜绝帧中覆写；`force_clear_next` 防止跳帧后半成品残留；运行中分辨率变化由 `BeginSequence` 优雅退出交由 `clusterd` 无缝重建而不误触熔断；`DecodePicture`/`DisplayPicture` 严格校验表面索引与 VIC Blit 错误码；补齐 `SIGTERM`/`SIGINT` 优雅退出与 `v23_media.h` 后台线程信号屏蔽。
-- **SHM V2 防写入中覆盖扩展区 + `cl_probe.so v24.3.2` 防回绕/防假死硬化（`src/cl_render/cluster_h264_shm.h` + `src/cluster-probe/cl_probe.c` + `cl_nal_pack.h`）**：
-  - **100% 向后兼容的 SHM V2 尾部扩展区（`ext_magic` + `write_begin`）**：写端 `memcpy` 入环前先原子宣告 `write_begin`，读端 `memcpy` 后调用共享 `cluster_shm_check_mid_overrun()` 精确捕获高码率 IDR 写中覆盖（与旧版 `cl_probe.so` 混装时自动退回 512 KB 保守警戒带，绝不越界访问）；冷启动先等待 `fstat >= CLUSTER_SHM_BASE_SIZE` 消除 0 字节 `SIGBUS` 竞态；
-  - **`cl_probe.so` 协议与网络硬化**：抽出独立 `cl_nal_pack.h` 防御 32 位整数回绕并严校 `lensz=1/2/4` 扩展边界；TCP 半包持续 30 s 无字节（连接假死）时自动中止重连而不误杀正常静默画面；逐包心跳写入全程保留 `EXT_V2` 标志位。
-- **`VWClusterNav_v6.jar` 与 `clusterd v24.3.2` 防误抢屏精修（`src/hud-java/vwcn/Rebind.java` + `src/clusterd/clusterd.c`）**：
-  - `Rebind.java` 引入 `RESTORE_LOCK` 串行保护恢复状态；仅由 `activeContext` 事件触发时在后台线程先实时查 `getActiveDisplayables(4)` 确认仪表屏确实离位再下发 `showDisplayables`（已在位直接跳过，减少无谓重绘抖动，同时捕获途锐固件偶发 NPE 兜底）；`clusterd` 同步更新至 `v24.3.2`。
-- **`touareg_netd v24.3.2` + `VW_WiFi_Dev` 零杀进程 `wpa_ctrl` 热注入（`AP_SCAN 1` + 零隐私诊断，#19）与升级旧密钥复用修复（#21）**：
-  - **零杀进程热注入、彻底消除临时热点闪断 CarPlay（#19）**：检测到开启中控 WLAN 后的原厂空配置 `wpa_supplicant` 占槽 `bcm2` 时，**严禁 `kill` 原厂进程**（避免触发 `connectionmanager` 重载博通 `devnp-qwdi` 顶断 `bcm0` 4 秒），改为由 `touareg_netd` 直接经 `/var/run/wpa_supplicant/bcm2` 控制套接字动态下发 `ADD_NETWORK` / `SET_NETWORK` / `ENABLE_NETWORK`，关闭时仅 `REMOVE_NETWORK` + `DISCONNECT` 并还原原厂 `ap_scan`，原厂进程毫发无伤；
-  - **显式 `AP_SCAN 1` + `SELECT_NETWORK` 强拉与零隐私 `wpa_diag`**：注入前查询原厂 `ap_scan`/`country` 并显式下发 `AP_SCAN 1` + `RECONNECT` + `REASSOCIATE`（修复原厂 `ap_scan=0/2` 导致只扫不连）；未联机时节流输出零隐私 `wpa_diag`（`ap_scan`、`LIST_NETWORKS` 状态、2.4G/5G 扫描数及目标热点命中频段/信号/加密方式，严禁输出任何 SSID/MAC/密码），扫到目标热点自动补发 `SELECT_NETWORK`；
-  - **修复老用户覆盖升级 `VW_WiFi_Dev` 误报 `host key missing` 导致 `8080` 拒连（#21）**：`USB/未选模块/VW_WiFi_Dev/Update/install.sh` 改为同时检查 U 盘与车机既有 `$D/ssh_host_ed25519_key`（`-s` 非空），已装旧版的老用户覆盖升级不再提前退出，根除新版 `Persist` 与旧版 `touareg_netd` 错配；`Persist/install.sh` 与 `ota_version` 统一同步至 `v24.3.2`。
-- **主机端 ASan + UBSan 单元测试扩充至 5/5（`tests/test_glitch_fixes.c` + `tests/test_netd.c` + `tests/run_c_tests.sh`）**：
-  - 新增 `test_glitch_fixes` 验证 SHM V2 ABI / 写中覆盖 / 旧版回退、`cl_nal_pack.h` 回绕防御与 `v23` 3 槽池 / `WHITE_SHIELD` / 图集保护；`test_netd` 扩充真实 `AF_UNIX` 模拟原厂 `wpa_supplicant`（验证 `AP_SCAN 1` 切换与还原、`LIST_NETWORKS`/`SCAN_RESULTS` 零隐私脱敏及 UTF-8 SSID 匹配）。
-- **车机 QNX 6.6 ARMv7 二进制 & Java 1.4 校验和（全部实测通过 `/usr/lib/ldqnx.so.2`、`DT_HASH+GNU_HASH`、零直接 `gl*` 未定义符号与 Java `48.0` 校验）**：
-  - `cl_render`（`1,526,440 B`，高德纯白闪护盾 v2 + 3 槽缓存预拷贝/私有纹理池提速 + SHM V2 + `v24.3.2-music`）：`d37491bf85414fcc49030e4e0118797765b2f8f1c34320a0803254293264be44`
-  - `cl_probe.so`（`56,900 B`，SHM V2 `write_begin` + `cl_nal_pack.h` + TCP 30s 假死保护 + `v24.3.2`）：`6b494d0a59b182490dc08fbf284ce344081009874eb2d6667621b03dad2b2914`
-  - `clusterd`（`28,532 B`，`v24.3.2` 对齐）：`04d59e4ab005e4f08ca45df0a6184be2237ec46ce2c72c3256cb9a843d430d6f`
-  - `VWClusterNav_v6.jar`（`85,717 B`，`Rebind.java` 防误抢屏后台核验 + Java 1.4 `48.0`）：`a73433ad6ba2a1dd9d63a1b714e506d2b8d8f5ea523a11646461c41e42493d4a`
-  - `touareg_netd`（`157,564 B`，标准 QNX `ldqnx.so.2` + 零杀进程 `wpa_ctrl` `AP_SCAN 1` 与零隐私诊断 + `v24.3.2`）：`04703251c8f7d123b77c1ec67d3e31c0f09638030a5a8a19b7ca3dcf32856114`
-  - `VWPopupFilter.jar`（`4,536 B`，与 `v24.3.1` 一致）：`fe192806e4465c1d83318ca314a19d8ab3526673b3987417e295f5254c5c5b81`
-
-</details>
-
 ## 历史版本归档
 
-`v24.3.1` 及更早（`v18` ～ `v24.3.1`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。
+`v24.3.2` 及更早（`v18` ～ `v24.3.2`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。

@@ -97,6 +97,24 @@ elif [[ -f $MOD_PATH/turn_360_off ]]; then
 elif [ "$HAD_CLUSTER" = "0" ]; then
     rm -f $D/turn_360_on
 fi
+if [[ -f $MOD_PATH/radar_360_on ]]; then
+    : > $D/radar_360_on && chmod 644 $D/radar_360_on
+    echo "radar_360_on: enabled (low-speed near-obstacle red-zone 360 camera)"
+elif [[ -f $MOD_PATH/radar_360_off ]]; then
+    rm -f $D/radar_360_on
+    echo "radar_360_on: disabled"
+elif [ "$HAD_CLUSTER" = "0" ]; then
+    rm -f $D/radar_360_on
+fi
+if [[ -f $MOD_PATH/ud_theme ]]; then
+    : > $D/ud_theme && chmod 644 $D/ud_theme
+    echo "ud_theme: enabled (steering wheel up/down switches custom themes)"
+elif [[ -f $MOD_PATH/ud_theme_off ]]; then
+    rm -f $D/ud_theme
+    echo "ud_theme: disabled"
+elif [ "$HAD_CLUSTER" = "0" ]; then
+    rm -f $D/ud_theme
+fi
 # v23/v25 custom theme engine & optional black-vinyl music skin (opt-in; default OFF keeps classic fullscreen nav + dash boxes)
 # Auto-enables v23_mode if a non-empty themes_user/my_theme.js is deployed without an explicit v23_off marker.
 if [[ -f $MOD_PATH/themes_user/my_theme.js ]]; then

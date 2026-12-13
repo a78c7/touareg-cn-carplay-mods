@@ -133,9 +133,11 @@ type dashConf struct {
 	NavSide  string `json:"nav_side"` // "right" (default) or "left"
 	NavTz    int    `json:"nav_tz"`
 	OkSwitch bool   `json:"ok_switch"`
-	// v25.0: 原车便利增强（默认关闭，落盘于 VW_HUD_3_CarPlayCluster/Update/ 显式 on/off 标志文件）
-	AutoSSOff bool `json:"auto_ss_off"` // 开机自动关闭自动启停（auto_ss_off / auto_ss_on）
-	Turn360On bool `json:"turn_360_on"` // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
+	// v25.0+: 原车便利增强（默认关闭，落盘于 VW_HUD_3_CarPlayCluster/Update/ 显式 on/off 标志文件）
+	AutoSSOff  bool `json:"auto_ss_off"`  // 开机自动关闭自动启停（auto_ss_off / auto_ss_on）
+	Turn360On  bool `json:"turn_360_on"`  // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
+	Radar360On bool `json:"radar_360_on"` // 雷达近距红区联动原厂 360 全景（radar_360_on / radar_360_off）
+	UdTheme    bool `json:"ud_theme"`     // 方向盘上下键直接切换自定义皮肤（ud_theme / ud_theme_off）
 }
 
 func normAccent(s string) string {
@@ -301,6 +303,22 @@ func (p pkg) turn360OffPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "turn_360_off")
 }
 
+func (p pkg) radar360OnPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "radar_360_on")
+}
+
+func (p pkg) radar360OffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "radar_360_off")
+}
+
+func (p pkg) udThemePath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "ud_theme")
+}
+
+func (p pkg) udThemeOffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "ud_theme_off")
+}
+
 func confKV(line string) (string, string, bool) {
 	t := strings.TrimSpace(line)
 	if t == "" || strings.HasPrefix(t, "#") {
@@ -431,6 +449,8 @@ func (p pkg) readDash() (dashConf, bool) {
 	d.OkSwitch = !isFile(p.switchOffPath())
 	d.AutoSSOff = isFile(p.autoSSOffPath())
 	d.Turn360On = isFile(p.turn360OnPath())
+	d.Radar360On = isFile(p.radar360OnPath())
+	d.UdTheme = isFile(p.udThemePath())
 	return d, true
 }
 
@@ -573,6 +593,36 @@ func (p pkg) writeDash(d dashConf) error {
 			return err
 		}
 		if err := writeFileSync(p.turn360OffPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if d.Radar360On {
+		if err := os.Remove(p.radar360OffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.radar360OnPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.radar360OnPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.radar360OffPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if d.UdTheme {
+		if err := os.Remove(p.udThemeOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.udThemePath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.udThemePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.udThemeOffPath(), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
 	}
@@ -815,6 +865,16 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速前进挡打转向灯自动拉起，无 360 车型自动跳过）")
 			} else {
 				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：关闭（保持原车默认）")
+			}
+			if r.Dash.Radar360On {
+				log = append(log, "雷达近距红区联动原厂 360 全景（radar_360_on）：开启（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过）")
+			} else {
+				log = append(log, "雷达近距红区联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
+			}
+			if r.Dash.UdTheme {
+				log = append(log, "方向盘上下键直接切皮肤（ud_theme）：开启（自定义皮肤下上下键切上/下一套皮肤，无需双击 OK）")
+			} else {
+				log = append(log, "方向盘上下键直接切皮肤（ud_theme）：关闭（上下键保持地图缩放）")
 			}
 			v23Logs, err := p.writeV23(r.V23)
 			if err != nil {

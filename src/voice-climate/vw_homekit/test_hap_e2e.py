@@ -939,8 +939,8 @@ def run_mdns_regression_tests(binary: str, pin: str):
         txid, flags, qd, an, ns, ar = struct.unpack("!HHHHHH", rsp[:12])
         assert txid == 0x5A5A, f"Unexpected txid: {hex(txid)}"
         assert flags == 0x8400, f"Unexpected flags: {hex(flags)}"
-        assert an == 4, f"Expected 4 answer records (PTR/SRV/TXT/A), got {an}"
-        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"sf=1", b"c#=6", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
+        assert an == 5, f"Expected 5 answer records (PTR/SRV/TXT/A + touareg.local A), got {an}"
+        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"\x07touareg\x05local", b"sf=1", b"c#=6", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
             assert tok in rsp, f"Missing {tok!r} in mDNS response"
         ip_raw = socket.inet_aton(ip_str)
         assert rsp.endswith(ip_raw), f"A record IP mismatch: expected tail {ip_raw.hex()}, got {rsp[-4:].hex()}"

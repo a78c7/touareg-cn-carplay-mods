@@ -31,6 +31,7 @@ final class SiriShort implements InvocationHandler {
     private static final String FLAG_TMP = "/tmp/vwcn_siri_short";
     private static final String SAFE_APP = "/mnt/app/eso/bin/apps/cluster/safe_mode";
     private static final String SAFE_TMP = "/tmp/vw_hmi_safe_mode";
+    private static final String PROP_VOICE_PTT_HOOKED = "vw.ptt.siri.hooked";
     private static final long SHORT_MAX_MS = 600L; // 适配 100ms MonoTick 步进（约 500~600ms 上限）
     private static final long COOLDOWN_MS = 1200L;
 
@@ -70,8 +71,18 @@ final class SiriShort implements InvocationHandler {
     // 投递给 vwcn-svc 执行的异步动作标志
     private volatile boolean pendingTrigger;
     private volatile String pendingTriggerInfo = "";
+    private boolean yieldLogged;
 
     private SiriShort() {}
+
+    /** 检测同 JVM 内槽位 99 VWVoiceClimate.PttSiriInterceptor 是否已接管方向盘语音键，避免双触发打架。 */
+    static boolean isDelegatedToVoiceBridge() {
+        try {
+            return "1".equals(System.getProperty(PROP_VOICE_PTT_HOOKED));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 
     /** 由 vwcn-svc 每 2s 调用：刷新 Flash 开关缓存与 CarPlay 在线状态缓存。 */
     static void refreshConfig() {
@@ -342,6 +353,13 @@ final class SiriShort implements InvocationHandler {
     private void runPendingTrigger() {
         if (!pendingTrigger) return;
         pendingTrigger = false;
+        if (isDelegatedToVoiceBridge()) {
+            if (!yieldLogged) {
+                yieldLogged = true;
+                Log.log("siri: yielded to VWVoiceClimate PttSiriInterceptor (vw.ptt.siri.hooked=1)");
+            }
+            return;
+        }
         try {
             resolveCarPlayService();
             boolean dsiOk = false;
@@ -368,6 +386,13 @@ final class SiriShort implements InvocationHandler {
         }
         try {
             if ("updateKey2".equals(name) && args != null && args.length >= 5 && cfgEnabled) {
+                if (isDelegatedToVoiceBridge()) {
+                    if (!yieldLogged) {
+                        yieldLogged = true;
+                        Log.log("siri: yielded to VWVoiceClimate PttSiriInterceptor (vw.ptt.siri.hooked=1)");
+                    }
+                    return Reflect.defaultReturn(method);
+                }
                 int kbd = ((Integer) args[0]).intValue();
                 int key = ((Integer) args[1]).intValue();
                 int st = ((Integer) args[2]).intValue();

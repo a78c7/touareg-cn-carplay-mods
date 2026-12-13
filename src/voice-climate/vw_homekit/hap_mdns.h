@@ -6,14 +6,19 @@
 #define VW_HAP_MDNS_H
 
 #include <stdint.h>
+#include <netinet/in.h>
 
 #define HAP_MDNS_MAX_IFS 8
 
 typedef struct {
     char name[32];
+    int has_v4;
     uint32_t ip_be;         /* 网卡 IPv4 地址（网络字节序） */
     uint32_t mask_be;       /* 网卡 IPv4 掩码（网络字节序） */
     char ip_str[32];
+    int has_v6;
+    uint8_t ip6[16];        /* 网卡链路本地 IPv6（fe80::，已清 KAME 嵌入 scope） */
+    char ip6_str[48];
     unsigned int if_idx;
     int v4_joined;
     int v6_joined;
@@ -84,6 +89,9 @@ int hap_mdns_refresh(hap_mdns_t *m);
 
 /* 判断对端 IPv4（网络字节序）是否属于当前活跃 CarPlay 网卡的同网段 */
 int hap_mdns_peer_allowed(const hap_mdns_t *m, uint32_t peer_ip_be);
+
+/* 判断对端 IPv6（::1 / IPv4-mapped / CarPlay 网卡 fe80::）是否允许访问 */
+int hap_mdns_peer_allowed_v6(const hap_mdns_t *m, const struct sockaddr_in6 *peer);
 
 /* 发送一次主动 mDNS 宣告（按每张活跃网卡分别发其真实 IPv4 A 记录 + IPv6 双栈） */
 void hap_mdns_announce(hap_mdns_t *m);

@@ -73,7 +73,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.1"
+#define NETD_VERSION "v25.2"
 #endif
 
 static int g_dry_test = 0;
@@ -1716,7 +1716,7 @@ static const char *SYS_LOG_ALLOW[] = {
     "cl_probe.log", "cl_wired.log", "carlife_probe.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
     "dio_cluster.log", "dash.state", "cluster_cp.state", "cl_render_dbg", "cl_car_dbg",
     "v23_diag.log", "v23_cover.log", "v23_fallback_v22", "theme_status.json",
-    "vw_popup_filter.log",
+    "vw_popup_filter.log", "vw_voice_climate.log", "vw_homekit.log",
     "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log",
     "touareg_netd.log", "wifi_dev_persist.log", NULL
 };
@@ -2349,17 +2349,17 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d zoom_flip=%d switch_off=%d siri_short=%d v23_mode=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d no_online_main_user=%d\n",
+        "toggles: disable=%d zoom_flip=%d switch_off=%d ud_theme=%d siri_short=%d v23_mode=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
         dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "zoom_flip"),
-        dir_file_exists(cl_dir, "switch_off"), dir_file_exists(cl_dir, "siri_short"),
+        dir_file_exists(cl_dir, "switch_off"), dir_file_exists(cl_dir, "ud_theme"), dir_file_exists(cl_dir, "siri_short"),
         dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"), dir_file_exists(cl_dir, "auto_ss_off"),
-        dir_file_exists(cl_dir, "turn_360_on"),
+        dir_file_exists(cl_dir, "turn_360_on"), dir_file_exists(cl_dir, "radar_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user")));
     if (l + 256 < CAP) {
         l += append_media_state_summary(buf + l, CAP - l);
@@ -2475,7 +2475,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"ud_theme\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
@@ -2498,12 +2498,14 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "disable"),
         dir_file_exists(cl_dir, "zoom_flip"),
         dir_file_exists(cl_dir, "switch_off"),
+        dir_file_exists(cl_dir, "ud_theme"),
         dir_file_exists(cl_dir, "siri_short"),
         dir_file_exists(cl_dir, "v23_mode"),
         dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "auto_ss_off"),
         dir_file_exists(cl_dir, "turn_360_on"),
+        dir_file_exists(cl_dir, "radar_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user"),
         dir_file_exists(cl_dir, "safe_mode")));
 
@@ -3107,11 +3109,12 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             int is_flash_ab = (strcmp(name, "v23_rate10") == 0 ||
                                strcmp(name, "v23_fps20") == 0);
             int is_assist = (strcmp(name, "auto_ss_off") == 0 ||
-                             strcmp(name, "turn_360_on") == 0);
+                             strcmp(name, "turn_360_on") == 0 ||
+                             strcmp(name, "radar_360_on") == 0);
             if (!is_popup && !is_flash_ab && !is_assist &&
                 strcmp(name, "disable") != 0 &&
                 strcmp(name, "zoom_flip") != 0 && strcmp(name, "switch_off") != 0 &&
-                strcmp(name, "siri_short") != 0 &&
+                strcmp(name, "ud_theme") != 0 && strcmp(name, "siri_short") != 0 &&
                 strcmp(name, "v23_mode") != 0 &&
                 strcmp(name, "safe_mode") != 0) {
                 send_json(cfd, 400, 0, "不支持的开关");
