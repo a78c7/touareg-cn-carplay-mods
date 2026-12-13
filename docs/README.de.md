@@ -2,7 +2,7 @@
 
 # VW Touareg MH2p Open-Source-Komplettpaket
 
-<p>Für den VW Touareg CR (2019–2023, CN-Modell mit 15" Discover Premium + 12" Digital Cockpit)<br><b>Siri / HomeKit Sprachsteuerung fürs ganze Auto</b> · 15" Vollbild Wireless CarPlay · 12" Großschrift-Vinyl-Cockpit · Ein USB-Stick, komplett kostenlos &amp; Open Source.</p>
+<p><img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Trinkgeld-QR-Code (freiwillig)" width="126">Für den VW Touareg CR (2019–2023, CN-Modell mit 15" Discover Premium + 12" Digital Cockpit)<br><b>Siri / HomeKit Sprachsteuerung fürs ganze Auto</b> · 15" Vollbild Wireless CarPlay · 12" Großschrift-Vinyl-Cockpit · Ein USB-Stick, komplett kostenlos &amp; Open Source.</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Neueste Version</b></a> ·
@@ -15,12 +15,14 @@
 
 <p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="Downloads gesamt"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="GitHub Stars"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="Likes"></a></p>
 
-<br>
+</div>
 
-<img src="img/cluster.png" alt="VW Touareg 12-Zoll Digital Cockpit Layout-Vorschau mit CarPlay-Karte, Telemetrie und Abbiegehinweisen" width="94%">
-<br>
-<sub>Layout-Vorschau im 12" Digital Cockpit: zentrierte CarPlay-Karte mit symmetrischer Live-Telemetrie und Abbiegekarte.</sub>
+<br clear="right">
 
+<div align="center">
+  <img src="img/cluster.png" alt="VW Touareg 12-Zoll Digital Cockpit Layout-Vorschau mit CarPlay-Karte, Telemetrie und Abbiegehinweisen" width="94%">
+  <br>
+  <sub>Layout-Vorschau im 12" Digital Cockpit: zentrierte CarPlay-Karte mit symmetrischer Live-Telemetrie und Abbiegekarte.</sub>
 </div>
 
 ---
@@ -229,10 +231,6 @@ Wer ein übriges Android-Smartphone und einen BLE-OBD-II-Adapter (z. B. Vgate vL
 
 ## Lizenz & Haftungsausschluss
 
-<img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Trinkgeld-QR-Code (freiwillig)" width="126">
-
 100 % kostenlos und Open Source — **kommerzielle Nutzung, Weiterverkauf, bezahlte Installation oder Bündelung sind strikt untersagt**. Falls Sie dafür bezahlt haben, fordern Sie umgehend Ihr Geld zurück. Das Repository enthält keine urheberrechtlich geschützten OEM-Dateien und steht in keiner Verbindung zu Volkswagen AG, Audi, Porsche, Bentley, Lamborghini, Apple, Google, AMap oder Baidu. `vw_homekit` ist eine unabhängige, nicht-kommerzielle HAP-IP-Implementierung und **nicht Apple-MFi-zertifiziert** (CarPlay, HomeKit und Siri sind Marken von Apple Inc.). Nutzung auf eigene Gefahr.
 
 Eigene Komponenten stehen unter **[PolyForm Noncommercial 1.0.0](../LICENSE) + [Zusatzbedingungen](licenses/LICENSE.ADDITIONAL-TERMS.md)**; `src/cl_render/` samt kompiliertem `cl_render` (inkl. dual lizenzierter `src/common/*.h`-Header) sowie Upstream-Module stehen unter **[CC BY-NC-SA 4.0](licenses/CC-BY-NC-SA-4.0.md)** ohne Zusatzbedingungen; Dokumentation unter `docs/` steht unter **CC BY-SA 4.0**; vollständige Hinweise in **[THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md)**.
-
-<br clear="right">

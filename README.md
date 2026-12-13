@@ -2,7 +2,7 @@
 
 # 途锐 MH2p 开源全车增强套件
 
-<p>适用于 2019–2023 款中规途锐（15 寸中控大屏 + 12 寸全液晶仪表）<br><b>Siri 语音控全车</b> · 15 寸满屏无线 CarPlay · 12 寸大字黑胶仪表 · 一根 U 盘免拆直刷，全套免费开源。</p>
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="谢谢老板的香烟" width="126">适用于 2019–2023 款中规途锐（15 寸中控大屏 + 12 寸全液晶仪表）<br><b>Siri 语音控全车</b> · 15 寸满屏无线 CarPlay · 12 寸大字黑胶仪表 · 一根 U 盘免拆直刷，全套免费开源。</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版</b></a> ·
@@ -15,12 +15,14 @@
 
 <p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="累计下载"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="累计标星"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="点个赞（免登录）"></a></p>
 
-<br>
+</div>
 
-<img src="docs/img/cluster.png" alt="途锐 12 寸全液晶仪表 CarPlay 大地图、行车数据与路口导航卡布局效果预览" width="94%">
-<br>
-<sub>12 寸全液晶仪表布局效果预览：CarPlay 地图自动居中，左右对称显示实时行车数据与路口导航卡。</sub>
+<br clear="right">
 
+<div align="center">
+  <img src="docs/img/cluster.png" alt="途锐 12 寸全液晶仪表 CarPlay 大地图、行车数据与路口导航卡布局效果预览" width="94%">
+  <br>
+  <sub>12 寸全液晶仪表布局效果预览：CarPlay 地图自动居中，左右对称显示实时行车数据与路口导航卡。</sub>
 </div>
 
 ---
@@ -233,10 +235,6 @@
 
 ## 免费开源与许可声明
 
-<img align="right" src="docs/img/wechat_reward_card.jpg" alt="谢谢老板的香烟" width="126">
-
 本项目完全免费开源，**严禁商用、转售、付费代刷或商业捆绑**；如花钱购得请立即退款。仓库不含任何原厂受版权保护文件，与大众汽车（Volkswagen）、奥迪、保时捷、宾利、兰博基尼、Apple、Google、高德、百度无官方关联，刷机风险与质保影响由使用者自负（Volkswagen、Touareg 为 Volkswagen AG 注册商标；CarPlay、HomeKit、Siri 为 Apple Inc. 注册商标，HomeKit 桥接模块 `vw_homekit` 为独立非商业 HAP-IP 实现，非 Apple MFi 官方认证配件）。
 
 独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](docs/licenses/LICENSE.ADDITIONAL-TERMS.md)**；`src/cl_render/` 及其编译产物 `cl_render`（含编译编入的 `src/common/*.h` 双许可部分）与上游模块遵循 **[CC BY-NC-SA 4.0](docs/licenses/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）；`docs/` 文档文字遵循 **CC BY-SA 4.0**；完整第三方声明见 **[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)**。
-
-<br clear="right">
