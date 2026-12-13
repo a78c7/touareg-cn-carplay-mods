@@ -1,0 +1,44 @@
+# 自动同步主干代码到 CNB 国内镜像（https://cnb.cool/a78c7/touareg-cn-carplay-mods）
+# 1. push main 时自动同步代码与 Tag
+# 2. 手动 Run workflow 输入 tag（如 v25.1）时，额外将 GitHub 对应 Release 说明与 3 个安装包补同步至 CNB
+name: sync-cnb
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选：填版本号（如 v25.1）则一并补同步该 Release 附件到 CNB；留空仅同步代码'
+        required: false
+        default: ''
+
+concurrency:
+  group: sync-cnb
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    if: ${{ github.repository == 'a78c7/touareg-cn-carplay-mods' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync main branch & tags to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: python3 .github/scripts/sync_cnb.py --mode code
+
+      - name: Backfill specific Release to CNB (optional)
+        if: ${{ inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: python3 .github/scripts/sync_cnb.py --mode release --tag "$TAG" --from-github
