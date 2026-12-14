@@ -2,7 +2,7 @@
 
 # VW Touareg MH2p Open-Source Enhancement Suite
 
-<p><img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional)" width="126">For 2019–2023 China-spec VW Touareg CR (15" Discover Premium + 12" Digital Cockpit)<br><b>Siri / HomeKit Full-Car Voice Control</b> · 15" Fullscreen Wireless CarPlay · 12" Large-Font Vinyl Cockpit · Single USB flash, 100% free &amp; open source.</p>
+<p><img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional)" width="126">For 2019–2023 China-spec VW Touareg CR (15" Discover Premium + 12" Digital Cockpit)<br><b>Siri / HomeKit Full-Car Voice Control</b> · 15" Fullscreen Wireless CarPlay · 12" Off-Road &amp; Vinyl Cockpit · Unified Mobile Portal · Single USB flash, 100% free &amp; open source.</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download Latest</b></a> ·
@@ -27,25 +27,33 @@
 
 ---
 
-## [Flagship] Siri / Apple HomeKit 34-Accessory Voice Control
+## [Flagship] Siri / Apple HomeKit 35-Accessory Voice Control
 
-- **Hands-free full-car voice control (Optional · Slot 99)**: Over CarPlay, ask *"Hey Siri, set driver climate to 22°C / turn on driver massage / set ambient light to ice blue / switch to Sport mode"* — auto-filters up to 34 native HomeKit accessories by OEM hardware (3-zone climate, seat heat/vent/massage, steering-wheel heat, 30-color ambient lighting, 7 drive modes, air suspension lift/loading, Start/Stop, HUD & snow mode).
+- **Hands-free full-car voice control (Optional · Slot 99)**: Over CarPlay, ask *"Hey Siri, set driver climate to 22°C / turn off A/C cooling / turn on driver massage / set ambient light to ice blue / switch to Sport mode"* — auto-filters up to 35 native HomeKit accessories by OEM hardware (3-zone climate, independent A/C compressor switch, seat heat/vent/massage, steering-wheel heat, 30-color ambient lighting, 7 drive modes, air suspension lift/loading, Start/Stop, HUD & snow mode).
 - **Open window/sunroof/door/trunk alerts (100% read-only)**: Strictly read-only status checks (zero unlock or window actuation); triggers a parked snapshot and audible alert automatically on CarPlay disconnect if anything is left open.
-- **App-free web remote & 2 signed Shortcuts**: Open `http://touareg.local:6001/` in Safari over CarPlay for a light touch remote and 1-click download of 2 signed Shortcuts (multi-intent AI voice control + parked check snapshot; see [`docs/09`](09-Siri与家庭控车.md)).
+- **Unified Owner Portal & 2 signed Shortcuts**: With the `8080` console installed, open **`http://touareg.local:8080`** (→ **Car Control**; native `:6001` stays quietly available for Shortcuts & standalone setups) in Safari over CarPlay to control the car and download both signed Shortcuts (multi-intent AI voice control with 5 massage programs × 3 intensities + parked check snapshot; see [`docs/09`](09-Siri与家庭控车.md)).
 
 <div align="center">
   <img src="img/voice_console.png" alt="Light-theme :6001 Vehicle Control Panel and 2 app-free Shortcut downloads" width="620">
   <br>
-  <sub><code>http://touareg.local:6001/</code> light web remote: auto-filtered by OEM hardware, with 1-click download for both signed Shortcuts.</sub>
+  <sub>Native <code>http://touareg.local:6001/</code> light remote (kept active in background for Shortcuts &amp; standalone installs); 8080 users can control everything directly inside the unified <code>http://touareg.local:8080</code> portal below.</sub>
 </div>
 
 ---
 
-## 15" Fullscreen Wireless CarPlay · 12" Large-Font Vinyl Cockpit · HUD
+## 15" Fullscreen Wireless CarPlay · Pure-Black Off-Road &amp; Vinyl Cockpit · HUD
 
 - **Fullscreen CarPlay + native wireless + windshield HUD**: Removes factory 15" side bezels, unlocks native wireless CarPlay auto-connect, and projects turn-by-turn arrows & distances from Apple Maps, AMap, or Baidu Maps onto the factory HUD.
-- **12" Digital Cockpit map & dual-theme skins**: Streams 52 live vehicle telemetry metrics (including true-heading off-road compass, pitch/roll, altitude, and TPMS), plus optional **Ultra Dual-Theme Large-Font Skin** (large-font full-screen nav + large-cover spinning vinyl with 56px lyrics; double-click steering-wheel `OK` to toggle, ~0.5 s lyric pacing delay over iAP2).
+- **12" Digital Cockpit map, pure-black OEM-style Off-Road HUD &amp; dual-theme skins**: Streams 52 live vehicle telemetry metrics (including true-heading compass, pitch/roll, altitude, and TPMS) and ships a built-in **pure-black OEM-style fullscreen Off-Road HUD** (auto-pops in Off-Road/Snow drive modes or cycles anytime via **steering-wheel Up/Down for skins, double-click `OK` for instant stock map**); supports transparent telemetry sideboxes over the stock cluster map (`dash_overlay` / `dash_overlay_native`) plus optional **Ultra Dual-Theme Large-Font Skin** (large-font nav + spinning vinyl with 56px lyrics, ~0.5 s lyric pacing delay over iAP2).
 - **Android projection options**: Optional wired 15" fullscreen **Baidu CarLife+ Enhancement** (with crash guard and HUD arrows; see [`docs/08`](08-全屏百度CarLife增强.md)) and optional **Android Auto** unlock coexist cleanly with CarPlay.
+
+<div align="center">
+  <img src="img/offroad_hud_demo.jpg" alt="Pure-black OEM-style fullscreen Off-Road HUD live capture on 12-inch Digital Cockpit" width="880">
+  <br>
+  <sub><b>Pure-Black OEM-Style Fullscreen Off-Road HUD (live car capture)</b>: gearbox/oil temps, altitude, pitch &amp; roll, TPMS &amp; front-wheel steering angle, and 5-level air-suspension indicator; auto-pops in Off-Road/Snow or anytime via steering-wheel Up/Down.</sub>
+</div>
+
+<br>
 
 <div align="center">
   <img src="img/ultra_skin_demo.jpg" alt="Ultra Dual-Theme Large-Font Skin preview: large-font nav and large-cover vinyl music" width="880">
@@ -55,16 +63,16 @@
 
 ---
 
-## Phone `8080` Live Telemetry · Auto Start/Stop Off · Turn-Signal 360°
+## Unified `8080` Owner Portal · Per-Ignition Start/Stop Off · 360° Assists
 
-- **USB-free wireless management & live dashboard**: Open `http://10.174.189.1:8080` directly over wireless CarPlay to customize 52 cluster metrics, view boost/power/TPMS/0–100 live telemetry, hot-swap skins, and export sanitized diagnostic logs (read-only above 3 km/h).
-- **OEM convenience & annoyance removal (Off by default)**: One-shot Start/Stop auto-disable on boot (never fights manual re-enabling), low-speed turn-signal OEM 360° camera assist (1.2 s debounce & red-light timeout; auto-skips on non-360 cars), 3 factory popup suppressors (BT / SIM / online main-user), and short-press steering-wheel voice button for Siri.
-- **Signed offline wireless OTA**: Once `8080` is installed, apply future updates directly from your phone browser with Ed25519 signature verification and one-click rollback.
+- **One portal for Car Control, Cluster &amp; Settings (Add to Home Screen PWA)**: Open `http://touareg.local:8080` (or `http://10.174.189.1:8080`) in Safari over wireless CarPlay and tap **Share → Add to Home Screen** for a full-screen app-like experience. Three clean tabs (**Car Control / Cluster / Settings**) unify vehicle controls, 52 cluster metrics, skin hot-swap, live telemetry, and sanitized logs (cluster/system/OTA strictly read-only above 3 km/h; PIN-authenticated cabin comfort controls stay usable by passengers while driving).
+- **OEM convenience &amp; annoyance removal (Off by default)**: Auto-disable Start/Stop on every KL15 ignition cycle (never triggers at red-light stops or fights manual re-enabling), fast low-speed turn-signal &amp; front-radar OEM 360° camera triggers that hand off cleanly to OEM auto-exit (auto-skips on non-360 cars), 3 factory popup suppressors, and short-press steering-wheel voice button for Siri.
+- **Signed offline wireless OTA**: Once `8080` is installed, apply future updates directly under **Settings → Offline Wireless OTA** with Ed25519 signature verification and one-click rollback.
 
 <div align="center">
-  <img src="img/wireless_console.png" alt="Mobile Wireless Console UI (52 telemetry items and live dashboard)" width="620">
+  <img src="img/wireless_console.png" alt="Unified 8080 Owner Portal: Car Control & Forget-Close Snapshot on left, Skins & Cluster Config on right" width="620">
   <br>
-  <sub><code>http://10.174.189.1:8080</code> wireless console: runs over the CarPlay LAN (<code>bcm0</code>) with no hotspot scanning, firewall edits, or always-on SSH.</sub>
+  <sub><code>http://touareg.local:8080</code> Unified Owner Portal (Car Control / Cluster / Settings): supports Safari Add-to-Home-Screen full-screen launch over CarPlay LAN (<code>bcm0</code>), with zero hotspot scanning, firewall edits, or always-on SSH.</sub>
 </div>
 
 ---
@@ -99,7 +107,7 @@
 2. **Download & extract to root**: Grab `touareg-cn-carplay-mods-<ver>.zip` from **[Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest)** (not `Source code`) and extract `Data`, `Meta`, `Mods`, `未选模块`, and the Configurator **directly to the top level of the USB drive**.
 3. **Run the Configurator & save (required)**: Open `改装设置（Windows）.exe` or `改装设置（Mac）.command` (all modules start disabled) and pick one of the two top-bar presets:
    - **Recommended Driving Preset** (`一键选：驾驶推荐全套`): Fullscreen/Wireless CarPlay + HUD + Cluster Map + `8080` Wireless Console (classic & conservative; does not enable HomeKit or Start/Stop/360°).
-   - **Max Full-Feature Preset** (`一键选：满血全功能`): Adds **Siri / HomeKit Control (slot 99)** and preloads the **Ultra Dual-Theme Large-Font Skin** (Start/Stop & 360° still remain off by default — toggle them in the highlighted **OEM Convenience Assists** box or anytime at `8080 → Maintenance`).
+   - **Max Full-Feature Preset** (`一键选：满血全功能`): Adds **Siri / HomeKit Control (slot 99)** and preloads the **Ultra Dual-Theme Large-Font Skin** (Start/Stop & 360° still remain off by default — toggle them in the highlighted **OEM Convenience Assists** box or anytime at `http://touareg.local:8080` → **Settings**).
    - Set a 6–16 character console PIN and click **Save to USB**. (Allow unsigned apps on first launch via Windows "More info → Run anyway" or macOS "Privacy & Security → Open Anyway".)
 4. **Flash in the car**: Safely eject the USB drive, start the engine, and plug it into a **front data USB port** (armrest or below center console; rear charging ports and hubs will not work). The head unit reboots automatically after ~10 seconds; remove the USB drive when prompted.
 
@@ -127,13 +135,14 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 
 | Feature | Default | Desktop Configurator Path | Phone `8080` / `:6001` Path |
 | :--- | :---: | :--- | :--- |
-| **Siri / HomeKit 34-accessory control** | Off | `① Modules` → **Siri / HomeKit Control** (or top bar **Max Full-Feature Preset**) | Install/uninstall via USB Configurator; pair `TouaregAC` (`202-61-129`) in a dedicated **"Touareg" Home**; open **`http://touareg.local:6001/`** for web remote & Shortcuts |
-| **Ultra Large-Font / Vinyl Music Skin** | Off | `② Cluster & Skins` → **Cluster Skin Presets & Custom Skins** dropdown (auto-preloaded with Max preset) | `http://10.174.189.1:8080` → **Maintenance** → enable `v23_mode` & upload `.js` under **Vinyl Music Skin & Custom Skin Live Test** |
-| **Auto-disable Start/Stop on boot** | Off | `① Modules` (or `② Cluster & Skins`) → **OEM Convenience Assists** → `Auto-disable Start/Stop` | `http://10.174.189.1:8080` → **Maintenance** → **OEM Convenience Assists** → `auto_ss_off` |
-| **Low-speed turn-signal 360° camera** | Off | `① Modules` (or `② Cluster & Skins`) → **OEM Convenience Assists** → `Turn-signal 360°` | `http://10.174.189.1:8080` → **Maintenance** → **OEM Convenience Assists** → `turn_360_on` |
-| **Steering-wheel `OK` button toggle** | On (Smart) | `② Cluster & Skins` → **Steering-Wheel OK Gesture** (Smart / Skin-Only) | `http://10.174.189.1:8080` → **Maintenance** → **Cluster Switches** → `Skin-only mode (switch_off)` |
-| **BT / SIM / Online Popup Suppressors** | Off | `① Modules` → enable BT Auth / SIM popup suppressor modules | Online main-user prompt: `8080` → **Maintenance** → **Cluster Switches** → `no_online_main_user` |
-| **Signed Offline OTA** | Ready w/ `8080` | `① Modules` → enable **Wireless Console** (included in both one-click presets) | `http://10.174.189.1:8080` → **Maintenance** → **Offline Wireless OTA & Rollback** |
+| **Siri / HomeKit 35-accessory control** | Off | `① Modules` → **Siri / HomeKit Control** (or top bar **Max Full-Feature Preset**) | Install/uninstall via USB Configurator; pair `TouaregAC` (`202-61-129`) in a dedicated **"Touareg" Home**; open **`http://touareg.local:8080`** → **Car Control** (`:6001` if 8080 not installed) |
+| **Off-Road HUD / Ultra / Vinyl Skins** | Off-Road built-in<br>Engine opt-in | `② Cluster & Skins` → **Cluster Skin Presets & Custom Skins**, auto Off-Road HUD & idle skin (`v23_idle`) | `http://touareg.local:8080` → **Cluster** for skin switch & `.js` hot-test/save; **Settings** for `offroad_auto` / `v23_idle` |
+| **Stock-Map Telemetry Overlay** | Off | `② Cluster & Skins` → enable `dash_overlay` (optional `dash_overlay_native` when toggling to stock map) | `http://touareg.local:8080` → **Settings** → `dash_overlay` / `dash_overlay_native` |
+| **Per-Ignition Auto Start/Stop Off** | Off | `① Modules` (or `② Cluster & Skins`) → **OEM Convenience Assists** → `Auto-disable Start/Stop` | `http://touareg.local:8080` → **Settings** → `auto_ss_off` |
+| **Turn-Signal & Radar 360° Camera** | Off | `① Modules` (or `② Cluster & Skins`) → **OEM Convenience Assists** → `Turn-signal 360°` / `Radar 360°` | `http://touareg.local:8080` → **Settings** → `turn_360_on` / `radar_360_on` |
+| **Unified Steering-Wheel Keys** | On (Zero-switch) | **Up/Down (▲/▼)** switches skins (incl. Off-Road HUD), **Double-click `OK`** toggles stock map immediately | Automatically restores native stock map zoom when viewing stock map |
+| **BT / SIM / Online Popup Suppressors** | Off | `① Modules` → enable BT Auth / SIM popup suppressor modules | Online main-user prompt: `8080` → **Settings** → `no_online_main_user` |
+| **Signed Offline OTA** | Ready w/ `8080` | `① Modules` → enable **Wireless Console** (included in both one-click presets) | `http://touareg.local:8080` → **Settings** → **Offline Wireless OTA** (legacy: Maintenance; rollback & diag under **Advanced**) |
 
 </details>
 
@@ -141,11 +150,11 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 <summary><b>Daily Controls, Siri Dedicated-Home Pairing Tip, Troubleshooting &amp; Uninstall</b></summary>
 
 - **Essential Siri / HomeKit pairing tip (see [`docs/09`](09-Siri与家庭控车.md))**:
-  - Do **not** add the car to your daily "My Home". In Apple Home, tap **`+` → Add Home** to create a dedicated **"Touareg"** home first, then tap **`+` → Add Accessory → More Options...**, select `TouaregAC`, tap **Add Anyway**, and enter **`202-61-129`**. This keeps 34 grey "No Response" tiles out of your home when parked away, while Siri natively supports cross-home voice commands over CarPlay.
-  - **`:6001` remote & safety boundaries**: Open **`http://touareg.local:6001/`** (or `http://10.174.189.1:6001/`) in Safari over CarPlay to control the car and download both signed Shortcuts (also bundled in `iPhone快捷指令/`). Windows/sunroof/doors/trunk are strictly **read-only**; reachable only on the private CarPlay link; independent non-commercial HAP-IP implementation (**not Apple MFi certified**); speed interlocks rely on OEM ECUs — never operate distracted while driving.
-- **Steering-wheel `OK` button & custom themes**: Without custom themes, **double-click `OK`** toggles the stock map; with Ultra or Vinyl themes (`vinyl_music_theme.js`) installed, **double-click `OK`** cycles themes and **triple-click `OK`** toggles the stock map (switchable to skin-only mode in the Configurator / `8080`). Author custom 30fps themes via `v23皮肤模板/` and [`tools/preview/index.html`](../tools/preview/index.html), or share them in **[Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)** (third-party packs at your own risk). Toggle 10Hz CSV telemetry under Configurator → USB Tools.
+  - Do **not** add the car to your daily "My Home". In Apple Home, tap **`+` → Add Home** to create a dedicated **"Touareg"** home first, then tap **`+` → Add Accessory → More Options...**, select `TouaregAC`, tap **Add Anyway**, and enter **`202-61-129`**. This keeps 35 grey "No Response" tiles out of your home when parked away, while Siri natively supports cross-home voice commands over CarPlay.
+  - **Unified remote & safety boundaries**: Open **`http://touareg.local:8080`** (→ **Car Control**, or **`http://touareg.local:6001/`** if `8080` is not installed) in Safari over CarPlay to control the car and download both signed Shortcuts (also bundled in `iPhone快捷指令/`). Windows/sunroof/doors/trunk are strictly **read-only**; reachable only on the private CarPlay link; independent non-commercial HAP-IP implementation (**not Apple MFi certified**); speed interlocks rely on code guardrails + OEM ECUs — never operate distracted while driving.
+- **Unified steering-wheel keys & custom themes**: While CarPlay cluster is active, **Up/Down (▲/▼)** switches skins (including built-in Off-Road HUD, Ultra & Vinyl themes) and **double-click `OK`** switches instantly to the stock map (or exits auto Off-Road HUD); stock map zoom resumes automatically on the stock map. Author custom 30fps themes via `v23皮肤模板/` and [`tools/preview/index.html`](../tools/preview/index.html), or share them in **[Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)** (third-party packs at your own risk). Toggle 10Hz CSV telemetry under Configurator → USB Tools.
 - **Offline wireless OTA & one-click lossless uninstall**:
-  - On v22.1+, download `touareg-ota-<ver>.tar` from [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) and upload it at `8080 → Maintenance` (Ed25519 verified + one-click rollback). Earlier versions or first-time installation of **Siri / HomeKit Control** should flash once via `.zip` on USB (existing settings and HomeKit pairings are preserved).
+  - On v22.1+, download `touareg-ota-<ver>.tar` from [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) and upload it at `8080 → Settings` (legacy: `Maintenance`; Ed25519 verified + one-click rollback). Earlier versions or updates to **Siri / HomeKit Control** should flash once via `.zip` on USB (existing settings and HomeKit pairings are preserved).
   - Mark any module as **Uninstall** in the Configurator, save, and flash once (uninstalling **HUD** also uninstalls **Cluster Map** and **Short-Press Siri**; uninstalling slot-99 **Siri / HomeKit Control** leaves slots 97/98 untouched).
 - **Hardware limits, Android projection & EU MH2p siblings**:
   - Pitch/roll require factory air suspension (auto-hidden otherwise); Start/Stop auto-off and turn-signal 360° auto-detect OEM hardware; tank defaults to 90 L (76 L eHybrid / 75 L EU configurable); gear ratios are calibrated for 3.0T. Repeated faults fall back safely to stock, and `8080` locks to read-only above 3 km/h. **Never operate the console while driving; always rely on factory gauges and warning lights.**
@@ -154,19 +163,19 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
   - USB drive not recognized: verify ≤ 32 GB FAT32 and top-level `Data`/`Meta` (`Filename too long` in `_ModKit_Update.log` is harmless);
   - Wired works but wireless fails after a P2878 upgrade: enable **5GHz Fix** and re-pair both sides ([#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7));
   - Cluster occasionally opens on stock map: reconnect CarPlay once; shop-mod conflicts: see [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10), [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16), and [`docs/07`](07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥);
-  - Export sanitized `touareg_diag_sanitized.txt` from `8080 → Logs` (or create an empty `cluster_logs` folder at USB root and plug in for 2 minutes). **Never upload `backup/` or unsanitized raw logs publicly.**
+  - Export sanitized `touareg_diag_sanitized.txt` from `8080 → Settings → Advanced & Diagnostics` (legacy: `8080 → Logs`, or create an empty `cluster_logs` folder at USB root and plug in for 2 minutes). **Never upload `backup/` or unsanitized raw logs publicly.**
 
 </details>
 
 <details>
-<summary><b>8080 Maintenance Tab, Architecture, On-Demand SSH, Developer Docs &amp; Credits</b></summary>
+<summary><b>8080 Settings &amp; OTA Tab, Architecture, On-Demand SSH, Developer Docs &amp; Credits</b></summary>
 
 <br>
 
 <div align="center">
-  <img src="img/wireless_console_ops.png" alt="Mobile 8080 Maintenance tab with OEM Convenience Assists (Start/Stop & 360°) and Signed OTA" width="620">
+  <img src="img/wireless_console_ops.png" alt="Mobile 8080 Settings tab with OEM Convenience Assists, Off-Road HUD, Stock-Map Overlay, and Signed OTA" width="620">
   <br>
-  <sub><code>8080 → Maintenance</code>: toggle Start/Stop auto-off and low-speed turn-signal 360° camera assist, hot-test custom skins, and install signed offline OTA updates.</sub>
+  <sub><code>8080 → Settings</code>: live toggles for Start/Stop, 360° assists, Off-Road HUD, and stock-map overlay, plus signed offline OTA updates with engineering options tucked under Advanced &amp; Diagnostics.</sub>
 </div>
 
 <br>
@@ -180,7 +189,7 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
 </div>
 
 - **Full changelog**: [`docs/RELEASE_NOTES.md`](RELEASE_NOTES.md).
-- **On-demand wireless SSH (`:2012`)**: Enable SSH in the Configurator (exports a per-car Ed25519 private key to your Desktop, never stored on USB), then click **Temporary Hotspot / SSH (30 min)** under `8080` → **Network** when needed (auto-closes on timeout or reboot; hardware guardrails in [`docs/07`](07-无线控制台与SSH开发.md)).
+- **On-demand wireless SSH (`:2012`)**: Enable SSH in the Configurator (exports a per-car Ed25519 private key to your Desktop, never stored on USB), then click **Temporary Hotspot / SSH (30 min)** under `8080 → Settings → Advanced & Diagnostics` when needed (auto-closes on timeout or reboot; hardware guardrails in [`docs/07`](07-无线控制台与SSH开发.md)).
 - **Docs & source**: Build logs in [`docs/01~09`](README.md) (Chinese), platform reference in [`docs/reference/`](reference/README.md), native & Java source under [`src/`](../src), desktop Configurator & theme sandbox under [`tools/`](../tools).
 - **Credits**: Thanks to [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot) ([#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)), [massif-01](https://github.com/massif-01) ([#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)), [sy6904](https://github.com/sy6904) ([#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)), [Lovingwatchcat](https://github.com/Lovingwatchcat) ([#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)), and upstream authors [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit), [fifthBro/mh2p-cluster](https://github.com/fifthBro/mh2p-cluster) & [mh2p-ssh-access](https://github.com/fifthBro/mh2p-ssh-access), [davecozens/touareg-carplay](https://github.com/davecozens/touareg-carplay), and [luka-dev](https://github.com/luka-dev).
 

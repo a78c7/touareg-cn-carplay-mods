@@ -2,7 +2,7 @@
 
 # 途锐 MH2p 开源全车增强套件
 
-<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="谢谢老板的香烟" width="126">适用于 2019–2023 款中规途锐（15 寸中控大屏 + 12 寸全液晶仪表）<br><b>Siri 语音控全车</b> · 15 寸满屏无线 CarPlay · 12 寸大字黑胶仪表 · 一根 U 盘免拆直刷，全套免费开源。</p>
+<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="谢谢老板的香烟" width="126">适用于 2019–2023 款中规途锐（15 寸中控大屏 + 12 寸全液晶仪表）<br><b>Siri 语音控全车</b> · 15 寸满屏无线 CarPlay · 12 寸越野/大字黑胶仪表 · 手机统一「途锐中控」· 一根 U 盘免拆直刷，全套免费开源。</p>
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版</b></a> ·
@@ -36,16 +36,24 @@
 <div align="center">
   <img src="docs/img/voice_console.png" alt="途锐 :6001 浅色全车控车面板与 2 条免 App 快捷指令下载区" width="620">
   <br>
-  <sub><code>http://touareg.local:6001/</code> 浅色遥控面板：按本车硬件自动显示支持项，底部一键导入 2 条免 App 快捷指令。</sub>
+  <sub>原生 <code>http://touareg.local:6001/</code> 浅色遥控面板（后台静默保留，兼容未装 8080 的车友与快捷指令）；已装 8080 的车友直接用下方统一 <code>http://touareg.local:8080</code> → 「控车」即可。</sub>
 </div>
 
 ---
 
-## 15 寸满屏无线 CarPlay · 12 寸大字黑胶仪表 · 抬头 HUD
+## 15 寸满屏无线 CarPlay · 12 寸纯黑越野 / 大字黑胶仪表 · 抬头 HUD
 
 - **中控满屏 + 原车无线 + 风挡 HUD**：去掉 15 寸中控两侧原厂黑边并解锁原车无线 CarPlay 自动连接，高德/苹果/百度转向箭头与路口距离直接投上原厂抬头显示。
-- **12 寸全液晶大地图、原厂风格越野仪表与双主题大字皮肤**：内置 52 项实车数据（含真航向越野罗盘、俯仰侧倾角、海拔与四轮胎压）与**纯黑原厂 HUD 风格全屏越野仪表**（切越野模式自动弹出，也可随时用**方向盘上下键直接切皮肤、双击 OK 键秒切原车地图**）；支持未连 CarPlay 或切回原车地图时透明叠加左右行车信息框，并可选装 **Ultra 双主题大字皮肤**（全屏大字导航 + 苹果大封面旋转黑胶 56px 歌词，歌词受 iAP2 协议限制约 0.5 秒延迟）。
+- **12 寸全液晶大地图、纯黑原厂风格越野仪表与双主题大字皮肤**：内置 52 项实车数据（含真航向越野罗盘、俯仰侧倾角、海拔与四轮胎压）与**纯黑原厂 HUD 风格全屏越野仪表**（切越野/雪地模式自动弹出，平时也能按**方向盘上下键直接切皮肤、双击 `OK` 键 0 延迟秒切原车地图**）；支持未连 CarPlay 或切回原车地图时透明叠加左右行车信息框，并可选装 **Ultra 双主题大字皮肤**（全屏大字导航 + 苹果大封面旋转黑胶 56px 歌词，歌词受 iAP2 协议限制约 0.5 秒延迟）。
 - **安卓双方案独立共存**：安卓车主可选装有线 15 寸满屏 **百度 CarLife+ 增强**（带防崩护盾与 HUD 转向箭头，详见 [`docs/08`](docs/08-全屏百度CarLife增强.md)）或 **Android Auto** 解锁。
+
+<div align="center">
+  <img src="docs/img/offroad_hud_demo.jpg" alt="途锐 12 寸全液晶仪表纯黑原厂 HUD 风格全屏越野仪表实车截屏" width="880">
+  <br>
+  <sub><b>纯黑原厂风格全屏越野仪表（实车截屏）</b>：波箱/机油温、海拔、实时俯仰与侧倾、四轮胎压与前轮转角、空气悬挂 5 档高度与目标线；切越野/雪地自动展开，平时按方向盘上下键随时切入。</sub>
+</div>
+
+<br>
 
 <div align="center">
   <img src="docs/img/ultra_skin_demo.jpg" alt="Ultra 双主题大字仪表皮肤预览：全屏大字导航版与苹果大封面黑胶音乐版" width="880">
@@ -62,9 +70,9 @@
 - **官方数字签名离线升级（OTA）**：装好 `8080` 后，后续更新直接在手机网页 **「设置」→「离线无线升级」** 上传签名升级包即可，支持一键回滚，告别反复插拔 U 盘。
 
 <div align="center">
-  <img src="docs/img/wireless_console.png" alt="途锐 8080 手机无线控制台仪表配置与实时副屏界面" width="620">
+  <img src="docs/img/wireless_console.png" alt="途锐中控 8080 统一入口：左为全车遥控与忘关快照，右为皮肤快切与 52 项仪表配置" width="620">
   <br>
-  <sub><code>http://10.174.189.1:8080</code> 手机无线控制台：直走无线 CarPlay 局域网，不扫热点、不改防火墙、不常驻 SSH。</sub>
+  <sub><code>http://touareg.local:8080</code>「途锐中控」统一入口（3 标签：控车 / 仪表 / 设置）：支持 Safari「添加到主屏幕」像 App 一样全屏使用，直走 CarPlay 局域网，不扫热点、不改防火墙、不常驻 SSH。</sub>
 </div>
 
 ---
@@ -155,19 +163,19 @@
   - 插 U 盘没反应：核对 U 盘 ≤ 32 GB、FAT32 格式，且 `Data`、`Meta` 在根目录第一层（日志里的 `Filename too long` 可忽略）；
   - 升 P2878 后有线正常、无线连不上：勾选「升 P2878 无线 5GHz 修复」并手机车机双端忽略重连（[#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)）；
   - 偶发开机停在原车地图：断开重连一次 CarPlay 即可；改装店刷过车/二手车冲突见 [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)、[#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16) 与 [`docs/07` 冲突排查](docs/07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥)；
-  - 反馈请导 `8080 → 日志` 的脱敏诊断包（`touareg_diag_sanitized.txt`），未装控制台则在空 U 盘根目录建 `cluster_logs` 文件夹插车 2 分钟提取。**严禁公开上传本车 `backup/` 原厂备份或未脱敏原始日志。**
+  - 反馈请导 `8080 → 设置 → 高级与排障` 里的脱敏诊断包（`touareg_diag_sanitized.txt`，旧版在 `8080 → 日志`），未装控制台则在空 U 盘根目录建 `cluster_logs` 文件夹插车 2 分钟提取。**严禁公开上传本车 `backup/` 原厂备份或未脱敏原始日志。**
 
 </details>
 
 <details>
-<summary><b>8080 运维页、系统原理图、无线 SSH、开发者文档与社区致谢</b></summary>
+<summary><b>8080 设置与 OTA 页、系统原理图、无线 SSH、开发者文档与社区致谢</b></summary>
 
 <br>
 
 <div align="center">
-  <img src="docs/img/wireless_console_ops.png" alt="途锐 8080 运维页：原车便利增强（自动关启停/低速转向 360）与签名离线 OTA" width="620">
+  <img src="docs/img/wireless_console_ops.png" alt="途锐中控 8080 设置页：原车便利增强、越野仪表、原车地图叠加与签名离线 OTA" width="620">
   <br>
-  <sub><code>8080 → 运维</code> 页：实时开关「开机自动关闭自动启停」与「低速转向联动原厂 360 全景」，支持皮肤热试跑与签名离线 OTA 升级。</sub>
+  <sub><code>8080 → 设置</code> 页：实时热开关启停 / 转向与雷达 360 / 越野仪表 / 原车地图叠加，一键签名离线 OTA 升级，工程项整齐折叠在底部「高级与排障」。</sub>
 </div>
 
 <br>
@@ -181,7 +189,7 @@
 </div>
 
 - **完整更新日志**：详见 [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md)。
-- **按需无线 SSH（`:2012`）**：仅电脑或 AI 助手连车调试时使用——在「改装设置」勾选开启 SSH（本车专属 Ed25519 私钥自动保存至电脑桌面，不留 U 盘），调试时在 `8080` → **网络** 点「临时开启热点 / SSH（30 分钟）」，到期或重启自动关闭（硬件护栏见 [`docs/07` 第 11 节](docs/07-无线控制台与SSH开发.md#11-ai-无线开发边界与车机硬件护栏开发者与-ai-必读)）。
+- **按需无线 SSH（`:2012`）**：仅电脑或 AI 助手连车调试时使用——在「改装设置」勾选开启 SSH（本车专属 Ed25519 私钥自动保存至电脑桌面，不留 U 盘），调试时在 `8080 → 设置 → 高级与排障` 点「临时开启热点 / SSH（30 分钟）」，到期或重启自动关闭（硬件护栏见 [`docs/07` 第 11 节](docs/07-无线控制台与SSH开发.md#11-ai-无线开发边界与车机硬件护栏开发者与-ai-必读)）。
 
 | 开发实战记录（[`docs/01~09`](docs/README.md)） | MH2p 平台参考（[`docs/reference/`](docs/reference/README.md)） | 核心源码目录（[`src/` & `tools/`](src)） |
 | :--- | :--- | :--- |
