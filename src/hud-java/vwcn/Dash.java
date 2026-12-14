@@ -163,7 +163,14 @@ public final class Dash {
             if (!log) DriveLog.stop();
             Log.log("dash: drive log " + (log ? "on" : "off"));
         }
-        boolean want = ((hasCluster && Rebind.hold != null) || hasNetd || logging
+        boolean overlayOn = hasCluster
+            && (new File("/mnt/app/eso/bin/apps/cluster/dash_overlay").exists()
+                || new File("/tmp/dash_overlay").exists());
+        boolean offroadOn = hasCluster
+            && (new File("/mnt/app/eso/bin/apps/cluster/offroad_auto").exists()
+                || new File("/tmp/offroad_auto").exists()
+                || new File("/tmp/offroad_force").exists());
+        boolean want = ((hasCluster && Rebind.hold != null) || overlayOn || offroadOn || hasNetd || logging
             || TurnAssist360.isEnabled() || new File("/tmp/dash_on").exists())
             && !new File(OFF).exists();
         if (want && !subscribed) {
@@ -345,6 +352,25 @@ public final class Dash {
         if (ExtraDSI.inclineOk >= 0) b.append(" incok=").append(ExtraDSI.inclineOk);
         if (AutoStartStop.ssOk >= 0) b.append(" ssok=").append(AutoStartStop.ssOk);
         if (TurnAssist360.p360Ok >= 0) b.append(" p360ok=").append(TurnAssist360.p360Ok);
+        // 越野全屏仪表真实 DSI 遥测字段（驾驶模式、空悬 5 档/四角高度、侧倾阈值、原车昼夜）
+        if (ExtraDSI.driveProfileId >= 0) b.append(" dmode=").append(ExtraDSI.driveProfileId);
+        b.append(" offr=").append(ExtraDSI.offroadActive);
+        if (ExtraDSI.suspOk >= 0) b.append(" sok=").append(ExtraDSI.suspOk);
+        int slvl = ExtraDSI.suspCur;
+        if (slvl == 0) {
+            if (ExtraDSI.suspLoading) slvl = 1;
+            else if (ExtraDSI.suspLift) slvl = 5;
+        }
+        if (slvl > 0) b.append(" slvl=").append(slvl);
+        if (ExtraDSI.suspTgt > 0) b.append(" stgt=").append(ExtraDSI.suspTgt);
+        if (ExtraDSI.suspMove > 0) b.append(" smov=").append(ExtraDSI.suspMove);
+        if (ExtraDSI.shFL >= 0 && ExtraDSI.shFR >= 0 && ExtraDSI.shRL >= 0 && ExtraDSI.shRR >= 0) {
+            b.append(" sh=").append(ExtraDSI.shFL).append(',').append(ExtraDSI.shFR)
+                .append(',').append(ExtraDSI.shRL).append(',').append(ExtraDSI.shRR);
+        }
+        if (ExtraDSI.rollSoftWarn > 0) b.append(" rsw=").append(ExtraDSI.rollSoftWarn);
+        if (ExtraDSI.rollHardWarn > 0) b.append(" rhw=").append(ExtraDSI.rollHardWarn);
+        if (ExtraDSI.carNight >= 0) b.append(" dng=").append(ExtraDSI.carNight);
 
         String body = b.toString();
         if (body.equals(lastLine) && (nowMono - lastWriteMono) < 1000L) return;

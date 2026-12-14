@@ -9,7 +9,7 @@
  * v2.1 升级特性：
  *   - 动态扩容 dynbuf：彻底根治配件增多时的 JSON 响应截断/溢出风险
  *   - 真正 HAP R2 EVENT/1.0 200 OK 事件推送：支持 ev=true/false 订阅，跨连接写回与后台 2s 轮询变更主动推送
- *   - 配件架构版本自动自增（SCHEMA_CONFIG_MIN=6）：保留老配对记录自动 c#++，已有 iPhone 无需删重配自动拉取新配件
+ *   - 配件架构版本自动自增（SCHEMA_CONFIG_MIN=7）：保留老配对记录自动 c#++，已有 iPhone 无需删重配自动拉取新配件
  *   - 全车 28 配件覆盖（保留原 aid 1~14 空调/座椅/除雾/风速/净化不变，严格避开锁类需解锁服务）：
  *       15: 氛围灯 (Lightbulb On/Brightness/Hue/Saturation)
  *       16~17: 主/副驾座椅按摩 (Switch)
@@ -51,7 +51,7 @@
 #define MAX_ACC_ID        64
 #define CONN_BUF_CAP      32768
 #define HAP_FRAME_MAX     1024
-#define SCHEMA_CONFIG_MIN 6 /* c#=6: 修正 aid=20 空气悬挂命名与 aid=21 自动启停正向极性，老配对免重配自动刷新 */
+#define SCHEMA_CONFIG_MIN 7 /* c#=7: 新增 aid=35 独立空调制冷(A/C)开关（解耦整套空调总开关），老配对免重配自动刷新 */
 /* aid 24~28 为依赖 /tmp/dash.state 的遥测传感器（未连 CarPlay / 切原车地图 / 冷车机油未到50度时可能暂缺值） */
 #define SENSOR_AID_MASK   ((1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) | (1ULL << 28))
 /* aid 15~23 及 aid 29~34 为依赖 extViewOptsReady 的扩展控车配件 */
@@ -253,7 +253,8 @@ static const acc_def_t k_acc_defs[] = {
     { 31, ACC_SWITCH,      "ModeComfort",   "舒适驾驶",     "TR7-MODE-CMF"  },
     { 32, ACC_SWITCH,      "ModeNormal",    "标准驾驶",     "TR7-MODE-NRM"  },
     { 33, ACC_SWITCH,      "ModeSnow",      "雪地驾驶",     "TR7-MODE-SNW"  },
-    { 34, ACC_SWITCH,      "ModeIndividual","个性驾驶",     "TR7-MODE-IND"  }
+    { 34, ACC_SWITCH,      "ModeIndividual","个性驾驶",     "TR7-MODE-IND"  },
+    { 35, ACC_SWITCH,      "ClimateAC",     "空调制冷",     "TR7-AC-COMP"   }
 };
 #define NUM_ACC_DEFS ((int)(sizeof(k_acc_defs) / sizeof(k_acc_defs[0])))
 
@@ -1062,7 +1063,7 @@ static void handle_pairings(hap_conn_t *c, const uint8_t *body, size_t body_len)
 
 static int acc_is_enabled_live(int aid) {
     switch (aid) {
-        case 1: case 3: case 4: case 5: case 9: case 10: case 12:
+        case 1: case 3: case 4: case 5: case 9: case 10: case 12: case 35:
             return 1;
         case 2:  return g_car.has_drv_seat_heat;
         case 6:  return g_car.has_psg_seat_heat;
@@ -1208,10 +1209,16 @@ static int seat3_level_to_pct(int lvl) {
     return 100;
 }
 
-static int pct_to_seat3_level(double pct) {
+/* 结合当前档位 cur (0..3) 将 HomeKit 百分比映射为 3 档设备档位：
+ * 解决 Siri 在 3 档说“调低一点”下发 85%~90% 或在 1 档说“调高一点”下发 40%~45% 时档位纹丝不动的问题。 */
+static int pct_to_seat3_level(double pct, int cur) {
     if (pct <= 0.5) return 0;
-    if (pct <= 45.0) return 1;
-    if (pct <= 80.0) return 2;
+    if (pct >= 96.0) return 3;
+    if (cur == 3 && pct >= 67.0 && pct <= 95.0) return 2;
+    if (cur == 1 && pct >= 35.0 && pct <= 50.0) return 2;
+    if (cur == 2 && pct <= 48.0) return 1;
+    if (pct <= 35.0) return 1;
+    if (pct <= 75.0) return 2;
     return 3;
 }
 
@@ -1295,6 +1302,7 @@ static int get_switch_on(int aid) {
         case 32: return strcmp(g_car.drive_mode, "normal") == 0;
         case 33: return strcmp(g_car.drive_mode, "snow") == 0;
         case 34: return strcmp(g_car.drive_mode, "individual") == 0;
+        case 35: return g_car.ac_on;
         default: return 0;
     }
 }
@@ -1547,50 +1555,52 @@ static double abs_d(double x) { return x < 0.0 ? -x : x; }
 
 static void emit_state_diff_events(const hap_conn_t *exclude, const car_state_t *a, const car_state_t *b) {
     ev_sub_t chg[96];
+    const int cap = (int)(sizeof(chg) / sizeof(chg[0]));
     int n = 0;
     memset(chg, 0, sizeof(chg));
 
-    if (a->drv_seat_heat != b->drv_seat_heat) { add_changed(chg, &n, 64, 2, 10); add_changed(chg, &n, 64, 2, 11); }
-    if (a->hvac_on != b->hvac_on) { add_changed(chg, &n, 64, 3, 10); add_changed(chg, &n, 64, 3, 11); add_changed(chg, &n, 64, 5, 10); add_changed(chg, &n, 64, 5, 11); add_changed(chg, &n, 64, 12, 10); }
-    if (abs_d(a->drv_temp_c - b->drv_temp_c) >= 0.05) { add_changed(chg, &n, 64, 3, 12); add_changed(chg, &n, 64, 3, 13); }
-    if (a->defrost_on != b->defrost_on) add_changed(chg, &n, 64, 4, 10);
-    if (abs_d(a->psg_temp_c - b->psg_temp_c) >= 0.05) { add_changed(chg, &n, 64, 5, 12); add_changed(chg, &n, 64, 5, 13); }
-    if (a->psg_seat_heat != b->psg_seat_heat) { add_changed(chg, &n, 64, 6, 10); add_changed(chg, &n, 64, 6, 11); }
-    if (a->drv_seat_vent != b->drv_seat_vent) { add_changed(chg, &n, 64, 7, 10); add_changed(chg, &n, 64, 7, 11); }
-    if (a->psg_seat_vent != b->psg_seat_vent) { add_changed(chg, &n, 64, 8, 10); add_changed(chg, &n, 64, 8, 11); }
-    if (a->rear_defrost_on != b->rear_defrost_on) add_changed(chg, &n, 64, 9, 10);
-    if (a->recirc_on != b->recirc_on) add_changed(chg, &n, 64, 10, 10);
-    if (a->aircare_on != b->aircare_on) add_changed(chg, &n, 64, 11, 10);
-    if (a->fan_level != b->fan_level) { add_changed(chg, &n, 64, 12, 10); add_changed(chg, &n, 64, 12, 11); }
-    if (a->swh_level != b->swh_level) { add_changed(chg, &n, 64, 13, 10); add_changed(chg, &n, 64, 13, 11); }
-    if (a->row2_on != b->row2_on || abs_d(a->rear_temp_c - b->rear_temp_c) >= 0.05) { add_changed(chg, &n, 64, 14, 11); add_changed(chg, &n, 64, 14, 13); }
+    if (a->drv_seat_heat != b->drv_seat_heat) { add_changed(chg, &n, cap, 2, 10); add_changed(chg, &n, cap, 2, 11); }
+    if (a->hvac_on != b->hvac_on) { add_changed(chg, &n, cap, 3, 10); add_changed(chg, &n, cap, 3, 11); add_changed(chg, &n, cap, 5, 10); add_changed(chg, &n, cap, 5, 11); add_changed(chg, &n, cap, 12, 10); }
+    if (abs_d(a->drv_temp_c - b->drv_temp_c) >= 0.05) { add_changed(chg, &n, cap, 3, 12); add_changed(chg, &n, cap, 3, 13); }
+    if (a->defrost_on != b->defrost_on) add_changed(chg, &n, cap, 4, 10);
+    if (abs_d(a->psg_temp_c - b->psg_temp_c) >= 0.05) { add_changed(chg, &n, cap, 5, 12); add_changed(chg, &n, cap, 5, 13); }
+    if (a->psg_seat_heat != b->psg_seat_heat) { add_changed(chg, &n, cap, 6, 10); add_changed(chg, &n, cap, 6, 11); }
+    if (a->drv_seat_vent != b->drv_seat_vent) { add_changed(chg, &n, cap, 7, 10); add_changed(chg, &n, cap, 7, 11); }
+    if (a->psg_seat_vent != b->psg_seat_vent) { add_changed(chg, &n, cap, 8, 10); add_changed(chg, &n, cap, 8, 11); }
+    if (a->rear_defrost_on != b->rear_defrost_on) add_changed(chg, &n, cap, 9, 10);
+    if (a->recirc_on != b->recirc_on) add_changed(chg, &n, cap, 10, 10);
+    if (a->aircare_on != b->aircare_on) add_changed(chg, &n, cap, 11, 10);
+    if (a->ac_on != b->ac_on) add_changed(chg, &n, cap, 35, 10);
+    if (a->fan_level != b->fan_level) { add_changed(chg, &n, cap, 12, 10); add_changed(chg, &n, cap, 12, 11); }
+    if (a->swh_level != b->swh_level) { add_changed(chg, &n, cap, 13, 10); add_changed(chg, &n, cap, 13, 11); }
+    if (a->row2_on != b->row2_on || abs_d(a->rear_temp_c - b->rear_temp_c) >= 0.05) { add_changed(chg, &n, cap, 14, 11); add_changed(chg, &n, cap, 14, 13); }
 
     /* v2.0 扩展与传感器 */
-    if (a->ambient_on != b->ambient_on) add_changed(chg, &n, 64, 15, 10);
-    if (a->ambient_brightness != b->ambient_brightness) add_changed(chg, &n, 64, 15, 11);
-    if (abs_d(a->ambient_hue - b->ambient_hue) >= 0.5) add_changed(chg, &n, 64, 15, 12);
-    if (abs_d(a->ambient_sat - b->ambient_sat) >= 0.5) add_changed(chg, &n, 64, 15, 13);
-    if (a->drv_massage_on != b->drv_massage_on) add_changed(chg, &n, 64, 16, 10);
-    if (a->psg_massage_on != b->psg_massage_on) add_changed(chg, &n, 64, 17, 10);
+    if (a->ambient_on != b->ambient_on) add_changed(chg, &n, cap, 15, 10);
+    if (a->ambient_brightness != b->ambient_brightness) add_changed(chg, &n, cap, 15, 11);
+    if (abs_d(a->ambient_hue - b->ambient_hue) >= 0.5) add_changed(chg, &n, cap, 15, 12);
+    if (abs_d(a->ambient_sat - b->ambient_sat) >= 0.5) add_changed(chg, &n, cap, 15, 13);
+    if (a->drv_massage_on != b->drv_massage_on) add_changed(chg, &n, cap, 16, 10);
+    if (a->psg_massage_on != b->psg_massage_on) add_changed(chg, &n, cap, 17, 10);
     if (strcmp(a->drive_mode, b->drive_mode) != 0) {
-        add_changed(chg, &n, 96, 18, 10);
-        add_changed(chg, &n, 96, 19, 10);
-        add_changed(chg, &n, 96, 30, 10);
-        add_changed(chg, &n, 96, 31, 10);
-        add_changed(chg, &n, 96, 32, 10);
-        add_changed(chg, &n, 96, 33, 10);
-        add_changed(chg, &n, 96, 34, 10);
+        add_changed(chg, &n, cap, 18, 10);
+        add_changed(chg, &n, cap, 19, 10);
+        add_changed(chg, &n, cap, 30, 10);
+        add_changed(chg, &n, cap, 31, 10);
+        add_changed(chg, &n, cap, 32, 10);
+        add_changed(chg, &n, cap, 33, 10);
+        add_changed(chg, &n, cap, 34, 10);
     }
-    if (a->suspension_lift_on != b->suspension_lift_on) add_changed(chg, &n, 64, 20, 10);
-    if (a->suspension_loading_on != b->suspension_loading_on) add_changed(chg, &n, 64, 29, 10);
-    if (a->start_stop_off != b->start_stop_off) add_changed(chg, &n, 64, 21, 10);
-    if (a->hud_on != b->hud_on) add_changed(chg, &n, 64, 22, 10);
-    if (a->hud_snow_mode != b->hud_snow_mode) add_changed(chg, &n, 64, 23, 10);
-    if (abs_d(a->cabin_temp_c - b->cabin_temp_c) >= 0.1) add_changed(chg, &n, 64, 24, 10);
-    if (abs_d(a->outside_temp_c - b->outside_temp_c) >= 0.1) add_changed(chg, &n, 64, 25, 10);
-    if (abs_d(a->oil_temp_c - b->oil_temp_c) >= 0.5) add_changed(chg, &n, 64, 26, 10);
-    if (a->fuel_pct != b->fuel_pct) add_changed(chg, &n, 64, 27, 10);
-    if (a->parked != b->parked) add_changed(chg, &n, 64, 28, 10);
+    if (a->suspension_lift_on != b->suspension_lift_on) add_changed(chg, &n, cap, 20, 10);
+    if (a->suspension_loading_on != b->suspension_loading_on) add_changed(chg, &n, cap, 29, 10);
+    if (a->start_stop_off != b->start_stop_off) add_changed(chg, &n, cap, 21, 10);
+    if (a->hud_on != b->hud_on) add_changed(chg, &n, cap, 22, 10);
+    if (a->hud_snow_mode != b->hud_snow_mode) add_changed(chg, &n, cap, 23, 10);
+    if (abs_d(a->cabin_temp_c - b->cabin_temp_c) >= 0.1) add_changed(chg, &n, cap, 24, 10);
+    if (abs_d(a->outside_temp_c - b->outside_temp_c) >= 0.1) add_changed(chg, &n, cap, 25, 10);
+    if (abs_d(a->oil_temp_c - b->oil_temp_c) >= 0.5) add_changed(chg, &n, cap, 26, 10);
+    if (a->fuel_pct != b->fuel_pct) add_changed(chg, &n, cap, 27, 10);
+    if (a->parked != b->parked) add_changed(chg, &n, cap, 28, 10);
 
     if (n > 0) {
         hap_broadcast_events(exclude, chg, n);
@@ -1697,6 +1707,7 @@ static int apply_single_nonfan_write(int aid, int iid, const char *val_str) {
         else if (aid == 32) rc = car_bridge_set_ext(&g_car, "drive_mode", "normal");
         else if (aid == 33) rc = car_bridge_set_ext(&g_car, "drive_mode", bval ? "snow" : "normal");
         else if (aid == 34) rc = car_bridge_set_ext(&g_car, "drive_mode", bval ? "individual" : "normal");
+        else if (aid == 35) rc = car_bridge_set(&g_car, "ac", on);
         else return -70404;
         return (rc == 0) ? 0 : -70402;
     }
@@ -1859,7 +1870,7 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
                     int cur = get_seat3_level(aid);
                     int target = cur;
                     if (has_on && !on_val) target = 0;
-                    else if (has_spd) target = pct_to_seat3_level(spd_val);
+                    else if (has_spd) target = pct_to_seat3_level(spd_val, cur);
                     else if (has_on && on_val) target = (cur == 0) ? 3 : cur;
                     char vbuf[16];
                     snprintf(vbuf, sizeof(vbuf), "%d", target);

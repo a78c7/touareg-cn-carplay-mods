@@ -270,7 +270,7 @@ public final class MediaBridge {
                 if (fis != null) try { fis.close(); } catch (Throwable ig) {}
             }
         }
-        return (Rebind.hold != null || Rebind.streamHold != null);
+        return ((Rebind.hold != null && !Rebind.overlayMode) || Rebind.streamHold != null);
     }
 
     static String readWiredSessionToken() {

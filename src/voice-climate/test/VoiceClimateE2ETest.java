@@ -103,7 +103,13 @@ public final class VoiceClimateE2ETest {
         assertReply("自动风向", ctrl, "自动风向", "吹风方向已设为自动", 2);
         assertReply("打开空气净化", ctrl, "打开Air Care", "空气净化已打开", 1);
         assertReply("打开节能空调", ctrl, "打开ECO空调", "节能空调已打开", 1);
-        assertReply("关闭制冷", ctrl, "关闭A/C", "制冷已关闭", 1);
+        assertReply("关闭制冷(A/C)", ctrl, "关闭A/C", "制冷已关闭", 1);
+        assertReply("关闭制冷(无斜杠AC)", ctrl, "关闭空调AC", "制冷已关闭", 1);
+        assertReply("打开制冷(无斜杠ac)", ctrl, "打开空调ac", "制冷已打开", 1);
+        assertReply("关闭制冷(带空格A C)", ctrl, "关掉 A C", "制冷已关闭", 1);
+        assertReply("英文含ac词不误伤", ctrl, "play back track", "没听懂", 0);
+        assertReply("英文含a c子串不误伤(car)", ctrl, "play a car song", "没听懂", 0);
+        assertReply("英文含a c子串不误伤(cold)", ctrl, "extra cold weather", "没听懂", 0);
         assertReply("打开内循环", ctrl, "打开内循环", "内循环已打开", 1);
         assertReply("切换外循环", ctrl, "切换外循环", "外循环已打开", 1);
         assertReply("打开自动空调", ctrl, "打开自动空调", "自动空调已打开", 2);
@@ -127,6 +133,32 @@ public final class VoiceClimateE2ETest {
 
         MockDsiEnv.pushHighSpec4ZoneSwhViewOptions();
         assertReply("高配方向盘加热", ctrl, "打开方向盘加热", "方向盘加热已调到3档", 1);
+        check("SWH ON writes heating=true step=3",
+            MockDsiEnv.calls.toString().indexOf("swh(true,3)") >= 0, MockDsiEnv.calls.toString());
+        assertReply("方向盘加热调低一点(3->2)", ctrl, "方向盘加热调低一点", "方向盘加热已调到2档", 1);
+        assertReply("方向盘加热关小一点(2->1)", ctrl, "把方向盘加热关小一点", "方向盘加热已调到1档", 1);
+        assertReply("方向盘加热调高一点(1->2)", ctrl, "方向盘加热调高一点", "方向盘加热已调到2档", 1);
+        assertReply("方向盘加热最高", ctrl, "方向盘加热开到最高", "方向盘加热已调到3档", 1);
+        assertReply("方向盘加热最低", ctrl, "方向盘加热调到最低", "方向盘加热已调到1档", 1);
+        assertReply("方向盘加热调到2档", ctrl, "方向盘加热2档", "方向盘加热已调到2档", 1);
+        // 关键回归（#14-5）：关闭方向盘加热时严禁将 heatingStep 写成 0（必须保留有效 1..3，防止 ECU 拒收关不掉）
+        assertReply("关闭方向盘加热", ctrl, "关闭方向盘加热", "方向盘加热已关闭", 1);
+        check("SWH OFF writes heating=false with valid step>=1 (never 0)",
+            MockDsiEnv.calls.toString().indexOf("swh(false,0)") < 0
+            && (MockDsiEnv.calls.toString().indexOf("swh(false,2)") >= 0
+                || MockDsiEnv.calls.toString().indexOf("swh(false,1)") >= 0
+                || MockDsiEnv.calls.toString().indexOf("swh(false,3)") >= 0),
+            MockDsiEnv.calls.toString());
+        // 关闭后再调低一档应礼貌提示已关闭且不发非法 0 档
+        assertReply("方向盘加热已关再调低", ctrl, "方向盘加热调低一档", "方向盘加热已经关闭", 0);
+        // 关机状态下说“调高一点”应从 0 -> 1 档
+        assertReply("方向盘加热关机调高一点(0->1)", ctrl, "方向盘加热加一档", "方向盘加热已调到1档", 1);
+        // 1 档再减一档应走安全关机（heating=false 且 step>=1）
+        assertReply("方向盘加热1档减一档关机", ctrl, "方向盘加热减一档", "方向盘加热已关闭", 1);
+        check("SWH rel-down-to-off keeps step>=1",
+            MockDsiEnv.calls.toString().indexOf("swh(false,0)") < 0
+            && MockDsiEnv.calls.toString().indexOf("swh(false,") >= 0,
+            MockDsiEnv.calls.toString());
         assertReply("高配后排24度", ctrl, "后排空调调到24度", "后排温度已设为24度", 3); // ensureRow2On + z3 + z4
 
         // 恢复双区配置做 HTTP 测试
@@ -1096,28 +1128,55 @@ public final class VoiceClimateE2ETest {
 
         PttSiriInterceptor ptt = new PttSiriInterceptor();
         ptt.setTestForceEnabled(true);
+        ptt.setTestReleaseTimings(10L, 35L, 800L);
         boolean hooked = ptt.installOnSystemKeyUtil(sku, 1, "de.vw.mib.asl.api.system.KeyListener");
         check("PTT v4 IntObjectMultimap hook installed", hooked, "hooked=" + hooked);
         check("PTT sets vw.ptt.siri.hooked=1 for SiriShort yield",
             "1".equals(System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED)),
             "prop=" + System.getProperty(PttSiriInterceptor.PROP_PTT_HOOKED));
 
-        // 场景 1: CarPlay 已连、Siri 空闲 -> 短按应吞掉大众语音并唤起 Siri
+        // 场景 1: CarPlay 已连、Siri 空闲（模拟实车异步 45ms 授权激活）-> 短按应吞掉大众语音、唤起 Siri 并自动补发 onLongReleased 完成 Tap-to-Siri 闭环
+        speech.asyncActivateDelayMs = 45L;
         sku.dispatchPressed(PTT_KEY);
         sku.dispatchReleased(PTT_KEY);
-        check("PTT short-press starts Siri", speech.startSiriCount == 1 && speech.siriActive,
-            "start=" + speech.startSiriCount + " active=" + speech.siriActive);
+        check("PTT short-press invokes onLongPressed immediately", speech.startSiriCount == 1,
+            "start=" + speech.startSiriCount);
         check("PTT short-press blocks VW speech", vwMgr.vwPressedCount == 0 && vwMgr.vwReleasedCount == 0,
             "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+        long waitDeadline = System.currentTimeMillis() + 1000L;
+        while (speech.longReleasedCount < 1 && System.currentTimeMillis() < waitDeadline) {
+            Thread.sleep(15L);
+        }
+        check("PTT short-press auto-invokes onLongReleased -> StopSiri(ButtonUp) after async activation",
+            speech.longReleasedCount == 1 && speech.stopSiriCount == 1 && speech.siriActive && !speech.wasSiriStart(),
+            "longRel=" + speech.longReleasedCount + " stop=" + speech.stopSiriCount
+                + " active=" + speech.siriActive + " wasStart=" + speech.wasSiriStart());
 
-        // 场景 2: Siri 正在对话中 -> 再次短按应关闭 Siri，绝不二次重开也不弹原厂语音
+        // 场景 2: Siri 正在对话中 -> 再次短按应直接走 KeyHandler.onReleased -> StopSiri 关闭 Siri，绝不二次重开也不弹原厂语音
         sku.dispatchPressed(PTT_KEY);
         sku.dispatchReleased(PTT_KEY);
+        Thread.sleep(80L);
         check("PTT short-press stops active Siri without reopen",
-            speech.stopSiriCount == 1 && !speech.siriActive && speech.startSiriCount == 1,
-            "stop=" + speech.stopSiriCount + " active=" + speech.siriActive + " start=" + speech.startSiriCount);
+            speech.stopSiriCount == 2 && !speech.siriActive && speech.startSiriCount == 1 && speech.longReleasedCount == 1,
+            "stop=" + speech.stopSiriCount + " active=" + speech.siriActive
+                + " start=" + speech.startSiriCount + " longRel=" + speech.longReleasedCount);
         check("PTT stop-Siri still blocks VW speech", vwMgr.vwPressedCount == 0 && vwMgr.vwReleasedCount == 0,
             "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+
+        // 场景 2b: 短按后尚未补发松手期间若 CarPlay 断连 -> 必须自动取消补发，绝不误发 onLongReleased
+        Thread.sleep(950L); // 越过 900ms 冷却期
+        speech.asyncActivateDelayMs = 150L;
+        sku.dispatchPressed(PTT_KEY);
+        sku.dispatchReleased(PTT_KEY);
+        Thread.sleep(20L);
+        props.connected = false; // 激活完成前断开 CarPlay
+        Thread.sleep(260L);
+        check("PTT auto-release cancelled on CarPlay disconnect",
+            speech.startSiriCount == 2 && speech.longReleasedCount == 1 && speech.stopSiriCount == 2,
+            "start=" + speech.startSiriCount + " longRel=" + speech.longReleasedCount + " stop=" + speech.stopSiriCount);
+        speech.siriActive = false;
+        speech.wasSiriStartFlag = false;
+        speech.asyncActivateDelayMs = 0L;
 
         // 场景 3: CarPlay 未连接 -> 必须原样放行给大众原厂语音
         props.connected = false;

@@ -136,6 +136,9 @@ final class ClimateController implements Runnable {
     private int psgSeatVent = 0;
     private boolean swhOn = false;
     private int swhLevel = 0;
+    private int lastValidSwhLevel = 3;
+    private long lastSwhCmdAtMs = 0L;
+    private int swhCbLoggedSinceCmd = 0;
 
     // 实车 updateAirconPureAirExtended 第 3 参 AirconPureAirMessages 提供的车窗/车门/天窗只读状态（忘关提醒用）
     private boolean pureAirOpeningsValid = false;
@@ -569,11 +572,27 @@ final class ClimateController implements Runnable {
                 climateStyle = asInt(args[0]);
             } else if ("updateAirconSteeringWheelHeater".equals(name) && args[0] != null) {
                 lastSwhObj = args[0];
-                swhOn = detectFirstBooleanField(args[0], new String[] { "heating", "state", "active", "systemOnOff" }, swhOn);
-                swhLevel = detectFirstIntField(args[0], new String[] { "heatingStep", "step", "level" }, swhLevel);
+                boolean cbOn = detectFirstBooleanField(args[0], new String[] { "heating", "state", "active", "systemOnOff" }, swhOn);
+                int cbStep = detectFirstIntField(args[0], new String[] { "heatingStep", "step", "level" }, -1);
+                swhOn = cbOn;
+                if (cbStep >= 1 && cbStep <= 3) {
+                    lastValidSwhLevel = cbStep;
+                }
+                if (cbOn) {
+                    swhLevel = (cbStep >= 1 && cbStep <= 3) ? cbStep : lastValidSwhLevel;
+                } else {
+                    swhLevel = 0;
+                }
                 if (!loggedSwhSchema) {
                     loggedSwhSchema = true;
                     VoiceLog.log("SCHEMA AirconSteeringWheelHeater: " + describeObjectFields(args[0]));
+                } else {
+                    long dt = System.currentTimeMillis() - lastSwhCmdAtMs;
+                    if (lastSwhCmdAtMs > 0L && dt >= 0L && dt <= 5000L && swhCbLoggedSinceCmd < 6) {
+                        swhCbLoggedSinceCmd++;
+                        VoiceLog.log("SWH CB: " + describeObjectFields(args[0])
+                            + " -> on=" + swhOn + " lvl=" + swhLevel + " keep=" + lastValidSwhLevel);
+                    }
                 }
             }
         }
@@ -587,6 +606,8 @@ final class ClimateController implements Runnable {
 
         Object swhVo = readObjField(vo, "airconSteeringWheelHeaterViewOptions");
         hasSteeringWheelHeat = isAnyVoSubFieldAvailable(swhVo);
+        int swhStepVo = readIntField(readObjField(swhVo, "heatingStep"), "state", -1);
+        int swhAutoVo = readIntField(readObjField(swhVo, "autoHeating"), "state", -1);
 
         Object cfg = readObjField(vo, "configuration");
         if (cfg != null) {
@@ -596,6 +617,7 @@ final class ClimateController implements Runnable {
             hasRow2 = zl2 || zr2 || (zones >= 3);
         }
         VoiceLog.log("CAPS Master: row2=" + hasRow2 + " swh=" + hasSteeringWheelHeat
+            + "(step=" + swhStepVo + ",auto=" + swhAutoVo + ")"
             + " airCare=" + hasAirCare + " ecoAc=" + hasEcoAc);
     }
 
@@ -825,24 +847,65 @@ final class ClimateController implements Runnable {
     String setSteeringWheelHeat(boolean on, int level) {
         if (dsiSvc == null) return "车机空调服务尚未就绪";
         if (!hasSteeringWheelHeat) return "本车未配备方向盘加热";
-        int lvl = on ? clamp(level <= 0 ? 3 : level, 1, 3) : 0;
         synchronized (writeLock) {
             try {
                 Class swhCls = Class.forName("org.dsi.ifc.caraircondition.AirconSteeringWheelHeater");
-                Object obj = (lastSwhObj != null && swhCls.isInstance(lastSwhObj)) ? cloneStruct(lastSwhObj) : newStruct(swhCls);
+                Object proto;
+                int keepLvl;
+                synchronized (stateLock) {
+                    proto = lastSwhObj;
+                    keepLvl = clamp(lastValidSwhLevel, 1, 3);
+                }
+                Object obj = (proto != null && swhCls.isInstance(proto)) ? cloneStruct(proto) : newStruct(swhCls);
+                int sendStep;
+                if (on) {
+                    sendStep = clamp(level <= 0 ? 3 : level, 1, 3);
+                } else {
+                    // 关方向盘加热时严禁将 heatingStep 写成 0（部分途锐空调 ECU 仅接受 1..3，写 0 会整帧拒收导致关不掉）：
+                    // 仅置 heating=false 并保留有效的 1..3 档位（兜底 1）
+                    int objStep = (proto != null) ? detectFirstIntField(proto, new String[] { "heatingStep", "step", "level" }, -1) : -1;
+                    sendStep = (objStep >= 1 && objStep <= 3) ? objStep : keepLvl;
+                    if (sendStep < 1 || sendStep > 3) sendStep = 1;
+                }
                 boolean setBool = trySetAnyBoolField(obj, new String[] { "heating", "state", "active", "systemOnOff" }, on);
-                trySetAnyIntField(obj, new String[] { "heatingStep", "step", "level" }, lvl);
+                trySetAnyIntField(obj, new String[] { "heatingStep", "step", "level" }, sendStep);
                 if (!setBool) {
                     return "方向盘加热接口不兼容";
                 }
+                synchronized (stateLock) {
+                    lastSwhCmdAtMs = System.currentTimeMillis();
+                    swhCbLoggedSinceCmd = 0;
+                }
+                VoiceLog.log("SWH SET: on=" + on + " step=" + sendStep + " obj={" + describeObjectFields(obj) + "}");
                 callMethod("setAirconSteeringWheelHeater", new Class[] { swhCls }, new Object[] { obj });
-                synchronized (stateLock) { swhOn = on; swhLevel = lvl; }
-                return on ? ("方向盘加热已调到" + lvl + "档") : "方向盘加热已关闭";
+                synchronized (stateLock) {
+                    swhOn = on;
+                    swhLevel = on ? sendStep : 0;
+                    if (on) lastValidSwhLevel = sendStep;
+                }
+                return on ? ("方向盘加热已调到" + sendStep + "档") : "方向盘加热已关闭";
             } catch (Throwable t) {
                 VoiceLog.log("setSwh err: " + t);
                 return "方向盘加热控制失败";
             }
         }
+    }
+
+    String adjustSteeringWheelHeatRelative(int delta) {
+        if (dsiSvc == null) return "车机空调服务尚未就绪";
+        if (!hasSteeringWheelHeat) return "本车未配备方向盘加热";
+        int cur;
+        synchronized (stateLock) {
+            cur = swhOn ? clamp(swhLevel <= 0 ? lastValidSwhLevel : swhLevel, 1, 3) : 0;
+        }
+        if (delta > 0 && cur >= 3) {
+            return "方向盘加热已经是最高3档";
+        }
+        if (delta < 0 && cur <= 0) {
+            return "方向盘加热已经关闭";
+        }
+        int target = clamp(cur + delta, 0, 3);
+        return setSteeringWheelHeat(target > 0, target);
     }
 
     String setFrontDefrost(boolean on) {

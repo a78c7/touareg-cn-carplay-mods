@@ -88,9 +88,19 @@ function render(ctx, bus, state) {
 - `bus.media.posMs` (播放进度 ms，车机端已做平滑插值), `bus.media.durMs` (曲目总时长 ms，电台直播流为 `0`)
 - `bus.media.source` (`"carplay"` / `"carlife"` / `""`), `bus.media.app` (播放器名，如 `"汽水音乐"` / `"QQ音乐"` / `"音乐"`), `bus.media.title` (歌名或实时歌词), `bus.media.artist` (歌手或 `"歌名 · 歌手"`), `bus.media.album` (专辑名)
 
-> **多皮肤包与方向盘 `OK` 键极简二态**：单个 `.js` 文件既支持单皮肤（`const THEME = {...}; function render(ctx, bus, state) {...}`），也支持多皮肤包（`const THEMES = [ { id, name, shader, render(ctx, bus, state) {...} }, ... ]`，最多 8 套，见 [`my_theme.js`](./my_theme.js)）。实车方向盘 `OK` 键手势（已裁撤旧独立切图模块，统一内置极简二态）：
-> - **默认智能切换**（未启 `switch_off`）：装有自定义皮肤时 **双击 `OK`（480ms 判窗）切下一套皮肤、三击 `OK` 切原车地图**；未装自定义皮肤时 **0 延迟双击 `OK` 切原车地图**；
-> - **专注切皮肤模式**（配置器或 `8080` 控制台开启 `switch_off`）：禁用 `OK` 切原车，**0 延迟双击 `OK` 切下一套皮肤**（亦可在手机 `http://10.174.189.1:8080` 一键点选）。
+> **多皮肤包与统一方向盘按键（零开关）**：单个 `.js` 文件既支持单皮肤（`const THEME = {...}; function render(ctx, bus, state) {...}`），也支持多皮肤包（`const THEMES = [ { id, name, shader, render(ctx, bus, state) {...} }, ... ]`，最多 8 套，见 [`my_theme.js`](./my_theme.js)）。实车方向盘按键已统一为唯一默认（取消无用的 CarPlay 地图缩放及 `switch_off`/`ud_theme`/`zoom_flip` 冗余开关）：
+> - **方向盘上下键（▲/▼）**：自定义皮肤在位时直接切上/下一套皮肤（300ms 防抖；切回原车地图后自动透传缩放原车地图）；
+> - **方向盘双击 `OK` 键**：**0 延迟**直接在 CarPlay 仪表 ↔ 原车仪表地图间切换（越野仪表下双击 `OK` 退出越野仪表；亦可在手机 `http://10.174.189.1:8080` 一键点选皮肤）。
+
+---
+
+## 3.5 车规物理尺度与大字大图硬红线（写皮肤必守！）
+
+> 途锐 12.3 寸仪表物理尺寸仅约 **`29 cm × 11 cm`**（`1 mm ≈ 6.6 px`），驾驶位视距 **`75–80 cm`**，安全区 `y = 200..508`（`308 px`）物理高度仅有 **`4.6 厘米`**，同样像素在车上的观感只有 27 寸桌面屏的约 **1/4**！
+> - **严禁蚂蚁字**：全屏任何可读文字与标签**严禁 `< 24 px`**（底层 `ctx.text` 虽技术允许 `10..180`，但 **`< 24 px` 仅限极少数内部符号，皮肤正文/标签绝对禁用**）；推荐辅助标签 `26–32 px`、副读数 `34–48 px`、核心主读数 `64–96 px` 粗体；
+> - **核心图形要大**：车体/表盘/唱片等主角需占安全区卡片高度 **`65%–90%`**（`200–280 px`），禁止画 `< 15 px` 细装饰柱或邮票小图标；
+> - **宁少勿挤**：单屏主分区 `≤ 3` 个，每区最多 `1 个视觉主角 + 1 项大字辅助`，绝不把所有总线字段全塞上屏；
+> - **视距模拟审图**：验收预览图必须缩小到约 **1/3 屏宽** 模拟 75 cm 视距扫 0.5 秒，看不清的字和图一律砍掉或放大（详见 [`CLUSTER_LAYOUT_SPEC.md`](../../docs/reference/CLUSTER_LAYOUT_SPEC.md)）。
 
 ---
 
@@ -112,7 +122,7 @@ function render(ctx, bus, state) {
 - `ctx.segBar(x, y, w, h, frac, opts)` — 斜切分段运动条（`segs` 限制 `4..48`；当 `redSegs >= 3` 时红区前 2 格自动取 `warnColor`）；`opts`: `{ segs, redSegs, color, warnColor, redColor, pulse }`
 - `ctx.biBar(x, y, w, h, signedFrac, opts)` — 中点双极条（`-1..+1`）；`opts`: `{ posColor, negColor }`
 - `ctx.rangeBar(x, y, w, h, frac, opts)` — 温压区间条（`0..1`）；`opts`: `{ color, tickLo, tickHi }`
-- `ctx.text(str, x, y, opts)` — 任意字号中英文文本（字号范围 `10..180`）；`opts`: `{ size, bold, color, align: "left"|"center"|"right", baseline: "alphabetic"|"middle"|"top", maxWidth }`
+- `ctx.text(str, x, y, opts)` — 任意字号中英文文本（引擎支持 `10..180`，**车规皮肤硬红线：可读文字严禁 `< 24`，推荐标签 `26–32`、主读数 `64–96`**）；`opts`: `{ size, bold, color, align: "left"|"center"|"right", baseline: "alphabetic"|"middle"|"top", maxWidth }`
 - `ctx.drawDashBox(x, y, w, side)` — 渲染兼容 `dash.conf` 的左/右信息框（`side: "left"|"right"`，无额外 `opts` 参数）
 - `ctx.drawNavCard(x, y, w, h)` — 渲染大字 CarPlay 导航卡（无额外 `opts` 参数，透明度由 `dash.conf` `alpha` 统一控制）
 - `ctx.drawTurnArrow(x, y, size, turnType, opts)` — 单独绘制转向矢量图标（`turnType`: `"straight"|"left"|"right"|"slight_left"|"slight_right"|"uturn"|"roundabout"`；`opts`: `{ color }`）

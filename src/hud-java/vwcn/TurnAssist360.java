@@ -53,33 +53,30 @@ final class TurnAssist360 implements InvocationHandler {
     private static final String FLAG_APP = "/mnt/app/eso/bin/apps/cluster/turn_360_on";
     private static final String RADAR_FLAG_APP = "/mnt/app/eso/bin/apps/cluster/radar_360_on";
     private static final String RADAR_PROBE_TMP = "/tmp/radar360_probe";
+    private static final String SILENT_TMP = "/tmp/turn360_silent";
     private static final String SAFE_APP = "/mnt/app/eso/bin/apps/cluster/safe_mode";
     private static final String SAFE_TMP = "/tmp/vw_hmi_safe_mode";
 
     static final long HOLD_MS = 1200L;
-    static final long MIN_SUSTAIN_MS = 600L;
+    static final long MIN_SUSTAIN_MS = 200L;
     static final long HAZARD_LOCK_MS = 2000L;
     static final long ALT_DIR_WINDOW_MS = 1000L;
     static final float TRIGGER_MAX_SPEED = 15.0f;
-    static final float EXIT_HIGH_SPEED = 20.0f;
-    static final float STILL_SPEED = 1.0f;
-    static final long STILL_EXIT_MS = 15000L;
+    static final float EXIT_HIGH_SPEED = 15.0f;
     static final long OPEN_GRACE_MS = 1500L;
+    static final long OPEN_FAIL_RELEASE_MS = 4000L;
     static final long NORMAL_COOL_MS = 2500L;
     static final long MANUAL_DISMISS_COOL_MS = 15000L;
     static final long CLOSE_GUARD_MS = 3000L;
 
-    // 雷达近距红区/近距橙区 360 阈值常量（2026-12-13 途锐 CR7 实车毫秒级日志标定：
-    // 原厂 50cm 响起 ac=1(level=2)、29cm 才进 level=3(HARD)；旧版等 level=3+400ms 比心理预期慢 ~0.8s）
-    static final float RADAR_MIN_SPEED = 0.5f;
+    // 雷达前/前侧 8 探头触发 360 极简铁律（不再卡 45cm 魔法距离，严禁 ac=0 静默 OPS 小条误弹）：
+    // 前进挡低速（0..12 km/h）+ 原车雷达真正报警发声（ac=1）+ 前/前侧 8 探头有效告警（150ms / HARD 100ms）-> 立刻拉起，交给原厂自退
     static final float RADAR_MAX_SPEED = 12.0f;
     static final float RADAR_EXIT_SPEED = 15.0f;
     static final float RADAR_DISMISS_UNLOCK_SPEED = 20.0f;
     static final long RADAR_DISMISS_UNLOCK_MS = 60000L;
-    static final int RADAR_CLOSE_DIST_CM = 45;
     static final long RADAR_HARD_SUSTAIN_MS = 100L;
-    static final long RADAR_CLOSE_SUSTAIN_MS = 250L;
-    static final long RADAR_CLEAR_EXIT_MS = 3000L;
+    static final long RADAR_WARN_SUSTAIN_MS = 150L;
     static final long RADAR_UPGRADE_VERIFY_MS = 800L;
     static final long RADAR_DIAG_THROTTLE_MS = 150L;
 
@@ -94,7 +91,6 @@ final class TurnAssist360 implements InvocationHandler {
     private static final int VPSSCREEN_SPLITSCREEN = 2;
     private static final int VPSCURRENTVIEW_FRONTVIEW = 2;
     private static final int VPSMODE_LASTMODE = 15;
-    private static final int PDCSTATUSLEVEL_MEDIUM = 2;
     private static final int PDCSTATUSLEVEL_HARD = 3;
 
     private static final int OWNER_NONE = 0;
@@ -107,7 +103,6 @@ final class TurnAssist360 implements InvocationHandler {
     private static final int REQ_HIDE_FALLBACK = 3;
     private static final int REQ_RADAR_UPGRADE = 4;
     private static final int REQ_RADAR_FALLBACK_OPEN = 5;
-    private static final int REQ_RADAR_DOWNGRADE_OPS = 6;
 
     // 导出给 Dash：-1=未知, 0=不支持 360 birdview, 1=支持
     static volatile int p360Ok = -1;
@@ -118,6 +113,7 @@ final class TurnAssist360 implements InvocationHandler {
     private static volatile boolean cfgEnabled;
     private static volatile boolean radarEnabled;
     private static volatile boolean probeEnabled;
+    private static volatile boolean openedViaSilentVps;
     private static volatile boolean trippedThisBoot;
     private static volatile boolean ownedByUs;
     private static int ownerSource = OWNER_NONE;
@@ -179,20 +175,16 @@ final class TurnAssist360 implements InvocationHandler {
     private static final int[] rightDist = new int[4];
     private static long radarHardSinceMs;
     private static long radarCloseSinceMs;
-    private static long radarClearSinceMs;
     private static boolean radarUpgradedFromOps;
     private static boolean radarUpgradeFallbackSent;
     private static boolean radarManualDismissLock;
     private static long radarDismissLockAtMs;
     private static boolean radarDismissSawClear;
-    private static boolean radarStillDismissLock;
     private static int cachedOpsConfig = -1; // -1=未知, 0=标准OPS, 1=FlankGuard
 
     private static long openedAtMs;
-    private static long stillSinceMs;
     private static boolean seenParkingActiveAfterOpen;
     private static boolean manualDismissLock;
-    private static boolean stillDismissLock;
     private static long cooldownUntilMs;
     private static int pendingReq = REQ_NONE;
     private static String pendingReason = "";
@@ -301,10 +293,9 @@ final class TurnAssist360 implements InvocationHandler {
                     if (ownedByUs) {
                         ownedByUs = false;
                         ownerSource = OWNER_NONE;
+                        openedViaSilentVps = false;
                         radarUpgradedFromOps = false;
                         radarUpgradeFallbackSent = false;
-                        stillSinceMs = 0L;
-                        radarClearSinceMs = 0L;
                         Log.log("turn360: shifted to R -> released ownership (no close)");
                     }
                 }
@@ -400,25 +391,7 @@ final class TurnAssist360 implements InvocationHandler {
             || rightLvl[0] == PDCSTATUSLEVEL_HARD || rightLvl[1] == PDCSTATUSLEVEL_HARD;
     }
 
-    /** 前/前侧 8 探头是否进入橙区近距（level==2 且精确距离 1..45cm），用于蜂鸣已响时提前 ~0.8s 丝滑拉起 360。 */
-    private static boolean isFrontOrFrontSideCloseDistLocked() {
-        for (int i = 0; i < 4; i++) {
-            if (frontLvl[i] == PDCSTATUSLEVEL_MEDIUM && frontDist[i] >= 1 && frontDist[i] <= RADAR_CLOSE_DIST_CM) {
-                return true;
-            }
-        }
-        for (int i = 0; i < 2; i++) {
-            if (leftLvl[i] == PDCSTATUSLEVEL_MEDIUM && leftDist[i] >= 1 && leftDist[i] <= RADAR_CLOSE_DIST_CM) {
-                return true;
-            }
-            if (rightLvl[i] == PDCSTATUSLEVEL_MEDIUM && rightDist[i] >= 1 && rightDist[i] <= RADAR_CLOSE_DIST_CM) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 前/前侧 8 探头是否仍存在任一有效预警（LOW=1 / MEDIUM=2 / HARD=3），供退场决定降回 OPS 条或全关。 */
+    /** 前/前侧 8 探头是否存在任一有效障碍告警（LOW=1 / MEDIUM=2 / HARD=3），严格排除纯后雷达与 11..15 故障码。 */
     private static boolean isFrontOrFrontSideAnyWarnLocked() {
         for (int i = 0; i < 4; i++) {
             if (frontLvl[i] >= 1 && frontLvl[i] <= PDCSTATUSLEVEL_HARD) return true;
@@ -433,7 +406,11 @@ final class TurnAssist360 implements InvocationHandler {
     static void tick100ms(long now) {
         boolean notifySvc = false;
         synchronized (LOCK) {
-            // 1. 维护 1.2s 去抖保持窗与单次亮灯 >= 600ms 判定
+            boolean nativeOn = isNativeParkingActiveLocked();
+            boolean nativeVideoOn = isNativeVideoActiveLocked();
+            boolean nativeOpsOnly = isNativeOpsOnlyLocked();
+
+            // 1. 维护 1.2s 闪烁去抖保持窗与第 1 下亮灯 >= 200ms 瞬弹确认（过滤双闪上升沿/瞬时抖动）
             if (activeDir != 0) {
                 if (curBlinkVal == activeDir && pulseOnSinceMs > 0L && (now - pulseOnSinceMs) >= MIN_SUSTAIN_MS) {
                     sustainReached = true;
@@ -443,36 +420,32 @@ final class TurnAssist360 implements InvocationHandler {
                 }
             }
 
-            // 1b. 维护雷达前/前侧 8 探头近距持续计时（均要求蜂鸣器已发声 acousticParkingActive）：
-            //     - HARD(3, <=29cm) 持续 100ms 瞬弹；
-            //     - MEDIUM(2) 且精确距离 <=45cm 持续 250ms 提前弹（比死等红区+400ms 提前 ~0.8s）
+            // 1b. 雷达前/前侧 8 探头触发极简铁律（严禁 ac=0 静默 OPS 小条误弹）：
+            //     - 仅当原车雷达真正报警发声（acousticParkingActive == true）且前/前侧 8 探头有障碍告警时：
+            //       HARD(3) 持续 >= 100ms 瞬弹；任意有效告警（1..3）持续 >= 150ms 立刻升级/拉起 360
             boolean frontHardOnly = isFrontOrFrontSideHardLocked();
-            boolean frontClose = isFrontOrFrontSideCloseDistLocked();
-            boolean frontHard = frontHardOnly || frontClose;
+            boolean frontAnyWarn = isFrontOrFrontSideAnyWarnLocked();
             if (frontHardOnly && acousticParkingActive) {
                 if (radarHardSinceMs == 0L) radarHardSinceMs = now;
             } else {
                 radarHardSinceMs = 0L;
             }
-            if (frontHard && acousticParkingActive) {
+            if (frontAnyWarn && acousticParkingActive) {
                 if (radarCloseSinceMs == 0L) radarCloseSinceMs = now;
             } else {
                 radarCloseSinceMs = 0L;
             }
             boolean radarHardConfirmed = (radarHardSinceMs > 0L && (now - radarHardSinceMs) >= RADAR_HARD_SUSTAIN_MS)
-                || (radarCloseSinceMs > 0L && (now - radarCloseSinceMs) >= RADAR_CLOSE_SUSTAIN_MS);
+                || (radarCloseSinceMs > 0L && (now - radarCloseSinceMs) >= RADAR_WARN_SUSTAIN_MS);
 
-            // 2. 解除转向/雷达的防抖与手关锁
+            // 2. 解除转向/雷达的手关防重弹锁
             if (manualDismissLock && activeDir == 0) {
                 manualDismissLock = false;
                 cooldownUntilMs = now + MANUAL_DISMISS_COOL_MS;
                 Log.log("turn360: turn signal off -> manualDismissLock cleared, 15s cooldown");
             }
-            if (stillDismissLock && (activeDir == 0 || (!Float.isNaN(curSpeed) && curSpeed >= STILL_SPEED))) {
-                stillDismissLock = false;
-            }
             if (radarManualDismissLock) {
-                if (!frontHard) radarDismissSawClear = true;
+                if (!frontAnyWarn) radarDismissSawClear = true;
                 boolean speedCleared = !Float.isNaN(curSpeed) && curSpeed >= RADAR_DISMISS_UNLOCK_SPEED;
                 boolean timeCleared = radarDismissSawClear && (now - radarDismissLockAtMs) >= RADAR_DISMISS_UNLOCK_MS;
                 if (speedCleared || timeCleared) {
@@ -481,12 +454,9 @@ final class TurnAssist360 implements InvocationHandler {
                     Log.log("radar360: manualDismissLock cleared (" + (speedCleared ? "speed>=20" : "60s+clear") + ")");
                 }
             }
-            if (radarStillDismissLock && (!frontHard || (!Float.isNaN(curSpeed) && curSpeed >= RADAR_MIN_SPEED))) {
-                radarStillDismissLock = false;
-            }
 
-            // 3. 关闭兜底守卫：仅依据原厂泊车真实硬状态（pdc/vps/d17）判定是否卡死，
-            //    实车确认 MH2p 正常退出后 Display 0 常驻 [16]，绝不误判黑屏熔断
+            // 3. 关闭兜底守卫（仅在热关开关/safe_mode 清理发 REQ_CLOSE 后监控）：
+            //    实车确认 MH2p 正常退出后 Display 0 常驻 [16]，仅依据 pdc/vps/d17 判定是否卡死
             if (closeGuardActive) {
                 if (curLever == 2 || plaActive) {
                     closeGuardActive = false;
@@ -514,11 +484,8 @@ final class TurnAssist360 implements InvocationHandler {
                 }
             }
 
-            boolean nativeOn = isNativeParkingActiveLocked();
-            boolean nativeVideoOn = isNativeVideoActiveLocked();
-            boolean nativeOpsOnly = isNativeOpsOnlyLocked();
-
-            // 4. 若当前由本模块持有 360：跟踪手动关闭、OPS 升级兜底与自动退出条件
+            // 4. 若当前由本模块持有 360：唯一默认退场策略为交给原厂自退（约 15 km/h 超速自退或手点 [X]/[P]），
+            //    严守 4 道硬护栏：R/PLA 让权、OPS 800ms 升级兜底、4s 未激活释放、手关防重弹锁 + 热关/safe_mode 清理
             if (ownedByUs) {
                 if (ownerSource == OWNER_RADAR) {
                     if (nativeVideoOn) {
@@ -528,161 +495,125 @@ final class TurnAssist360 implements InvocationHandler {
                     seenParkingActiveAfterOpen = true;
                 }
 
-                // R 挡或原厂自动泊车(PLA)最高优先级保护：立即放手绝不关闭
+                // 护栏 1：R 挡或原厂自动泊车(PLA)最高优先级保护：立即放手绝不关闭
                 if (curLever == 2 || plaActive) {
                     ownedByUs = false;
                     ownerSource = OWNER_NONE;
+                    openedViaSilentVps = false;
                     radarUpgradedFromOps = false;
                     radarUpgradeFallbackSent = false;
-                    stillSinceMs = 0L;
-                    radarClearSinceMs = 0L;
                     Log.log("turn360: " + (curLever == 2 ? "R gear" : "PLA") + " active -> releasing ownership without close");
                 } else if (ownerSource == OWNER_RADAR && radarUpgradedFromOps && !radarUpgradeFallbackSent
                     && !nativeVideoOn && pendingReq == REQ_NONE
                     && (now - openedAtMs) >= RADAR_UPGRADE_VERIFY_MS) {
-                    // 从 OPS 雷达条发 showParkingPopup 800ms 后摄像头未亮，补发一次 setPDCPLASystemState 兜底唤醒四路摄像头
+                    // 护栏 2：从 OPS 雷达条发 showParkingPopup 800ms 后摄像头未亮，补发 setPDCPLASystemState 兜底唤醒
                     radarUpgradeFallbackSent = true;
                     radarUpgradedFromOps = false;
                     pendingReq = REQ_RADAR_FALLBACK_OPEN;
                     pendingReason = "upgrade-no-vps-800ms";
                     notifySvc = true;
-                } else if (ownerSource == OWNER_TURN && seenParkingActiveAfterOpen && !nativeOn
-                    && (now - openedAtMs) >= OPEN_GRACE_MS) {
-                    // 转向拉起的 360 已被用户手动关闭（按 [X] 或实体 [P]）
+                } else if (!seenParkingActiveAfterOpen && pendingReq == REQ_NONE
+                    && (now - openedAtMs) >= OPEN_FAIL_RELEASE_MS) {
+                    // 护栏 3：拉起指令 4s 内原厂泊车始终未激活，静默释放所有权防卡死
+                    int src = ownerSource;
                     ownedByUs = false;
                     ownerSource = OWNER_NONE;
-                    stillSinceMs = 0L;
-                    manualDismissLock = true;
-                    Log.log("turn360: user manually dismissed 360 -> manualDismissLock engaged");
-                } else if (ownerSource == OWNER_RADAR && seenParkingActiveAfterOpen && !nativeVideoOn
-                    && (now - openedAtMs) >= OPEN_GRACE_MS) {
-                    // 雷达拉起的 360 影像消失：若仍在红区或未满正常退出条件，视为用户手关并锁定行程锁
-                    ownedByUs = false;
-                    ownerSource = OWNER_NONE;
+                    openedViaSilentVps = false;
                     radarUpgradedFromOps = false;
                     radarUpgradeFallbackSent = false;
-                    stillSinceMs = 0L;
-                    radarClearSinceMs = 0L;
-                    boolean likelyAutoExit = !frontHard && (!Float.isNaN(curSpeed) && curSpeed >= RADAR_EXIT_SPEED);
+                    cooldownUntilMs = now + NORMAL_COOL_MS;
+                    Log.log((src == OWNER_RADAR ? "radar360" : "turn360")
+                        + ": open not confirmed within 4s -> releasing ownership");
+                } else if (ownerSource == OWNER_TURN && seenParkingActiveAfterOpen && !nativeOn
+                    && (now - openedAtMs) >= OPEN_GRACE_MS) {
+                    // 护栏 4A：转向 360 画面消失：转向灯仍亮且低速前进挡视为车主手点 [X]/[P] 上锁防重弹；
+                    // 否则（拨杆已回位、车速>=15、speedToHigh 或换 P/N）视为原厂自然自退，静默放权不误锁
+                    ownedByUs = false;
+                    ownerSource = OWNER_NONE;
+                    openedViaSilentVps = false;
+                    boolean likelyAutoExit = (activeDir == 0) || speedToHigh
+                        || (!Float.isNaN(curSpeed) && curSpeed >= EXIT_HIGH_SPEED)
+                        || !isForwardGear(curLever);
+                    if (!likelyAutoExit) {
+                        manualDismissLock = true;
+                        Log.log("turn360: user manually dismissed 360 -> manualDismissLock engaged");
+                    } else {
+                        cooldownUntilMs = now + NORMAL_COOL_MS;
+                        Log.log("turn360: native 360 exited cleanly (dir=" + activeDir
+                            + " spd=" + (Float.isNaN(curSpeed) ? -1 : (int) curSpeed)
+                            + " hi=" + (speedToHigh ? 1 : 0) + " lv=" + curLever + ")");
+                    }
+                } else if (ownerSource == OWNER_RADAR && seenParkingActiveAfterOpen && !nativeVideoOn
+                    && (now - openedAtMs) >= OPEN_GRACE_MS) {
+                    // 护栏 4B：雷达 360 影像消失：仍处近距触发期且低速前进挡视为车主手关上锁防重弹；
+                    // 否则（障碍已脱离、车速>=15、speedToHigh 或非前进挡）视为原厂自然自退，静默放权+常规冷却
+                    ownedByUs = false;
+                    ownerSource = OWNER_NONE;
+                    openedViaSilentVps = false;
+                    radarUpgradedFromOps = false;
+                    radarUpgradeFallbackSent = false;
+                    boolean likelyAutoExit = (!frontAnyWarn) || speedToHigh
+                        || (!Float.isNaN(curSpeed) && curSpeed >= RADAR_EXIT_SPEED)
+                        || !isForwardGear(curLever);
                     if (!likelyAutoExit) {
                         radarManualDismissLock = true;
                         radarDismissLockAtMs = now;
-                        radarDismissSawClear = !frontHard;
+                        radarDismissSawClear = !frontAnyWarn;
                         Log.log("radar360: user dismissed 360 -> radarManualDismissLock engaged (unlock >=20km/h or 60s+clear)");
                     } else {
-                        Log.log("radar360: native 360 exited cleanly at speed=" + ((int) curSpeed));
+                        cooldownUntilMs = now + NORMAL_COOL_MS;
+                        Log.log("radar360: native 360 exited cleanly (warn=" + (frontAnyWarn ? 1 : 0)
+                            + " spd=" + (Float.isNaN(curSpeed) ? -1 : (int) curSpeed)
+                            + " hi=" + (speedToHigh ? 1 : 0) + " lv=" + curLever + ")");
                     }
                 } else if (ownerSource == OWNER_TURN) {
-                    // 转向 360 静止 < 1 km/h 堵车防常亮计时
-                    if (!Float.isNaN(curSpeed) && curSpeed < STILL_SPEED) {
-                        if (stillSinceMs == 0L) stillSinceMs = now;
-                    } else {
-                        stillSinceMs = 0L;
-                    }
-
-                    String exitReason = null;
-                    if (!cfgEnabled || trippedThisBoot) {
-                        exitReason = "disabled";
-                    } else if (activeDir == 0) {
-                        // 转向灯灭但若此时前雷达正处于红区报警且开启了 radar_360_on，无缝交棒给雷达持有不闪退
-                        if (radarEnabled && radarHardConfirmed && !radarManualDismissLock
-                            && !Float.isNaN(curSpeed) && curSpeed < RADAR_EXIT_SPEED && isForwardGear(curLever)) {
-                            ownerSource = OWNER_RADAR;
-                            radarClearSinceMs = 0L;
-                            radarUpgradedFromOps = false;
-                            radarUpgradeFallbackSent = true;
-                            stillSinceMs = 0L;
-                            Log.log("radar360: handoff from turn360 (hard front obstacle active)");
-                        } else {
-                            exitReason = "turn-off-1.2s";
-                        }
-                    } else if (!Float.isNaN(curSpeed) && curSpeed >= EXIT_HIGH_SPEED) {
-                        exitReason = "speed>=20";
-                    } else if (speedToHigh) {
-                        exitReason = "speedToHigh";
-                    } else if (stillSinceMs > 0L && (now - stillSinceMs) >= STILL_EXIT_MS) {
-                        exitReason = "still>15s";
-                    }
-
-                    if (exitReason != null) {
-                        ownedByUs = false;
-                        ownerSource = OWNER_NONE;
-                        stillSinceMs = 0L;
-                        if ("still>15s".equals(exitReason)) {
-                            stillDismissLock = true;
-                        }
-                        cooldownUntilMs = now + NORMAL_COOL_MS;
-                        closedAtMs = now;
-                        closeGuardActive = true;
-                        closeFallbackTried = false;
-                        pendingReq = REQ_CLOSE;
-                        pendingReason = exitReason;
-                        notifySvc = true;
-                    }
-                } else if (ownerSource == OWNER_RADAR) {
-                    // 雷达 360 退场条件评估
-                    if (!frontHard) {
-                        if (radarClearSinceMs == 0L) radarClearSinceMs = now;
-                    } else {
-                        radarClearSinceMs = 0L;
-                    }
-                    if (!Float.isNaN(curSpeed) && curSpeed < RADAR_MIN_SPEED) {
-                        if (stillSinceMs == 0L) stillSinceMs = now;
-                    } else {
-                        stillSinceMs = 0L;
-                    }
-
-                    String exitReason = null;
-                    if (!radarEnabled || trippedThisBoot) {
-                        exitReason = "radar-disabled";
-                    } else if (!isForwardGear(curLever)) {
-                        exitReason = "gear=" + curLever;
-                    } else if (!Float.isNaN(curSpeed) && curSpeed >= RADAR_EXIT_SPEED) {
-                        exitReason = "radar-speed>=15";
-                    } else if (speedToHigh) {
-                        exitReason = "radar-speedToHigh";
-                    } else if (radarClearSinceMs > 0L && (now - radarClearSinceMs) >= RADAR_CLEAR_EXIT_MS) {
-                        exitReason = "radar-clear-3s";
-                    } else if (stillSinceMs > 0L && (now - stillSinceMs) >= STILL_EXIT_MS) {
-                        exitReason = "radar-still>15s";
-                    }
-
-                    if (exitReason != null) {
-                        boolean wasOpsUpgrade = radarUpgradedFromOps;
-                        boolean keepOpsBar = wasOpsUpgrade && isFrontOrFrontSideAnyWarnLocked()
-                            && isForwardGear(curLever)
-                            && (Float.isNaN(curSpeed) || curSpeed < RADAR_EXIT_SPEED)
-                            && !"radar-still>15s".equals(exitReason);
-                        ownedByUs = false;
-                        ownerSource = OWNER_NONE;
+                    // 转向灯已灭但前雷达正处于近距触发期：无缝交棒给雷达持有，确保手关锁语义精准衔接
+                    if (activeDir == 0 && radarEnabled && radarHardConfirmed && !radarManualDismissLock
+                        && !Float.isNaN(curSpeed) && curSpeed < RADAR_EXIT_SPEED && isForwardGear(curLever)) {
+                        ownerSource = OWNER_RADAR;
                         radarUpgradedFromOps = false;
-                        radarUpgradeFallbackSent = false;
-                        stillSinceMs = 0L;
-                        radarClearSinceMs = 0L;
-                        if ("radar-still>15s".equals(exitReason)) {
-                            radarStillDismissLock = true;
-                        }
+                        radarUpgradeFallbackSent = true;
+                        Log.log("radar360: handoff from turn360 (hard front obstacle active)");
+                    } else if (!cfgEnabled || trippedThisBoot) {
+                        // 仅在热关开关 / safe_mode / 熔断时主动清理，正常行驶交由原厂自然退出
+                        ownedByUs = false;
+                        ownerSource = OWNER_NONE;
+                        openedViaSilentVps = false;
                         cooldownUntilMs = now + NORMAL_COOL_MS;
-                        if (!nativeVideoOn) {
-                            // 原厂影像已自行退出，直接静默释放所有权，零写入
-                            Log.log("radar360: exit (" + exitReason + ") video already off -> no close");
-                        } else if (keepOpsBar) {
-                            // 从原厂 OPS 条升级且障碍仍在黄/橙区：优雅退回原厂 OPS 雷达条，绝不暴力掐死雷达
-                            pendingReq = REQ_RADAR_DOWNGRADE_OPS;
-                            pendingReason = exitReason;
-                            notifySvc = true;
+                        if (!nativeOn) {
+                            Log.log("turn360: exit (disabled) native already off -> no close");
                         } else {
                             closedAtMs = now;
                             closeGuardActive = true;
                             closeFallbackTried = false;
                             pendingReq = REQ_CLOSE;
-                            pendingReason = exitReason;
+                            pendingReason = "disabled";
+                            notifySvc = true;
+                        }
+                    }
+                } else if (ownerSource == OWNER_RADAR) {
+                    // 仅在热关开关 / safe_mode / 熔断时主动清理，正常行驶交由原厂自然退出
+                    if (!radarEnabled || trippedThisBoot) {
+                        ownedByUs = false;
+                        ownerSource = OWNER_NONE;
+                        openedViaSilentVps = false;
+                        radarUpgradedFromOps = false;
+                        radarUpgradeFallbackSent = false;
+                        cooldownUntilMs = now + NORMAL_COOL_MS;
+                        if (!nativeVideoOn) {
+                            Log.log("radar360: exit (radar-disabled) video already off -> no close");
+                        } else {
+                            closedAtMs = now;
+                            closeGuardActive = true;
+                            closeFallbackTried = false;
+                            pendingReq = REQ_CLOSE;
+                            pendingReason = "radar-disabled";
                             notifySvc = true;
                         }
                     }
                 }
             } else {
-                // 5A. 未持有 360 时：优先评估低速转向 360（100% 保留原有条件）
+                // 5A. 未持有 360 时：优先评估低速转向 360（第 1 下亮灯 >=200ms 瞬弹，拦截三闪与双闪）
                 boolean turnConfirmed = (activeDir != 0)
                     && (pulseCount >= 2 || sustainReached)
                     && !curHwyBlink
@@ -692,7 +623,7 @@ final class TurnAssist360 implements InvocationHandler {
                     && pendingReq == REQ_NONE
                     && !nativeOn
                     && turnConfirmed
-                    && !manualDismissLock && !stillDismissLock
+                    && !manualDismissLock
                     && now >= cooldownUntilMs
                     && !Float.isNaN(curSpeed) && curSpeed >= 0f && curSpeed <= TRIGGER_MAX_SPEED
                     && !speedToHigh && !extMirrorFolded && !trunkOpen
@@ -702,7 +633,6 @@ final class TurnAssist360 implements InvocationHandler {
                     openedAtMs = now;
                     closeGuardActive = false;
                     closeFallbackTried = false;
-                    stillSinceMs = 0L;
                     seenParkingActiveAfterOpen = false;
                     pendingReq = REQ_OPEN;
                     pendingReason = (activeDir == 1 ? "left" : "right") + " spd=" + ((int) curSpeed)
@@ -712,19 +642,17 @@ final class TurnAssist360 implements InvocationHandler {
                     && pendingReq == REQ_NONE
                     && !nativeVideoOn && !plaActive
                     && radarHardConfirmed
-                    && !radarManualDismissLock && !radarStillDismissLock
+                    && !radarManualDismissLock
                     && now >= cooldownUntilMs
-                    && !Float.isNaN(curSpeed) && curSpeed >= RADAR_MIN_SPEED && curSpeed <= RADAR_MAX_SPEED
+                    && !Float.isNaN(curSpeed) && curSpeed >= 0f && curSpeed <= RADAR_MAX_SPEED
                     && !speedToHigh && !extMirrorFolded && !trunkOpen
                     && isForwardGear(curLever)) {
-                    // 5B. 雷达近距红区自动弹 360（7 道防误触全部放行）
+                    // 5B. 前/前侧雷达报警发声触发 360（前进挡 0-12km/h + ac=1 + 前/前侧有效告警）
                     ownedByUs = true;
                     ownerSource = OWNER_RADAR;
                     openedAtMs = now;
                     closeGuardActive = false;
                     closeFallbackTried = false;
-                    stillSinceMs = 0L;
-                    radarClearSinceMs = 0L;
                     seenParkingActiveAfterOpen = false;
                     if (nativeOpsOnly && mShowParkingPopup != null) {
                         radarUpgradedFromOps = true;
@@ -735,7 +663,8 @@ final class TurnAssist360 implements InvocationHandler {
                         radarUpgradeFallbackSent = true;
                         pendingReq = REQ_OPEN;
                     }
-                    pendingReason = (frontHardOnly ? "radar-hard" : "radar-45cm") + " spd=" + ((int) (curSpeed * 10f)) / 10f
+                    pendingReason = (frontHardOnly ? "radar-hard" : "radar-ac")
+                        + " spd=" + ((int) (curSpeed * 10f)) / 10f
                         + " lv=" + curLever + " pop=" + lastPopupCode
                         + " ac=" + (acousticParkingActive ? 1 : 0)
                         + " F=" + frontLvl[0] + frontLvl[1] + frontLvl[2] + frontLvl[3]
@@ -751,13 +680,12 @@ final class TurnAssist360 implements InvocationHandler {
                             + ",pla=" + (plaActive ? 1 : 0) + ",pop=" + (popupActive ? 1 : 0)
                             + ",api=" + (apiParkingActive ? 1 : 0) + ",d17=" + (disp0Has17 ? 1 : 0) + ")"
                             + " lock=" + (manualDismissLock ? 1 : 0)
-                            + " slock=" + (stillDismissLock ? 1 : 0)
                             + " cool=" + (now < cooldownUntilMs ? (cooldownUntilMs - now) : 0)
                             + " spd=" + (Float.isNaN(curSpeed) ? -1 : (int) curSpeed)
                             + " hi=" + (speedToHigh ? 1 : 0) + " mir=" + (extMirrorFolded ? 1 : 0)
                             + " trk=" + (trunkOpen ? 1 : 0));
                     }
-                    if (radarEnabled && frontHard && !trippedThisBoot
+                    if (radarEnabled && frontAnyWarn && acousticParkingActive && !trippedThisBoot
                         && isForwardGear(curLever) && (now - lastRadarBlockLogMs) >= 3000L) {
                         lastRadarBlockLogMs = now;
                         Log.log("radar360: skip open p360ok=" + p360Ok + " pdcAv=" + (pdcAvailable ? 1 : 0)
@@ -765,7 +693,6 @@ final class TurnAssist360 implements InvocationHandler {
                             + " pop=" + lastPopupCode + " ac=" + (acousticParkingActive ? 1 : 0)
                             + " conf=" + (radarHardConfirmed ? 1 : 0)
                             + " rlock=" + (radarManualDismissLock ? 1 : 0)
-                            + " rslock=" + (radarStillDismissLock ? 1 : 0)
                             + " spd=" + (Float.isNaN(curSpeed) ? -1f : (((int) (curSpeed * 10f)) / 10f))
                             + " hi=" + (speedToHigh ? 1 : 0) + " mir=" + (extMirrorFolded ? 1 : 0)
                             + " trk=" + (trunkOpen ? 1 : 0));
@@ -826,8 +753,12 @@ final class TurnAssist360 implements InvocationHandler {
         }
         if (req == REQ_NONE) return;
         if (req == REQ_OPEN) {
-            boolean ok = setParkingActive(true);
-            Log.log("turn360: OPEN (" + reason + ") via=" + (pdcAvailable ? "pdcPla" : "vpsOnly") + " ok=" + ok);
+            boolean wantSilent = new File(SILENT_TMP).exists();
+            boolean useSilent = wantSilent && mSetVpsState != null;
+            boolean ok = setParkingActive(true, useSilent);
+            openedViaSilentVps = (useSilent && ok);
+            String via = useSilent ? "silentVpsExp" : (pdcAvailable ? "pdcPla" : "vpsOnly");
+            Log.log("turn360: OPEN (" + reason + ") via=" + via + " ok=" + ok);
             if (!ok) {
                 synchronized (LOCK) {
                     ownedByUs = false;
@@ -863,15 +794,6 @@ final class TurnAssist360 implements InvocationHandler {
                     cooldownUntilMs = MonoTick.nowMs() + NORMAL_COOL_MS;
                 }
             }
-        } else if (req == REQ_RADAR_DOWNGRADE_OPS) {
-            synchronized (LOCK) {
-                if (curLever == 2 || plaActive) {
-                    Log.log("radar360: DOWNGRADE aborted (" + (curLever == 2 ? "R gear" : "PLA") + " active)");
-                    return;
-                }
-            }
-            boolean ok = showParkingPopup(POPUP_OPSAUTOACTIVATION, 0, 0, 0, 0);
-            Log.log("radar360: DOWNGRADE_OPS (" + reason + ") showParkingPopup(4,0,0,0,0) ok=" + ok);
         } else if (req == REQ_CLOSE) {
             // 二次确认此时未切入 R 挡且未激活 PLA，严防竞态误关倒车影像/自动泊车
             synchronized (LOCK) {
@@ -880,8 +802,11 @@ final class TurnAssist360 implements InvocationHandler {
                     return;
                 }
             }
-            boolean ok = setParkingActive(false);
-            Log.log("turn360: CLOSE (" + reason + ") via=" + (pdcAvailable ? "pdcPla" : "vpsOnly") + " ok=" + ok);
+            boolean useSilentClose = openedViaSilentVps && !pdcActive && mSetVpsState != null;
+            openedViaSilentVps = false;
+            boolean ok = setParkingActive(false, useSilentClose);
+            String via = useSilentClose ? "silentVpsExp" : (pdcAvailable ? "pdcPla" : "vpsOnly");
+            Log.log("turn360: CLOSE (" + reason + ") via=" + via + " ok=" + ok);
         } else if (req == REQ_HIDE_FALLBACK) {
             synchronized (LOCK) {
                 if (curLever == 2 || plaActive) {
@@ -1021,7 +946,7 @@ final class TurnAssist360 implements InvocationHandler {
             }
             srFront = false; srRear = false; srLeft = false; srRight = false;
             radarHardSinceMs = 0L;
-            radarClearSinceMs = 0L;
+            radarCloseSinceMs = 0L;
         }
         Log.log("radar360: unsubscribed PDC radar attrs");
     }
@@ -1334,8 +1259,13 @@ final class TurnAssist360 implements InvocationHandler {
         if (line != null) Log.log(line);
     }
 
-    /** 直接经 DSICarParkingSystem 拉起或关闭 360 泊车（有 PDC 走 setPDCPLASystemState，纯 VPS 走 setVPSSystemState）。 */
+    /** 直接经 DSICarParkingSystem 拉起或关闭 360 泊车（默认有 PDC 走 setPDCPLASystemState，纯 VPS 走 setVPSSystemState）。 */
     private static boolean setParkingActive(boolean activate) {
+        return setParkingActive(activate, false);
+    }
+
+    /** preferVps=true 仅由 /tmp/turn360_silent 实车实验开关触发，用于测试有 PDC 车型纯 VPS 能否静音拉起 360。 */
+    private static boolean setParkingActive(boolean activate, boolean preferVps) {
         if (dsiSvc == null) {
             Log.log("turn360: setParkingActive(" + activate + ") dsiSvc null");
             return false;
@@ -1344,6 +1274,10 @@ final class TurnAssist360 implements InvocationHandler {
             bindDsiSetters(dsiSvcCls);
         }
         try {
+            if (preferVps && mSetVpsState != null) {
+                mSetVpsState.invoke(dsiSvc, new Object[] { activate ? Boolean.TRUE : Boolean.FALSE });
+                return true;
+            }
             if (pdcAvailable && mSetPdcPla != null && ctorPdcPla != null) {
                 Object st = ctorPdcPla.newInstance(new Object[] {
                     activate ? Boolean.TRUE : Boolean.FALSE,

@@ -1,5 +1,62 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.3
+
+### 车主速览
+
+- **新增纯黑原厂风格全屏越野仪表 + 方向盘按键统一（已实车验通）**：切到越野/雪地模式自动弹出纯黑全屏越野仪表（带俯仰/侧倾、空气悬挂目标高度、前轮转角与超温告警），同时常驻内置皮肤槽位；现在车上直接按**方向盘上下键切皮肤、双击 `OK` 键秒切原车地图**，告别繁琐组合键。
+- **「途锐中控」手机入口合一，支持添加桌面图标（本地全套仿真门禁已过）**：连 CarPlay 后只需打开 `http://touareg.local:8080` 一个网址，全新浅色/夜间双主题把「控车」「仪表」「设置」装进同一页，点 Safari「分享 → 添加到主屏幕」即可像 App 一样全屏用（原 `6001` 后台继续静默保留，老快捷指令完全不受影响）。
+- **新增原车地图透明叠加信息框 + 找回无流待机皮肤（本地全套仿真门禁已过）**：未连 CarPlay 时可在原车仪表地图上透明叠加左右行车信息框，也可选装切回原车地图时继续保留（带约 1.5～2 秒切换提示）；同步补齐无 CarPlay 地图流时的待机皮肤开关，老版升级自动衔接。
+- **修好 Siri 控车 3 大高频痛点，升级至 35 个原生家庭配件（本地全套仿真门禁已过）**：修复短按方向盘语音键唤 Siri 后一直倾听不执行（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）、方向盘加热关不掉和相对调档失效（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14) / [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)），并新增独立「空调制冷」配件支持单关 A/C 不误关整套空调；文档同步补齐原生 Siri 与快捷指令语音速查表（含 5 种座椅按摩模式 × 3 档力度）。
+- **启停升级每次打火自动关、360 响应更干脆 & 怎么升级**：自动启停改为每次熄火再打火都自动关一次（等红灯不误触，[#47](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/47)），低速转向/雷达 360 触发更干脆并交由原厂自退（[#47](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/47) / [#49](https://github.com/a78c7/touareg-cn-carplay-mods/issues/49)）；需要更新 Siri 控车模块或新版电脑工具请下载 **`touareg-cn-carplay-mods-v25.3.zip`** 用 U 盘刷一次（老配置与家庭配对自动保留），只升仪表/越野/统一中控页的老车主直接上传 **`touareg-ota-v25.3.tar`** 手机在线升级即可。
+
+<details>
+<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
+
+> **验证范围说明（实事求是）**：
+> - **已实车验通**：纯黑原厂 HUD 全屏越野仪表（30 fps 稳定、0 熔断）、内置常驻「越野仪表」皮肤槽位与方向盘上下键切换皮肤均已在途锐 CR7 实车验证通过；
+> - **本地全套仿真与自动化门禁通过（待车友实车反馈）**：`8080`/`6001` 统一入口反代与类 PWA、`dash_overlay` / `dash_overlay_native`、`v23_idle` 补回与平滑迁移、`PttSiriInterceptor` 松手闭环、`ClimateController` 方向盘加热与 35 配件独立 `ClimateAC`、`AutoStartStop` KL15 每点火周期重置、`TurnAssist360` 极简拉起与原厂自退、`sloginfo` 去噪均已通过 7 道全栈自动化门禁（Go `-race`、6 套 C ASan+UBSan、`vw_homekit` 23/23 HAP R2 E2E、Java 1.4 294 项 E2E、`cppcheck` 12 核、QNX ARMv7 ABI 8/8、QNX Shell 46/46 与 16 场景商改沙盒）。
+
+- **纯黑原厂 HUD 全屏越野仪表与方向盘按键统一（`src/cl_render/{v23_offroad.h,v23_gles.c,cluster.c,dash.c}` + `src/clusterd/clusterd.c` + `src/hud-java/vwcn/{ExtraDSI.java,Dash.java,NavZoom.java}` + `docs/reference/CLUSTER_LAYOUT_SPEC.md`）**：
+  - `ExtraDSI.java` 接入 `DSICarDrivingCharacteristics` 驾驶模式、空气悬架 5 档高度/目标档/升降态/四角行程、原车侧倾软硬告警阈值及 `DSIGeneralVehicleStates` 昼夜态，经 `Dash.java` 扩展写入 Seqlock SHM 与 `/tmp/dash.state`；
+  - `v23_offroad.h` 实现 1:1 纯黑径向暗角原厂 HUD 全屏越野仪表（≥24px 车规大字硬红线）：修正右侧倾读数、琥珀色呼吸空气悬架目标线、动态 EDS/ESP/HDC + `前轮回正`/`左转/右转 X°` 前轮转角徽标、顶部超温实红告警横幅；
+  - `v23_gles.c` 永久将 `builtin_offroad`（「越野仪表」）追加至皮肤循环列表并 100 ms 轮询 `/tmp/v23_theme_select`（手动上下键切入不写 `/tmp/v23_offroad_shown`，自动越野或 `8080` 试看预览才写）；`offroad_auto` 默认关闭，切越野/雪地模式自动弹出，双击 `OK` 退出；
+  - `NavZoom.java` 统一方向盘唯一默认交互并清理退役标志 `switch_off`/`ud_theme`/`zoom_flip`：CarPlay 仪表在位时上下键（▲/▼）直接切皮肤、双击 `OK` 0 延迟切原车地图（自动越野下退出越野），切回原车地图后上下键自动透传原车缩放。
+- **「途锐中控」统一车主入口收敛（`:8080` 反代 `:6001` + 类 PWA，`src/touareg_netd/{touareg_netd.c,web_ui.html,web_ui_data.h}` + `tools/tests/test_netd.c`）**：
+  - `touareg_netd.c` 新增本机环回反向代理 `handle_car_proxy()`，严格白名单转发 `/api/car/{caps,snapshot,status,ac,ext,voice,shortcut/ai,shortcut/snapshot}` 至 `127.0.0.1:6001`（非阻塞 `connect()` ≤400 ms + 总超时默认 1200 ms 防拖死主循环；`:6001` 未装/离线优雅返回 `{"ok":false,"installed":false}`，超时返回 `504`；保留二进制快捷指令 `Content-Disposition` 下载；原生 `:6001` 后台完整静默保留兼容既有快捷指令）；
+  - **鉴权与行车锁分层**：全部 `/api/car/*` 走 `web.pin`（`X-Pin`）鉴权、POST 写操作强制校验 `X-Requested-With: touareg-webui`；经 8080 鉴权后的车内舒适控车（`/api/car/ac|ext|voice`）放行行车中操作（供副驾/车主正常调节），而全部系统开关、仪表布局、皮肤上传与 OTA 写入继续严格执行车速 > 3 km/h `403` 只读锁；
+  - `web_ui.html` 重构为明亮干净浅色默认 + 夜间模式「途锐中控」，顶层收敛为 **「控车」「仪表」「设置」** 3 标签，工程项（宽画布、SSH、备用热点、原始日志、脱敏诊断包、回滚、`safe_mode`）全部收进「设置」底部默认折叠区 **「高级与排障」**；补齐 `apple-mobile-web-app-capable`、`apple-mobile-web-app-title`（「途锐中控」）、内联 128×128 PNG `apple-touch-icon`、视口安全区、可关闭 Safari 添加桌面引导条与 `localStorage` 口令记忆；仪表页预留壁纸选图扩展位；`test_netd.c` 新增完整反代/离线/超时/白名单/行车锁分层回归单测。
+- **原车地图透明叠加信息框（`dash_overlay` / `dash_overlay_native`，#48）与无流待机皮肤 `v23_idle` 补回（#32）**：
+  - `Rebind.java` 新增 `nativeoverlay<ids>` / `nativeunoverlay` 并持久化 `userNative`（`/tmp/vwcn_user_native`），保证 `applyToggle` 与 `restoreCarPlayOnNavStart` 基于 `userNative` 准确判定；`clusterd.c` 新增 `dash_overlay`（未连 CarPlay 时在原车仪表地图 `33` 透明叠加 52 项左右信息框）与 `dash_overlay_native`（连 CarPlay 双击 OK 切回原车地图时继续叠加信息框，默认关闭，开启自动联动 `dash_overlay`，兼容 `offroad_auto` 并在前端显式告知约 1.5～2 秒切换延迟）；
+  - 补齐 `v23_idle` 在 `touareg_netd`（`/api/toggle`、`/api/status`、`/api/diag`）、`web_ui.html`、桌面配置器与 `VW_HUD_3` `install.sh` 的全链路入口；`ota_util.h`、`touareg_netd.c` 与 `install.sh` 在清理退役 `gles60_mode` 前自动将 `v24.x` 的 `v23_mode + gles60_mode` 平滑迁移为 `v23_idle`。
+- **Siri / Apple「家庭」控车 3 项实锤修复 + 35 配件升级（Issues #14 / #16，`src/voice-climate/` + `docs/09-Siri与家庭控车.md`）**：
+  - **短按方向盘语音键唤 Siri 补发松手信号（#14）**：`PttSiriInterceptor.java` 新增常驻释放线程，在短按调用 `KeyHandler.onLongPressed()` 后异步等待 `isCarplayActive() || wasSiriStart()` 就绪 + 稳定窗后自动补发 `KeyHandler.onLongReleased()`（`ButtonUp`），根治唤起 Siri 后一直倾听需再按一次的卡顿；
+  - **方向盘加热关闭修复与相对调档（#14 / #16）**：`ClimateController.java` 关闭方向盘加热时仅置 `heating=false` 并保留有效 `1..3` 档位（不再发送导致部分 ECU 拒收的非法 `heatingStep=0`），补齐 `adjustSteeringWheelHeatRelative()` 与 `SWH CB` 回传日志；`VoiceParser.java` 补齐方向盘加热相对加减档；`vw_homekit.c` 对齐 1~3 档百分比映射区间；
+  - **独立 A/C 制冷开关（34 → 35 配件，#14）**：`vw_homekit.c` 与 `car_bridge.c` 新增 `aid=35` `ClimateAC`（「空调制冷」开关，`c#` 自动递增无需删桥重配），`VoiceParser.java` 新增词边界保护兼容无斜杠 `"ac"` / `"a c"`；`VoiceClimateE2ETest` 扩充至 **294 项全绿**；`docs/09-Siri与家庭控车.md` 新增原生 Siri vs `途锐全车AI控车` 速查对照表（含 5 种座椅按摩模式 × 3 档力度）。
+- **每点火周期关启停、360 极简拉起交原厂自退、`sloginfo` 去噪与研发门禁升级（D#47 / #49 / #50 / #14）**：
+  - `AutoStartStop.java` 反射订阅 `DSIPowerManagement.ATTR_CLAMPSIGNAL`（KL15/KL50），仅在检测到真实熄火再点火（`clamp15: true -> false -> true` 且起动机释放）后重置本周期状态机，等红灯自动启停熄火绝不误触，无该服务时优雅退化为开机单次；
+  - `TurnAssist360.java` 缩短转向确认窗（`MIN_SUSTAIN_MS = 200ms`），雷达简化为前进挡低速（`0..12 km/h`）+ 真实发声报警（`ac=1`）+ 前/前侧 8 探头持续 `150ms`（红区 `100ms`）即拉起，拉起后交由原车自退，保留 P/N 挡保护、R 挡/PLA 让权与手关防重弹锁；
+  - `touareg_netd.c` 升级 `diag_slog_line_match()` 剔除常规 `[AirPlay]`/`[ScreenStream]`/`[AudioStream]`/`[SI]` 连接与切流状态刷屏并收窄 `"fault"` 词边界（不再误命中 `default`），显著释放诊断尾窗；
+  - 新增根目录 `AGENTS.md`（车机门禁 + 车规大字大图硬红线 + 发版规范）与 `tools/check_qnx_sh.py`（46 份 QNX 脚本全量门禁，并入 `pre_release_check.sh` 阶段 5）。
+- **本版车机核心产物、可选控车模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI 8/8、QNX Shell 46/46、Java `48.0` Foundation 1.1 4/4、Host ASan+UBSan、HAP 23/23 E2E、Java 294 项 E2E、Go `-race`、`cppcheck` 12 核与 16 场景商改沙盒全量门禁）**：
+  - `cl_render`（`1,542,756 B`，**本版重编**：纯黑原厂 HUD 全屏越野仪表 + 内置皮肤槽位 + `v25.3`）：`a33fa71fc5fcc1ff2368945961b6bb91267ace0659d6d37ce34e039d49ea6be1`
+  - `clusterd`（`34,560 B`，**本版重编**：`offroad_auto` + `dash_overlay` / `dash_overlay_native` + `v25.3`）：`b8f654c0cc7ed4f60b4ade4676416fd16bdaeef9ffdff4c2b5620b7157b7597f`
+  - `touareg_netd`（`227,276 B`，**本版重编**：「途锐中控」统一入口 + `/api/car/*` 反代 + 类 PWA + `dash_overlay_native` / `v23_idle` / `offroad_auto` + `sloginfo` 去噪 + `v25.3`）：`4ec40a3bd5a63ae41f8d7d912e2a01434f65e5ed0431f7fc21f71121fe33a713`
+  - `VWClusterNav_v6.jar`（`127,897 B`，97 槽，**本版重编**：越野 DSI 遥测 + 方向盘统一按键 + `nativeoverlay` + KL15 每点火周期关启停 + 转向/雷达 360 原厂自退 + `v25.3`）：`bf0bc50f311cfde35ecbf740fe07beb6a677f3743b69d0be9163e4ebf36c0b90`
+  - `VWVoiceClimate.jar`（`173,834 B`，99 槽，**本版同源重编**：Siri 短按补发松手 + 方向盘加热关停与相对调档 + 无斜杠 `ac` 解析）：`64fa953d7768f47ca1f213d341ffc989303a46f4f2338515586d459bbadfa1b3`
+  - `vw_homekit`（`194,620 B`，QNX ARMv7 HAP-IP，**本版同源重编**：35 配件独立 `ClimateAC` 制冷开关 + 方向盘加热百分比对齐）：`7932fd46a49cfba3534d235137ba3161583a3f0da7c32676d41c3440b1b1af2a`
+  - `cl_probe.so`（`50,984 B`，与 `v25.0` 一致）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
+  - `vhpatch` / `vhpatch_carlife`（`63,048 B`，与 `v25.0` 一致）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `carlife_probe.so`（`29,992 B`，与 `v25.0` 一致）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
+  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权，与 `v25.0` 一致）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `ultra_dual_theme.js`（`17,975 B`，与 `v25.0` 一致）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
+  - `vinyl_music_theme.js`（`16,194 B`，与 `v25.0` 一致）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
+  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
+  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
+  - 发布压缩包（`touareg-cn-carplay-mods-v25.3.zip`、`touareg-ota-v25.3.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
+
+</details>
+
 ## v25.2
 
 ### 车主速览
@@ -149,64 +206,6 @@
 
 </details>
 
-## v24.3.3
-
-### 车主速览
-
-- **修复地图不居中与高德/百度配置被截断（[#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)）**：彻底修复配置文件读到 2 KB 以后被截断的问题，默认配置里的百度自动居中与高德自动居中全部恢复生效。
-- **告别白天高德冻屏、高速晃地图与大皮肤误回退（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：根治白天高德地图护盾误触冻屏、夜间高速误判停流缩放晃地图，以及冷启动或原厂定时抢占把好皮肤误踢回默认版的问题；8080 控制台新增原厂 10Hz 节拍对照开关供白闪排查。
-- **方向盘 `OK` 键更顺手、黑胶皮肤会转、专辑封面更稳（[#19](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/19) / [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16) / [#32](https://github.com/a78c7/touareg-cn-carplay-mods/issues/32)）**：精简合并为两态逻辑——装了自定义皮肤时双击 `OK` 切皮肤、三击切原车地图（无皮肤时双击直接切原车），也可开启「专注切皮肤」禁用切原车；皮肤新增黑胶封面旋转，保存相同皮肤零闪屏不重载。
-- **装机、无线升级与商改排查更省心（[#35](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/35) / [#39](https://github.com/a78c7/touareg-cn-carplay-mods/issues/39)）**：桌面「驾驶推荐全套」自动带上 8080 无线控制台（免填热点直接保存）；无线 OTA 改为先在内存验完官方签名再写车机、失败自动回滚；卸载全屏 CarPlay 不再误伤同机 CarLife；8080 诊断包自动抹除手机名和 MAC 隐私并补全关键日志头尾。
-- **升级建议**：已装 `v22.1+` 和 `8080` 无线控制台的车主，直接上传 **`touareg-ota-v24.3.3.tar`** 并点「软重启车机」即可无缝升级；首次安装或需要新版桌面「改装设置」的车主，下载 **`touareg-cn-carplay-mods-v24.3.3.zip`** 解压到 U 盘使用。
-
-<details>
-<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
-
-> **Discussion #19 / Discussion #35 / Issue #14 / Issue #16 / Issue #32 社区核心痛点全面收口 + 全链路 6 项 P0 底层安全与稳定性加固 + 8080 诊断包脱敏补盲与头尾保留 + 夜间高速看门狗防误唤醒与 `carpos_worker` 降优防跳帧 + 皮肤热重载防抖去重与黑胶旋转 + `v23` 皮肤 API 冻结 + 首页与排障指引重构**：本版已完整整合 `v24.3.3-rc1` / `rc2` / `rc3` 实车验证成果与最新加固，根治白天高德 `WHITE_SHIELD` 误触冻屏（实车白天高德导航全程验证误触归零）、修复夜间高速看门狗 600 kbps 误唤醒晃地图与 `carpos_worker` 抢占 CPU 顶爆 80ms 跳帧、新增 `8080` 白闪 10Hz 合成器对照开关（`v23_rate10`）、补齐 `8080` 诊断包 `cl_probe.log` 设备名/MAC 隐私脱敏、`carlife_probe.log` 收集与 >12KB 日志前 4KB 握手头+后 10KB 尾部保留（及 `dio_cluster.log` 重复 `in_payload (RG)` 折叠）、新增 `ctx.drawCover({ rotationDeg })` 黑胶旋转、落地 4 项皮肤热重载防抖/内容哈希 0 闪屏去重/单次落盘与诊断日志加固、补齐封面脱敏诊断滚动日志与清空竞态保护、修复商改体检与配置器皮肤名解析误判，并修正全仓「隐藏两侧圆表盘」实车路径与补记 `P2661` 实车验证。已装 `v22.1+` 与 `8080` 无线控制台的车主直接上传 **`touareg-ota-v24.3.3.tar`** 并点「软重启车机」即可无缝升级全部核心组件（并自动清理 12 项退役排查开关）；如需同步获取新版桌面「改装设置」、无损 CarPlay 卸载脚本与新版 `VW_WiFi_Dev` / `VW_HUD_3` 安装脚本，请下载本版 `zip` 包解压至 U 盘使用。
-
-- **白天高德白横条护盾误触根治与白闪排查迭代（Issue #14，`src/cl_render/v23_white_streak.h` + `v23_gles.c` + `src/touareg_netd/`）**：
-  - **斩断 650 ms 超时放行 10 秒死循环**：补齐 `v23_gles.c` 护盾满 20 帧/650 ms 超时放行分支遗漏的 `g_v23_probe.last_valid_slot = cur_slot`，杜绝一次触发引发连续 ~15 轮反复锁死冻屏；
-  - **杜绝白天浅白高德地图误触发**：将 `v23_detect_white_streak_row` 启用条件由 `prev_nbright_pct < 85` 收紧至 `< 35`（仅暗/中性底图生效），纯白阈值提至 `>= 246`（排除高德正常暖白底色 `#F5F3EE`），跳过顶/底 8 px UI 栏，并增加清晰白天地图切换护栏（`roi_edges >= 120 && roi_active_blks >= 6 && roi_nbright_pct >= 45`）；实车白天高德导航全程验证 `white_streak` 误触归零；
-  - **排查开关精简与 `v23_rate10` 暴露**：将已实测排除的 `v23_always_clear` 从 `8080` 前端面板移出并纳入 OTA / U 盘自动清理白名单（共 12 项，后端保留接口兼容）；在 `8080`「运维」页新增 **`白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)`**（与 **`20fps 刷屏节拍 (v23_fps20)`** 并列，方便欧版 `P2869` 等车友一键切换原厂 10Hz 合成器节拍）；
-  - **根治高速夜间看门狗误唤醒、`carpos_worker` 抢占跳帧与 `cl_probe.so` 退出期防崩溃加固（Issue #14，`src/clusterd/clusterd_wd.h` + `clusterd.c` + `src/cl_render/cluster.c` + `src/cluster-probe/cl_probe.c` + `wired/cl_wired.c`）**：行车静止流看门狗阈值由 `< 600 kbps × 6s` 收紧为真停流级别 **`< 120 kbps (15 KB/s) × 12s`**、冷却拉宽至 `60s`（含 NaN 车速防误判），且改为分级无感唤醒（第 1 级仅发轻量 `idr` 强制关键帧，60s 未恢复再温和升 `wake 1`，彻底取消高速自动发 `wake 2` 缩放晃地图）；高德车标后台扫描线程 `carpos_worker` 显式降优 2 级至 `base - 3`（与封面异步解码线程同级，GL 渲染线程维持 `base - 1` 守住无线音频零卡顿底线）；`cl_probe.c` 增补 `g_sess_lk` + `g_sess_inflight` 在途命令排空（消除 `TearDown` 异步销毁 `session` 时的跨线程 UAF）、补齐 `pthread_attr_destroy`，并与 `cl_wired.c` 共同补齐 `__attribute__((destructor))` 关机停线程保护，降低熄火/重启间隙产 `dio_manager` core 风险；
-  - **皮肤冷启动超时与原厂 5s 抢占误杀根治（Issue #14，`src/cl_render/v23_sandbox.h` + `v23_gles.c`）**：将冷启动皮肤编译加载超时 `V23_LOAD_TIMEOUT_US` 由 `120 ms` 放宽至 `1000 ms` 线程 CPU 时间（配合 `5000 ms` 挂钟上限）并与单帧执行超时彻底区分报错文案（杜绝冷启异步加载中文字库期编译大皮肤误报“单帧 >80ms”回退）；QuickJS `80 ms` 单帧熔断升级为 **`CLOCK_THREAD_CPUTIME_ID` 线程 CPU 时间**（QNX 6.6 下兼容 `pthread_getcpuclockid` 兜底，常规帧零 syscall 快路径）配合 `500 ms` 挂钟硬上限防死等，彻底免疫原厂 `5.000s` 周期高优守护进程抢占导致的挂钟超时误杀与假掉帧，诊断日志同步输出 `cpu`/`wall` 双耗时；
-  - **全网通杀 `cl.conf` / `dash.conf` 缓冲截断根治（Issue #44，`src/common/cl_conf_parse.h` + `src/clusterd/clusterd.c` + `src/cluster-probe/cl_probe.c` + `src/cl_render/cluster.c`）**：彻底移除 `clusterd.c` 与 `cl_probe.c` 读 `cl.conf`（`2048 B`）与 `dash.conf`（`8192 B`）的固定缓冲，统一重构为逐行 `fgets` 流式解析（自动排空超长注释行并上报超长非注释行告警），同步加固 `cluster.c` 配置行缓冲至 `512 B` 并增补单测与构建期校验，确保默认 `cl.conf`（`2,089 B`，含 `rule=百度,1,3` / `rule=Apple,*,2` / `rule=*,*,1`）及超 `8 KB` 的 `dash.conf`（含末尾 `amap_turn=3`）100% 完整解析不截断，彻底恢复百度地图自动左移居中与高德视觉自动居中；
-- **皮肤热重载 4 项防抖/去重加固与黑胶旋转支持（Issue #14 / Issue #16，`src/cl_render/v23_theme_watch.h` + `v23_sandbox.h` + `v23_gles.c` + `src/touareg_netd/touareg_netd.c` + `tools/preview/`）**：
-  - **`ctx.drawCover({ rotationDeg })` 黑胶旋转（Issue #16）**：在 `v23_sandbox.h` 与 `v23_gles.c` 新增 `rotationDeg` 选项（经 `isfinite` 校验与 `fmodf(degrees, 360.0f)` 归一化，支持跨 `360°` 持续累加旋转且安全兜底 `NaN`/`Infinity`，在屏幕像素空间围绕封面中心刚体旋转避免宽屏拉伸），同步更新浏览器参考沙盒与 `THEME_API_SPEC.md` / `my_theme.js` 并保持三方逐字节一致；
-  - **`stat()` 瞬态错误隔离与 `saved` 4 轮缺失防抖**：`v23_theme_watch.h` 严格区分真实缺失（`ENOENT`/`ENOTDIR`/0 字节）与瞬态 I/O 错误（`EINTR`/`EBUSY`/`EAGAIN`/`EIO`），遇瞬态错沿用上一轮有效指纹跳过本轮；固化皮肤缺失须连续 4 次轮询（约 1 秒）才回退内置经典版，彻底根除 `/mnt/app` 瞬态抖动引发的隐性重载闪屏；
-  - **64 位 FNV-1a 内容哈希 0 闪屏去重**：读取待重载皮肤后若 `using_user && !fallback_active` 且长度与 64 位 FNV-1a 哈希与运行中代码完全一致（如热试跑 → 固化保存、重复点击保存），仅更新来源字段、清哨兵并刷新 `theme_status.json`，跳过销毁重建 QuickJS 沙箱与全量纹理重传；
-  - **收敛 `/api/theme/live` 写竞态与补齐诊断可观测性**：`touareg_netd` 先在内存收齐完整 HTTP body（上限 128 KB）后单次 `write()` 落盘 `/tmp/theme_live.js` 再递增写 `/tmp/v23_theme_live_seq`（上传中断不破坏旧热试跑皮肤），`cl_render` 以 `seq` 为新版本提交完成信号并在 `seq` 0 字节暂态沿用上次序号跳过本轮；`v23_diag()` 增加单调毫秒时间戳 `[%llu]`、`theme loaded ok` 附 `src/mt/sz/ino`、切回内置补打诊断日志，`touareg_netd` 对成功的 `/api/theme/live`、`/api/theme/save`、`/api/theme/select(reset)` 补打脱敏状态日志（仅操作类型与字节数，不含皮肤正文）。
-- **Discussion #19 社区体验全面收口与商改/配置器加固（`src/hud-java/vwcn/NavZoom.java` + `tools/configurator/` + `tools/shop-recovery/` + `USB/`）**：
-  - **裁撤独立 `VW_HUD_4_OkMapSwitch` 模块，方向盘 `OK` 键升级极简二态**：自动探测车机是否装有自定义皮肤，底层沿用 `switch_off` 100% 兼容老车机：
-    - **默认智能切换**（未启 `switch_off`）：装有自定义皮肤时 **双击 `OK`（480 ms 判窗）切下一套皮肤、三击 `OK` 切原车地图**；未装自定义皮肤或经典通道下 **0 延迟双击 `OK` 秒切原车地图**；
-    - **专注切皮肤模式**（配置器或 `8080` 控制台开启 `switch_off`）：禁用 `OK` 切原车，**0 延迟双击 `OK` 切下一套皮肤**。
-  - **「驾驶推荐全套」默认纳入 `8080` 零干扰无线控制台 + 配置器与商改/HiCar 体检补盲（Issues #16/#39/#41/#42）**：桌面 GUI 与 CLI `--preset driver` / `full` 自动包含 `wifi`（免填热点即可保存）；CLI `--verify` 仅强制检查 `web.pin` 不再误要求 `wpa.conf`；GUI 全部模块为「不处理」且无有效写入时禁用「保存到 U 盘」按钮；`tools/configurator/v23.go` 兼容 JSON 风格皮肤名键名并防误匹配 `username`/`filename`；`VW_HUD_1` / `VW_WiFi_Dev` `preflight_readonly_check` 与 `VW_ShopAudit` 扩展扫描 `dio_manager*` 全列表（精准捕获 `dio_manager.real` 商业/HiCar 壳）及 `bundles.properties` 槽位 `97` 第三方占用提示，`VW_ShopAudit` 同步增加 `dio_manager` vs `dio_manager.org`/`dio_manager.real` 的 `cmp -s` 一致性核对（QNX RAM 盘缺少 `cmp` 时自动降级至 `cksum`+大小比对）并过滤正常 `ChallengeResponseAuthentication=no` 误报、跳过 `autorunner` 二进制图片；`VW_HUD_2_ClusterNav/Persist/install.sh` 检测到 `VWClusterNav_v6.jar` 缺失时显式写孤儿 `Persist` 告警；`touareg_netd` 在原厂 `mode=stock` 下不再落盘 `/tmp/wpa_bcm2_ctrl_state`，且 `VW_WiFi_Dev/Persist/install.sh` 的 `stop_temp_dev()` 通过 `had_our_wpa`/`our_bcm2_dhcp`/`wpa_ctrl_netids` 精确判定托管归属，原厂中控 WLAN 托管热点下到期仅停 `sshd`，不再误删原厂 `bcm2` IP（Discussion #35）。
-- **核心守护、OTA 与安装链路 6 项 P0 全面加固（`src/clusterd/` + `src/touareg_netd/` + `USB/未选模块/`）**：
-  - **`clusterd` 全量切单调时钟 + SHM `fstat` 尺寸校验 + `v23_idle` 熔断闭环**：全文件超时、冷却、存活与静止流看门狗计时切换为 `CLOCK_MONOTONIC`（根治 GPS/NTP 授时跳变误杀黑屏）；`shm_open` 挂载前校验 `fstat` 消除冷启动 `SIGBUS`；`v23_idle` 20 秒启动超时强杀计入 `v23_fail_cnt` 熔断回退；
-  - **修复 `/tmp/touareg_setup_pin` 在 QNX `/dev/shmem` `rename()` 必败反锁车主**：改用专用 `write_tmp_file_inplace()` 原地写入初始口令文件并记录告警；
-  - **离线 OTA 引擎全链路 P0 加固与 12 项退役开关自动清理（`ota_pubkey.h` + `ota_util.h` + `touareg_netd.c` + `VW_HUD_3` `install.sh`）**：上传包先落内存 `/tmp` 完成 2 槽 Ed25519 公钥轮换表（`OTA_TRUSTED_PUBKEYS`）验签与 SHA-256 校验，**全部通过后再挂载 `/mnt/app` 写 eMMC**；每次备份前清空旧 `.ota_backup/` 并原子写入 `backup.manifest` 实现单批严格原子回滚（并收紧回滚版本号读取截断边界，消除 GCC `-Werror=format-truncation` 告警）；任一组件替换失败同事务自动回滚；禁止 `installed == 0` 伪成功及误改 `ota_version`；OTA 成功与 `VW_HUD_3` U 盘升级同步自动清理 12 项已退役历史排查开关；
-  - **修复全屏 CarPlay 卸载误毁并存 CarLife（`VW_FullScreenCarPlay/Update/uninstall.sh`）**：改为调用 `vhpatch revert` 原地无损撤销 CarPlay 补丁并将 `info.txt` 中 `Layout.Carplay.Canvas_Dimension` 对应键值原地还原回原厂 `1152/592`，完整保留同机 `VW_FullScreenCarLife`。
-- **Issue #32 专辑封面全链路收口、`MediaBridge` 温和刷新与内置经典皮肤精修（`src/cl_render/v23_media.h` + `src/hud-java/vwcn/MediaBridge.java` + `navbox.c` + `v23_sandbox.h`）**：
-  - **`MediaBridge` 句柄复用与重连防抖**：复用缓存服务句柄实现零 `clearNotification` 的 4-attr 温和刷新；单调 tick 计数 + 4 秒防抖合并重连刷新；区分 `DeviceInfo` 首次补齐与真实换机，防止误清已收到的媒体与封面缓存；
-  - **专辑封面脱敏滚动诊断、延迟重试与清空竞态加固**：解码日志输出源图宽高 `sw×sh`、文件字节数与耗时，并新增脱敏滚动日志 `/tmp/v23_cover.log` 接入 `8080` 诊断包白名单；解码失败按单调时钟延迟 `300 ms` 自动重试最多 2 次；消除切歌/清空封面竞态并将 `/tmp/media.state` 解析缓冲扩大至 `4096 B` 防截断；
-  - **内置默认经典皮肤与弹窗精修**：`V23_DEFAULT_CLASSIC_JS` 左右栏严格互斥绘制导航卡与信息框，支持 `nav_box=2` 常驻待机卡；`navbox.c` 初始口令提示地址更新为 **`10.174.189.1:8080`**。
-- **`v23` 皮肤 API 冻结、首页第一性原理重构与仓库瘦身（`tools/preview/` + `README*.md` + `.github/` + `tools/test-packs/`）**：
-  - **冻结皮肤脚本 API 并删净 24 处幽灵字段/无效参数**：明确浏览器预览器为布局与数据结构参考沙盒（实车默认稳锁 `30fps`、`ctx.poly` 仅支持凸多边形），彻底删除真机不存在的 3 项 `bus.conf.items/r_items/smooth`、14 个非列表 `*Raw` 与 7 处静默丢弃绘图参数，补齐全部 `bus.media.*` 接口说明并对齐 `apple_music_demo.js` 顶边安全区（`y=200`）与三方逐字节同步；
-  - **首页视觉、实车指引纠偏与仓库瘦身**：第一性原理精简中/英/德三语 `README`、新增 GitHub Issue 排障表单与发版防下错指引、同步更新 `USB/AGENTS.md`，清空主干 `tools/test-packs/` 滞留的 10 个历史测试 `.zip`；修正三语 `README`、`docs/03`、`docs/reference/R4` 与 `tools/make_release.sh` 共 6 处隐藏全宽地图两侧半透明圆表盘的实车路径（须在 15 寸中控 **「设置 → 组合仪表」** 关闭，而非短按 `VIEW` 键，Discussion #35），并在 `docs/05` 补记 `MH2p_CN_VWG36_P2661` 实车免升级跑通 12 寸仪表 + 百度地图第二屏 + HUD + 5 车道线验证记录。
-- **`8080` 诊断包隐私脱敏补盲与冷启握手头保留（Discussion #19 / Discussion #35，`src/touareg_netd/ota_util.h` + `touareg_netd.c`）**：
-  - **补盲 `cl_probe.log` 设备名、`deviceID` 与 6 段 MAC 脱敏（零误伤皮肤名与时间戳）**：`diag_sanitize_line` 新增脱敏 `SessionSetup` pretty-print JSON 行中的 `"name" : "..."`、`"deviceID"`、独立 `ssid=` 键值及行内独立 6 段 `XX:XX:XX:XX:XX:XX` MAC 地址为 `[REDACTED]`，同时严格放行 `theme_status.json` 紧凑皮肤名、`bssid=`、3 段时间戳（`00:01:53`）与常规十六进制报文；
-  - **>12 KB 日志前 4 KB 握手头 + 后 10 KB 尾部保留、`dio_cluster.log` 十六进制折叠、`carlife_probe.log` 收集与脱敏 `sloginfo` 关键尾段（Issues #14 / #19 / #35）**：`/api/diag` 对超过 `12 KB` 的白名单日志改采「前 `4 KB` 握手头 + 省略字节分隔行 + 后 `10 KB` 尾部」（按完整行与 UTF-8 字符边界对齐，12~14 KB 重叠区无缝衔接不重复，严守 `256 KB` 总上限），对 `dio_cluster.log` 重复刷屏的 `in_payload (RG)` 十六进制行自动折叠仅保留首末条与准确计数，防止 `Identify` / `INJECT: 0x5200` 与首断 `TearDown` 被尾部刷屏顶出；新增 `execv` + 非阻塞 `poll`（1.5s 硬超时防卡死）采集 QNX `sloginfo` 经关键词过滤（`screen`/`displaymanager`/`nvmap`/`WFD`/`dio_manager`/`dumper` 等）并逐行脱敏的最新尾段（单块上限 `12 KB`，非 QNX 静默跳过）；同时将 `/tmp/carlife_probe.log` 补入 `8080` 白名单与 `VW_HUD_2` / `VW_HUD_3` U 盘日志收集清单（存在即收、缺省零影响）。
-- **车机核心产物校验和与验证（全部通过 QNX ARMv7 ABI、`ldqnx.so.2`、`DT_HASH+GNU_HASH`、0 直接 `gl*`、Java `48.0`、Host ASan+UBSan GCC/Clang、Go `-race` 与 `cppcheck` 全量门禁）**：
-  - `cl_render`（`1,538,800 B`）：`7cfdcb27d2e51c15cbbbad193bd04b3f9945b0dad879536d0a959585153f2831`
-  - `touareg_netd`（`194,476 B`）：`8743180862053bbd1076ecd82d2ecc676800ccbcb943abf908b9e322a01f41b0`
-  - `clusterd`（`22,116 B`）：`70c3ed1f5160cf459e59bafbb56e1f70be2ba9aba10a2c3673a8a756d5430d71`
-  - `cl_probe.so`（`50,972 B`）：`9e536d34d56bf1fdf4e79eaee211dfb79eabef36eefffbc11e4026c37040de78`
-  - `VWClusterNav_v6.jar`（`90,029 B`）：`c26430e2338cb704ecda03b2f810d21351cdd84e0502809ce53722a798122bd6`
-  - `VWPopupFilter.jar`（`4,865 B`）：`60a8ddab64f4e7e9728ddc82009894b6f6416656d5059294def9e534f412bb6e`
-  - 发布压缩包（`touareg-cn-carplay-mods-v24.3.3.zip`、`touareg-ota-v24.3.3.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
-
-</details>
-
 ## 历史版本归档
 
-`v24.3.2` 及更早（`v18` ～ `v24.3.2`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。
+`v24.3.3` 及更早（`v18` ～ `v24.3.3`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。

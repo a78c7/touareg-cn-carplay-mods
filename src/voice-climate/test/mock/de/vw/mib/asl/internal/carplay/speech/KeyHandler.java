@@ -13,13 +13,22 @@ public final class KeyHandler implements KeyListener {
     }
 
     public void onPressed(int keyId) {
+        if (speech != null) speech.setWasSiriStart(false);
         if (!properties.isConnected() || speech == null) return;
-        if (!speech.isCarplayActive()) speech.PrewarmSiri();
+        if (!speech.isCarplayActive()) {
+            speech.PrewarmSiri();
+        } else {
+            speech.pressWhileActiveCount++;
+        }
     }
 
     public void onReleased(int keyId) {
         if (!properties.isConnected() || speech == null) return;
-        if (speech.isCarplayActive()) speech.StopSiri();
+        if (speech.isCarplayActive()) {
+            speech.StopSiri();
+            // 模拟第二次主动按松后 iPhone 端结束本次 Siri 对话
+            speech.siriActive = false;
+        }
     }
 
     public void onLongPressed(int keyId) {
@@ -27,7 +36,13 @@ public final class KeyHandler implements KeyListener {
         if (!speech.isCarplayActive()) speech.readActivationState();
     }
 
-    public void onLongReleased(int keyId) {}
+    public void onLongReleased(int keyId) {
+        if (!properties.isConnected() || speech == null) return;
+        if (speech.isCarplayActive() || speech.wasSiriStart()) {
+            speech.longReleasedCount++;
+            speech.StopSiri();
+        }
+    }
     public void onUltraLongPressed(int keyId) {}
     public void onMultiPressed(int keyId) {}
 }

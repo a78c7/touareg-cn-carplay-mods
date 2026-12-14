@@ -146,10 +146,10 @@ static const ota_slot_t OTA_ALLOWLIST[] = {
 
 #define OTA_MAX_SLOTS (sizeof(OTA_ALLOWLIST) / sizeof(OTA_ALLOWLIST[0]))
 
-/* 已退役的历史 A/B 排查标志文件白名单（无 8080 UI 入口，仅在 OTA 落盘成功后自动清理防残留污染；
+/* 已退役的历史 A/B 排查及旧版方向盘按键标志文件白名单（无 8080 UI 入口，OTA 落盘及开机迁移自动清理防残留污染；
  * 绝不纳入仍在 8080 UI 使用或用户自主配置的现役开关，如 v23_rate10 / v23_fps20 /
- * v23_mode / v23_rate60 / v23_no_white_shield / switch_off / ud_theme / auto_ss_off / turn_360_on / radar_360_on /
- * siri_short / zoom_flip / disable / safe_mode） */
+ * v23_mode / v23_idle / dash_overlay / offroad_auto / v23_rate60 / v23_no_white_shield / auto_ss_off / turn_360_on / radar_360_on /
+ * siri_short / disable / safe_mode） */
 static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
     "v23_always_clear",
     "v23_gl_finish",
@@ -164,12 +164,32 @@ static const char *const OTA_RETIRED_CLUSTER_FLAGS[] = {
     "v23_force_vis0",
     "v23_keep_vis1",
     "gles60_mode",
+    "zoom_flip",
+    "switch_off",
+    "ud_theme",
     NULL
 };
 
-/* 清理 cluster/ 目录下已退役的历史排查开关，返回实际删除的文件数 */
+/* 清理 cluster/ 目录下已退役的历史排查开关，返回实际删除的文件数；
+ * 若老版本（v24.x）同时开启了 v23_mode 与旧版 gles60_mode 且尚未建立 v23_idle，
+ * 在删除 gles60_mode 前静默迁移生成 v23_idle（Issue #32），确保无流待机皮肤平滑过渡不丢失。 */
 static int ota_cleanup_retired_flags(const char *app_root) {
     if (!app_root || !app_root[0]) return 0;
+    {
+        char p_v23[512], p_old[512], p_idle[512];
+        int n1 = snprintf(p_v23, sizeof(p_v23), "%s/eso/bin/apps/cluster/v23_mode", app_root);
+        int n2 = snprintf(p_old, sizeof(p_old), "%s/eso/bin/apps/cluster/gles60_mode", app_root);
+        int n3 = snprintf(p_idle, sizeof(p_idle), "%s/eso/bin/apps/cluster/v23_idle", app_root);
+        if (n1 > 0 && (size_t)n1 < sizeof(p_v23) &&
+            n2 > 0 && (size_t)n2 < sizeof(p_old) &&
+            n3 > 0 && (size_t)n3 < sizeof(p_idle) &&
+            access(p_v23, F_OK) == 0 &&
+            access(p_old, F_OK) == 0 &&
+            access(p_idle, F_OK) != 0) {
+            int ifd = open(p_idle, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (ifd >= 0) close(ifd);
+        }
+    }
     int removed = 0;
     for (int i = 0; OTA_RETIRED_CLUSTER_FLAGS[i]; i++) {
         char path[512];

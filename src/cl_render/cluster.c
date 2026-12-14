@@ -304,6 +304,9 @@ static void v23_probe_init_classic(void);
 static void v23_probe_enqueue_blit(int didx, const int *blit_attribs);
 static int v23_classic_should_shield(int didx, int have_clean_frame);
 static int run_v23_idle_mode(int argc, char **argv);
+static int run_v23_offroad_mode(int argc, char **argv);
+static int run_dash_overlay_mode(int argc, char **argv);
+static volatile int g_v23_extra_up = 0;
 #endif
 
 static uint64_t now_us(void);
@@ -349,8 +352,14 @@ int main(int argc, char **argv) {
     if (strcmp(capture, "v23_idle") == 0) {
         return run_v23_idle_mode(argc, argv);
     }
+    if (strcmp(capture, "v23_offroad") == 0) {
+        return run_v23_offroad_mode(argc, argv);
+    }
+    if (strcmp(capture, "dash_overlay") == 0) {
+        return run_dash_overlay_mode(argc, argv);
+    }
 #endif
-    LOG("unsupported capture mode: '%s' (supported: h264, v23, v23_idle)\n", capture);
+    LOG("unsupported capture mode: '%s' (supported: h264, v23, v23_idle, v23_offroad, dash_overlay)\n", capture);
     return 2;
 }
 /* Args populated by run_h264_mode(). Read
@@ -376,8 +385,10 @@ static int g_post_w = 0, g_post_h = 0;
  * frame (= the whole map moves up by acc_up), stepping a few rows per frame. Works for every app because it only
  * changes which rows of the phone's frame are shown. cl.conf: acc_up=<rows> (0 = off). */
 /* Note: in-binary fallback defaults below (car_up=0, acc_up=55) are overridden by
- * dash.conf / touareg_netd unified defaults (car_up=35, acc_up=55; sum=90 <= 90 max rows). */
+ * dash.conf / touareg_netd unified defaults (car_up=35, acc_up=55; 0..90 lossless crop,
+ * 91..150 extra upward shift with soft bottom fade for AMap minimalist blue-dot mode). */
 static int g_crop_base = 0, g_crop_target = 0, g_acc_up = 55, g_car_up = 0, g_acc_on = 0;
+static int g_extra_up = 0, g_extra_target = 0;
 /* v19.5: wide stream (cl.conf wide= in cl_probe): the phone draws on a canvas wider than the cluster, the 1920 layout
  * sits in its middle (g_x0 = (W-1920)/2). We show a window of it: anchored so canvas point (g_x0+959+pan, croptop+
  * g_anchor_y) lands on the cluster target (959, g_anchor_y); view=<percent> shows the canvas at that size (85 =
@@ -409,8 +420,8 @@ static void read_crop_conf(void) {
         while (cl_conf_fgets_line(f, l, sizeof l, NULL)) {
             char *p = cl_conf_ltrim(l);
             if (*p == '\0' || *p == '#') continue;
-            if (sscanf(p, "car_up = %d", &v) == 1) g_car_up = v < 0 ? 0 : v;
-            else if (sscanf(p, "acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
+            if (sscanf(p, "car_up = %d", &v) == 1) g_car_up = v < 0 ? 0 : (v > 150 ? 150 : v);
+            else if (sscanf(p, "acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : (v > 90 ? 90 : v);
         }
         fclose(f);
     }
@@ -444,7 +455,8 @@ static int read_acc_flag(uint64_t now_ms) {
     return on && (now_ms >= g_acc_n_ms ? (now_ms - g_acc_n_ms) : 0ULL) < 5000ULL;
 #endif
 }
-/* once per frame in tall mode: poll every 300 ms, move g_crop_top toward its target by up to 4 rows */
+/* once per frame in tall mode: poll every 300 ms, move g_crop_top (0..max lossless) and
+ * g_extra_up (0..60 excess beyond max, total up-shift up to 150 px) toward targets by up to 4 rows/frame */
 static void crop_tick(int dec_h, int out_h) {
     int max = dec_h - out_h; if (max < 0) max = 0;
     uint64_t now = now_us() / 1000ULL;
@@ -453,11 +465,20 @@ static void crop_tick(int dec_h, int out_h) {
         int on = read_acc_flag(now);
         if (on != g_acc_on) { g_acc_on = on; LOG("acc %s: map %s %d rows\n", on ? "on" : "off", on ? "up" : "back", g_acc_up); }
     }
-    g_crop_target = g_crop_base + g_car_up + (g_acc_on ? g_acc_up : 0);
-    if (g_crop_target > max) g_crop_target = max;
-    if (g_crop_target < 0) g_crop_target = 0;
+    int raw_want = g_crop_base + g_car_up + (g_acc_on ? g_acc_up : 0);
+    if (raw_want < 0) raw_want = 0;
+    int max_total = g_crop_base + 150;
+    if (raw_want > max_total) raw_want = max_total;
+    g_crop_target = raw_want > max ? max : raw_want;
+    g_extra_target = raw_want > max ? (raw_want - max) : 0;
+    if (g_extra_target > 60) g_extra_target = 60;
     if (g_crop_top < g_crop_target) g_crop_top = g_crop_top + 4 > g_crop_target ? g_crop_target : g_crop_top + 4;
     else if (g_crop_top > g_crop_target) g_crop_top = g_crop_top - 4 < g_crop_target ? g_crop_target : g_crop_top - 4;
+    if (g_extra_up < g_extra_target) g_extra_up = g_extra_up + 4 > g_extra_target ? g_extra_target : g_extra_up + 4;
+    else if (g_extra_up > g_extra_target) g_extra_up = g_extra_up - 4 < g_extra_target ? g_extra_target : g_extra_up - 4;
+#ifdef USE_DASH
+    g_v23_extra_up = g_extra_up;
+#endif
 }
 
 /* Three-stage render state for daemon-controlled h264 lifecycle:
@@ -716,8 +737,19 @@ static int setup_screen(int width, int height) {
         if (g_crop_top < 0) g_crop_top = 0;
         if (g_crop_top > height - g_h264_args.yres) g_crop_top = height - g_h264_args.yres;
         g_crop_base = g_crop_top;
-        g_crop_top = g_crop_target = g_crop_base + g_car_up > height - g_h264_args.yres ? height - g_h264_args.yres : g_crop_base + g_car_up;
-        LOG("car_up %d, acc_up %d (room for %d rows above croptop)\n", g_car_up, g_acc_up, height - g_h264_args.yres - g_crop_base);
+        {
+            int max_crop = height - g_h264_args.yres;
+            int init_want = g_crop_base + g_car_up;
+            if (init_want > g_crop_base + 150) init_want = g_crop_base + 150;
+            g_crop_top = g_crop_target = (init_want > max_crop) ? max_crop : init_want;
+            g_extra_up = g_extra_target = (init_want > max_crop) ? (init_want - max_crop) : 0;
+            if (g_extra_up > 60) g_extra_up = g_extra_target = 60;
+#ifdef USE_DASH
+            g_v23_extra_up = g_extra_up;
+#endif
+        }
+        LOG("car_up %d, acc_up %d (room for %d rows above croptop, init extra_up=%d)\n",
+            g_car_up, g_acc_up, height - g_h264_args.yres - g_crop_base, g_extra_up);
         LOG("tall stream %dx%d: post window %dx%d, showing rows %d..%d\n", width, height,
             width, g_h264_args.yres, g_crop_top, g_crop_top + g_h264_args.yres - 1);
         height = g_h264_args.yres;
@@ -1067,8 +1099,12 @@ static screen_pixmap_t g_nav_pix;
 static screen_buffer_t g_nav_buf;
 static unsigned char  *g_nav_ptr;
 static int             g_nav_stride, g_nav_logged;
+/* 经典 h264 模式超距上移（car_up > 90）底部平滑渐变遮罩 pixmap（16x96 RGBA8888，零额外符号依赖） */
+static screen_pixmap_t g_fade_pix;
+static screen_buffer_t g_fade_buf;
 static int             g_last_clean_didx = -1, g_have_clean_didx = 0;
 static int             g_last_blit_attribs[19];
+static int             g_last_extra_up = 0;
 static int             g_dash_noblend, g_dash_logged;
 static uint64_t        g_dash_poll_ms;
 
@@ -1187,6 +1223,37 @@ static void dash_setup(int win_w, int win_h) {
     dash_setup_box(1, win_w, win_h);
     dash_use(0);
     nav_setup(win_w, win_h);
+
+    /* 初始化经典 h264 模式超距上移底部柔和过渡遮罩（16x96：前 28 行 alpha 0->255 渐变，后 68 行实底 #080d14） */
+    if (!g_fade_pix && screen_create_pixmap(&g_fade_pix, g_dec.scr_ctx) == 0) {
+        int fmt = SCREEN_FORMAT_RGBA8888, usage = SCREEN_USAGE_WRITE | SCREEN_USAGE_NATIVE, sz[2] = { 16, 96 };
+        screen_set_pixmap_property_iv(g_fade_pix, SCREEN_PROPERTY_FORMAT, &fmt);
+        screen_set_pixmap_property_iv(g_fade_pix, SCREEN_PROPERTY_USAGE, &usage);
+        screen_set_pixmap_property_iv(g_fade_pix, SCREEN_PROPERTY_BUFFER_SIZE, sz);
+        int rc;
+        do { rc = screen_create_pixmap_buffer(g_fade_pix); } while (rc < 0 && errno == EINTR);
+        if (rc == 0) {
+            screen_get_pixmap_property_pv(g_fade_pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&g_fade_buf);
+            void *fp = NULL; int fst = 0;
+            screen_get_buffer_property_pv(g_fade_buf, SCREEN_PROPERTY_POINTER, &fp);
+            screen_get_buffer_property_iv(g_fade_buf, SCREEN_PROPERTY_STRIDE, &fst);
+            if (fp && fst >= 16 * 4) {
+                for (int y = 0; y < 96; y++) {
+                    int a = (y < 28) ? ((y * 255 + 14) / 28) : 255;
+                    /* 小端 0xAARRGGBB -> RGB #080d14，与原车底部仪表暗影框无缝衔接 */
+                    uint32_t px = (a == 0) ? 0u : (((uint32_t)a << 24) | (8u << 16) | (13u << 8) | 20u);
+                    uint32_t *row = (uint32_t *)((unsigned char *)fp + (size_t)y * (size_t)fst);
+                    for (int x = 0; x < 16; x++) row[x] = px;
+                }
+            } else {
+                screen_destroy_pixmap(g_fade_pix);
+                g_fade_pix = NULL; g_fade_buf = NULL;
+            }
+        } else {
+            screen_destroy_pixmap(g_fade_pix);
+            g_fade_pix = NULL; g_fade_buf = NULL;
+        }
+    }
 }
 
 /* v22.0: poll /tmp/dash.state every 100 ms (or 33 ms while bar damping animation is in flight); copy changed boxes into pixmaps. */
@@ -1236,8 +1303,47 @@ static void dash_blit_one(screen_buffer_t dst, screen_buffer_t src, int x, int y
     }
 }
 
-static void dash_overlay_buf(screen_buffer_t dst) {
+static void dash_overlay_bottom_fade(screen_buffer_t dst, int extra_up) {
+    if (!dst || !g_fade_buf || extra_up <= 0) return;
+    int win_w = g_post_w > 0 ? g_post_w : g_dec.width;
+    int win_h = g_post_h > 0 ? g_post_h : g_dec.height;
+    if (win_w <= 0 || win_h <= 0) return;
+    if (extra_up > 60) extra_up = 60;
+    const int fade_h = 28;
+    int top_y = win_h - extra_up - fade_h;
+    if (top_y < 0) top_y = 0;
+    int draw_h = win_h - top_y;
+    if (draw_h > 96) draw_h = 96;
+    /* 1) 上半 28px 柔和半透明渐变叠在地图底边（消除硬切线） */
+    int fh = (draw_h > fade_h) ? fade_h : draw_h;
+    if (fh > 0 && !g_dash_noblend) {
+        int fa[] = {
+            SCREEN_BLIT_SOURCE_X, 0, SCREEN_BLIT_SOURCE_Y, 0,
+            SCREEN_BLIT_SOURCE_WIDTH, 16, SCREEN_BLIT_SOURCE_HEIGHT, fh,
+            SCREEN_BLIT_DESTINATION_X, 0, SCREEN_BLIT_DESTINATION_Y, top_y,
+            SCREEN_BLIT_DESTINATION_WIDTH, win_w, SCREEN_BLIT_DESTINATION_HEIGHT, fh,
+            SCREEN_BLIT_TRANSPARENCY, SCREEN_TRANSPARENCY_SOURCE_OVER,
+            SCREEN_BLIT_END
+        };
+        (void)screen_blit(g_dec.scr_ctx, dst, g_fade_buf, fa);
+    }
+    /* 2) 底部 extra_up 露出带以全不透明 #080d14 实底覆盖（彻底杜绝旧槽残影） */
+    int solid_y = win_h - extra_up;
+    int sa[] = {
+        SCREEN_BLIT_SOURCE_X, 0, SCREEN_BLIT_SOURCE_Y, 32,
+        SCREEN_BLIT_SOURCE_WIDTH, 16, SCREEN_BLIT_SOURCE_HEIGHT, 64,
+        SCREEN_BLIT_DESTINATION_X, 0, SCREEN_BLIT_DESTINATION_Y, solid_y,
+        SCREEN_BLIT_DESTINATION_WIDTH, win_w, SCREEN_BLIT_DESTINATION_HEIGHT, extra_up,
+        SCREEN_BLIT_END
+    };
+    (void)screen_blit(g_dec.scr_ctx, dst, g_fade_buf, sa);
+}
+
+static void dash_overlay_buf(screen_buffer_t dst, int extra_up) {
     if (!dst) return;
+    if (extra_up > 0) {
+        dash_overlay_bottom_fade(dst, extra_up);
+    }
     int nav_side = g_nav_conf.side ? 1 : 0;
     for (int b = 0; b < 2; b++) {
         if (b == nav_side && g_nav_active && g_nav_pix) {
@@ -1351,7 +1457,7 @@ static void apply_stage_signals(void) {
         if (dst) {
             screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
             dash_tick();
-            dash_overlay_buf(dst);
+            dash_overlay_buf(dst, g_last_extra_up);
             cl_flush_blits_idle();
             cl_post_buf(dst, pidx, 1);
         }
@@ -1366,7 +1472,7 @@ static void apply_stage_signals(void) {
         screen_buffer_t dst = cl_pick_render_buf(&pidx);
         if (dst) {
             screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
-            dash_overlay_buf(dst);
+            dash_overlay_buf(dst, g_last_extra_up);
             cl_flush_blits_idle();
             cl_post_buf(dst, pidx, 0);
         }
@@ -1401,7 +1507,7 @@ static void apply_stage_signals(void) {
                 if (dst) {
                     screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
                     dash_tick();
-                    dash_overlay_buf(dst);
+                    dash_overlay_buf(dst, g_last_extra_up);
                     cl_flush_blits_idle();
                     cl_post_buf(dst, pidx, 0);
                 }
@@ -1663,6 +1769,22 @@ static int cb_display_picture(void* user, void* disp_info) {
                 sy = g_crop_top + g_anchor_y - (g_anchor_y * 100 + g_view / 2) / g_view;
                 if (sx < 0) sx = 0; if (sx + sw > g_dec.width) sx = g_dec.width - sw;
                 if (sy < 0) sy = 0; if (sy + sh > g_dec.height) sy = g_dec.height - sh;
+#ifdef USE_DASH
+                /* 经典 h264 通道支持超 90px 上移（g_extra_up=1..60）：保持 1:1 比例向上平移画面，
+                 * 底部露出的 g_extra_up 带由 dash_overlay_bottom_fade 平滑暗渐层覆盖；v23 通道保持完整纹理交给 GLES2 渲染。 */
+                if (!g_v23_mode && g_extra_up > 0) {
+                    int ex = g_extra_up & ~1;
+                    if (ex > 60) ex = 60;
+                    if (ex > dst_h / 4) ex = (dst_h / 4) & ~1;
+                    int src_ex = (ex * sh + dst_h / 2) / dst_h;
+                    src_ex &= ~1;
+                    if (ex >= 2 && src_ex >= 2 && sh - src_ex >= 64 && sy + src_ex + (sh - src_ex) <= g_dec.height) {
+                        sy += src_ex;
+                        sh -= src_ex;
+                        dh = dst_h - ex;
+                    }
+                }
+#endif
             }
         } else if (strcmp(m, "stretch") == 0) {
             /* dst = full, src = full — HW scales to fill */
@@ -1756,6 +1878,7 @@ static int cb_display_picture(void* user, void* disp_info) {
         g_pinned_didx = didx;
         g_last_clean_didx = didx;
         memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+        g_last_extra_up = (dst_h > dh) ? (dst_h - dh) : 0;
         g_have_clean_didx = 1;
 #endif
         g_batch_deferred = 1;
@@ -1768,8 +1891,9 @@ static int cb_display_picture(void* user, void* disp_info) {
                          g_dec.decode_bufs[didx], blit_attribs);
 #ifdef USE_DASH
     /* 先连续完成同目标 dst_buf（底图 + 信息框）再最后 blit 探针画板，避免 screen-nvidia.so 切换目标把 VIC 劈成 3 次串行 flush */
+    int cur_extra = (dst_h > dh) ? (dst_h - dh) : 0;
     dash_tick();
-    dash_overlay_buf(dst_buf);
+    dash_overlay_buf(dst_buf, cur_extra);
     v23_probe_enqueue_blit(didx, blit_attribs);
 #endif
     /* 同步等待 GPU 2D Blit 完成（~1ms）并严格校验 VIC 错误码，杜绝失败旧槽上屏 */
@@ -1786,6 +1910,7 @@ static int cb_display_picture(void* user, void* disp_info) {
     g_pinned_didx = didx;
     g_last_clean_didx = didx;
     memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+    g_last_extra_up = cur_extra;
     g_have_clean_didx = 1;
 #endif
     clock_gettime(CLOCK_MONOTONIC, &ts2);

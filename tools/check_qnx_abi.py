@@ -102,7 +102,69 @@ def parse_elf32(path):
     }
 
 
+# QNX 6.6 libc.so.3 实车缺失的 clang __aeabi_* 与浮点分类符号（必须经 src/common/aeabi_shim.h 静态补齐）
+QNX_MISSING_UNDEF_SYMS = {
+    "__aeabi_memcpy", "__aeabi_memcpy4", "__aeabi_memcpy8",
+    "__aeabi_memmove", "__aeabi_memmove4", "__aeabi_memmove8",
+    "__aeabi_memset", "__aeabi_memset4", "__aeabi_memset8",
+    "__aeabi_memclr", "__aeabi_memclr4", "__aeabi_memclr8",
+    "__aeabi_ul2d", "__aeabi_ul2f", "__aeabi_l2d", "__aeabi_d2lz",
+    "_LDclass",
+}
+
+
+def check_ad_hoc_files(paths, allow_no_gnu_hash=False):
+    """校验命令行传入的任意车机 ARMv7 ELF（支持主仓外实验目录复用同一套硬门禁）"""
+    errors = []
+    for p in paths:
+        label = os.path.basename(p)
+        if not os.path.isfile(p):
+            errors.append(f"{p}: missing binary")
+            continue
+        try:
+            info = parse_elf32(p)
+        except Exception as exc:
+            errors.append(f"{p}: {exc}")
+            continue
+        is_exe = info["e_type"] == 2  # ET_EXEC
+        if is_exe and info["interp"] != "/usr/lib/ldqnx.so.2":
+            errors.append(f"{p}: bad PT_INTERP={info['interp']!r} (expected '/usr/lib/ldqnx.so.2')")
+        if not info["has_dt_hash"]:
+            errors.append(f"{p}: missing DT_HASH (required by QNX loader)")
+        if not allow_no_gnu_hash and not info["has_gnu_hash"]:
+            errors.append(f"{p}: missing DT_GNU_HASH (must link with GNU arm-linux-gnueabi-ld --hash-style=both)")
+        bad_syms = [s for s in info["undef"] if s in QNX_MISSING_UNDEF_SYMS]
+        if bad_syms:
+            errors.append(f"{p}: forbidden QNX-missing undefined symbols (include aeabi_shim.h): {bad_syms[:8]}")
+        print(
+            f"  OK {label:22s} {info['size']:9d} B  interp={info['interp'] or 'shared':19s}  needed={','.join(info['needed'])}"
+        )
+    if errors:
+        print("QNX ABI CHECK FAILED:")
+        for e in errors:
+            print("  -", e)
+        sys.exit(1)
+    print(f"QNX ABI CHECK PASSED ({len(paths)} ad-hoc binaries verified)")
+
+
 def main():
+    argv = sys.argv[1:]
+    if argv:
+        allow_no_gnu = False
+        paths = []
+        for a in argv:
+            if a == "--allow-no-gnu-hash":
+                allow_no_gnu = True
+            elif a in ("-h", "--help"):
+                print("Usage: check_qnx_abi.py [--allow-no-gnu-hash] [elf_path ...]")
+                print("  No args: verify all 8 repo release binaries.")
+                print("  With paths: verify arbitrary QNX 6.6 ARMv7 executables / .so files.")
+                sys.exit(0)
+            else:
+                paths.append(a)
+        check_ad_hoc_files(paths, allow_no_gnu_hash=allow_no_gnu)
+        return
+
     repo = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     targets = [
         ("USB/未选模块/VW_HUD_3_CarPlayCluster/Update/cl_render", True, "cl_render", True),

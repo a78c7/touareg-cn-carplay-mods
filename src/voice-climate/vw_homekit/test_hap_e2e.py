@@ -565,7 +565,7 @@ def main():
         aids = [a["aid"] for a in db["accessories"]]
         expected_aids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
                          15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
-                         30, 31, 32, 33, 34]
+                         30, 31, 32, 33, 34, 35]
         assert aids == expected_aids, f"Unexpected aids: {aids}"
         for a in db["accessories"]:
             for s in a["services"]:
@@ -620,6 +620,22 @@ def main():
             got = json.loads(rb.decode())["characteristics"][0]["value"]
             assert got == exp, f"spd={spd} expected {exp}, got {got}"
 
+        # 3 档相对步进防粘连回归（#14-5，同 pct_to_seat3_level 逻辑覆盖座椅与方向盘加热）：
+        # 3 档(100%) 下 Siri 说“调低一点”发 85% -> 必须降到 2 档(66%)；
+        # 2 档下发 45% -> 降到 1 档(33%)；1 档下 Siri 说“调高一点”发 45% -> 必须升到 2 档(66%)；
+        # 100% -> 3 档；0% -> 0 档关闭。
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 2, "iid": 10, "value": True}]}).encode())
+        assert st == 204
+        for spd, exp_on, exp_pct in [(85, True, 66), (45, True, 33), (45, True, 66), (100, True, 100), (0, False, 0)]:
+            st, _ = cli.request("PUT", "/characteristics",
+                                json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": spd}]}).encode())
+            assert st == 204
+            st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+            ch2 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+            assert ch2[(2, 10)] is exp_on and ch2[(2, 11)] == exp_pct, \
+                f"3-step aid=2 spd={spd} expected ({exp_on},{exp_pct}), got {ch2}"
+
         print("[9/21] 副驾座椅加热 & 主副驾座椅通风：同包 On+Speed (双顺序无冲突) ...")
         # 顺序 A: Speed 在前，On=true 在后（不能被默认最大覆盖成 3 档！）
         st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
@@ -634,18 +650,27 @@ def main():
         ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
         assert ch[(6, 11)] == 33 and ch[(7, 11)] == 100 and ch[(8, 11)] == 66
 
-        print("[10/21] 空调风速 (1~7档) + 全部开关 (前后除雾/内循环/空气净化) ...")
+        print("[10/21] 空调风速 (1~7档) + 全部开关 (前后除雾/内循环/空气净化/独立空调制冷 A/C) ...")
         st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
             {"aid": 12, "iid": 11, "value": 100},
             {"aid": 4, "iid": 10, "value": True},
             {"aid": 9, "iid": 10, "value": True},
             {"aid": 10, "iid": 10, "value": True},
             {"aid": 11, "iid": 10, "value": True},
+            {"aid": 35, "iid": 10, "value": False},
         ]}).encode())
         assert st == 204
-        st, rb = cli.request("GET", "/characteristics?id=12.11,4.10,9.10,10.10,11.10")
+        st, rb = cli.request("GET", "/characteristics?id=12.11,4.10,9.10,10.10,11.10,35.10,35.5,3.11,5.11")
         ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
         assert ch[(12, 11)] == 100 and ch[(4, 10)] and ch[(9, 10)] and ch[(10, 10)] and ch[(11, 10)]
+        # Issue #14: 关闭独立空调制冷 (aid=35) 时只关压缩机，主副驾空调(aid=3/5)必须保持开启！
+        assert ch[(35, 10)] is False and ch[(35, 5)] == "空调制冷" and ch[(3, 11)] == 3 and ch[(5, 11)] == 3, \
+            f"AC switch decoupled check failed: {ch}"
+        # 再单独开启 A/C 压缩机
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [{"aid": 35, "iid": 10, "value": True}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=35.10")
+        assert json.loads(rb.decode())["characteristics"][0]["value"] is True
 
         print("[11/21] v2.0 氛围灯 (On/Brightness/Hue/Sat) + 新增 8 个扩展开关读写 ...")
         st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
@@ -722,13 +747,15 @@ def main():
                 {"aid": 15, "iid": 11, "ev": True},
                 {"aid": 18, "iid": 10, "ev": True},
                 {"aid": 21, "iid": 10, "ev": True},
+                {"aid": 35, "iid": 10, "ev": True},
             ]}).encode())
             assert st == 204
-            # cli 写入变更（含 aid=21 自动启停正向极性 True -> False），cli_sub 必须实时收到加密 EVENT/1.0 200 OK 推送！
+            # cli 写入变更（含 aid=21 自动启停正向极性 True -> False 与 aid=35 空调制冷 True -> False），cli_sub 必须实时收到加密 EVENT/1.0 200 OK 推送！
             st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
                 {"aid": 15, "iid": 11, "value": 42},
                 {"aid": 18, "iid": 10, "value": True},
                 {"aid": 21, "iid": 10, "value": False},
+                {"aid": 35, "iid": 10, "value": False},
             ]}).encode())
             assert st == 204
             ev_line, ev_body = cli_sub.recv_event(timeout=3.0)
@@ -737,6 +764,7 @@ def main():
             assert ev_chars.get((15, 11)) == 42, f"Missing/wrong ambient brightness event: {ev_chars}"
             assert ev_chars.get((18, 10)) is True, f"Missing/wrong sport mode event: {ev_chars}"
             assert ev_chars.get((21, 10)) is False, f"Missing/wrong start-stop positive polarity event: {ev_chars}"
+            assert ev_chars.get((35, 10)) is False, f"Missing/wrong AC switch event: {ev_chars}"
         finally:
             cli_sub.close()
 
@@ -758,7 +786,7 @@ def main():
         with open(state_file, "rb") as sf:
             raw_sf = bytearray(sf.read())
         magic, ver, old_cn, npair = struct.unpack_from("<IIII", raw_sf, 0)
-        assert magic == 0x5657484B and ver == 3 and old_cn == 6 and npair == 1, \
+        assert magic == 0x5657484B and ver == 3 and old_cn == 7 and npair == 1, \
             f"Unexpected v3 state header: magic={hex(magic)} ver={ver} c#={old_cn} pair={npair}"
         v1_sf = bytearray(raw_sf[:-8])
         struct.pack_into("<I", v1_sf, 4, 1)  # version = 1
@@ -770,8 +798,8 @@ def main():
         with open(state_file, "rb") as sf:
             upgraded_raw = sf.read()
         _, ver2, upgraded_cn, npair2 = struct.unpack_from("<IIII", upgraded_raw, 0)
-        assert ver2 == 3 and upgraded_cn == 6 and npair2 == 1 and len(upgraded_raw) == len(raw_sf), \
-            f"Expected v3/c#=6/1 pairing after v1 upgrade, got ver={ver2} c#={upgraded_cn} pair={npair2} len={len(upgraded_raw)}"
+        assert ver2 == 3 and upgraded_cn == 7 and npair2 == 1 and len(upgraded_raw) == len(raw_sf), \
+            f"Expected v3/c#=7/1 pairing after v1 upgrade, got ver={ver2} c#={upgraded_cn} pair={npair2} len={len(upgraded_raw)}"
         # 2) 验证真实 v2 state.dat（ver=2, c#=19, 4B cap_mask）无损兼容加载并保留配对与 c#
         proc.terminate()
         proc.wait(timeout=3)
@@ -940,7 +968,7 @@ def run_mdns_regression_tests(binary: str, pin: str):
         assert txid == 0x5A5A, f"Unexpected txid: {hex(txid)}"
         assert flags == 0x8400, f"Unexpected flags: {hex(flags)}"
         assert an == 5, f"Expected 5 answer records (PTR/SRV/TXT/A + touareg.local A), got {an}"
-        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"\x07touareg\x05local", b"sf=1", b"c#=6", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
+        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"\x07touareg\x05local", b"sf=1", b"c#=7", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
             assert tok in rsp, f"Missing {tok!r} in mDNS response"
         ip_raw = socket.inet_aton(ip_str)
         assert rsp.endswith(ip_raw), f"A record IP mismatch: expected tail {ip_raw.hex()}, got {rsp[-4:].hex()}"
@@ -991,6 +1019,7 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         "hasFuelSensor": True,
         "hasParkedSensor": True,
         "hvacOn": True,
+        "acOn": True,
         "drvTempC": 22.0,
         "psgTempC": 22.0,
         "fanLevel": 2,
@@ -1001,6 +1030,7 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         "parked": True,
     }
     ext_calls = []
+    ac_calls = []
 
     class MockCarHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -1011,6 +1041,34 @@ def run_low_trim_backend_tests(binary: str, pin: str):
                 body = json.dumps(caps_state).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/ac?k=ac&"):
+                ac_calls.append(self.path)
+                if "v=0" in self.path:
+                    caps_state["acOn"] = False
+                    body = "制冷已关闭".encode("utf-8")
+                else:
+                    caps_state["acOn"] = True
+                    body = "制冷已打开".encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path.startswith("/ac?k=swh&"):
+                ac_calls.append(self.path)
+                val = 0
+                if "v=" in self.path:
+                    try:
+                        val = int(self.path.split("v=")[1].split("&")[0])
+                    except ValueError:
+                        val = 0
+                caps_state["swhLevel"] = val
+                body = ("方向盘加热已关闭" if val <= 0 else f"方向盘加热已调到{val}档").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -1084,9 +1142,22 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         must_hide = {7, 8, 11, 13, 14, 15, 16, 17, 19, 20, 22, 23, 26, 29, 30, 31, 32, 33, 34}
         leaked = aids & must_hide
         assert not leaked, f"BUG: Low-trim car exposed unequipped AIDs: {sorted(leaked)}"
-        # 已配备项必须保留
-        must_have = {1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 21, 24, 25, 27, 28}
+        # 已配备项必须保留（含基础标配 aid=35 独立空调制冷 A/C）
+        must_have = {1, 2, 3, 4, 5, 6, 9, 10, 12, 18, 21, 24, 25, 27, 28, 35}
         assert must_have.issubset(aids), f"Missing equipped AIDs: {sorted(must_have - aids)}"
+
+        # Issue #14: 真实 HTTP 后端验证独立关闭 A/C (aid=35 -> GET /ac?k=ac&v=0)，绝不触发 hvac_on=0
+        st_ac_off, _ = c2.request(
+            "PUT", "/characteristics",
+            json.dumps({"characteristics": [{"aid": 35, "iid": 10, "value": False}]}).encode("utf-8"),
+            "application/hap+json"
+        )
+        assert st_ac_off == 204 and ac_calls == ["/ac?k=ac&v=0"] and caps_state["acOn"] is False and caps_state["hvacOn"] is True, \
+            f"Real backend AC off failed: st={st_ac_off} ac_calls={ac_calls} caps={caps_state}"
+        st_ac_rd, ac_rd_body = c2.request("GET", "/characteristics?id=35.10,3.11")
+        assert st_ac_rd == 200
+        ac_rd_map = {(x["aid"], x["iid"]): x["value"] for x in json.loads(ac_rd_body.decode("utf-8"))["characteristics"]}
+        assert ac_rd_map[(35, 10)] is False and ac_rd_map[(3, 11)] == 3, f"AC state mismatch after real backend off: {ac_rd_map}"
 
         # 尝试强写被屏蔽的 AID 16（主驾座椅按摩）必须返回合规 207 Multi-Status（带 aid/iid/-70404）且绝不转发给后端
         st_put, put_body = c2.request(
@@ -1161,6 +1232,7 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         c_before = struct.unpack("<I", raw_before[8:12])[0]
         caps_state["hasHud"] = True
         caps_state["hasAmbient"] = True
+        caps_state["hasSteeringWheelHeat"] = True
 
         # 后台巡检周期为 5s，轮询等待最多 8s 直到 state.dat 中 c# 自动递增
         c_after = c_before
@@ -1178,7 +1250,32 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         st2, body2 = c2.request("GET", "/accessories")
         assert st2 == 200
         aids2 = {a["aid"] for a in json.loads(body2.decode("utf-8"))["accessories"]}
-        assert 15 in aids2 and 22 in aids2 and 23 not in aids2, f"Dynamic cap refresh mismatch: {sorted(aids2)}"
+        assert 13 in aids2 and 15 in aids2 and 22 in aids2 and 23 not in aids2, f"Dynamic cap refresh mismatch: {sorted(aids2)}"
+
+        # Issue #14-5: 真实 HTTP 后端验证方向盘加热 (aid=13) 相对步进 3->2->1->2->3->0
+        ac_calls.clear()
+        st_swh, _ = c2.request(
+            "PUT", "/characteristics",
+            json.dumps({"characteristics": [{"aid": 13, "iid": 10, "value": True}]}).encode("utf-8"),
+            "application/hap+json"
+        )
+        assert st_swh == 204
+        for spd, exp_on, exp_pct in [(85, True, 66), (45, True, 33), (45, True, 66), (100, True, 100), (0, False, 0)]:
+            st_swh, _ = c2.request(
+                "PUT", "/characteristics",
+                json.dumps({"characteristics": [{"aid": 13, "iid": 11, "value": spd}]}).encode("utf-8"),
+                "application/hap+json"
+            )
+            assert st_swh == 204
+            st_rd, rd_b = c2.request("GET", "/characteristics?id=13.10,13.11")
+            assert st_rd == 200
+            ch13 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rd_b.decode("utf-8"))["characteristics"]}
+            assert ch13[(13, 10)] is exp_on and ch13[(13, 11)] == exp_pct, \
+                f"Real backend SWH aid=13 spd={spd} expected ({exp_on},{exp_pct}), got {ch13}"
+        assert ac_calls == [
+            "/ac?k=swh&v=3", "/ac?k=swh&v=2", "/ac?k=swh&v=1",
+            "/ac?k=swh&v=2", "/ac?k=swh&v=3", "/ac?k=swh&v=0",
+        ], f"Unexpected real backend SWH calls: {ac_calls}"
 
         # [22/22] 遥测传感器锁存与瞬态防抖：模拟 dash.state 清空/切原车地图与冷热车机油温归零 -> c# 绝不抖动、配件一个不丢
         print("[22/22] 遥测传感器锁存与瞬态防抖（dash.state 缺失/冷热车油温翻转 c# 必须纹丝不动）...")

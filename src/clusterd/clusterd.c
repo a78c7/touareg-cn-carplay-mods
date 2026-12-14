@@ -442,6 +442,29 @@ static float read_speed_kmh(void) {
     char *p = strstr(b, " spd=");
     return p ? (float)atof(p + 5) : -1.0f;
 }
+
+/* 判断当前真车驾驶模式是否处于越野/雪地/沙地（offr=1），优先读无锁 SHM，回退镜像与 /tmp/dash.state */
+static int clusterd_dash_is_offroad(void) {
+    char b[TOUAREG_DASH_LINE_CAP];
+    uint64_t ts_ms = 0;
+    if (g_state_shm && touareg_shm_read_dash(g_state_shm, b, sizeof b, &ts_ms, NULL)) {
+        uint64_t now = mono_ms();
+        if (ts_ms > 0ULL && now >= ts_ms && (now - ts_ms) > 5000ULL) return 0;
+    } else if (g_last_dash_mirror_len > 0u) {
+        uint64_t now = mono_ms();
+        if (g_last_dash_mirror_ms > 0ULL && now >= g_last_dash_mirror_ms && (now - g_last_dash_mirror_ms) > 5000ULL) return 0;
+        snprintf(b, sizeof b, "%s", g_last_dash_mirror);
+    } else if (read_file("/tmp/dash.state", b, (int)sizeof b) <= 0) {
+        return 0;
+    }
+    const char *v = NULL;
+    if (strncmp(b, "offr=", 5) == 0) v = b + 5;
+    else {
+        const char *p = strstr(b, " offr=");
+        if (p) v = p + 6;
+    }
+    return (v && v[0] == '1') ? 1 : 0;
+}
 static int vision_va(const char *app, int nav, int base, int cur) {
     static unsigned last_seq; static int want = -1, cnt, frozen, nsw, chosen = -1, last_base = -1, kept = -1;
     static time_t sw_t[6], last_sw, gone_t, last_diag, det_hold_until;
@@ -549,8 +572,14 @@ int main(int argc, char **argv) {
      * displaymanager resolves the ids when the list is set, and re-setting the same list does not pick up a
      * window created later. So the list is now set only after the renderer reports its window
      * (/tmp/cl_render_ready = its pid); a renderer that never reports within 12 s is restarted. */
+    enum { CHILD_NONE = 0, CHILD_CARPLAY = 1, CHILD_V23_IDLE = 2, CHILD_DASH_OVERLAY = 3, CHILD_OFFROAD = 4 };
     int new_stream = 1, stage = 0, zoomed = 0, idr_retried = 0;
-    int fast_crash_cnt = 0, v23_fail_cnt = 0, safe_logged = 0, idle_child = 0, v23_child = 0;
+    int fast_crash_cnt = 0, v23_fail_cnt = 0, overlay_fail_cnt = 0, offroad_fail_cnt = 0, safe_logged = 0;
+    int child_mode = CHILD_NONE, v23_child = 0, display_held = 0;
+    int overlay_is_native = 0, native_inactive = 0;
+    int offroad_dismissed = 0, offroad_prev_want = 0, offroad_prev_force = 0;
+    time_t offroad_dis_mt = 0;
+    char offroad_dis_txt[48] = "";
     clusterd_wd_t wd;
     memset(&wd, 0, sizeof wd);
     time_t shown_t = 0;
@@ -567,6 +596,15 @@ int main(int argc, char **argv) {
     }
     char show_seq[64];
     snprintf(show_seq, sizeof show_seq, "hold%s,33;%s;st", did, disp_rate);
+    /* P1-1 修复：从旧模式/旧进程（display_held==1）切换创建新窗口 58 时，必须单次原子穿越 [33] 再 hold[58,33]，
+     * 防止 MH2p displaymanager 对同列表 [58,33] 不重新解析新建窗口 58 导致新画面被原车地图 33 盖住。 */
+    char rebind_show_seq[80];
+    snprintf(rebind_show_seq, sizeof rebind_show_seq, "unhold;33;hold%s,33;%s;st", did, disp_rate);
+    char overlay_seq[64];
+    snprintf(overlay_seq, sizeof overlay_seq, "unhold;33;vis1;overlay%s,33;rate10;st", did);
+    char native_overlay_seq[64];
+    snprintf(native_overlay_seq, sizeof native_overlay_seq, "nativeoverlay%s,33;rate10;st", did);
+    const char *native_unoverlay_seq = "nativeunoverlay;rate10;st";
     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
     logm("clusterd " TOUAREG_VERSION " start", getpid());
     for (;;) {
@@ -579,13 +617,19 @@ int main(int argc, char **argv) {
             if (!safe_logged) { logs("safe_mode / render fuse active -> yielding cluster back to stock map [33]"); safe_logged = 1; }
             if (child > 0) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                waitpid(child, NULL, 0); child = 0; idle_child = 0; v23_child = 0; new_stream = 1;
+                waitpid(child, NULL, 0);
+                if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+                child = 0; child_mode = CHILD_NONE; v23_child = 0; new_stream = 1;
                 rebind(back_seq);
+                display_held = 0;
+            } else if (display_held) {
+                rebind(back_seq);
+                display_held = 0;
             }
             udp_bridge_wait(udp_fd, 1000);
             continue;
         }
-        if (safe_logged) { safe_logged = 0; fast_crash_cnt = 0; v23_fail_cnt = 0; logs("safe_mode cleared -> clusterd resuming"); }
+        if (safe_logged) { safe_logged = 0; fast_crash_cnt = 0; v23_fail_cnt = 0; overlay_fail_cnt = 0; offroad_fail_cnt = 0; logs("safe_mode cleared -> clusterd resuming"); }
 
         if (!s) {
             int fd = shm_open("/cluster_h264_shm", O_RDONLY, 0);
@@ -605,6 +649,11 @@ int main(int argc, char **argv) {
         int want_v23 = ((access("/mnt/app/eso/bin/apps/cluster/v23_mode", F_OK) == 0 ||
                          access("/tmp/v23_mode", F_OK) == 0) &&
                         access("/tmp/v23_fallback_v22", F_OK) != 0);
+        int dash_overlay_cfg = (access("/mnt/app/eso/bin/apps/cluster/dash_overlay", F_OK) == 0 ||
+                                access("/tmp/dash_overlay", F_OK) == 0);
+        int dash_overlay_native_cfg = (access("/mnt/app/eso/bin/apps/cluster/dash_overlay_native", F_OK) == 0 ||
+                                       access("/tmp/dash_overlay_native", F_OK) == 0);
+        if (!dash_overlay_cfg && overlay_fail_cnt > 0) overlay_fail_cnt = 0;
         /* v21.1 fallback: cl_probe increments upper 24 bits of flags on EVERY stream-111 packet (incl. op=5 keepalive
          * and wait_idr). Only treat a live flag as a crashed dio_manager if BOTH heartbeat and total_bytes freeze for 10 s. */
         if (s) {
@@ -616,10 +665,56 @@ int main(int argc, char **argv) {
             active = 0;
             if (!stall_logged) { logm("shm stall timeout (s*2)", stall); stall_logged = 1; }
         }
-        /* 无流待机仪表仅保留 v23_idle 路径（必须在 shm stall timeout 判定之后计算，确保崩溃停流可立即切待机；
-         * 使用独立 v23_idle 标志，不再依赖 v25.0 已退役并自动清理的 gles60_mode） */
+        int vwcn_user_native = (access("/tmp/vwcn_user_native", F_OK) == 0);
+        /* 无流待机与连 CarPlay 切原车地图叠框策略（必须在 shm stall timeout 判定之后计算）：
+         *   优先级 1：v23_idle（无流时全屏自定义待机皮肤，需 v23_mode 启用）；
+         *   优先级 2：dash_overlay（无流时原车地图 33 透明叠加左右信息框）；
+         *   扩展：dash_overlay_native 开启且连 CarPlay 双击切原车地图（/tmp/vwcn_user_native 存在）时，
+         *         停 CarPlay 渲染器改拉透明 dash_overlay（保留 streamHold，切回 CarPlay 约 1.5~2s）。 */
+        int want_native_overlay = (active && dash_overlay_cfg && dash_overlay_native_cfg &&
+                                   vwcn_user_native && access("/tmp/dash_overlay_fused", F_OK) != 0);
         int want_v23_idle = (!active && want_v23 &&
                              access("/mnt/app/eso/bin/apps/cluster/v23_idle", F_OK) == 0);
+        int want_dash_overlay = (((!active && !want_v23_idle) || want_native_overlay) && dash_overlay_cfg &&
+                                 access("/tmp/dash_overlay_fused", F_OK) != 0);
+        /* 全屏越野仪表在所有配置下的全覆盖判定：
+         *   - 当 CarPlay+v23（未切原生叠框）或 无流+v23_idle 时，由运行中的 v23 GLES 引擎帧内 0ms 无缝切换；
+         *   - 其余场景（经典 h264 模式、原车地图 33、无流/原生 dash_overlay）由独立 CHILD_OFFROAD 接管并受独立熔断保护。 */
+        int offroad_auto_cfg = (access("/mnt/app/eso/bin/apps/cluster/offroad_auto", F_OK) == 0 ||
+                                access("/tmp/offroad_auto", F_OK) == 0);
+        int offroad_force_cfg = (access("/tmp/offroad_force", F_OK) == 0);
+        if (offroad_force_cfg && !offroad_prev_force) offroad_dismissed = 0;
+        offroad_prev_force = offroad_force_cfg;
+        int in_v23_host = (active && !want_native_overlay && want_v23) || want_v23_idle;
+        int dash_offr = (!in_v23_host && offroad_auto_cfg) ? clusterd_dash_is_offroad() : 0;
+        int want_offroad_raw = (!in_v23_host) && (offroad_force_cfg || dash_offr);
+        if (!want_offroad_raw && offroad_prev_want) {
+            offroad_dismissed = 0;
+            unlink("/tmp/offroad_dismiss");
+        }
+        offroad_prev_want = want_offroad_raw;
+        if (!in_v23_host && want_offroad_raw) {
+            struct stat st_dis;
+            if (stat("/tmp/offroad_dismiss", &st_dis) == 0) {
+                char db[48];
+                if (read_file("/tmp/offroad_dismiss", db, sizeof db) > 0 &&
+                    (st_dis.st_mtime != offroad_dis_mt || strcmp(db, offroad_dis_txt) != 0)) {
+                    offroad_dis_mt = st_dis.st_mtime;
+                    snprintf(offroad_dis_txt, sizeof offroad_dis_txt, "%s", db);
+                    if (offroad_force_cfg) {
+                        unlink("/tmp/offroad_force");
+                        offroad_force_cfg = 0;
+                        offroad_prev_force = 0;
+                    }
+                    if (dash_offr) offroad_dismissed = 1;
+                    want_offroad_raw = dash_offr && !offroad_dismissed;
+                    logs("offroad standalone: dismissed via OK double-tap");
+                }
+            }
+        }
+        if (!offroad_auto_cfg && !offroad_force_cfg && offroad_fail_cnt > 0) offroad_fail_cnt = 0;
+        int want_offroad_standalone = (!in_v23_host && want_offroad_raw && !offroad_dismissed &&
+                                       access("/tmp/offroad_fused", F_OK) != 0);
         write_cp_active(active ? 1 : 0);
         if (child > 0) {
             int wst = 0;
@@ -627,23 +722,88 @@ int main(int argc, char **argv) {
                 time_t alive = mono_sec() - started;
                 logm("renderer exited", child);
                 child = 0;
+                int was_mode = child_mode;
                 int was_v23 = v23_child;
-                idle_child = 0;
+                child_mode = CHILD_NONE;
                 v23_child = 0;
-                /* v23 第 2 层熔断：信号硬崩溃（SIGSEGV/SIGABRT 等）立即退回经典 v22 通道；
-                 * 冷启动阶段的非零退出（如 EGL/Screen 尚未就绪）允许自动重试 1 次，连续 2 次失败再写入 /tmp/v23_fallback_v22。 */
-                if (was_v23 && alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
+                /* 独立全屏越野仪表独立熔断：失败仅置 /tmp/offroad_fused 并退回原模式，绝不触发 v23 回退或整车熔断 */
+                if (was_mode == CHILD_OFFROAD) {
+                    unlink("/tmp/v23_offroad_shown");
+                    if (want_offroad_standalone && alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
+                        if (WIFSIGNALED(wst) || ++offroad_fail_cnt >= 2) {
+                            int ffd = open("/tmp/offroad_fused", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                            if (ffd >= 0) { const char *msg = "offroad rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                            logs("OFFROAD FUSE: offroad renderer exited abnormally -> yielded back");
+                            want_offroad_standalone = 0;
+                            if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
+                                rebind(back_seq); display_held = 0;
+                            }
+                        } else {
+                            logs("offroad renderer exited during cold start (1/2), retrying once");
+                        }
+                    } else if (alive >= 60) {
+                        offroad_fail_cnt = 0;
+                    }
+                    if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
+                        rebind(back_seq);
+                        display_held = 0;
+                    }
+                    continue;
+                }
+                /* 原车地图透明信息框独立熔断：失败仅停用透明叠加并切回原车地图 [33]，绝不触发 v23 回退或连坐 CarPlay 主通道 */
+                if (was_mode == CHILD_DASH_OVERLAY) {
+                    int was_native_ov = overlay_is_native;
+                    overlay_is_native = 0;
+                    native_inactive = 0;
+                    if (want_dash_overlay && alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
+                        if (WIFSIGNALED(wst) || ++overlay_fail_cnt >= 2) {
+                            int ffd = open("/tmp/dash_overlay_fused", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                            if (ffd >= 0) { const char *msg = "dash_overlay rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                            logs("OVERLAY FUSE: dash_overlay exited abnormally -> restored stock map [33]");
+                            want_dash_overlay = 0;
+                            want_native_overlay = 0;
+                            if (display_held) {
+                                if (was_native_ov && active && vwcn_user_native) {
+                                    rebind(native_unoverlay_seq);
+                                } else {
+                                    rebind(back_seq);
+                                    display_held = 0;
+                                }
+                            }
+                        } else {
+                            logs("dash_overlay exited during cold start (1/2), retrying once");
+                        }
+                    } else if (alive >= 60) {
+                        overlay_fail_cnt = 0;
+                    }
+                    if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
+                        rebind(back_seq);
+                        display_held = 0;
+                    }
+                    continue;
+                }
+                /* v23 第 2 层熔断：仅在当前仍期望运行 v23 时触发（避免 8080 关闭 v23_mode 时误写 fallback）；
+                 * 信号硬崩溃立即退回经典 v22 通道；冷启动非零退出允许自动重试 1 次。 */
+                int still_want_v23 = (was_mode == CHILD_CARPLAY) ? (active && want_v23) : want_v23_idle;
+                if (was_v23 && still_want_v23 && alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
                     if (WIFSIGNALED(wst) || ++v23_fail_cnt >= 2) {
                         int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         if (ffd >= 0) { const char *msg = "v23 rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                         logs("LAYER-2 FUSE: v23 renderer exited abnormally -> auto fallback to v22 classic renderer");
+                        if (was_mode == CHILD_V23_IDLE && display_held) { rebind(back_seq); display_held = 0; }
                     } else {
                         logs("v23 renderer exited during cold start (1/2), retrying once before v22 fallback");
                     }
                     continue;
                 }
+                /* 若无任何后续渲染需求且仪表仍停留在窗口 58，立即切回原车 [33] 防止空窗黑屏 */
+                if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
+                    rebind(back_seq);
+                    display_held = 0;
+                    continue;
+                }
                 /* v22.0 Layer-3 fuse: 3 rapid crashes within 30s -> fuse off renderer and restore stock map [33] */
-                if (alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
+                if (was_mode == CHILD_CARPLAY && active && alive < 30 && (!WIFEXITED(wst) || WEXITSTATUS(wst) != 0)) {
                     fast_crash_cnt++;
                     logm("renderer rapid crash count", fast_crash_cnt);
                     if (fast_crash_cnt >= 3) {
@@ -651,22 +811,86 @@ int main(int argc, char **argv) {
                         if (ffd >= 0) { const char *msg = "3 rapid crashes\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                         logs("FUSE TRIPPED: cl_render crashed 3 times rapidly -> restored stock map [33]");
                         rebind(back_seq);
+                        display_held = 0;
                         continue;
                     }
                 } else if (alive >= 60) {
                     fast_crash_cnt = 0;
                     v23_fail_cnt = 0;
+                    overlay_fail_cnt = 0;
+                    offroad_fail_cnt = 0;
                 }
-            } else if (mono_sec() - started >= 60 && (fast_crash_cnt > 0 || v23_fail_cnt > 0)) {
+            } else if (mono_sec() - started >= 60 && (fast_crash_cnt > 0 || v23_fail_cnt > 0 || overlay_fail_cnt > 0 || offroad_fail_cnt > 0)) {
                 fast_crash_cnt = 0;
                 v23_fail_cnt = 0;
+                overlay_fail_cnt = 0;
+                offroad_fail_cnt = 0;
             }
         }
-        if (active) {
+        if (want_offroad_standalone) {
             inactive = 0;
-            if (child > 0 && idle_child) {
+            if (child > 0 && child_mode != CHILD_OFFROAD) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                waitpid(child, NULL, 0); child = 0; idle_child = 0; v23_child = 0; new_stream = 1;
+                waitpid(child, NULL, 0); child = 0; child_mode = CHILD_NONE; v23_child = 0;
+                overlay_is_native = 0; native_inactive = 0;
+            }
+            if (child <= 0) {
+                child = fork();
+                if (child == 0) {
+                    if (udp_fd >= 0) close(udp_fd);
+                    set_child_nvwsi_env();
+                    char *fargv[] = { argv[1], (char *)"capture=v23_offroad", (char *)"xres=1920", (char *)"yres=639", NULL };
+                    execv(argv[1], fargv);
+                    _exit(127);
+                }
+                if (child < 0) {
+                    logm("offroad fork failed errno", errno);
+                    child = 0;
+                } else {
+                    started = mono_sec(); stage = 0; child_mode = CHILD_OFFROAD; v23_child = 0;
+                    logm("offroad renderer started", child);
+                }
+            } else if (stage == 0) {
+                char rb[32];
+                if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
+                    if (strcmp(did, "33") != 0) { rebind(display_held ? rebind_show_seq : show_seq); display_held = 1; }
+                    stage = 2; shown_t = mono_sec();
+                    offroad_fail_cnt = 0;
+                    logm("offroad window ready", child);
+                } else if (mono_sec() - started >= 15) {
+                    kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
+                    waitpid(child, NULL, 0);
+                    unlink("/tmp/v23_offroad_shown");
+                    if (++offroad_fail_cnt >= 2) {
+                        int ffd = open("/tmp/offroad_fused", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                        if (ffd >= 0) { const char *msg = "offroad init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                        logs("OFFROAD FUSE: offroad window ready timeout (15s x2) -> yielding back");
+                        if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
+                            rebind(back_seq); display_held = 0;
+                        }
+                    } else {
+                        logs("offroad window ready timeout (15s, 1/2), retrying once");
+                    }
+                    child = 0; child_mode = CHILD_NONE; v23_child = 0;
+                }
+            }
+        } else if (active && !want_native_overlay) {
+            inactive = 0;
+            if (child > 0 && child_mode != CHILD_CARPLAY) {
+                int was_native_ov = (child_mode == CHILD_DASH_OVERLAY && overlay_is_native);
+                kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
+                waitpid(child, NULL, 0);
+                if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+                child = 0; child_mode = CHILD_NONE; v23_child = 0;
+                overlay_is_native = 0; native_inactive = 0;
+                if (was_native_ov) {
+                    /* 同一次 CarPlay 会话从原生叠框切回：保留 zoomed，若用户仍在原车地图态（刚关闭叠框开关）则清掉旧叠框窗 */
+                    if (vwcn_user_native) {
+                        rebind(native_unoverlay_seq);
+                    }
+                } else {
+                    new_stream = 1;
+                }
             }
             if (child <= 0) {
                 child = fork();
@@ -691,26 +915,33 @@ int main(int argc, char **argv) {
                     logm("renderer fork failed errno", errno);
                     child = 0;
                 } else {
-                    started = mono_sec(); stage = 0; idr_retried = 0; idle_child = 0; v23_child = want_v23;
+                    started = mono_sec(); stage = 0; idr_retried = 0; child_mode = CHILD_CARPLAY; v23_child = want_v23;
                     if (new_stream) { unlink("/tmp/cl_pan_mode"); new_stream = 0; zoomed = 0; v23_fail_cnt = 0; clusterd_wd_reset_session(&wd); g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; g_nav_state_valid = 0; g_nav_stable = 0; g_last_side = 0; g_last_lanes = 0; g_nav_off_since_ms = 0ULL; }
                     logm(want_v23 ? "v23 renderer started" : "renderer started", child);
                 }
-            } else if (stage == 0 && mono_sec() - started >= 2) {
-                /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
-                 * once its decoder listens (a cold start took 2.4 s to get there, so this 2 s request was missed) */
-                send_cmd("idr");
-                stage = 1;
-                logm("idr requested", 0);
-            } else if (stage == 1) {
-                char rb[32]; int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child;
+            } else if (stage == 0 || stage == 1) {
+                char rb[32];
+                int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child;
                 time_t ready_timeout = v23_child ? 20 : 8;
+                time_t idr_wait = (v23_child && zoomed) ? 1 : 2;
                 if (ready) {
-                    if (strcmp(did, "33") != 0) rebind(show_seq);   /* show our own displayable on the cluster */
+                    if (strcmp(did, "33") != 0) {
+                        if (access("/tmp/vwcn_user_native", F_OK) != 0) {
+                            rebind(display_held ? rebind_show_seq : show_seq);
+                            display_held = 1;
+                        }
+                    }
                     stage = 2; shown_t = mono_sec();
                     if (v23_child) v23_fail_cnt = 0;
                     logm("renderer window ready, cluster list set (s after start)", (int)(shown_t - started));
-                } else if (v23_child && !idr_retried && mono_sec() - started >= 6) {
-                    /* 冷启动 CPU 100% 时第 2 秒的首次 idr 可能早于解码器就绪，第 6 秒补发一次催帧 */
+                } else if (stage == 0 && mono_sec() - started >= idr_wait) {
+                    /* get a fresh key frame: the renderer creates its window on it. v19.4.1: the renderer also asks by itself
+                     * once its decoder listens (a cold start took 2.4 s to get there, so this 2 s request was missed) */
+                    send_cmd("idr");
+                    stage = 1;
+                    logm("idr requested", 0);
+                } else if (stage == 1 && v23_child && !idr_retried && mono_sec() - started >= 6) {
+                    /* 冷启动 CPU 100% 时首次 idr 可能早于解码器就绪，第 6 秒补发一次催帧 */
                     send_cmd("idr");
                     idr_retried = 1;
                     logm("v23 idr retry requested", 0);
@@ -730,13 +961,16 @@ int main(int argc, char **argv) {
                     } else {
                         logm("renderer window not ready after 8 s, restarting", child);
                     }
-                    child = 0; v23_child = 0;
+                    child = 0; child_mode = CHILD_NONE; v23_child = 0;
                 }
             } else if (stage == 2 && mono_sec() - shown_t >= 2) {
                 /* the phone keeps its zoom for the whole connection: zoom in once per connection, not per renderer */
                 if (zoom_n > 0 && !zoomed) { char b[32]; snprintf(b, sizeof b, "zoomin %d", zoom_n); send_cmd(b); }
                 /* set the list once more now that frames are being posted (cheap; the same list, no blink) */
-                if (strcmp(did, "33") != 0) rebind(show_seq);
+                if (strcmp(did, "33") != 0 && access("/tmp/vwcn_user_native", F_OK) != 0) {
+                    rebind(show_seq);
+                    display_held = 1;
+                }
                 logm(zoomed ? "zoom kept (same connection)" : "zoom requested", zoom_n);
                 zoomed = 1; stage = 3;
                 auto_va = -1; last_auto = mono_sec();
@@ -768,9 +1002,11 @@ int main(int argc, char **argv) {
             }
         } else if (want_v23_idle) {
             inactive = 0;
-            if (child > 0 && !idle_child) {
+            if (child > 0 && child_mode != CHILD_V23_IDLE) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
-                waitpid(child, NULL, 0); child = 0; v23_child = 0; new_stream = 1;
+                waitpid(child, NULL, 0);
+                if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+                child = 0; child_mode = CHILD_NONE; v23_child = 0; new_stream = 1;
             }
             if (child <= 0) {
                 child = fork();
@@ -785,13 +1021,13 @@ int main(int argc, char **argv) {
                     logm("v23 idle fork failed errno", errno);
                     child = 0;
                 } else {
-                    started = mono_sec(); stage = 0; idle_child = 1; v23_child = 1;
+                    started = mono_sec(); stage = 0; child_mode = CHILD_V23_IDLE; v23_child = 1;
                     logm("v23 idle renderer started", child);
                 }
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
-                    if (strcmp(did, "33") != 0) rebind(show_seq);
+                    if (strcmp(did, "33") != 0) { rebind(display_held ? rebind_show_seq : show_seq); display_held = 1; }
                     stage = 2; shown_t = mono_sec();
                     v23_fail_cnt = 0;
                     logm("v23 idle window ready", child);
@@ -803,19 +1039,109 @@ int main(int argc, char **argv) {
                         if (ffd >= 0) { const char *msg = "v23_idle init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                         logs("LAYER-2 FUSE: v23_idle window ready timeout (20s x2) -> yielding to stock map [33]");
                         rebind(back_seq);
+                        display_held = 0;
                     } else {
                         logs("v23_idle window ready timeout (20s, 1/2), retrying once");
                     }
-                    child = 0; idle_child = 0; v23_child = 0;
+                    child = 0; child_mode = CHILD_NONE; v23_child = 0;
                 }
             }
-        } else if (child > 0 && ++inactive >= 6) {   /* ~3 s without stream: release window 33 */
+        } else if (want_dash_overlay) {
+            inactive = 0;
+            if (child > 0 && child_mode != CHILD_DASH_OVERLAY) {
+                int from_carplay_native = (child_mode == CHILD_CARPLAY && want_native_overlay);
+                kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
+                waitpid(child, NULL, 0);
+                if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+                child = 0; child_mode = CHILD_NONE; v23_child = 0;
+                if (!from_carplay_native) new_stream = 1;
+            }
+            if (child <= 0) {
+                child = fork();
+                if (child == 0) {
+                    if (udp_fd >= 0) close(udp_fd);
+                    set_child_nvwsi_env();
+                    char *oargv[] = { argv[1], (char *)"capture=dash_overlay", (char *)"xres=1920", (char *)"yres=639", NULL };
+                    execv(argv[1], oargv);
+                    _exit(127);
+                }
+                if (child < 0) {
+                    logm("dash_overlay fork failed errno", errno);
+                    child = 0;
+                } else {
+                    started = mono_sec(); stage = 0; child_mode = CHILD_DASH_OVERLAY; v23_child = 0;
+                    overlay_is_native = want_native_overlay ? 1 : 0;
+                    native_inactive = 0;
+                    logm(overlay_is_native ? "dash_overlay(native) renderer started" : "dash_overlay renderer started", child);
+                }
+            } else if (stage == 0) {
+                char rb[32];
+                if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
+                    if (strcmp(did, "33") != 0) {
+                        if (overlay_is_native) {
+                            /* 再核验一次 /tmp/vwcn_user_native 防止启动期间用户已双击切回 CarPlay */
+                            if (access("/tmp/vwcn_user_native", F_OK) == 0) {
+                                rebind(native_overlay_seq);
+                                display_held = 1;
+                            }
+                        } else {
+                            rebind(overlay_seq);
+                            display_held = 1;
+                        }
+                    }
+                    stage = 2; shown_t = mono_sec();
+                    overlay_fail_cnt = 0;
+                    logm(overlay_is_native ? "dash_overlay(native) window ready" : "dash_overlay window ready", child);
+                } else if (mono_sec() - started >= 15) {
+                    int was_native_ov = overlay_is_native;
+                    kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
+                    waitpid(child, NULL, 0);
+                    overlay_is_native = 0; native_inactive = 0;
+                    if (++overlay_fail_cnt >= 2) {
+                        int ffd = open("/tmp/dash_overlay_fused", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                        if (ffd >= 0) { const char *msg = "dash_overlay init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
+                        logs("OVERLAY FUSE: dash_overlay window ready timeout (15s x2) -> yielding to stock map [33]");
+                        if (was_native_ov && active && vwcn_user_native) {
+                            rebind(native_unoverlay_seq);
+                        } else {
+                            rebind(back_seq);
+                            display_held = 0;
+                        }
+                    } else {
+                        logs("dash_overlay window ready timeout (15s, 1/2), retrying once");
+                    }
+                    child = 0; child_mode = CHILD_NONE; v23_child = 0;
+                }
+            } else if (stage == 2 && overlay_is_native) {
+                /* 连 CarPlay 原生叠框态下若 CarPlay 真正断链超过 ~3s，无感转为无流 overlay 模式并清 streamHold */
+                if (!active) {
+                    if (++native_inactive >= 6) {
+                        overlay_is_native = 0;
+                        native_inactive = 0;
+                        if (strcmp(did, "33") != 0) {
+                            rebind(overlay_seq);
+                            display_held = 1;
+                        }
+                        logs("dash_overlay(native) -> idle overlay (CarPlay disconnected)");
+                    }
+                } else {
+                    native_inactive = 0;
+                }
+            }
+        } else if (child > 0 && (child_mode != CHILD_CARPLAY || ++inactive >= 6)) {   /* CarPlay ~3s 缓冲；待机/透明框关开关后立即优雅退回原车 33 */
             kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
-            waitpid(child, NULL, 0); logm("renderer stopped", child); child = 0; idle_child = 0; v23_child = 0;
+            waitpid(child, NULL, 0);
+            if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+            logm("renderer stopped", child); child = 0; child_mode = CHILD_NONE; v23_child = 0;
             new_stream = 1;
             usleep(500000);
             rebind(back_seq);                 /* back to native map 33, same steps as the VIEW key */
+            display_held = 0;
             logm("rebind requested", 0);
+        } else if (child <= 0 && display_held) {
+            rebind(back_seq);
+            display_held = 0;
+            logm("rebind requested (idle recover)", 0);
         }
         udp_bridge_wait(udp_fd, 500);
     }

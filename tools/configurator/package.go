@@ -34,7 +34,7 @@ var features = []feature{
 	{"carlife", "全屏百度 CarLife 增强", "有线 CarLife 15 寸满屏（1664×736@20fps）+ 防崩护盾 + 挡风 HUD 联动，与 CarPlay 独立共存", []string{"VW_FullScreenCarLife"}},
 	{"hud", "导航上 HUD", "把苹果/高德/百度地图的转向箭头、距离、路名和车道投射到前风挡抬头显示", []string{"VW_HUD_1_RouteGuidance", "VW_HUD_2_ClusterNav"}},
 	{"cluster", "仪表地图 + 大字运动信息框", "CarPlay 地图投进 12 寸全液晶仪表中央，两侧定制 52 项真车数据、导航卡、原车便利增强与可选双主题皮肤（内置方向盘 OK 键智能切换）", []string{"VW_HUD_3_CarPlayCluster"}},
-	{"voice", "Siri / 家庭控车", "车机原生 Apple HomeKit 34 配件 + Siri 快捷指令控车与忘关窗/门提醒，独占 99 槽位，支持无线/有线 CarPlay 私有链路", []string{"VW_VoiceClimate"}},
+	{"voice", "Siri / 家庭控车", "车机原生 Apple HomeKit 35 配件 + Siri 快捷指令控车与忘关窗/门提醒，独占 99 槽位，支持无线/有线 CarPlay 私有链路", []string{"VW_VoiceClimate"}},
 	{"siri", "语音键短按直接唤 Siri（试验）", "连 CarPlay 时短按方向盘语音键直接唤 Siri（试验项，个别固件可能同时触发原车语音）", []string{"VW_HUD_5_SiriShortPress"}},
 	{"wifi5gfix", "老固件升 P2878 无线 5GHz 修复", "仅老版本（如 P9832）升 P2878 后出现“有线正常、无线连不上”时勾选", []string{"VW_Wireless5GHzFix"}},
 	{"nobtauth", "去除蓝牙「输入用户名」弹窗", "屏蔽蓝牙连接时反复弹出的认证输入框，不影响通话、听歌与 CarPlay", []string{"VW_NoBtAuthPopup"}},
@@ -124,20 +124,21 @@ type dashConf struct {
 	// v19: right box (keys r_show / r_items in dash.conf; position r_x / r_y / r_right stays as in the file)
 	RShow  bool     `json:"r_show"`
 	RItems []string `json:"r_items"`
-	// v19.2: car icon on the CarPlay cluster map (read by cl_render / clusterd from dash.conf)
-	CarUp    int `json:"car_up"`    // rows the map is always moved up (0-90)
-	AccUp    int `json:"acc_up"`    // extra rows while adaptive cruise control is on (0-90)
+	// v19.2+: car icon on the CarPlay cluster map (read by cl_render / clusterd from dash.conf)
+	CarUp    int `json:"car_up"`    // rows the map is always moved up (0-150; 0-90 lossless crop, 91-150 extra shift with soft bottom fade)
+	AccUp    int `json:"acc_up"`    // extra rows while adaptive cruise control is on (0-90; car_up + acc_up <= 150)
 	AmapTurn int `json:"amap_turn"` // AMap turn compensation: 0 off, 1 on, 2 auto, 3 from the picture (recommended)
-	// v20+: large-font navigation card (nav_box: 0 off, 1 auto on nav, 2 always-on standby card; nav_side / nav_tz) and steering-wheel OK double-tap map switch (switch_off flag)
-	NavBox   int    `json:"nav_box"`
-	NavSide  string `json:"nav_side"` // "right" (default) or "left"
-	NavTz    int    `json:"nav_tz"`
-	OkSwitch bool   `json:"ok_switch"`
+	// v20+: large-font navigation card (nav_box: 0 off, 1 auto on nav, 2 always-on standby card; nav_side / nav_tz)
+	NavBox  int    `json:"nav_box"`
+	NavSide string `json:"nav_side"` // "right" (default) or "left"
+	NavTz   int    `json:"nav_tz"`
 	// v25.0+: 原车便利增强（默认关闭，落盘于 VW_HUD_3_CarPlayCluster/Update/ 显式 on/off 标志文件）
-	AutoSSOff  bool `json:"auto_ss_off"`  // 开机自动关闭自动启停（auto_ss_off / auto_ss_on）
-	Turn360On  bool `json:"turn_360_on"`  // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
-	Radar360On bool `json:"radar_360_on"` // 雷达近距红区联动原厂 360 全景（radar_360_on / radar_360_off）
-	UdTheme    bool `json:"ud_theme"`     // 方向盘上下键直接切换自定义皮肤（ud_theme / ud_theme_off）
+	AutoSSOff   bool `json:"auto_ss_off"`  // 每次点火自动关闭自动启停（auto_ss_off / auto_ss_on）
+	Turn360On   bool `json:"turn_360_on"`  // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
+	Radar360On  bool `json:"radar_360_on"` // 雷达近距联动原厂 360 全景（radar_360_on / radar_360_off）
+	DashOverlay       bool `json:"dash_overlay"`        // 未连 CarPlay 时在原车地图上透明叠加左右信息框（dash_overlay / dash_overlay_off）
+	DashOverlayNative bool `json:"dash_overlay_native"` // 连 CarPlay 双击 OK 切原车地图也叠加信息框（dash_overlay_native / dash_overlay_native_off，约 1.5~2s 切换延迟）
+	OffroadAuto       bool `json:"offroad_auto"`        // 越野模式自动展开全屏越野仪表（offroad_auto / offroad_auto_off，默认开启）
 }
 
 func normAccent(s string) string {
@@ -172,10 +173,10 @@ func defaultDash() dashConf {
 		CarUp:    35,
 		AccUp:    55,
 		AmapTurn: 3,
-		NavBox:   1,
-		NavSide:  "right",
-		NavTz:    8,
-		OkSwitch: true,
+		NavBox:      1,
+		NavSide:     "right",
+		NavTz:       8,
+		OffroadAuto: true,
 	}
 }
 
@@ -319,6 +320,30 @@ func (p pkg) udThemeOffPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "ud_theme_off")
 }
 
+func (p pkg) dashOverlayPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash_overlay")
+}
+
+func (p pkg) dashOverlayOffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash_overlay_off")
+}
+
+func (p pkg) dashOverlayNativePath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash_overlay_native")
+}
+
+func (p pkg) dashOverlayNativeOffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash_overlay_native_off")
+}
+
+func (p pkg) offroadAutoPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "offroad_auto")
+}
+
+func (p pkg) offroadAutoOffPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "offroad_auto_off")
+}
+
 func confKV(line string) (string, string, bool) {
 	t := strings.TrimSpace(line)
 	if t == "" || strings.HasPrefix(t, "#") {
@@ -446,11 +471,12 @@ func (p pkg) readDash() (dashConf, bool) {
 		}
 	}
 	d.CarUp, d.AccUp = clampCarAccUp(d.CarUp, d.AccUp)
-	d.OkSwitch = !isFile(p.switchOffPath())
 	d.AutoSSOff = isFile(p.autoSSOffPath())
 	d.Turn360On = isFile(p.turn360OnPath())
 	d.Radar360On = isFile(p.radar360OnPath())
-	d.UdTheme = isFile(p.udThemePath())
+	d.DashOverlayNative = isFile(p.dashOverlayNativePath())
+	d.DashOverlay = isFile(p.dashOverlayPath()) || d.DashOverlayNative
+	d.OffroadAuto = !isFile(p.offroadAutoOffPath())
 	return d, true
 }
 
@@ -546,22 +572,9 @@ func (p pkg) writeDash(d dashConf) error {
 	if err := writeFileSync(path, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	swOffPath := p.switchOffPath()
-	swOnPath := p.switchOnPath()
-	if d.OkSwitch {
-		// 默认智能切换：清理 switch_off 并写入 switch_on，使升级老车机也能切回默认态
-		if err := os.Remove(swOffPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := writeFileSync(swOnPath, []byte("1\n"), 0o644); err != nil {
-			return err
-		}
-	} else {
-		// 专注切皮肤模式：写入 switch_off 并清理 switch_on
-		if err := os.Remove(swOnPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if err := writeFileSync(swOffPath, []byte{}, 0o644); err != nil {
+	// 清理已退役的方向盘旧开关文件（现已统一为：上下键直切皮肤 + 双击 OK 秒切原车地图）
+	for _, legacy := range []string{p.switchOffPath(), p.switchOnPath(), p.udThemePath(), p.udThemeOffPath()} {
+		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -611,18 +624,51 @@ func (p pkg) writeDash(d dashConf) error {
 			return err
 		}
 	}
-	if d.UdTheme {
-		if err := os.Remove(p.udThemeOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if d.DashOverlayNative {
+		d.DashOverlay = true
+	}
+	if d.DashOverlay {
+		if err := os.Remove(p.dashOverlayOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := writeFileSync(p.udThemePath(), []byte("1\n"), 0o644); err != nil {
+		if err := writeFileSync(p.dashOverlayPath(), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
 	} else {
-		if err := os.Remove(p.udThemePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(p.dashOverlayPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if err := writeFileSync(p.udThemeOffPath(), []byte("1\n"), 0o644); err != nil {
+		if err := writeFileSync(p.dashOverlayOffPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if d.DashOverlayNative {
+		if err := os.Remove(p.dashOverlayNativeOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.dashOverlayNativePath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.dashOverlayNativePath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.dashOverlayNativeOffPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if d.OffroadAuto {
+		if err := os.Remove(p.offroadAutoOffPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.offroadAutoPath(), []byte("1\n"), 0o644); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(p.offroadAutoPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := writeFileSync(p.offroadAutoOffPath(), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
 	}
@@ -639,12 +685,12 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-// clampCarAccUp 强制保证地图常驻上移 car_up 与开 ACC 再上移 acc_up 均在 [0, 90] 且合计 <= 90（保留 car_up、裁切 acc_up）
+// clampCarAccUp 强制保证地图常驻上移 car_up ∈ [0,150]、开 ACC 再上移 acc_up ∈ [0,90] 且合计 <= 150（保留 car_up、裁切 acc_up）
 func clampCarAccUp(carUp, accUp int) (int, int) {
-	carUp = clamp(carUp, 0, 90)
+	carUp = clamp(carUp, 0, 150)
 	accUp = clamp(accUp, 0, 90)
-	if carUp+accUp > 90 {
-		accUp = 90 - carUp
+	if carUp+accUp > 150 {
+		accUp = 150 - carUp
 	}
 	return carUp, accUp
 }
@@ -851,30 +897,31 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 			} else {
 				log = append(log, "大字导航信息卡：关闭")
 			}
-			if r.Dash.OkSwitch {
-				log = append(log, "方向盘 OK 键：默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）")
-			} else {
-				log = append(log, "方向盘 OK 键：专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）")
-			}
+			log = append(log, "方向盘按键：统一默认（上下键 ▲/▼ 直接切皮肤 · 双击 OK 键 0 延迟切原车地图）")
 			if r.Dash.AutoSSOff {
-				log = append(log, "开机自动关闭自动启停（auto_ss_off）：开启（冷启静默关闭一次，无启停车型自动跳过）")
+				log = append(log, "每次点火自动关闭自动启停（auto_ss_off）：开启（含短时熄火再启动，等红灯启停不误触，无启停车型自动跳过）")
 			} else {
-				log = append(log, "开机自动关闭自动启停（auto_ss_off）：关闭（保持原车默认）")
+				log = append(log, "每次点火自动关闭自动启停（auto_ss_off）：关闭（保持原车默认）")
 			}
 			if r.Dash.Turn360On {
-				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速前进挡打转向灯自动拉起，无 360 车型自动跳过）")
+				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速打转向灯自动开 360，交由原厂超速/手动自退，无 360 自动跳过）")
 			} else {
 				log = append(log, "低速转向联动原厂 360 全景（turn_360_on）：关闭（保持原车默认）")
 			}
 			if r.Dash.Radar360On {
-				log = append(log, "雷达近距红区联动原厂 360 全景（radar_360_on）：开启（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过）")
+				log = append(log, "雷达近距联动原厂 360 全景（radar_360_on）：开启（低速前进遇近距雷达发声自动开 360，交由原厂自退，无 360 自动跳过）")
 			} else {
-				log = append(log, "雷达近距红区联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
+				log = append(log, "雷达近距联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
 			}
-			if r.Dash.UdTheme {
-				log = append(log, "方向盘上下键直接切皮肤（ud_theme）：开启（自定义皮肤下上下键切上/下一套皮肤，无需双击 OK）")
+			if r.Dash.DashOverlay {
+				log = append(log, "原车地图透明叠加信息框（dash_overlay）：开启（未连 CarPlay 时在原车地图上透明浮显左右 52 项信息框）")
 			} else {
-				log = append(log, "方向盘上下键直接切皮肤（ud_theme）：关闭（上下键保持地图缩放）")
+				log = append(log, "原车地图透明叠加信息框（dash_overlay）：关闭（未连 CarPlay 时保持纯原车地图）")
+			}
+			if r.Dash.OffroadAuto {
+				log = append(log, "越野模式自动全屏越野仪表（offroad_auto）：开启（旋钮切越野/雪地/沙地/砾石模式自动展开大字极简全屏越野仪表）")
+			} else {
+				log = append(log, "越野模式自动全屏越野仪表（offroad_auto）：关闭")
 			}
 			v23Logs, err := p.writeV23(r.V23)
 			if err != nil {

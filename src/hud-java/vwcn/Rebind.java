@@ -45,6 +45,7 @@ public final class Rebind implements Runnable {
     static String DEFAULT_SEQ = "33;vis1;rate10;st";
     static volatile int[] hold;
     static volatile int[] streamHold;
+    static volatile boolean overlayMode;
     static volatile boolean userNative;
     static volatile boolean toggleRequested;
     static final long HOLD_FALLBACK_MS = 5000L;
@@ -232,12 +233,13 @@ public final class Rebind implements Runnable {
             Log.log("switch: ignored (" + reason + "), no active CarPlay stream");
             return;
         }
-        Log.log("switch: requested (" + reason + ") cur=" + (hold != null ? "carplay" : "native"));
+        Log.log("switch: requested (" + reason + ") cur=" + (userNative ? "native" : "carplay")
+            + (overlayMode ? "+overlay" : ""));
         toggleRequested = true;
     }
 
     static void restoreCarPlayOnNavStart() {
-        if (userNative && hold == null && streamHold != null) {
+        if (userNative && streamHold != null) {
             Log.log("switch: new CarPlay guidance started -> auto restore CarPlay map");
             toggleRequested = true;
         }
@@ -258,19 +260,30 @@ public final class Rebind implements Runnable {
             Log.log("switch: aborted, stream ended");
             return;
         }
-        if (hold != null) {
+        if (!userNative) {
             userNative = true;
             setNativeFlag(true);
+            overlayMode = false;
             hold = null;
             Log.log("switch: CarPlay -> native map");
             rebind("33;vis1;rate10;st");
         } else {
+            boolean wasOverlay = overlayMode;
             userNative = false;
             setNativeFlag(false);
-            int r = lastHoldRate >= 10 ? lastHoldRate : 30;
-            // v25.0: 已彻底移除退役的 vis0，永不使原车地图状态机卡死 inst=1
-            Log.log("switch: native -> CarPlay map " + list(sh) + " rate" + r);
-            rebind("hold" + csv(sh) + ";rate" + r + ";st");
+            overlayMode = false;
+            if (wasOverlay) {
+                // 连 CarPlay 切原车地图叠框态返回 CarPlay：先释放透明叠加窗 58 回到 [33]，
+                // 由 clusterd 在 ~1.5-2s 内停 overlay、重启 CarPlay 渲染器并发 hold58,33 接回（保留 streamHold）。
+                hold = null;
+                Log.log("switch: native+overlay -> CarPlay map (waiting clusterd restart renderer)");
+                rebind("33;rate10;st");
+            } else {
+                int r = lastHoldRate >= 10 ? lastHoldRate : 30;
+                // v25.0: 已彻底移除退役的 vis0，永不使原车地图状态机卡死 inst=1
+                Log.log("switch: native -> CarPlay map " + list(sh) + " rate" + r);
+                rebind("hold" + csv(sh) + ";rate" + r + ";st");
+            }
         }
     }
 
@@ -380,7 +393,7 @@ public final class Rebind implements Runnable {
                 }
                 if (g.startsWith("rate")) {
                     final int rate = Integer.parseInt(g.substring(4).trim());
-                    if (hold != null && rate >= 10) lastHoldRate = rate;
+                    if (hold != null && !overlayMode && rate >= 10) lastHoldRate = rate;
                     s.setUpdateRate(CLUSTER_DISPLAY, rate, new DisplayManagementResponse() {
                         public void finished(int res) { Log.log("rebind: rate " + rate + " finished " + res); }
                         public void setResult(int[] a) {}
@@ -394,6 +407,7 @@ public final class Rebind implements Runnable {
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(4));
                     streamHold = parsed;
+                    overlayMode = false;
                     userNative = false;
                     setNativeFlag(false);
                     hold = parsed;
@@ -407,9 +421,73 @@ public final class Rebind implements Runnable {
                     Thread.sleep(400L);
                     continue;
                 }
+                if (g.startsWith("nativeoverlay")) {
+                    if (!userNative || streamHold == null) {
+                        Log.log("rebind: ignored stale nativeoverlay (userNative=" + userNative
+                            + " streamHold=" + list(streamHold) + ")");
+                        return true;
+                    }
+                    ensureDsiWatcher();
+                    int[] parsed = parse(g.substring(13));
+                    // 严格保留 streamHold 与 userNative=true，绝不清空（确保双击 OK 仍可切回 CarPlay、上下键透传原车缩放）
+                    overlayMode = true;
+                    hold = parsed;
+                    synchronized (RESTORE_LOCK) {
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                    }
+                    lastAssertMono = MonoTick.nowMs();
+                    s.showDisplayables(CLUSTER_DISPLAY, new int[] { DISP });
+                    Thread.sleep(150L);
+                    if (!userNative || streamHold == null) {
+                        Log.log("rebind: aborted nativeoverlay mid-flight (returned to CarPlay)");
+                        return true;
+                    }
+                    lastAssertMono = MonoTick.nowMs();
+                    s.showDisplayables(CLUSTER_DISPLAY, hold);
+                    Log.log("rebind: nativeoverlay display " + CLUSTER_DISPLAY + " -> " + list(hold)
+                        + " (streamHold=" + list(streamHold) + ")");
+                    Thread.sleep(400L);
+                    continue;
+                }
+                if (g.equals("nativeunoverlay")) {
+                    if (!userNative) {
+                        Log.log("rebind: ignored stale nativeunoverlay (userNative=false)");
+                        return true;
+                    }
+                    hold = null;
+                    overlayMode = false;
+                    synchronized (RESTORE_LOCK) {
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                    }
+                    s.showDisplayables(CLUSTER_DISPLAY, new int[] { DISP });
+                    Log.log("rebind: nativeunoverlay -> [33] (streamHold=" + list(streamHold) + ")");
+                    Thread.sleep(300L);
+                    continue;
+                }
+                if (g.startsWith("overlay")) {
+                    ensureDsiWatcher();
+                    int[] parsed = parse(g.substring(7));
+                    streamHold = null;
+                    overlayMode = true;
+                    userNative = false;
+                    setNativeFlag(false);
+                    hold = parsed;
+                    synchronized (RESTORE_LOCK) {
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                    }
+                    lastAssertMono = MonoTick.nowMs();
+                    s.showDisplayables(CLUSTER_DISPLAY, hold);
+                    Log.log("rebind: overlay display " + CLUSTER_DISPLAY + " -> " + list(hold));
+                    Thread.sleep(400L);
+                    continue;
+                }
                 if (g.equals("unhold")) {
                     hold = null;
                     streamHold = null;
+                    overlayMode = false;
                     userNative = false;
                     setNativeFlag(false);
                     synchronized (RESTORE_LOCK) {

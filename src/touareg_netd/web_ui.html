@@ -3,17 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>MH2p 无线控制台</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="途锐中控">
+<meta name="theme-color" content="#f5f7fb" id="metaThemeCol">
+<link rel="apple-touch-icon" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAAKGklEQVR42u2d628U1xnGz1/ALTThEtIPvahSW0VqokjwJUVRFbUhbShJahIwoQQoDRgS7KWNnAjVKZHLPW1JhbmENCQKl6SEEBAoEhW2IRjH+IbxFXu9u15712sb22s7tuM+iIja8J7Z3XOZMzhn9PsAuzPP+z7vMzueGc/K7Lu+mMUg7IGsdotBbADGA8hstxgEAUQtBrEBGA9gfdRiEAQQsRiEzVofsRiEzXolYjEIAmizGMQGYDyAl9ssBkEArRaD2ABMB3D/ulaLQRBA2GIQG4DxANaGLQZBAC3e57ld7X87cf3Tkr7qlsG+r74e4Sx4CytgNayMTe4Ka94NYMW+2EeX4l3x4RGJBZtDBFIeDiCjxVOsPtBxvnZgRMMCWYh7zS8CCHmBR14Pv5vfM+LKgkIo5xHjbGZGyCxzN7WdLu8bcX1BUZQ2bp/NXBMyxYOvhj8tiY8YXdAA2jA4BAQQNMKOk9dHPLOgGVNzYDNXB13myS1twdhQqjPq6Bn+vKJv56nraw7EntoWmbMx/JMNoR+8cgP8A//Fi3gLK2A1rJyqPlpCY+5Pw+0AUtrx4wNff1DYu+TtqFgtbIjNIZLaR8H1AAKuUVjTn+QgPijs+WVuq6q6kIJgkqXRpJszYTNfCrjA3JxwMpdUOHRkH+rQ1wbEkzk6oVU07M5k2IyXArpJ+3skiaPNcObBmAvNABRCuYQtoW0XmkEAzVpZnhdNaHXnqS4B5brwV7cQ2BxFEzaG5nXPh834Y7M+lu9OMP0y/8Cc10Ni4mMCEFJAaTSQIIPdUa0j0hhA2lttCXb8k10y+vIB3ARtJDgWvdWmNQC/Dn6eE3J2lb6rTbLE2ACkpNCMc7ewo2lQbMYqvw4cznlwHjLntZB8iTEBSKuhJYcTJNjRNCgtARTWcG+uNUYGv7+2WUkVtQEANIb2+NcHfZoCaFLL9s86HaavsNDYAJTJOmQAa8rHxab/oUkhT+S28I88Q9/L8CusNToAhbJoEq3yXMCg2okpDiDYzt19Zr8WVFtLUwAArXLv2bUPKg+gURXbT3Tw+l78z1aFhW4yNgDF4miYeyA60aGwEJu+slEJP830c28xftapqspoxgSgQX8H/4cZzKqqoiyA48X07caypn4d03EHNE+aglmFAVyT59GNAe6hP7tZSQkjoHmeL1hWUoJNX3FNntOlvfTBB4dLFfoG2cH5wQbLSvTZtBXXJPnZBj/vDrO8uBfg3buGcXlxBNAgyYGz9M2s9e9G5MW9AIyQBmFcXpxNW94gCe+yS17ZO/AuzeSVZQNYlUefL7/6fnQ8BQA7pE3Ylw+gXobC6jhn16gfZ9B36KrjkrJs2ov1MpBtvX+uS1LWg8AUvavJyUoFsGxXmOzp8Zzm8RcATJFmMQS5AJbVCXP0/HX67FNC08uQ56MYgowmu29ZnTBdvcS5wcFzXTKaXuYgdRTCEGQ0pQIgP5KLdobGawCwRlqWC+D3tWI8u5W+/yMsmDzTl9X+9Ui0pKGvt38Y4B/4L150oTRpGaMQFhQP4M2PouT1l+4RHCrgPkWCt3RXJ6/IMAoDARwv6r6zlTOlPVp3fOzvzs+PYAWtHwUYJO5OF3VLBLC0RoyrAeJe+fbj7cKCCUk4/VsZ6OsBBu+siFEIC4oH0Eedk1UHB/SR/GP+LreBUYgHcO/SGjFG7DJqER4ju/eFajHs0McEIDpGG4AN4NsewJKrYtihjwlAdIyKA6gO9msi1Ym43IlXAngkq15Y0IE3DrelGgA20dEJDKoOIL1KDLKPeTmNwoIOTFtSlWoA2ERHJzBIByAqyL6TXiUGeSG26l9BYUFnPszvTH76WFlTGzBIXogJC4oHQN+KOBbR5BwkfytCXw8wSN6KkAhg8RUxPrlI3JU8c7lbWDAh96VfSeZmHFbT1wMM3lkUoxAWFA9g02HigZRY95A+8zf58Bz3WIS3dFeHwTvrYhQGAngmt4mcgu4RgA0HiO/h4EUXSpOWMQqJABZVCkN28/yWJhnNZNjwDvGrQbyouy6s0fuchKZUAPQv5c/GxmsAsEb+Ul4qgKmLKoU5XEAcjuP9wzKayeCjAsCLuuvGqVMADEFGk019vkKYF3bQD6Y/ll0nI5sQ334qgP0hrUVhijSLIcjIMsm2yJ7eOxsbfwG8Rx1/sEjKsqnPVchQcIX+apikrDPcAHQWJW3CvqQsAiiXYeU/6KPQn94JSio74NsfpALQWBF2SJuwL6nM5JsjO4t1D46nAGCH80Evlw5gYbkk+8+0k82t2x2QFyfx7aMC2BfUVA5GSIMwLi+OAMokeXA1fa/4xvmotDiJb1+ACiCgqVyccwMKxuXF2T0Ly+Q5VUw/Lrjt41Yl+rfBC0BHLVggrcGyEn12T1qZPHMyub+jf3jtVSUlRsMNQHUhNM/zBctKSiCAUiUcu0B/obm0Ia6qxC34ASguhOZJUzCrqoSyAH60opK3s2z7OHw3BoC2eY5gVl0AvytVxZaj3I4X5jYoLOTbSwWwN6CwBBrmeYFNhYUQwGWFBKLcR2gfzriiqopvbzMVQLMqfbTKcwGDaiemOIDHs7kP7eJaZlZ6mfcDQJO8y64bXwDNrlEcwJRnL6tl8xHugehauF9Jiaw9RAB4UYk4muT1D2vKx4UASpSTX9ntkMH9i0sl9fkBSMmiMYfpw5SOWWkJAHT2Djkcix5aU+m1ANCSw5EHdjQNik15pkQHs19O8Cxb2pv1wuLcAEQF0Yxzt7CjaVAI4EtNLMipdXa19WiLmHLWHj8VgF9MDW049wkj+qakMQCwZEuDs7fL9b0Pra4wFQBKowHnDmFB64jYlKe/1ErCDL75KKSimZVHBZDnT0kk4Y7/zfQ1zwcBFOtmwV8Sf6Mv3j+89u3GJAX5ASS1OQrFk3jMFG27MBw2+eliF5i9rrKzJ/HfDsN5iG+PP6FaJhUAXky4IcQdTnX+f87TM4SG3ZkMm7yg2DXyK5L9I2L//jwy11fF0+EGwFkfUhBMsjSadHMmCOCSm2w+HEr+MX8cKDC4tE21t4lk5jVRATTdtho2xObx/hT+qh7ac3kgbgcAfvHnqkAk5b8YjEPH6eLOrUdCK3c28ALAW1gBqyVznLn9LltkAI25Pw02+beXjLD5UGjEMwuaMTUHBFBkih8uLTlWGDM7ejSANgwOgU2eX2SW2RnlJy92uD96FEVp4/bZpPlFXuDHy0v3nmp1Z/QohHIeMY4ALnqKF7fV5Vd06Zg7ZCHuNb9s0lMXvUl6bu2h/0Y7ewZlho7NIQIpz9r0bgCjmb/x6hsHm/9T0F7VFO/j/yFUvIUVsBpWxiZ3hTUE8IXFIGzSb76wGMQGYD6ACxaDsIm/vmAxiA3AfADnLQZhE588bzGIDcB8AIUWg7CJ8wotBmET5hVaDIIACiwGYROeKLAYxAZgPoB8i0HYhF/lWwxiA7ABfLv5HwyesVJYi/raAAAAAElFTkSuQmCC">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231f6feb'/%3E%3Ccircle cx='32' cy='32' r='19' fill='none' stroke='%23fff' stroke-width='4'/%3E%3Cpath d='M22 21h20M32 21v23' stroke='%23fff' stroke-width='4.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<title>途锐中控台 · MH2p</title>
 <style>
-:root{--bg:#f4f6fa;--card:#ffffff;--card2:#f8fafc;--bd:#e2e8f0;--tx:#0f172a;--mut:#64748b;--acc:#1f6feb;--cyan:#0284c7;--ok:#15803d;--warn:#a16207;--err:#b91c1c;--hdr:rgba(255,255,255,.94);--btn-bg:#ffffff;--badge-bg:#f1f5f9;--sub-bg:#eaf2ff;--sub-bd:#bfd7ff;--code-tx:#1d4ed8;--bcard-bg:linear-gradient(180deg,#ffffff,#f8fafc);--bcard-bd:#e2e8f0;--bmini-bg:#f8fafc;--bmini-bd:#e2e8f0;--b-ink:#0f172a;--b-mut:#64748b;--trk:rgba(15,23,42,.08);--shadow:0 1px 2px rgba(15,23,42,.04),0 4px 14px rgba(15,23,42,.04)}
-body.dark{--bg:#0b0f17;--card:#141a24;--card2:#0f141d;--bd:#283244;--tx:#eef3fb;--mut:#8b97ab;--acc:#2f81f7;--cyan:#22d3ee;--ok:#34d399;--warn:#f59e0b;--err:#f87171;--hdr:rgba(11,15,23,.92);--btn-bg:#1f2735;--badge-bg:#1e2636;--sub-bg:rgba(34,211,238,.1);--sub-bd:rgba(34,211,238,.25);--code-tx:#93c5fd;--bcard-bg:linear-gradient(180deg,#171922,#0d0f16);--bcard-bd:rgba(255,255,255,.1);--bmini-bg:rgba(255,255,255,.035);--bmini-bd:rgba(255,255,255,.07);--b-ink:#ffffff;--b-mut:#8b95a8;--trk:rgba(255,255,255,.09);--shadow:none}
+:root{--bg:#f5f7fb;--card:#ffffff;--card2:#f8fafc;--bd:#e2e8f0;--tx:#0f172a;--mut:#64748b;--acc:#1f6feb;--cyan:#0284c7;--ok:#15803d;--warn:#a16207;--err:#b91c1c;--hdr:rgba(255,255,255,.94);--btn-bg:#ffffff;--badge-bg:#f1f5f9;--sub-bg:#eaf2ff;--sub-bd:#bfd7ff;--code-tx:#1d4ed8;--bcard-bg:linear-gradient(180deg,#ffffff,#f8fafc);--bcard-bd:#e2e8f0;--bmini-bg:#f8fafc;--bmini-bd:#e2e8f0;--b-ink:#0f172a;--b-mut:#64748b;--trk:rgba(15,23,42,.08);--shadow:0 1px 2px rgba(15,23,42,.04),0 4px 14px rgba(15,23,42,.04)}
+body.dark{--bg:#0b0f17;--card:#141a24;--card2:#0f141d;--bd:#283244;--tx:#eef3fb;--mut:#8b97ab;--acc:#2f81f7;--cyan:#22d3ee;--ok:#34d399;--warn:#f59e0b;--err:#f87171;--hdr:rgba(11,15,23,.92);--btn-bg:#1f2735;--badge-bg:#1e2636;--sub-bg:rgba(34,211,238,.12);--sub-bd:rgba(34,211,238,.28);--code-tx:#93c5fd;--bcard-bg:linear-gradient(180deg,#171922,#0d0f16);--bcard-bd:rgba(255,255,255,.1);--bmini-bg:rgba(255,255,255,.04);--bmini-bd:rgba(255,255,255,.08);--b-ink:#ffffff;--b-mut:#8b95a8;--trk:rgba(255,255,255,.09);--shadow:none}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;padding-bottom:calc(44px + env(safe-area-inset-bottom))}
-header{position:sticky;top:0;z-index:20;background:var(--hdr);backdrop-filter:blur(12px);border-bottom:1px solid var(--bd);padding:11px 14px}
-h1{margin:0;font-size:15.5px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;letter-spacing:.1px}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;padding-bottom:calc(38px + env(safe-area-inset-bottom))}
+.pwa-tip{display:none;align-items:center;justify-content:space-between;gap:8px;background:var(--sub-bg);border-bottom:1px solid var(--sub-bd);color:var(--tx);font-size:12px;padding:7px 14px;line-height:1.45}
+.pwa-tip .x{border:none;background:transparent;color:var(--mut);font-size:18px;line-height:1;padding:2px 6px;cursor:pointer;flex-shrink:0}
+header{position:sticky;top:0;z-index:20;background:var(--hdr);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--bd);padding:calc(10px + env(safe-area-inset-top)) 14px 10px}
+h1{margin:0;font-size:16px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;letter-spacing:.1px}
 .hdr-l{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .hdr-r{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
-.theme-btn{border:1px solid var(--bd);background:var(--btn-bg);color:var(--mut);border-radius:99px;padding:3px 9px;font-size:11.5px;font-weight:650;cursor:pointer;line-height:1.4;white-space:nowrap;flex-shrink:0}
+.theme-btn{border:1px solid var(--bd);background:var(--btn-bg);color:var(--mut);border-radius:99px;padding:3px 10px;font-size:12px;font-weight:650;cursor:pointer;line-height:1.4;white-space:nowrap;flex-shrink:0}
 .badge{font-size:11px;padding:3px 8px;border-radius:99px;background:var(--badge-bg);color:var(--mut);font-weight:650;white-space:nowrap;border:1px solid var(--bd)}
 .badge.ok{background:#ecfdf3;color:var(--ok);border-color:#bbf7d0}
 body.dark .badge.ok{background:rgba(52,211,153,.15);border-color:rgba(52,211,153,.35)}
@@ -21,11 +29,11 @@ body.dark .badge.ok{background:rgba(52,211,153,.15);border-color:rgba(52,211,153
 body.dark .badge.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.35)}
 .badge.err{background:#fef2f2;color:var(--err);border-color:#fecaca}
 body.dark .badge.err{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.4)}
-.meta{margin-top:5px;font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:4px 12px}
-.tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:10px 14px 2px;max-width:760px;margin:0 auto}
-.tab{min-width:0;text-align:center;padding:8px 2px;border-radius:10px;background:var(--card);border:1px solid var(--bd);color:var(--mut);font-size:13px;font-weight:650;cursor:pointer;transition:.15s;box-shadow:var(--shadow);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tab.on{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 3px 12px rgba(31,111,235,.26)}
-main{padding:10px 14px;max-width:760px;margin:0 auto}
+.meta{margin-top:4px;font-size:11.5px;color:var(--mut);display:flex;flex-wrap:wrap;gap:4px 12px}
+.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px 14px 4px;max-width:760px;margin:0 auto}
+.tab{min-width:0;text-align:center;padding:10px 4px;border-radius:12px;background:var(--card);border:1px solid var(--bd);color:var(--mut);font-size:14.5px;font-weight:700;cursor:pointer;transition:.15s;box-shadow:var(--shadow);white-space:nowrap}
+.tab.on{background:var(--acc);border-color:var(--acc);color:#fff;box-shadow:0 4px 14px rgba(31,111,235,.28)}
+main{padding:8px 14px 14px;max-width:760px;margin:0 auto}
 .pane{display:none}.pane.on{display:block}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:var(--shadow)}
 .card h2{margin:0 0 10px;font-size:15px;font-weight:750;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px}
@@ -38,13 +46,50 @@ label{color:var(--tx);font-size:13.5px;font-weight:500}
 input[type=number],input[type=text],input[type=password],select{background:var(--card2);color:var(--tx);border:1px solid var(--bd);border-radius:9px;padding:8px 10px;font-size:15px;min-width:96px}
 input[type=text],input[type=password],.row.stack select{width:100%}
 input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc);flex-shrink:0}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:8px 14px;border-radius:10px;border:1px solid var(--bd);background:var(--btn-bg);color:var(--tx);font-size:13.5px;font-weight:650;cursor:pointer;text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:8px 14px;border-radius:10px;border:1px solid var(--bd);background:var(--btn-bg);color:var(--tx);font-size:13.5px;font-weight:650;cursor:pointer;text-decoration:none}
 .btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 .btn.dan{background:#fef2f2;border-color:#fecaca;color:var(--err)}
 body.dark .btn.dan{background:rgba(248,113,113,.13);border-color:rgba(248,113,113,.45)}
-.btn.sm{min-height:32px;padding:5px 10px;font-size:12.5px;border-radius:8px}
+.btn.sm{min-height:33px;padding:5px 10px;font-size:12.5px;border-radius:8px}
 .btn:disabled{opacity:.42;cursor:not-allowed}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+/* 控车大触控区 */
+.c-alert{background:#fef2f2;border:1px solid #fecaca;color:var(--err);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:13px;font-weight:700;display:none}
+body.dark .c-alert{background:rgba(239,68,68,.18);border-color:rgba(248,113,113,.45);color:#fecaca}
+.c-snap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:6px}
+@media(min-width:560px){.c-snap{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.c-stat{background:var(--card2);border:1px solid var(--bd);border-radius:11px;padding:8px 10px}
+.c-stat .k{font-size:11px;color:var(--mut)}.c-stat .v{font-size:15px;font-weight:750;margin-top:2px;color:var(--tx);font-variant-numeric:tabular-nums}
+.c-stat.warn{border-color:#f59e0b;background:#fefce8}.c-stat.warn .v{color:var(--warn)}
+body.dark .c-stat.warn{background:rgba(245,158,11,.15)}
+.c-res{margin-top:8px;padding:8px 11px;border-radius:10px;background:var(--card2);border:1px solid var(--bd);font-size:12.5px;color:var(--mut)}
+.c-res.ok{background:#ecfdf3;border-color:#bbf7d0;color:var(--ok)}
+body.dark .c-res.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35)}
+.c-res.err{background:#fef2f2;border-color:#fecaca;color:var(--err)}
+body.dark .c-res.err{background:rgba(248,113,113,.15);border-color:rgba(248,113,113,.4)}
+.t-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.t-box{background:var(--card2);border:1px solid var(--bd);border-radius:12px;padding:10px;text-align:center}
+.t-box .tl{font-size:12px;color:var(--mut);margin-bottom:6px;font-weight:600}
+.t-ctl{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.t-ctl button{width:40px;height:40px;border-radius:10px;border:1px solid var(--bd);background:var(--btn-bg);color:var(--tx);font-size:20px;font-weight:700;cursor:pointer}
+.t-ctl span{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.c-g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.c-g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.c-g4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.c-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;padding:8px 6px;border-radius:11px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);font-size:13px;font-weight:650;cursor:pointer;text-align:center}
+.c-btn small{font-size:11px;color:var(--mut);font-weight:500}
+.c-btn.on{background:var(--sub-bg);border-color:var(--acc);color:var(--acc)}
+.c-btn.on small{color:var(--acc)}
+.c-btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.c-btn.pri small{color:rgba(255,255,255,.85)}
+.hide{display:none!important}
+.amb-dots{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.amb-dot{width:34px;height:34px;border-radius:50%;border:2px solid var(--bd);cursor:pointer;padding:0}
+.vrow{display:flex;gap:8px;align-items:center}
+.vrow input{flex:1;min-width:0}
+.sc-btn{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;padding:11px 12px;border-radius:11px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);cursor:pointer;margin-top:8px}
+.sc-btn b{font-size:13.5px}.sc-btn span{font-size:11.5px;color:var(--mut)}
+/* 仪表配置 */
 .side-bar{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
 .side-btn{padding:9px 8px;border-radius:10px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);font-size:13.5px;font-weight:650;cursor:pointer;text-align:center}
 .side-btn.on{background:var(--sub-bg);border-color:var(--acc);color:var(--acc)}
@@ -64,47 +109,47 @@ body.dark .btn.dan{background:rgba(248,113,113,.13);border-color:rgba(248,113,11
 .modal.on{display:flex}
 .modal-box{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:18px;width:100%;max-width:360px;box-shadow:0 16px 40px rgba(15,23,42,.2)}
 .pin-err{color:var(--err);font-size:12.5px;margin:8px 0 0;min-height:18px}
-.foss-bar{background:#eaf2ff;border-bottom:1px solid #bfd7ff;color:#1e40af;font-size:11.5px;padding:5px 14px;text-align:center;line-height:1.45}
-body.dark .foss-bar{background:rgba(47,129,247,.12);border-bottom-color:rgba(47,129,247,.32);color:#bfdbfe}
-.foss-bar b{color:var(--tx)}
-body.dark .foss-bar b{color:#fff}
-.safe-banner{background:#fefce8;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin:10px 14px 0;max-width:732px;display:none}
+.safe-banner{background:#fefce8;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin:10px auto 0;max-width:732px;display:none}
 body.dark .safe-banner{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.45)}
 .safe-banner h3{margin:0 0 4px;font-size:14px;color:var(--warn)}
 .warn-box{background:#fefce8;border:1px solid #fde68a;border-radius:10px;padding:9px 11px;margin:8px 0 10px;font-size:12px;line-height:1.5;color:#854d0e;display:none}
 body.dark .warn-box{background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.42);color:#fde68a}
 .warn-box.soft{background:var(--sub-bg);border-color:var(--sub-bd);color:var(--tx)}
-.foss-foot{max-width:760px;margin:8px auto 0;padding:10px 14px;font-size:11.5px;color:var(--mut);text-align:center;line-height:1.55;border-top:1px solid var(--bd)}
+.foss-foot{max-width:760px;margin:8px auto 0;padding:10px 14px;font-size:11px;color:var(--mut);text-align:center;line-height:1.55;border-top:1px solid var(--bd)}
 details.opt-card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px 14px;margin-bottom:12px;box-shadow:var(--shadow)}
-details.opt-card>summary{cursor:pointer;font-size:14px;font-weight:700;color:var(--mut);list-style:none;display:flex;align-items:center;justify-content:space-between}
+details.opt-card>summary{cursor:pointer;font-size:14.5px;font-weight:750;color:var(--tx);list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px}
+details.opt-card>summary::-webkit-details-marker{display:none}
+.adv-sub{border-top:1px solid var(--bd);margin-top:12px;padding-top:12px}
+.adv-sub h3{margin:0 0 8px;font-size:14px;font-weight:750;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.slot-ext{margin-top:10px;padding:9px 11px;border-radius:10px;border:1px dashed var(--bd);background:var(--card2);font-size:12px;color:var(--mut);display:flex;align-items:center;justify-content:space-between;gap:8px}
 input[type=file]{width:100%;background:var(--card2);color:var(--tx);border:1px dashed var(--bd);border-radius:9px;padding:10px;font-size:13px}
 .sw-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 0 4px}
 .sw{display:inline-flex;align-items:center;gap:5px;padding:5px 9px 5px 6px;border-radius:99px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);font-size:12px;cursor:pointer;font-weight:600}
 .sw i{display:inline-block;width:13px;height:13px;border-radius:50%;border:1px solid rgba(0,0,0,.18)}
 .sw.on{border-color:var(--acc);color:var(--acc);background:var(--sub-bg)}
-.bento-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+/* 实时行车副屏 Bento */
+.bento-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:10px 0}
 .bento-grid{display:grid;grid-template-columns:1fr;gap:10px;--lv-acc:#0284c7}
 body.dark .bento-grid{--lv-acc:#22d3ee}
 @media(min-width:680px){.bento-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(min-width:960px){.bento-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-body.live-on main,body.live-on .tabs{max-width:1120px}
 .bcard{background:var(--bcard-bg);border:1px solid var(--bcard-bd);border-radius:16px;padding:13px 14px;display:flex;flex-direction:column;gap:9px;min-width:0;box-shadow:var(--shadow)}
 .bcard-hd{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--b-mut);font-weight:650;white-space:nowrap}
 .bcard-tag{font-size:11px;padding:2px 7px;border-radius:99px;background:var(--sub-bg);color:var(--acc);border:1px solid var(--sub-bd);white-space:nowrap;flex-shrink:0;font-weight:650}
 body.dark .bcard-tag{color:var(--lv-acc);border-color:transparent}
 .b-hero{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.b-spd{font-size:52px;font-weight:800;line-height:1;letter-spacing:-1px;font-variant-numeric:tabular-nums;color:var(--b-ink)}
-.b-gear{min-width:52px;height:44px;border-radius:12px;border:1.5px solid var(--lv-acc);background:var(--sub-bg);display:grid;place-items:center;font-size:22px;font-weight:800;color:var(--b-ink)}
+.b-spd{font-size:50px;font-weight:800;line-height:1;letter-spacing:-1px;font-variant-numeric:tabular-nums;color:var(--b-ink)}
+.b-gear{min-width:50px;height:42px;border-radius:12px;border:1.5px solid var(--lv-acc);background:var(--sub-bg);display:grid;place-items:center;font-size:21px;font-weight:800;color:var(--b-ink)}
 .b-trk{height:8px;border-radius:99px;background:var(--trk);overflow:hidden}
 .b-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#38bdf8,var(--lv-acc));transition:width .16s linear}
 .b-fill.red{background:linear-gradient(90deg,#fb923c,#ef4444)}
 .b-kv{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .b-mini{background:var(--bmini-bg);border:1px solid var(--bmini-bd);border-radius:11px;padding:8px 10px;min-width:0}
-.b-mini .k{font-size:11px;color:var(--b-mut);white-space:nowrap}.b-mini .v{font-size:18px;font-weight:750;color:var(--b-ink);font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap}
+.b-mini .k{font-size:11px;color:var(--b-mut);white-space:nowrap}.b-mini .v{font-size:17px;font-weight:750;color:var(--b-ink);font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap}
 .b-t3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .b-whl{display:grid;grid-template-columns:1fr 1fr;gap:7px}
 .b-gbox{display:flex;align-items:center;gap:12px}
-.b-gdisc{position:relative;width:82px;height:82px;border-radius:50%;border:1px solid var(--bd);background:radial-gradient(circle,rgba(31,111,235,.06) 0 45%,transparent 46%);flex-shrink:0}
+.b-gdisc{position:relative;width:80px;height:80px;border-radius:50%;border:1px solid var(--bd);background:radial-gradient(circle,rgba(31,111,235,.06) 0 45%,transparent 46%);flex-shrink:0}
 .b-gdisc::before{content:"";position:absolute;left:50%;top:4px;bottom:4px;width:1px;background:var(--bd)}
 .b-gdisc::after{content:"";position:absolute;top:50%;left:4px;right:4px;height:1px;background:var(--bd)}
 .b-gdot{position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--lv-acc);box-shadow:0 0 10px var(--lv-acc);transition:transform .14s linear}
@@ -113,351 +158,466 @@ body.dark .bcard-tag{color:var(--lv-acc);border-color:transparent}
 .b-flg.on{border-color:var(--lv-acc);color:var(--b-ink);background:var(--sub-bg);font-weight:600}
 .b-flg.hot{border-color:#ef4444;color:#b91c1c;background:#fef2f2;font-weight:700}
 body.dark .b-flg.hot{color:#fecaca;background:rgba(239,68,68,.2)}
-body.live-fs header,body.live-fs .foss-bar,body.live-fs .tabs,body.live-fs .foss-foot,body.live-fs #safeBanner{display:none!important}
+body.live-fs header,body.live-fs .pwa-tip,body.live-fs .tabs,body.live-fs .foss-foot,body.live-fs #safeBanner,body.live-fs #dashTopCards{display:none!important}
 body.live-fs main{max-width:1200px;padding:10px}
 #toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#0f172a;color:#fff;border:1px solid #334155;padding:10px 16px;border-radius:10px;font-size:13px;z-index:99;display:none;max-width:92vw;box-shadow:0 10px 28px rgba(15,23,42,.35)}
 </style>
 </head>
 <body>
-<div class="foss-bar"><b>免费开源项目 · 严禁倒卖</b>｜官方源码 github.com/a78c7/touareg-cn-carplay-mods｜如花钱购买本程序或改装包请立即退款</div>
+<div id="pwaTip" class="pwa-tip">
+  <span>📱 Safari 点「分享」→「添加到主屏幕」，免记网址全屏直开<b>途锐中控</b></span>
+  <button type="button" class="x" id="btnPwaClose" aria-label="关闭">×</button>
+</div>
 <header>
   <h1>
-    <span class="hdr-l">MH2p 无线控制台 <span id="verTxt" class="sub-tag">__TOUAREG_VERSION__</span></span>
+    <span class="hdr-l">途锐中控台 <span id="verTxt" class="sub-tag">__TOUAREG_VERSION__</span></span>
     <span class="hdr-r">
       <button type="button" class="theme-btn" id="btnTheme" title="切换日间/夜间界面">🌙 夜间</button>
       <span id="spdBadge" class="badge">连接中...</span>
     </span>
   </h1>
   <div class="meta">
-    <span id="ipTxt">地址: --</span>
+    <span id="ipTxt">MH2p · 10.174.189.1:8080</span>
     <span id="procTxt">状态: --</span>
     <span id="odoTxt"></span>
   </div>
 </header>
 
-<div id="safeBanner" class="safe-banner" style="margin-left:auto;margin-right:auto">
+<div id="safeBanner" class="safe-banner">
   <h3>⚠ 车机当前处于安全模式（已自动跳过部分或全部插件）</h3>
   <div id="safeReason" class="sub" style="color:var(--warn)"></div>
   <div class="actions" style="margin-top:8px">
-    <button class="btn sm pri write-act" type="button" id="btnClearSafe" onclick="doAct('clear_safe_mode',this)">清除安全模式并刷新崩溃基线</button>
+    <button class="btn sm pri write-act" type="button" id="btnClearSafe" onclick="doAct('clear_safe_mode')">清除安全模式并刷新崩溃基线</button>
   </div>
 </div>
 
 <div class="tabs">
-  <div class="tab on" data-t="dash">仪表</div>
-  <div class="tab" data-t="live">大屏</div>
-  <div class="tab" data-t="ctrl">运维</div>
-  <div class="tab" data-t="logs">日志</div>
-  <div class="tab" data-t="dev">网络</div>
+  <div class="tab on" data-t="car">控车</div>
+  <div class="tab" data-t="dash">仪表</div>
+  <div class="tab" data-t="set">设置</div>
 </div>
 
 <main>
-  <section id="p-dash" class="pane on">
-    <div id="noClusterNote" class="card" style="display:none">
-      <h2>未检测到途锐仪表模块</h2>
-      <div class="sub">当前车机未安装途锐仪表地图与信息框模块（其它 MH2p 车型或仅安装了无线控制台）。可切换到「日志」或「网络」页使用。</div>
+  <!-- ==================== TAB 1: 控车（反代本机 127.0.0.1:6001，行车中副驾/车主可操作） ==================== -->
+  <section id="p-car" class="pane on">
+    <div id="carOfflineBox" class="card hide">
+      <h2>未检测到语音控车模块 <span class="badge warn">未运行</span></h2>
+      <div id="carOfflineMsg" class="sub">当前车机未安装或未启动 <code>VW_VoiceClimate</code>（:6001）。如需手机控车、空调座椅调节、Siri 控车与下车忘关窗提醒，可在 U 盘「改装设置」勾选安装；「仪表」与「设置」页不受影响。</div>
+      <div class="actions">
+        <button type="button" class="btn sm pri" onclick="loadCarState(true)">重新检测控车服务</button>
+      </div>
     </div>
-    <div id="clusterCards">
+
+    <div id="carOnlineBox">
       <div class="card">
         <h2>
-          <span>左右信息框配置</span>
-          <span id="sizeBadge" class="sub-tag">5/10 项 · 46px 超大字</span>
+          <span>车况快照与忘关提醒</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            <span class="badge ok">行车可用</span>
+            <button type="button" class="btn sm" onclick="loadCarState(true)">刷新</button>
+          </span>
         </h2>
-        <div class="side-bar">
-          <button type="button" class="side-btn on" id="tabSideL">左信息框</button>
-          <button type="button" class="side-btn" id="tabSideR">右信息框</button>
+        <div id="carForgetAlert" class="c-alert"></div>
+        <div class="c-snap">
+          <div class="c-stat" id="csOpenBox"><div class="k">门窗 / 天窗 / 后备箱</div><div class="v" id="csOpen">读取中...</div></div>
+          <div class="c-stat"><div class="k">油量 · 续航</div><div class="v" id="csFuel">--</div></div>
+          <div class="c-stat"><div class="k">车内 / 车外温度</div><div class="v" id="csTemp">--</div></div>
+          <div class="c-stat" id="csTireBox"><div class="k">四轮胎压</div><div class="v" id="csTire">--</div></div>
         </div>
-        <div class="row" style="padding:6px 0 8px">
-          <label id="sideEnableLbl">启用左信息框<span class="sub" id="sideEnableSub">对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条</span></label>
-          <input type="checkbox" id="sideEnable">
-        </div>
-        <div id="selList" class="sel-list"></div>
-        <div class="presets">
-          <button type="button" class="btn sm" data-p="torque,rpm,g,oil,cons">推荐 5 项大字</button>
-          <button type="button" class="btn sm" data-p="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
-          <button type="button" class="btn sm" data-p="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
-          <button type="button" class="btn sm" data-p="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
-          <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
-          <button type="button" class="btn sm dan" data-p="">清空</button>
-        </div>
-        <div class="sub" style="margin:6px 0 4px">共 52 项实车真数据；无空悬车型俯仰/侧倾自动替补为航向/海拔，不上报功率/扭矩自动替补为真实车速/油门/车内温，不显示死 0。</div>
-        <div id="poolWrap"></div>
+        <div id="carOut" class="c-res">就绪：点击下方按钮即可控车（支持行车中副驾便捷操作）</div>
       </div>
 
       <div class="card">
-        <h2>运动条、氛围灯主色与车标参数</h2>
-        <div class="row stack">
-          <label>氛围灯主题主色 (accent)<span class="sub">一键匹配途锐车内氛围灯，仪表信息框顶边、进度条与默认 v23 皮肤同步变色</span></label>
-          <div class="sw-row" id="accSw">
-            <button type="button" class="sw" data-acc="#22d3ee"><i style="background:#22d3ee"></i>冰川青</button>
-            <button type="button" class="sw" data-acc="#e6be00"><i style="background:#e6be00"></i>香槟金</button>
-            <button type="button" class="sw" data-acc="#d926ef"><i style="background:#d926ef"></i>电光紫</button>
-            <button type="button" class="sw" data-acc="#3b82f6"><i style="background:#3b82f6"></i>R 蓝</button>
-            <button type="button" class="sw" data-acc="#ff453a"><i style="background:#ff453a"></i>赛道红</button>
-            <button type="button" class="sw" data-acc="#30d158"><i style="background:#30d158"></i>极光绿</button>
-            <input type="color" id="accent" value="#22d3ee" style="width:36px;height:28px;border:1px solid var(--bd);border-radius:8px;background:var(--card2);padding:2px">
-          </div>
+        <h2><span>空调与座椅</span><span id="carAcCur" class="sub" style="margin:0"></span></h2>
+        <div class="t-row">
+          <div class="t-box"><div class="tl">主驾温度</div><div class="t-ctl"><button type="button" onclick="carStepTemp(1,-0.5)">−</button><span id="tDrv">22.0°</span><button type="button" onclick="carStepTemp(1,0.5)">+</button></div></div>
+          <div class="t-box"><div class="tl">副驾温度</div><div class="t-ctl"><button type="button" onclick="carStepTemp(2,-0.5)">−</button><span id="tPsg">22.0°</span><button type="button" onclick="carStepTemp(2,0.5)">+</button></div></div>
         </div>
-        <div class="row"><label>行内运动刻度进度条<span class="sub">油门条非线性更跟脚、G 值/横摆中心游标、油温/车内温/胎压区间条</span></label><input type="checkbox" id="bars" checked></div>
-        <div class="row"><label>运动条阻尼平滑动画 (smooth)<span class="sub">指数阻尼补间 + 10Hz 遥测，转速/扭矩/G 值条流畅过渡不跳格</span></label><input type="checkbox" id="smooth" checked></div>
-        <div class="row stack">
-          <label>大字导航信息卡<span class="sub">与左框严格等宽对称（295px），可选仅导航弹出或常驻待机框</span></label>
-          <select id="nav_mode">
-            <option value="right">右边框 · 仅导航时弹出（默认）</option>
-            <option value="right_always">右边框 · 常驻显示（未导航显示待机框）</option>
-            <option value="left">左边框 · 仅导航时弹出</option>
-            <option value="left_always">左边框 · 常驻显示（未导航显示待机框）</option>
-            <option value="off">关闭</option>
-          </select>
-        </div>
-        <div class="row"><label>高德车标自动居中 (amap_turn)<span class="sub">仅对高德导航生效，自动把偏移车标拉回时钟下方（推荐开启）</span></label><input type="checkbox" id="amap_turn" checked></div>
-        <div class="row"><label>地图常驻上移 (0~90)<span class="sub">默认 35；车标被底部驾驶辅助图案挡住时调大</span></label><input type="number" id="car_up" min="0" max="90"></div>
-        <div class="row"><label>开 ACC 时再上移 (0~90)<span class="sub">默认 55；与地图常驻上移合计最多 90</span></label><input type="number" id="acc_up" min="0" max="90"></div>
-        <div class="row" style="padding:4px 0 8px;border-top:none"><span id="carUpSumHint" class="sub" style="margin:0;color:var(--acc);font-weight:600">当前合计 90 / 90（还可再调 0）；两项相加最多 90，调高一项超限时另一项自动让位</span></div>
-        <div class="row"><label>预计到达时区偏移 (nav_tz)<span class="sub">北京时间填 8</span></label><input type="number" id="nav_tz" min="-12" max="14"></div>
-        <div class="row"><label>背景不透明度 (0~255)</label><input type="number" id="alpha" min="0" max="255"></div>
-        <div class="row"><label>油箱容积 (升，0=百分比)<span class="sub">中规燃油 90 / 中规 eHybrid 76 / 欧规标配 75</span></label><input type="number" id="tank_l" min="0" max="200"></div>
-        <div class="row"><label>横向 G 符号反转</label><input type="checkbox" id="lat_flip"></div>
-        <div class="row">
-          <label>Trip 起点总里程 (km)<span class="sub">Trip = 总里程 - 起点</span></label>
-          <div style="display:flex;gap:6px;align-items:center">
-            <input type="number" step="0.1" id="trip_base" style="width:105px">
-            <button class="btn sm" type="button" id="btnZeroTrip">设为当前</button>
-          </div>
-        </div>
-        <div class="actions">
-          <button class="btn pri write-act" type="button" id="btnSaveDash" style="width:100%">保存并立即刷新仪表</button>
+        <div class="c-g3">
+          <button type="button" class="c-btn" id="btnHvac" onclick="carTogAc('hvac_on',!CAR.hvacOn)">空调开关</button>
+          <button type="button" class="c-btn" id="btnDef" onclick="carTogAc('defrost',!CAR.defrostOn)">前挡除雾</button>
+          <button type="button" class="c-btn" id="btnRDef" onclick="carTogAc('rear_defrost',!CAR.rearDefrostOn)">后挡除雾</button>
+          <button type="button" class="c-btn" id="btnDHeat" onclick="carCycSeat('drv_seat_heat',CAR.drvSeatHeat)">主驾加热<small id="sDHeat">关</small></button>
+          <button type="button" class="c-btn" id="btnPHeat" onclick="carCycSeat('psg_seat_heat',CAR.psgSeatHeat)">副驾加热<small id="sPHeat">关</small></button>
+          <button type="button" class="c-btn hide" id="btnSwh" onclick="carCycSeat('swh',CAR.swhLevel)">方向盘加热<small id="sSwh">关</small></button>
+          <button type="button" class="c-btn hide" id="btnDVent" onclick="carCycSeat('drv_seat_vent',CAR.drvSeatVent)">主驾通风<small id="sDVent">关</small></button>
+          <button type="button" class="c-btn hide" id="btnPVent" onclick="carCycSeat('psg_seat_vent',CAR.psgSeatVent)">副驾通风<small id="sPVent">关</small></button>
+          <button type="button" class="c-btn hide" id="btnDMsg" onclick="carExt('drv_massage',CAR.drvMassageOn?'0':'2')">主驾按摩<small id="sDMsg">关</small></button>
+          <button type="button" class="c-btn hide" id="btnPMsg" onclick="carExt('psg_massage',CAR.psgMassageOn?'0':'2')">副驾按摩<small id="sPMsg">关</small></button>
         </div>
       </div>
 
       <div class="card">
-        <h2>宽画布设置（cl.conf，需重连 CarPlay 生效）</h2>
+        <h2><span>驾驶模式与仪表切换</span><span id="dmCur" class="sub" style="margin:0"></span></h2>
+        <div class="c-g2" style="margin-bottom:8px">
+          <button type="button" class="c-btn pri" id="btnDmNext" onclick="carExt('drive_mode_next','1')">切换驾驶模式<small>顺序循环下一档</small></button>
+          <button type="button" class="c-btn pri" onclick="carExt('toggle_map','1')">切换仪表地图<small>CarPlay ↔ 原车</small></button>
+        </div>
+        <div class="c-g4" id="dmBar">
+          <button type="button" class="c-btn" data-dm="eco" onclick="carExt('drive_mode','eco')">经济</button>
+          <button type="button" class="c-btn" data-dm="comfort" onclick="carExt('drive_mode','comfort')">舒适</button>
+          <button type="button" class="c-btn" data-dm="normal" onclick="carExt('drive_mode','normal')">标准</button>
+          <button type="button" class="c-btn" data-dm="sport" onclick="carExt('drive_mode','sport')">运动</button>
+          <button type="button" class="c-btn" data-dm="offroad" onclick="carExt('drive_mode','offroad')">越野</button>
+          <button type="button" class="c-btn hide" data-dm="snow" onclick="carExt('drive_mode','snow')">雪地</button>
+          <button type="button" class="c-btn hide" data-dm="individual" onclick="carExt('drive_mode','individual')">个性</button>
+        </div>
+      </div>
+
+      <div class="card hide" id="secAmb">
+        <h2><span>30 色氛围灯</span><span id="ambCur" class="sub" style="margin:0"></span></h2>
+        <div class="c-g3">
+          <button type="button" class="c-btn" id="btnAmbOn" onclick="carExt('ambient_on',CAR.ambientOn?'0':'1')">氛围灯开关</button>
+          <button type="button" class="c-btn" onclick="carExt('ambient_brightness_delta','-20')">调暗 −20%</button>
+          <button type="button" class="c-btn" onclick="carExt('ambient_brightness_delta','20')">调亮 +20%</button>
+        </div>
+        <div class="amb-dots">
+          <button type="button" class="amb-dot" style="background:#38bdf8" title="冰川蓝" onclick="carExt('ambient_color','冰蓝')"></button>
+          <button type="button" class="amb-dot" style="background:#ef4444" title="烈焰红" onclick="carExt('ambient_color','红色')"></button>
+          <button type="button" class="amb-dot" style="background:#f97316" title="暖橙色" onclick="carExt('ambient_color','暖橙色')"></button>
+          <button type="button" class="amb-dot" style="background:#22c55e" title="翡翠绿" onclick="carExt('ambient_color','绿色')"></button>
+          <button type="button" class="amb-dot" style="background:#a855f7" title="魅紫色" onclick="carExt('ambient_color','紫色')"></button>
+          <button type="button" class="amb-dot" style="background:#fef3c7" title="暖白色" onclick="carExt('ambient_color','暖白')"></button>
+        </div>
+      </div>
+
+      <div class="card hide" id="secChassis">
+        <h2><span>空悬 · 抬头显示 · 自动启停</span></h2>
+        <div class="c-g2">
+          <button type="button" class="c-btn hide" id="btnSusp" onclick="carExt('suspension_lift',CAR.suspensionLiftOn?'0':'1')">空气悬挂最高<small id="sSusp">标准高度</small></button>
+          <button type="button" class="c-btn hide" id="btnSuspLoad" onclick="carExt('suspension_loading',CAR.suspensionLoadingOn?'0':'1')">空气悬挂最低<small id="sSuspLoad">标准高度</small></button>
+          <button type="button" class="c-btn hide" id="btnHud" onclick="carExt('hud_on',CAR.hudOn?'0':'1')">抬头显示<small id="sHud">状态</small></button>
+          <button type="button" class="c-btn hide" id="btnHudSnow" onclick="carExt('hud_snow',CAR.hudSnowMode?'0':'1')">抬头显示雪地<small id="sHudSnow">默认</small></button>
+          <button type="button" class="c-btn hide" id="btnSS" onclick="carExt('start_stop_off',CAR.startStopOff?'0':'1')">自动启停<small id="sSS">状态</small></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>一句话控车指令</span></h2>
+        <div class="vrow">
+          <input type="text" id="carQ" placeholder="例如：主驾24度、氛围灯换暖橙色、报胎压">
+          <button type="button" class="btn pri" id="btnCarVoice">执行</button>
+        </div>
+      </div>
+
+      <details class="opt-card">
+        <summary><span>一键导入 2 条 iPhone 快捷指令（Siri 控车 · 下车查车）</span><span class="sub" style="margin:0">展开</span></summary>
+        <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/ai','途锐全车AI控车.shortcut',this)">
+          <b>1. 途锐全车 AI 控车</b>
+          <span>一句话同时调温、按摩、氛围灯、空悬、报胎压</span>
+        </button>
+        <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/snapshot','途锐下车查车快照.shortcut',this)">
+          <b>2. 途锐下车查车快照</b>
+          <span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压并强提醒忘关窗/天窗/后备箱</span>
+        </button>
+        <div class="sub" style="margin-top:8px">点击下载后，在 Safari 地址栏蓝箭头点文件名 →「添加快捷指令」即可。既有 <code>:6001</code> 快捷指令地址依然完全兼容。</div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: 仪表（皮肤切换 / 左右信息框 / 实时行车副屏） ==================== -->
+  <section id="p-dash" class="pane">
+    <div id="dashTopCards">
+      <div id="noClusterNote" class="card" style="display:none">
+        <h2>未检测到途锐仪表模块</h2>
+        <div class="sub">当前车机未安装途锐仪表地图与信息框模块（其它 MH2p 车型或仅安装了无线控制台）。可切换到「控车」或「设置」页使用。</div>
+      </div>
+
+      <div id="clusterCards">
+        <div class="card">
+          <h2>
+            <span>仪表皮肤与越野视图</span>
+            <span class="sub-tag">方向盘上下键直切</span>
+          </h2>
+          <div id="v23NetStatus" class="sub" style="margin-bottom:8px">方向盘按键已统一：上下键（▲/▼）直接切皮肤（含内置越野仪表）· 双击 OK 键 0 延迟切原车地图。</div>
+          <div id="v23ThemeBar" class="actions" style="margin:0 0 8px;display:none"></div>
+          <div class="actions" style="margin-top:6px">
+            <button class="btn sm pri write-act" type="button" onclick="doAct('toggle_map')">切换仪表地图 (CarPlay ↔ 原车)</button>
+            <button class="btn sm write-act" type="button" id="btnOffroadPreviewDash" onclick="toggleOffroadPreview()">越野仪表预览</button>
+          </div>
+          <details style="margin-top:10px;border-top:1px solid var(--bd);padding-top:10px">
+            <summary style="cursor:pointer;font-size:13px;font-weight:650;color:var(--mut)">展开：上传自定义皮肤（热试跑 / 固化保存 my_theme.js）</summary>
+            <div class="sub" style="margin:8px 0">支持停车内存热试跑（0 次闪存写）或固化保存 <code>my_theme.js</code>（最大 128 KB），也支持黑胶音乐皮肤等双主题包。</div>
+            <input type="file" id="v23ThemeFile" accept=".js,.txt">
+            <div class="actions">
+              <button class="btn pri write-act" type="button" id="btnThemeLive">内存热试跑（0写闪存）</button>
+              <button class="btn write-act" type="button" id="btnThemeSave">固化保存到车机</button>
+              <button class="btn dan write-act" type="button" id="btnThemeReset">恢复内置默认经典</button>
+            </div>
+            <div id="v23ThemeMsg" class="sub" style="margin-top:8px"></div>
+          </details>
+          <div class="slot-ext" id="wallpaperSlot">
+            <span>🖼 仪表待机壁纸选图（预留扩展位）</span>
+            <span class="badge">规划中</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>左右信息框配置</span>
+            <span id="sizeBadge" class="sub-tag">5/10 项 · 46px 超大字</span>
+          </h2>
+          <div class="side-bar">
+            <button type="button" class="side-btn on" id="tabSideL">左信息框</button>
+            <button type="button" class="side-btn" id="tabSideR">右信息框</button>
+          </div>
+          <div class="row" style="padding:6px 0 8px">
+            <label id="sideEnableLbl">启用左信息框<span class="sub" id="sideEnableSub">对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条</span></label>
+            <input type="checkbox" id="sideEnable">
+          </div>
+          <div id="selList" class="sel-list"></div>
+          <div class="presets">
+            <button type="button" class="btn sm" data-p="torque,rpm,g,oil,cons">推荐 5 项大字</button>
+            <button type="button" class="btn sm" data-p="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
+            <button type="button" class="btn sm" data-p="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
+            <button type="button" class="btn sm" data-p="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
+            <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
+            <button type="button" class="btn sm dan" data-p="">清空</button>
+          </div>
+          <div class="sub" style="margin:6px 0 4px">共 52 项实车真数据；无空悬自动替补航向/海拔，不上报功率/扭矩自动替补真车速/油门/车内温。</div>
+          <div id="poolWrap"></div>
+        </div>
+
+        <div class="card">
+          <h2>氛围灯主色、导航卡与车标位置</h2>
+          <div class="row stack">
+            <label>氛围灯主题主色 (accent)<span class="sub">一键匹配途锐车内氛围灯，信息框顶边与进度条同步变色</span></label>
+            <div class="sw-row" id="accSw">
+              <button type="button" class="sw" data-acc="#22d3ee"><i style="background:#22d3ee"></i>冰川青</button>
+              <button type="button" class="sw" data-acc="#e6be00"><i style="background:#e6be00"></i>香槟金</button>
+              <button type="button" class="sw" data-acc="#d926ef"><i style="background:#d926ef"></i>电光紫</button>
+              <button type="button" class="sw" data-acc="#3b82f6"><i style="background:#3b82f6"></i>R 蓝</button>
+              <button type="button" class="sw" data-acc="#ff453a"><i style="background:#ff453a"></i>赛道红</button>
+              <button type="button" class="sw" data-acc="#30d158"><i style="background:#30d158"></i>极光绿</button>
+              <input type="color" id="accent" value="#22d3ee" style="width:36px;height:28px;border:1px solid var(--bd);border-radius:8px;background:var(--card2);padding:2px">
+            </div>
+          </div>
+          <div class="row"><label>行内运动刻度进度条<span class="sub">油门条非线性更跟脚、G 值/横摆中心游标、油温/胎压区间条</span></label><input type="checkbox" id="bars" checked></div>
+          <div class="row"><label>运动条阻尼平滑动画 (smooth)<span class="sub">指数阻尼补间 + 10Hz 遥测，流畅过渡不跳格</span></label><input type="checkbox" id="smooth" checked></div>
+          <div class="row stack">
+            <label>大字导航信息卡<span class="sub">与左框严格等宽对称（295px），可选仅导航弹出或常驻待机框</span></label>
+            <select id="nav_mode">
+              <option value="right">右边框 · 仅导航时弹出（默认）</option>
+              <option value="right_always">右边框 · 常驻显示（未导航显示待机框）</option>
+              <option value="left">左边框 · 仅导航时弹出</option>
+              <option value="left_always">左边框 · 常驻显示（未导航显示待机框）</option>
+              <option value="off">关闭</option>
+            </select>
+          </div>
+          <div class="row"><label>高德车标自动居中 (amap_turn)<span class="sub">仅对高德导航生效，自动把偏移车标拉回时钟下方（推荐开启）</span></label><input type="checkbox" id="amap_turn" checked></div>
+          <div class="row"><label>地图常驻上移 (0~150)<span class="sub">默认 35；0~90 纯无损裁剪，91~150 启用高德极简蓝点柔化上移</span></label><input type="number" id="car_up" min="0" max="150"></div>
+          <div class="row"><label>开 ACC 时再上移 (0~90)<span class="sub">默认 55；与地图常驻上移合计最多 150</span></label><input type="number" id="acc_up" min="0" max="90"></div>
+          <div class="row" style="padding:4px 0 8px;border-top:none"><span id="carUpSumHint" class="sub" style="margin:0;color:var(--acc);font-weight:600">当前合计 90 / 150（还可再调 60）· 90 以内纯无损裁剪</span></div>
+          <div class="row"><label>预计到达时区偏移 (nav_tz)<span class="sub">北京时间填 8</span></label><input type="number" id="nav_tz" min="-12" max="14"></div>
+          <div class="row"><label>背景不透明度 (0~255)</label><input type="number" id="alpha" min="0" max="255"></div>
+          <div class="row"><label>油箱容积 (升，0=百分比)<span class="sub">中规燃油 90 / 中规 eHybrid 76 / 欧规 75</span></label><input type="number" id="tank_l" min="0" max="200"></div>
+          <div class="row"><label>横向 G 符号反转</label><input type="checkbox" id="lat_flip"></div>
+          <div class="row">
+            <label>Trip 起点总里程 (km)<span class="sub">Trip = 总里程 - 起点</span></label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="number" step="0.1" id="trip_base" style="width:105px">
+              <button class="btn sm" type="button" id="btnZeroTrip">设为当前</button>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn pri write-act" type="button" id="btnSaveDash" style="width:100%">保存并立即刷新仪表</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <details id="liveDetails" class="opt-card">
+      <summary><span>实时行车副屏（实车遥测 · 行车可用）</span><span id="lvState" class="badge warn">点击展开</span></summary>
+      <div class="bento-bar">
+        <span id="lvHint" class="sub" style="margin:0">展开后自动读取 4Hz 实车总线（只读），支持手机/平板全屏副屏</span>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn sm" id="btnLvDemo">模拟演示</button>
+          <button type="button" class="btn sm pri" id="btnLvFs">全屏副屏</button>
+        </div>
+      </div>
+      <div class="bento-grid" id="lvGrid">
+        <div class="bcard">
+          <div class="bcard-hd"><span>真实车速 · 转速</span><span class="bcard-tag" id="lvSpdSub">表显 --</span></div>
+          <div class="b-hero">
+            <div><span class="b-spd" id="lvRspd">--</span> <span style="color:var(--b-mut);font-size:14px">km/h</span></div>
+            <div class="b-gear" id="lvGear">-</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--b-mut)"><span>发动机转速</span><b id="lvRpm" style="color:var(--b-ink)">-- rpm</b></div>
+          <div class="b-trk"><div class="b-fill" id="lvRpmBar" style="width:0%"></div></div>
+          <div class="b-kv">
+            <div class="b-mini"><div class="k">油门开度</div><div class="v" id="lvPed">--%</div><div class="b-trk" style="margin-top:5px;height:5px"><div class="b-fill" id="lvPedBar" style="width:0%"></div></div></div>
+            <div class="b-mini"><div class="k">制动油压</div><div class="v" id="lvBrk">-- bar</div><div class="b-trk" style="margin-top:5px;height:5px"><div class="b-fill red" id="lvBrkBar" style="width:0%"></div></div></div>
+          </div>
+          <div class="b-kv" id="lvPwrRow">
+            <div class="b-mini"><div class="k">实时功率</div><div class="v" id="lvPwr">-- kW</div></div>
+            <div class="b-mini"><div class="k">实时扭矩</div><div class="v" id="lvTq">-- Nm</div></div>
+          </div>
+          <div class="b-mini" style="display:flex;justify-content:space-between;align-items:center">
+            <div><div class="k">0–100 km/h 加速纪录</div><div style="font-size:11px;color:var(--ok)">基于真实车速精准计时</div></div>
+            <div class="v" id="lvT100" style="font-size:21px">-- s</div>
+          </div>
+        </div>
+        <div class="bcard">
+          <div class="bcard-hd"><span>四轮胎压与独立轮速</span><span class="bcard-tag" id="lvSteer">转向 0°</span></div>
+          <div class="b-whl">
+            <div class="b-mini"><div class="k">左前 FL</div><div class="v" id="lvTpFl">-- bar</div><div class="k" id="lvWsFl" style="margin-top:2px">轮速 -- km/h</div></div>
+            <div class="b-mini"><div class="k">右前 FR</div><div class="v" id="lvTpFr">-- bar</div><div class="k" id="lvWsFr" style="margin-top:2px">轮速 -- km/h</div></div>
+            <div class="b-mini"><div class="k">左后 RL</div><div class="v" id="lvTpRl">-- bar</div><div class="k" id="lvWsRl" style="margin-top:2px">轮速 -- km/h</div></div>
+            <div class="b-mini"><div class="k">右后 RR</div><div class="v" id="lvTpRr">-- bar</div><div class="k" id="lvWsRr" style="margin-top:2px">轮速 -- km/h</div></div>
+          </div>
+          <div class="bcard-hd" style="margin-top:2px"><span>G 值动态与横摆角速度</span><span class="bcard-tag" id="lvYaw">0.0 °/s</span></div>
+          <div class="b-gbox">
+            <div class="b-gdisc"><div class="b-gdot" id="lvGdot"></div></div>
+            <div style="flex:1;display:flex;flex-direction:column;gap:5px;font-size:12.5px">
+              <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">合 G / 峰值</span><b id="lvGval">-- / -- g</b></div>
+              <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">纵 / 横向 G</span><b id="lvGxy">-- / -- g</b></div>
+              <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">瞬时油耗</span><b id="lvCons">--</b></div>
+            </div>
+          </div>
+        </div>
+        <div class="bcard">
+          <div class="bcard-hd"><span>姿态 · 热管理</span><span class="bcard-tag" id="lvFuel">-- L · -- km</span></div>
+          <div class="b-kv">
+            <div class="b-mini"><div class="k">俯仰角</div><div class="v" id="lvPit">--°</div></div>
+            <div class="b-mini"><div class="k">侧倾角</div><div class="v" id="lvRol">--°</div></div>
+            <div class="b-mini"><div class="k">海拔</div><div class="v" id="lvAlt">-- m</div></div>
+            <div class="b-mini"><div class="k">真航向角</div><div class="v" id="lvHdg">--°</div></div>
+          </div>
+          <div class="b-t3">
+            <div class="b-mini"><div class="k">机油</div><div class="v" id="lvOil">--°C</div></div>
+            <div class="b-mini"><div class="k">变速箱</div><div class="v" id="lvGbt">--°C</div></div>
+            <div class="b-mini"><div class="k">冷却液</div><div class="v" id="lvCool">--°C</div></div>
+          </div>
+          <div class="b-kv">
+            <div class="b-mini"><div class="k">车内温度</div><div class="v" id="lvCab">--°C</div></div>
+            <div class="b-mini"><div class="k">车外温度</div><div class="v" id="lvOut">--°C</div></div>
+          </div>
+          <div class="b-flags">
+            <div class="b-flg" id="lvFHot"><span>热告警</span><b>正常</b></div>
+            <div class="b-flg" id="lvFAcc"><span>ACC</span><b>待命</b></div>
+            <div class="b-flg" id="lvFKd"><span>KickDown</span><b>待命</b></div>
+            <div class="b-flg" id="lvFCst"><span>空挡滑行</span><b>关闭</b></div>
+            <div class="b-flg" id="lvFEsp"><span>ESP</span><b>护航</b></div>
+            <div class="b-flg" id="lvFHdc"><span>HDC</span><b>待命</b></div>
+          </div>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- ==================== TAB 3: 设置（高频开关 + OTA + 折叠「高级与排障」） ==================== -->
+  <section id="p-set" class="pane">
+    <div id="ctrlAssist" class="card">
+      <h2>原车便利增强<span class="sub-tag">自动识别硬件</span></h2>
+      <div class="row" id="row_auto_ss_off"><label>每次点火自动关闭自动启停 (auto_ss_off)<span class="sub" id="ssHint">每次点火静默关闭一次，不与手动重开打架；无启停自动跳过</span></label><input type="checkbox" id="tg_auto_ss_off" class="write-act" onchange="doToggle('auto_ss_off',this.checked)"></div>
+      <div class="row" id="row_turn_360_on"><label>低速转向联动原厂 360 全景 (turn_360_on)<span class="sub" id="p360Hint">低速打转向灯自动开 360，交由原厂超速/手动自退；无 360 自动跳过</span></label><input type="checkbox" id="tg_turn_360_on" class="write-act" onchange="doToggle('turn_360_on',this.checked)"></div>
+      <div class="row" id="row_radar_360_on"><label>雷达近距联动原厂 360 全景 (radar_360_on)<span class="sub" id="r360Hint">低速前进挡前/前侧雷达报警发声自动开 360，交由原厂自退；无 360 自动跳过</span></label><input type="checkbox" id="tg_radar_360_on" class="write-act" onchange="doToggle('radar_360_on',this.checked)"></div>
+    </div>
+
+    <div id="ctrlToggles" class="card">
+      <h2>仪表与弹窗开关</h2>
+      <div class="sub" style="margin:-2px 0 8px">方向盘按键已统一：<b>上下键（▲/▼）直接切皮肤（含越野仪表）· 双击 OK 键 0 延迟切原车地图</b>（自动越野页下双击 OK 退回地图，原车地图下上下键照常缩放）。</div>
+      <div class="row cl-only" id="row_offroad_auto"><label>越野模式自动展开越野仪表 (offroad_auto)<span class="sub" id="offroadHint">旋钮切越野/雪地/沙地模式自动展开纯黑原厂风越野仪表（倾角/空悬/托森四驱/胎压/热管理，双击 OK 临时退回）</span></label><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" class="btn sm write-act" id="btnOffroadPreview" onclick="toggleOffroadPreview()">预览</button><input type="checkbox" id="tg_offroad_auto" class="write-act" onchange="doToggle('offroad_auto',this.checked)"></div></div>
+      <div class="row cl-only"><label>v23 皮肤引擎 (v23_mode)<span class="sub">30fps 双纹理稳态，支持内置越野仪表与自定义皮肤，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
+      <div class="row cl-only" id="row_v23_idle"><label>无地图流 / 断联待机皮肤 (v23_idle)<span class="sub" id="v23IdleHint">未连 CarPlay 时显示待机皮肤；开启自动联动启用 v23 皮肤引擎</span></label><input type="checkbox" id="tg_v23_idle" class="write-act" onchange="doToggle('v23_idle',this.checked)"></div>
+      <div class="row cl-only" id="row_dash_overlay"><label>原车地图透明叠加信息框 (dash_overlay)<span class="sub" id="dashOverlayHint">未连 CarPlay 时在原车仪表地图上透明浮显左右信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常）</span></label><input type="checkbox" id="tg_dash_overlay" class="write-act" onchange="doToggle('dash_overlay',this.checked)"></div>
+      <div class="row cl-only" id="row_dash_overlay_native"><label>连 CarPlay 双击切原车也叠信息框 (dash_overlay_native)<span class="sub" id="dashOverlayNativeHint">连 CarPlay 时双击 OK 切原车地图也透明叠加左右信息框（默认关闭，开启自动联动启用上方透明信息框；<b>开启后双击切换会有约 1.5～2 秒延迟</b>）</span></label><input type="checkbox" id="tg_dash_overlay_native" class="write-act" onchange="doToggle('dash_overlay_native',this.checked)"></div>
+      <div class="row cl-only"><label>方向盘语音键短按唤 Siri (siri_short)<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响）</span></label><input type="checkbox" id="tg_siri_short" class="write-act" onchange="doToggle('siri_short',this.checked)"></div>
+      <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截众行家主用户提示框（勾上约 5 秒生效）</span></label><input type="checkbox" id="tg_no_online_main_user" class="write-act" onchange="doToggle('no_online_main_user',this.checked)"></div>
+    </div>
+
+    <div class="card">
+      <h2>无线升级 (OTA)<span id="otaVerBadge" class="sub-tag">__TOUAREG_VERSION__</span></h2>
+      <div class="sub" style="margin-bottom:8px">上传官方 <code>touareg-ota-*.tar</code>（最大 6 MB），先在内存校验 Ed25519 数字签名与 SHA-256 并自动备份旧版，通过后落盘。</div>
+      <input type="file" id="otaFile" accept=".tar">
+      <div class="actions">
+        <button class="btn pri write-act" type="button" id="btnOtaUpload">验签并安装升级包</button>
+        <button class="btn dan write-act" type="button" onclick="confirmReboot()">软重启车机</button>
+      </div>
+      <div id="otaMsg" class="sub" style="margin-top:8px"></div>
+    </div>
+
+    <!-- 默认折叠区：所有工程调试/宽画布/SSH/热点/原始日志/回滚集中沉底 -->
+    <details id="advSection" class="opt-card">
+      <summary><span>⚙ 高级与排障</span><span class="sub" style="margin:0">宽画布 · SSH · 热点 · 日志 · 回滚</span></summary>
+
+      <div class="adv-sub cl-only-blk" id="advWideBlk">
+        <h3>宽画布参数（cl.conf，需重连 CarPlay 生效）</h3>
         <div class="row"><label>启用宽画布 (wide=2688, view=85)<span class="sub">视野更远、高德导航本地平移居中</span></label><input type="checkbox" id="wide_on"></div>
         <div class="row"><label>画布宽度 wide (1920~2880)</label><input type="number" id="cl_wide" min="1920" max="2880" placeholder="2688"></div>
         <div class="row"><label>视野比例 view (60~100)</label><input type="number" id="cl_view" min="60" max="100" placeholder="85"></div>
         <div class="actions">
-          <button class="btn pri write-act" type="button" id="btnSaveCl">保存 cl.conf</button>
-          <button class="btn write-act" type="button" onclick="doAct('restart_carplay',this)">重连 CarPlay</button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="p-live" class="pane">
-    <div class="bento-bar">
-      <div>
-        <span id="lvState" class="badge warn">等待车机实时数据</span>
-        <span id="lvHint" class="sub" style="display:inline;margin-left:6px">实时读取实车总线，行车可用（只读）</span>
-      </div>
-      <div style="display:flex;gap:6px">
-        <button type="button" class="btn sm" id="btnLvDemo">模拟演示</button>
-        <button type="button" class="btn sm pri" id="btnLvFs">全屏副屏</button>
-      </div>
-    </div>
-    <div class="bento-grid" id="lvGrid">
-      <div class="bcard">
-        <div class="bcard-hd"><span>真实无虚高车速 · 转速</span><span class="bcard-tag" id="lvSpdSub">表显 --</span></div>
-        <div class="b-hero">
-          <div><span class="b-spd" id="lvRspd">--</span> <span style="color:var(--b-mut);font-size:14px">km/h</span></div>
-          <div class="b-gear" id="lvGear">-</div>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--b-mut)"><span>发动机转速</span><b id="lvRpm" style="color:var(--b-ink)">-- rpm</b></div>
-        <div class="b-trk"><div class="b-fill" id="lvRpmBar" style="width:0%"></div></div>
-        <div class="b-kv">
-          <div class="b-mini"><div class="k">油门开度</div><div class="v" id="lvPed">--%</div><div class="b-trk" style="margin-top:5px;height:5px"><div class="b-fill" id="lvPedBar" style="width:0%"></div></div></div>
-          <div class="b-mini"><div class="k">制动油压</div><div class="v" id="lvBrk">-- bar</div><div class="b-trk" style="margin-top:5px;height:5px"><div class="b-fill red" id="lvBrkBar" style="width:0%"></div></div></div>
-        </div>
-        <div class="b-kv" id="lvPwrRow">
-          <div class="b-mini"><div class="k">实时功率</div><div class="v" id="lvPwr">-- kW</div></div>
-          <div class="b-mini"><div class="k">实时扭矩</div><div class="v" id="lvTq">-- Nm</div></div>
-        </div>
-        <div class="b-mini" style="display:flex;justify-content:space-between;align-items:center">
-          <div><div class="k">0–100 km/h 加速纪录</div><div style="font-size:11px;color:var(--ok)">基于真实车速精准计时</div></div>
-          <div class="v" id="lvT100" style="font-size:22px">-- s</div>
+          <button class="btn sm pri write-act" type="button" id="btnSaveCl">保存 cl.conf</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('restart_carplay')">重连 CarPlay</button>
         </div>
       </div>
 
-      <div class="bcard">
-        <div class="bcard-hd"><span>四轮胎压与独立轮速</span><span class="bcard-tag" id="lvSteer">转向 0°</span></div>
-        <div class="b-whl">
-          <div class="b-mini"><div class="k">左前 FL</div><div class="v" id="lvTpFl">-- bar</div><div class="k" id="lvWsFl" style="margin-top:2px">轮速 -- km/h</div></div>
-          <div class="b-mini"><div class="k">右前 FR</div><div class="v" id="lvTpFr">-- bar</div><div class="k" id="lvWsFr" style="margin-top:2px">轮速 -- km/h</div></div>
-          <div class="b-mini"><div class="k">左后 RL</div><div class="v" id="lvTpRl">-- bar</div><div class="k" id="lvWsRl" style="margin-top:2px">轮速 -- km/h</div></div>
-          <div class="b-mini"><div class="k">右后 RR</div><div class="v" id="lvTpRr">-- bar</div><div class="k" id="lvWsRr" style="margin-top:2px">轮速 -- km/h</div></div>
-        </div>
-        <div class="bcard-hd" style="margin-top:2px"><span>G 值动态与横摆角速度</span><span class="bcard-tag" id="lvYaw">0.0 °/s</span></div>
-        <div class="b-gbox">
-          <div class="b-gdisc"><div class="b-gdot" id="lvGdot"></div></div>
-          <div style="flex:1;display:flex;flex-direction:column;gap:5px;font-size:12.5px">
-            <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">合 G / 峰值</span><b id="lvGval">-- / -- g</b></div>
-            <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">纵 / 横向 G</span><b id="lvGxy">-- / -- g</b></div>
-            <div style="display:flex;justify-content:space-between"><span style="color:var(--b-mut)">瞬时油耗</span><b id="lvCons">--</b></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="bcard">
-        <div class="bcard-hd"><span>姿态 · 热管理</span><span class="bcard-tag" id="lvFuel">-- L · -- km</span></div>
-        <div class="b-kv">
-          <div class="b-mini"><div class="k">俯仰角</div><div class="v" id="lvPit">--°</div></div>
-          <div class="b-mini"><div class="k">侧倾角</div><div class="v" id="lvRol">--°</div></div>
-          <div class="b-mini"><div class="k">海拔</div><div class="v" id="lvAlt">-- m</div></div>
-          <div class="b-mini"><div class="k">真航向角</div><div class="v" id="lvHdg">--°</div></div>
-        </div>
-        <div class="b-t3">
-          <div class="b-mini"><div class="k">机油</div><div class="v" id="lvOil">--°C</div></div>
-          <div class="b-mini"><div class="k">变速箱</div><div class="v" id="lvGbt">--°C</div></div>
-          <div class="b-mini"><div class="k">冷却液</div><div class="v" id="lvCool">--°C</div></div>
-        </div>
-        <div class="b-kv">
-          <div class="b-mini"><div class="k">车内温度</div><div class="v" id="lvCab">--°C</div></div>
-          <div class="b-mini"><div class="k">车外温度</div><div class="v" id="lvOut">--°C</div></div>
-        </div>
-        <div class="b-flags">
-          <div class="b-flg" id="lvFHot"><span>热告警</span><b>正常</b></div>
-          <div class="b-flg" id="lvFAcc"><span>ACC</span><b>待命</b></div>
-          <div class="b-flg" id="lvFKd"><span>KickDown</span><b>待命</b></div>
-          <div class="b-flg" id="lvFCst"><span>空挡滑行</span><b>关闭</b></div>
-          <div class="b-flg" id="lvFEsp"><span>ESP</span><b>护航</b></div>
-          <div class="b-flg" id="lvFHdc"><span>HDC</span><b>待命</b></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="p-ctrl" class="pane">
-    <div id="ctrlAssist" class="card">
-      <h2>原车便利增强<span class="sub-tag">默认关闭 · 自动识别硬件</span></h2>
-      <div class="row" id="row_auto_ss_off"><label>开机自动关闭自动启停 (auto_ss_off)<span class="sub" id="ssHint">冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过</span></label><input type="checkbox" id="tg_auto_ss_off" onchange="doToggle('auto_ss_off',this.checked)"></div>
-      <div class="row" id="row_turn_360_on"><label>低速转向联动原厂 360 全景 (turn_360_on)<span class="sub" id="p360Hint">低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过</span></label><input type="checkbox" id="tg_turn_360_on" onchange="doToggle('turn_360_on',this.checked)"></div>
-      <div class="row" id="row_radar_360_on"><label>雷达近距红区联动原厂 360 全景 (radar_360_on)<span class="sub" id="r360Hint">前进挡低速行进（0.5–12 km/h）遇前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹，无 360 自动跳过</span></label><input type="checkbox" id="tg_radar_360_on" onchange="doToggle('radar_360_on',this.checked)"></div>
-    </div>
-    <div id="ctrlToggles" class="card">
-      <h2>仪表功能开关</h2>
-      <div class="row cl-only"><label>停用仪表地图 (disable)<span class="sub">勾上后下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
-      <div class="row cl-only"><label>方向盘缩放键反向 (zoom_flip)<span class="sub">仪表 CarPlay 地图上下键缩放方向反转（苹果/高德/百度均生效）</span></label><input type="checkbox" id="tg_zoom_flip" class="write-act" onchange="doToggle('zoom_flip',this.checked)"></div>
-      <div class="row cl-only"><label>专注切皮肤模式 (switch_off)<span class="sub">默认关闭（智能切换）：有自定义皮肤时双击 OK 切皮肤、三击切原车，无皮肤时 0 延迟双击切原车；开启后禁用 OK 切原车，双击 OK 0 延迟切皮肤</span></label><input type="checkbox" id="tg_switch_off" class="write-act" onchange="doToggle('switch_off',this.checked)"></div>
-      <div class="row cl-only"><label>方向盘上下键直接切皮肤 (ud_theme)<span class="sub">自定义皮肤下用方向盘上下键（▲/▼）直接切上/下一套皮肤（替代地图缩放，无需双击 OK）；无自定义皮肤或切回原车地图时自动回退正常缩放</span></label><input type="checkbox" id="tg_ud_theme" class="write-act" onchange="doToggle('ud_theme',this.checked)"></div>
-      <div class="row cl-only"><label>方向盘语音键短按唤 Siri（试验，siri_short）<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响；部分固件短按可能同时触发原车语音）</span></label><input type="checkbox" id="tg_siri_short" class="write-act" onchange="doToggle('siri_short',this.checked)"></div>
-      <div class="row cl-only"><label>v23 皮肤引擎 (v23_mode)<span class="sub">默认关闭（稳跑经典直贴通道）；开启后支持黑胶音乐皮肤与自定义皮肤（30fps 双纹理稳态），方向盘默认双击 OK 盲切皮肤、三击切原车，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
-      <div class="row"><label>屏蔽众行家「已注册主用户」弹窗 (no_online_main_user)<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截原厂众行家主用户提示框（需已安装仪表/弹窗屏蔽模块，勾上约 5 秒生效；正常使用众行家服务保持关闭）</span></label><input type="checkbox" id="tg_no_online_main_user" class="write-act" onchange="doToggle('no_online_main_user',this.checked)"></div>
-      <div class="row cl-only"><label>白闪 A/B 排查：10Hz 合成器节拍 (v23_rate10)<span class="sub">将仪表合成器由 30Hz 切回原厂 10Hz（还原 v23.6 历史零闪配置）；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
-      <div class="row cl-only"><label>白闪 A/B 排查：20fps 刷屏节拍 (v23_fps20)<span class="sub">将 GL 仪表刷屏从 30fps 降为 20fps，排查与原车合成器异步撞帧白闪；仅用于白闪排查，开启后点软重启生效，正常无闪保持关闭</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
-      <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">勾选后下次重启跳过全部改装插件，快速回归纯原厂状态排障</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
-    </div>
-    <div class="card">
-      <h2>黑胶音乐皮肤选装 &amp; 自定义皮肤热调试</h2>
-      <div class="warn-box soft" style="display:block;margin-top:0">
-        <b>黑胶音乐皮肤选装说明（默认关闭）</b>：默认保持经典全屏导航 + 原版左右信息框。如需「经典导航地图 + 旋转黑胶唱片 / 光学毛玻璃 / 居中 56px 大字歌词」双主题，可在电脑 U 盘「改装设置」一键勾选选装，或将公开版 <code>vinyl_music_theme.js</code> 在下方热试跑/固化保存。<b>注：受苹果 iAP2 媒体总线固有节拍限制，CarPlay 歌词同步存在约 0.5 秒延迟</b>，行车中方向盘双击 OK 键可随时在地图与黑胶间切换。
-      </div>
-      <div id="v23NetStatus" class="sub" style="margin-bottom:8px">支持手机停车热试跑（0 次闪存写）或固化保存 <code>my_theme.js</code>（最大 128 KB），以及一键切换多套皮肤。</div>
-      <div id="v23ThemeBar" class="actions" style="margin:0 0 10px;display:none"></div>
-      <input type="file" id="v23ThemeFile" accept=".js,.txt">
-      <div class="actions">
-        <button class="btn pri write-act" type="button" id="btnThemeLive">内存热试跑（0写闪存）</button>
-        <button class="btn write-act" type="button" id="btnThemeSave">固化保存到车机</button>
-        <button class="btn dan write-act" type="button" id="btnThemeReset">恢复内置默认经典</button>
-      </div>
-      <div id="v23ThemeMsg" class="sub" style="margin-top:8px"></div>
-    </div>
-    <div class="card">
-      <h2>离线无线升级 (OTA) &amp; 一键回滚<span id="otaVerBadge" class="sub-tag">__TOUAREG_VERSION__</span></h2>
-      <div class="sub" style="margin-bottom:8px">上传从官方 GitHub Release 下载的 <code>touareg-ota-*.tar</code>（最大 6 MB）。先在内存盘强制校验官方 Ed25519 数字签名与逐文件 SHA-256（未通过验签 0 字节写入闪存），验签通过后再按严格白名单落盘并自动备份本批组件；升级后点下方「软重启车机」生效。</div>
-      <input type="file" id="otaFile" accept=".tar">
-      <div class="actions">
-        <button class="btn pri write-act" type="button" id="btnOtaUpload">验签并安装离线升级包</button>
-        <button class="btn dan write-act" type="button" id="btnOtaRollback" disabled>回滚上一版备份</button>
-      </div>
-      <div id="otaMsg" class="sub" style="margin-top:8px"></div>
-    </div>
-    <div class="card">
-      <h2>快捷运维（仅停车可用）</h2>
-      <div class="actions">
-        <button class="btn pri write-act" type="button" onclick="doAct('toggle_map',this)">切换仪表地图 (CarPlay ↔ 原车)</button>
-        <button class="btn write-act" type="button" onclick="doAct('restart_render',this)">刷新仪表画面</button>
-        <button class="btn write-act" type="button" onclick="doAct('restart_carplay',this)">重连 CarPlay</button>
-        <button class="btn write-act" type="button" onclick="doAct('clear_safe_mode',this)">重置安全模式基线</button>
-        <button class="btn dan write-act" type="button" onclick="confirmReboot(this)">软重启车机 (gem-reset)</button>
-      </div>
-    </div>
-  </section>
-
-  <section id="p-logs" class="pane">
-    <div class="card">
-      <h2>一键脱敏排障诊断包<button class="btn sm" type="button" onclick="loadStatus()">刷新</button></h2>
-      <div class="sub" style="margin-bottom:8px">自动打包版本、安全模式状态、dash.conf/cl.conf、崩溃文件列表与关键日志尾段，并自动脱敏 Wi-Fi 密码、管理口令、SSH 密钥、手机号/VIN，可直接发给 GitHub Issue 或车友群排障。</div>
-      <div class="actions">
-        <button class="btn pri" type="button" id="btnDiagDl">下载脱敏诊断包 (touareg_diag_sanitized.txt)</button>
-      </div>
-    </div>
-    <div class="card">
-      <h2>车机排障日志（/tmp，原始未脱敏）</h2>
-      <div class="warn-box soft" style="display:block;margin-top:0"><b>隐私提醒</b>：下方单文件为车机原始日志，<b>未经脱敏</b>，可能包含当前路名、导航目的地、手机名称或设备 MAC 地址，仅限本人本地查看，<b>请勿直接发到车友群或 GitHub</b>；公开反馈请使用上方「一键脱敏排障诊断包」。</div>
-      <div id="logList" class="sub">加载中...</div>
-    </div>
-    <details class="opt-card">
-      <summary><span>进阶（可选）：行车记录 CSV（U 盘 drive_logs）</span><span class="sub" style="margin:0">点击展开</span></summary>
-      <div class="sub" style="margin:8px 0">绝大多数车主无需此功能。若长期插 U 盘记录 CSV，请务必选用品牌正品 U 盘以降低断电写坏 FAT32 的风险。</div>
-      <div id="driveList" class="sub">加载中...</div>
-    </details>
-  </section>
-
-  <section id="p-dev" class="pane">
-    <div class="card">
-      <h2>
-        <span>临时热点与 SSH</span>
-        <span id="tempDevBadge" class="badge ok">日常零干扰模式</span>
-      </h2>
-      <div id="tempDevDesc" class="sub" style="margin-bottom:10px">
-        日常开机默认不扫手机热点、不改防火墙、不开 SSH，本控制台直接走无线 CarPlay（<code>http://10.174.189.1:8080</code>），根治 10 秒重启后无线 CarPlay 要连多次的问题。仅在需要电脑 SSH 调试时点击下方按钮临时开启 30 分钟，到期或重启车机自动彻底关闭。
-      </div>
-      <div id="tempDevMeta" class="sub" style="margin-bottom:8px"></div>
-      <div id="stockWpaWarn" class="warn-box"></div>
-      <div class="actions">
-        <button class="btn pri write-act" type="button" id="btnTempDevOn" onclick="doAct('temp_dev_on',this)">临时开启热点 / SSH（30 分钟）</button>
-        <button class="btn dan write-act" type="button" id="btnTempDevOff" onclick="doAct('temp_dev_off',this)">立即关闭</button>
-      </div>
-      <div class="row" style="margin-top:12px;border-top:1px solid var(--bd);padding:10px 0 0">
-        <label>开机自动连手机热点（旧版常开模式）<span class="sub">适合插物理 SIM 卡激活商务电话、或使用有线 CarPlay 习惯用热点进 8080 的车主（需先在下方存好至少 1 个热点）；无线 CarPlay 车主保持关闭即可，零干扰</span></label>
-        <input type="checkbox" id="tg_auto_bcm2" class="write-act" onchange="doAutoBcm2(this.checked)">
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>SSH 连接信息</h2>
-      <div id="sshHint" class="sub" style="margin-bottom:8px">使用「改装设置」导出的本车专属 Ed25519 私钥连接（开启上方临时热点/SSH 后生效）：</div>
-      <div id="sshBox" class="code">ssh -i touareg_ed25519 -p 2012 root@touareg.local</div>
-      <div class="actions">
-        <button class="btn sm" type="button" onclick="copyText(document.getElementById('sshBox').textContent)">复制 SSH 命令</button>
-        <button class="btn sm" type="button" onclick="resetPin()">重新输入管理口令</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>新增备用 Wi-Fi 热点（自动兼容 iPhone 弯撇号与中文名）</h2>
-      <div class="sub" style="margin-bottom:8px">支持追加家里地库 Wi-Fi 或另一台手机 WPA2 热点（保存后自动备份原配置，下次重连或重启生效）：</div>
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <input type="text" id="w_ssid" autocomplete="off" placeholder="热点名称（区分大小写，如 MyPhone）">
-        <input type="password" id="w_psk" autocomplete="off" placeholder="WPA2 热点密码（至少 8 位）">
+      <div class="adv-sub">
+        <h3><span>临时热点与 SSH 调试</span><span id="tempDevBadge" class="badge ok">日常零干扰</span></h3>
+        <div id="tempDevMeta" class="sub" style="margin-bottom:6px"></div>
+        <div id="stockWpaWarn" class="warn-box"></div>
         <div class="actions">
-          <button class="btn pri write-act" type="button" id="btnAddWifi">追加热点配置</button>
+          <button class="btn sm pri write-act" type="button" id="btnTempDevOn" onclick="doAct('temp_dev_on')">临时开热点 / SSH（30 分钟）</button>
+          <button class="btn sm dan write-act" type="button" id="btnTempDevOff" onclick="doAct('temp_dev_off')">立即关闭</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label>开机自动连手机热点 (auto_bcm2)<span class="sub">适合有线 CarPlay 习惯用热点进 8080 的车主；无线 CarPlay 保持关闭即可</span></label>
+          <input type="checkbox" id="tg_auto_bcm2" class="write-act" onchange="doAutoBcm2(this.checked)">
+        </div>
+        <div id="sshBox" class="code" style="margin-top:6px">ssh -i touareg_ed25519 -p 2012 root@touareg.local</div>
+        <div class="actions">
+          <button class="btn sm" type="button" onclick="copyText(document.getElementById('sshBox').textContent)">复制 SSH 命令</button>
+          <button class="btn sm" type="button" onclick="resetPin()">重设网页口令</button>
+        </div>
+        <div style="margin-top:10px;display:flex;flex-direction:column;gap:7px">
+          <div class="sub">新增备用 Wi-Fi 热点（自动兼容 iPhone 弯撇号与中文名）：</div>
+          <input type="text" id="w_ssid" autocomplete="off" placeholder="热点名称（区分大小写）">
+          <input type="password" id="w_psk" autocomplete="off" placeholder="WPA2 热点密码（至少 8 位）">
+          <div class="actions" style="margin-top:2px">
+            <button class="btn sm pri write-act" type="button" id="btnAddWifi">追加热点配置</button>
+          </div>
+          <div id="wifiSaved" class="sub"></div>
         </div>
       </div>
-      <div id="wifiSaved" class="sub" style="margin-top:10px"></div>
-    </div>
+
+      <div class="adv-sub">
+        <h3><span>诊断包与车机日志</span><button class="btn sm" type="button" onclick="loadStatus()">刷新</button></h3>
+        <div class="sub" style="margin-bottom:6px">脱敏诊断包已自动抹除 Wi-Fi 密码、口令、密钥与 VIN，可直接发给车友群或 GitHub 排障。</div>
+        <div class="actions">
+          <button class="btn sm pri" type="button" id="btnDiagDl">下载脱敏诊断包 (touareg_diag_sanitized.txt)</button>
+        </div>
+        <div class="sub" style="margin:10px 0 4px">原始 /tmp 日志（未脱敏，仅限本人查看，勿公开发布）：</div>
+        <div id="logList" class="sub">加载中...</div>
+        <div class="sub" style="margin:10px 0 4px">U 盘行车记录 CSV（drive_logs）：</div>
+        <div id="driveList" class="sub">加载中...</div>
+      </div>
+
+      <div class="adv-sub">
+        <h3>运维、回滚与保底排查</h3>
+        <div class="actions" style="margin-bottom:8px">
+          <button class="btn sm write-act" type="button" onclick="doAct('restart_render')">刷新仪表画面</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('restart_carplay')">重连 CarPlay</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('clear_safe_mode')">重置安全模式基线</button>
+          <button class="btn sm dan write-act" type="button" id="btnOtaRollback" disabled>回滚上一版 OTA 备份</button>
+        </div>
+        <div class="row cl-only-adv"><label>停用仪表地图 (disable)<span class="sub">下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
+        <div class="row cl-only-adv"><label>白闪 A/B 排查：10Hz 合成器 (v23_rate10)<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
+        <div class="row cl-only-adv"><label>白闪 A/B 排查：20fps 刷屏 (v23_fps20)<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
+        <div class="row"><label>手动安全模式 (safe_mode)<span class="sub">下次重启跳过全部改装插件回归纯原厂</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
+      </div>
+    </details>
   </section>
 </main>
 
 <div class="foss-foot">
-  本固件与控制台完全免费开源（PolyForm Noncommercial 1.0.0 + 附加条款）· 项目仓库：github.com/a78c7/touareg-cn-carplay-mods<br>
-  严禁任何形式的售卖、付费代刷或商业捆绑；如花钱购买本程序或改装包，请立即申请退款并举报倒卖者。<br>
-  免责声明：本项目为第三方社区开源改装，与大众汽车（Volkswagen AG）、Apple Inc.、高德软件及百度无任何官方关联或背书；仅适用于改款前 15 英寸 Discover Premium（MH2p）途锐。CarPlay is a trademark of Apple Inc., registered in the U.S. and other countries and regions.
+  <b>免费开源项目 · 严禁倒卖</b>｜github.com/a78c7/touareg-cn-carplay-mods（PolyForm Noncommercial 1.0.0）<br>
+  仅适用于改款前 15 英寸 Discover Premium（MH2p）途锐，与大众汽车及 Apple Inc. 无官方关联。
 </div>
 
 <div id="pinModal" class="modal">
   <div class="modal-box">
-    <h2 style="margin:0 0 8px;font-size:16px">输入管理口令</h2>
-    <div class="sub" style="margin-bottom:10px">请输入在「改装设置」里设定的 6～16 位管理口令（兼容旧版 4～8 位；验证通过后保存在本机浏览器，仅通过请求头校验）：</div>
+    <h2 style="margin:0 0 8px;font-size:16px">解锁途锐中控台</h2>
+    <div class="sub" style="margin-bottom:10px">输入本车管理口令（验证通过后自动记住在本机浏览器，添加到桌面后打开即直进）：</div>
     <input type="password" id="pinInput" autocomplete="off" placeholder="管理口令">
     <div id="pinErr" class="pin-err"></div>
     <div class="actions">
@@ -484,116 +644,278 @@ const ITEMS=[
 ["total","累计油耗","L/100km","行车电脑"],["totaldist","累计里程","km","行车电脑"],["totalspeed","累计均速","km/h","行车电脑"],["totaltime","累计时长","h","行车电脑"]
 ];
 const IMAP={};ITEMS.forEach(x=>IMAP[x[0]]=x);
-let S=null,L=[],R=[],lOn=true,rOn=false,curSide='l',PIN=localStorage.getItem('mh2p_pin')||'',busy=false,curAcc='#22d3ee',lvTimer=null,lvDemo=false,lvDemoT=0;
+const DM_NAME={eco:'经济',comfort:'舒适',normal:'标准',sport:'运动',offroad:'越野',snow:'雪地',individual:'个性'};
+let S=null,CAR={},carLoaded=false,carTabAutoSwitched=false,L=[],R=[],lOn=true,rOn=false,curSide='l',PIN=localStorage.getItem('mh2p_pin')||'',busy=false,curAcc='#22d3ee',lvTimer=null,lvDemo=false,lvDemoT=0;
 
-function applyAccentUi(hex){
-  curAcc=/^#[0-9a-f]{6}$/i.test(hex||'')?hex.toLowerCase():'#22d3ee';
-  document.getElementById('accent').value=curAcc;
-  document.querySelectorAll('#accSw .sw').forEach(b=>b.classList.toggle('on',(b.dataset.acc||'').toLowerCase()===curAcc));
-  document.getElementById('lvGrid').style.setProperty('--lv-acc',curAcc);
-}
-document.querySelectorAll('#accSw .sw').forEach(b=>{b.onclick=()=>applyAccentUi(b.dataset.acc);});
-document.getElementById('accent').oninput=e=>applyAccentUi(e.target.value);
-
-function clampUpNum(raw){
-  const n=parseInt(raw,10);
-  if(isNaN(n))return 0;
-  return Math.max(0,Math.min(90,n));
-}
-function syncCarAccUp(changed,normalizeSelf){
-  const carEl=document.getElementById('car_up');
-  const accEl=document.getElementById('acc_up');
-  const hintEl=document.getElementById('carUpSumHint');
-  let c=clampUpNum(carEl.value);
-  let a=clampUpNum(accEl.value);
-  if(changed==='car'){
-    if(normalizeSelf||(carEl.value!==''&&String(c)!==carEl.value.trim()))carEl.value=c;
-    if(c+a>90){a=90-c;accEl.value=a;}
-  }else if(changed==='acc'){
-    if(normalizeSelf||(accEl.value!==''&&String(a)!==accEl.value.trim()))accEl.value=a;
-    if(c+a>90){c=90-a;carEl.value=c;}
-  }else{
-    if(c+a>90)a=90-c;
-    carEl.value=c;accEl.value=a;
-  }
-  const sum=c+a,rem=90-sum;
-  hintEl.textContent='当前合计 '+sum+' / 90（还可再调 '+rem+'）；两项相加最多 90，调高一项超限时另一项自动让位';
-  hintEl.style.color=rem===0?'var(--warn)':'var(--acc)';
-}
-document.getElementById('car_up').addEventListener('input',()=>syncCarAccUp('car',false));
-document.getElementById('car_up').addEventListener('change',()=>syncCarAccUp('car',true));
-document.getElementById('acc_up').addEventListener('input',()=>syncCarAccUp('acc',false));
-document.getElementById('acc_up').addEventListener('change',()=>syncCarAccUp('acc',true));
-
-function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2800);}
-function copyText(s){
-  if(navigator.clipboard&&window.isSecureContext){
-    navigator.clipboard.writeText(s).then(()=>toast('已复制到剪贴板')).catch(()=>fallbackCopy(s));
-  }else{fallbackCopy(s);}
-}
-function fallbackCopy(s){
-  try{
-    const ta=document.createElement('textarea');ta.value=s;ta.setAttribute('readonly','');
-    ta.style.cssText='position:fixed;left:-9999px;top:0;opacity:0';document.body.appendChild(ta);
-    ta.select();ta.setSelectionRange(0,s.length);
-    const ok=document.execCommand('copy');document.body.removeChild(ta);
-    toast(ok?'已复制到剪贴板':'请长按代码块手动复制');
-  }catch(_){toast('请长按代码块手动复制');}
-}
+function $(id){return document.getElementById(id);}
+function toast(m){const t=$('toast');t.textContent=m;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',2800);}
+function vis(id,show){const e=$(id);if(e)e.classList.toggle('hide',!show);}
+function onCls(id,yes){const e=$(id);if(e)e.classList.toggle('on',!!yes);}
+function setTxt(id,s){const e=$(id);if(e)e.textContent=s;}
 function fmtSz(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';}
 function sizeTag(n){return n<=5?'46px 超大字 + 运动条':(n===6?'41px 大字 + 运动条':(n<=8?'35px 中字':'29px 紧凑'));}
-function resetPin(){PIN='';localStorage.removeItem('mh2p_pin');document.getElementById('pinInput').value='';document.getElementById('pinErr').textContent='';document.getElementById('pinModal').classList.add('on');}
+function resetPin(){PIN='';localStorage.removeItem('mh2p_pin');$('pinInput').value='';$('pinErr').textContent='';$('pinModal').classList.add('on');}
+function copyText(s){
+  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(()=>toast('已复制到剪贴板')).catch(()=>fallbackCopy(s));}
+  else fallbackCopy(s);
+}
+function fallbackCopy(s){
+  try{const ta=document.createElement('textarea');ta.value=s;ta.setAttribute('readonly','');ta.style.cssText='position:fixed;left:-9999px;top:0;opacity:0';document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,s.length);const ok=document.execCommand('copy');document.body.removeChild(ta);toast(ok?'已复制到剪贴板':'请长按代码块手动复制');}
+  catch(_){toast('请长按代码块手动复制');}
+}
 
-document.querySelectorAll('.tab').forEach(el=>el.onclick=()=>{
-  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
-  document.querySelectorAll('.pane').forEach(x=>x.classList.remove('on'));
-  el.classList.add('on');
-  document.getElementById('p-'+el.dataset.t).classList.add('on');
-  document.body.classList.toggle('live-on',el.dataset.t==='live');
-  if(el.dataset.t==='live')startLivePoll();else stopLivePoll();
+/* PWA 桌面添加引导条（非 standalone 且未关闭时显示） */
+(function(){
+  const isStandalone=window.navigator.standalone===true||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches);
+  let hidden=false;
+  try{hidden=localStorage.getItem('mh2p_pwa_hide')==='1';}catch(_){}
+  if(!isStandalone&&!hidden)$('pwaTip').style.display='flex';
+  $('btnPwaClose').onclick=()=>{
+    $('pwaTip').style.display='none';
+    try{localStorage.setItem('mh2p_pwa_hide','1');}catch(_){}
+  };
+})();
+
+/* 3 Tab 切换（轻轮询节流：仅展开副屏时才轮询 /api/live） */
+function switchTab(t){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x.dataset.t===t));
+  document.querySelectorAll('.pane').forEach(x=>x.classList.toggle('on',x.id==='p-'+t));
+  if(t==='car'&&PIN)loadCarState(false);
+  if(t==='dash'&&PIN){
+    loadV23ThemeStatus();
+    if($('liveDetails').open)startLivePoll();
+  }else{
+    stopLivePoll();
+  }
+}
+document.querySelectorAll('.tab').forEach(el=>el.onclick=()=>switchTab(el.dataset.t));
+$('liveDetails').addEventListener('toggle',()=>{
+  if($('liveDetails').open&&$('p-dash').classList.contains('on'))startLivePoll();
+  else stopLivePoll();
 });
 
-document.getElementById('tabSideL').onclick=()=>{curSide='l';renderEditor();};
-document.getElementById('tabSideR').onclick=()=>{curSide='r';renderEditor();};
-document.getElementById('sideEnable').onchange=e=>{
-  if(curSide==='l')lOn=e.target.checked;else rOn=e.target.checked;
-  renderSideTabs();
-};
+/* ==================== 控车模块（/api/car/* 反代至 127.0.0.1:6001） ==================== */
+function showCarRes(msg,ok){
+  const e=$('carOut');
+  e.textContent=msg;
+  e.className='c-res'+(ok===false?' err':(ok===true?' ok':''));
+}
+function renderCarUi(caps,snap){
+  CAR=caps||{};
+  vis('carOfflineBox',false);
+  vis('carOnlineBox',true);
+  vis('btnDmNext',CAR.hasDriveMode!==false);vis('dmBar',CAR.hasDriveMode!==false);
+  setTxt('dmCur',CAR.driveMode?('当前：'+(DM_NAME[CAR.driveMode]||CAR.driveMode)):'');
+  document.querySelectorAll('#dmBar button').forEach(b=>{
+    const m=b.getAttribute('data-dm');
+    let ok=true;
+    if(m==='eco'&&CAR.hasEcoMode===false)ok=false;
+    if(m==='comfort'&&CAR.hasComfortMode===false)ok=false;
+    if(m==='normal'&&CAR.hasNormalMode===false)ok=false;
+    if(m==='sport'&&CAR.hasSportMode===false)ok=false;
+    if(m==='offroad'&&CAR.hasOffroadMode===false)ok=false;
+    if(m==='snow'&&!CAR.hasSnowMode)ok=false;
+    if(m==='individual'&&!CAR.hasIndividualMode)ok=false;
+    b.classList.toggle('hide',!ok);
+    b.classList.toggle('on',CAR.driveMode===m);
+  });
+  setTxt('tDrv',(CAR.drvTempC||22).toFixed(1)+'°');
+  setTxt('tPsg',(CAR.psgTempC||22).toFixed(1)+'°');
+  setTxt('carAcCur',CAR.hvacOn?'空调运行中':'空调已关闭');
+  onCls('btnHvac',CAR.hvacOn);onCls('btnDef',CAR.defrostOn);onCls('btnRDef',CAR.rearDefrostOn);
+  vis('btnDHeat',CAR.hasDrvSeatHeat!==false);vis('btnPHeat',CAR.hasPsgSeatHeat!==false);
+  vis('btnDVent',!!CAR.hasDrvSeatVent);vis('btnPVent',!!CAR.hasPsgSeatVent);vis('btnSwh',!!CAR.hasSteeringWheelHeat);
+  vis('btnDMsg',!!CAR.hasDrvMassage);vis('btnPMsg',!!CAR.hasPsgMassage);
+  setTxt('sDHeat',CAR.drvSeatHeat?(CAR.drvSeatHeat+'档'):'关');onCls('btnDHeat',CAR.drvSeatHeat>0);
+  setTxt('sPHeat',CAR.psgSeatHeat?(CAR.psgSeatHeat+'档'):'关');onCls('btnPHeat',CAR.psgSeatHeat>0);
+  setTxt('sSwh',CAR.swhLevel?(CAR.swhLevel+'档'):'关');onCls('btnSwh',CAR.swhLevel>0);
+  setTxt('sDVent',CAR.drvSeatVent?(CAR.drvSeatVent+'档'):'关');onCls('btnDVent',CAR.drvSeatVent>0);
+  setTxt('sPVent',CAR.psgSeatVent?(CAR.psgSeatVent+'档'):'关');onCls('btnPVent',CAR.psgSeatVent>0);
+  setTxt('sDMsg',CAR.drvMassageOn?'已开':'关');onCls('btnDMsg',CAR.drvMassageOn);
+  setTxt('sPMsg',CAR.psgMassageOn?'已开':'关');onCls('btnPMsg',CAR.psgMassageOn);
+  vis('secAmb',!!CAR.hasAmbient);onCls('btnAmbOn',CAR.ambientOn);
+  setTxt('ambCur',CAR.ambientOn?('已开 · '+(CAR.ambientBrightness||0)+'%'):'已关');
+  vis('btnSusp',!!CAR.hasAirSuspension);onCls('btnSusp',CAR.suspensionLiftOn);setTxt('sSusp',CAR.suspensionLiftOn?'最高举升中':'标准高度');
+  vis('btnSuspLoad',!!CAR.hasAirSuspension);onCls('btnSuspLoad',CAR.suspensionLoadingOn);setTxt('sSuspLoad',CAR.suspensionLoadingOn?'最低装卸中':'标准高度');
+  vis('btnHud',!!CAR.hasHud);onCls('btnHud',CAR.hudOn);setTxt('sHud',CAR.hudOn?'已开启':'已关闭');
+  vis('btnHudSnow',!!(CAR.hasHud&&CAR.hasHudSnow));onCls('btnHudSnow',CAR.hudSnowMode);setTxt('sHudSnow',CAR.hudSnowMode?'雪地蓝':'默认色');
+  vis('btnSS',!!CAR.hasStartStop);onCls('btnSS',!CAR.startStopOff);setTxt('sSS',CAR.startStopOff?'已关闭':'已开启');
+  vis('secChassis',!!(CAR.hasAirSuspension||CAR.hasHud||CAR.hasStartStop));
+
+  if(snap&&typeof snap==='object'){
+    const alertEl=$('carForgetAlert');
+    const fa=(snap.forgetAlert||'').trim();
+    if(fa){alertEl.textContent='⚠ 忘关提醒：'+fa;alertEl.style.display='block';}
+    else alertEl.style.display='none';
+
+    const ob=$('csOpenBox');
+    if(!snap.openingsKnown){setTxt('csOpen','待读取');ob.classList.remove('warn');}
+    else if(fa){setTxt('csOpen','有未关');ob.classList.add('warn');}
+    else{setTxt('csOpen','全部关好');ob.classList.remove('warn');}
+
+    const fp=(snap.fuelPct>=0)?(snap.fuelPct+'%'):'--';
+    const rk=(snap.rangeKm>=0)?(snap.rangeKm+' km'):'--';
+    setTxt('csFuel',fp+' · '+rk);
+    const ct=(snap.cabinTempC!==undefined)?(Number(snap.cabinTempC).toFixed(1)+'°'):'--';
+    const ot=(snap.outsideTempC!==undefined)?(Number(snap.outsideTempC).toFixed(0)+'°'):'--';
+    setTxt('csTemp',ct+' / '+ot);
+    const t=snap.tires||{};
+    const vals=[t.fl,t.fr,t.rl,t.rr].filter(v=>v!==undefined&&Number(v)>0.4);
+    const tb=$('csTireBox');
+    if(vals.length){
+      const mn=Math.min(...vals),mx=Math.max(...vals);
+      setTxt('csTire',(mn===mx?mn.toFixed(1):(mn.toFixed(1)+'–'+mx.toFixed(1)))+' bar'+(t.warn?' !':''));
+      tb.classList.toggle('warn',!!t.warn);
+    }else{setTxt('csTire','--');tb.classList.remove('warn');}
+  }
+}
+async function loadCarState(manual){
+  if(!PIN)return;
+  if(!manual&&carLoaded&&!$('p-car').classList.contains('on'))return;
+  try{
+    const r=await fetch('/api/car/caps',{headers:{'X-Pin':PIN}});
+    if(r.status===401)return;
+    const j=await r.json().catch(()=>({installed:false}));
+    if(j&&j.installed===false){
+      vis('carOnlineBox',false);
+      vis('carOfflineBox',true);
+      setTxt('carOfflineMsg',j.msg||'未检测到语音控车模块（VW_VoiceClimate :6001 未运行）。');
+      if(!carTabAutoSwitched&&!manual&&S&&S.has_cluster_mod!==0){
+        carTabAutoSwitched=true;
+        switchTab('dash');
+      }
+      return;
+    }
+    if(!r.ok||j.timeout){
+      if(manual)showCarRes((j&&j.msg)||'控车服务暂时无响应',false);
+      return;
+    }
+    carLoaded=true;
+    let snap=null;
+    try{
+      const rs=await fetch('/api/car/snapshot',{headers:{'X-Pin':PIN}});
+      if(rs.ok){const sj=await rs.json().catch(()=>null);if(sj&&sj.installed!==false)snap=sj;}
+    }catch(_){}
+    renderCarUi(j,snap);
+  }catch(_){
+    if(manual)showCarRes('无法连接车机控车接口',false);
+  }
+}
+async function carTogAc(k,v){
+  try{
+    const body='k='+encodeURIComponent(k)+'&v='+(v?'1':'0');
+    const r=await fetch('/api/car/ac',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/x-www-form-urlencoded'},body});
+    const t=await r.text();
+    let msg=t;try{const j=JSON.parse(t);if(j.msg)msg=j.msg;}catch(_){}
+    showCarRes(msg||'已执行',r.ok);
+    setTimeout(()=>loadCarState(false),260);
+  }catch(_){showCarRes('空调请求失败',false);}
+}
+async function carStepTemp(z,d){
+  const k=z===1?'drvTempC':'psgTempC',cur=CAR[k]||22;
+  CAR[k]=Math.max(16,Math.min(28,Math.round((cur+d)*2)/2));
+  setTxt(z===1?'tDrv':'tPsg',CAR[k].toFixed(1)+'°');
+  try{
+    const body='k='+(z===1?'drv_temp_delta':'psg_temp_delta')+'&v='+d.toFixed(1);
+    const r=await fetch('/api/car/ac',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/x-www-form-urlencoded'},body});
+    const t=await r.text();
+    let msg=t;try{const j=JSON.parse(t);if(j.msg)msg=j.msg;}catch(_){}
+    showCarRes(msg||'已调温',r.ok);
+    setTimeout(()=>loadCarState(false),260);
+  }catch(_){showCarRes('调温失败，请检查车机连接',false);}
+}
+async function carCycSeat(k,cur){
+  const nxt=(cur||0)>0?(cur-1):3;
+  try{
+    const body='k='+encodeURIComponent(k)+'&v='+nxt;
+    const r=await fetch('/api/car/ac',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/x-www-form-urlencoded'},body});
+    const t=await r.text();
+    let msg=t;try{const j=JSON.parse(t);if(j.msg)msg=j.msg;}catch(_){}
+    showCarRes(msg||'已调节座椅',r.ok);
+    setTimeout(()=>loadCarState(false),260);
+  }catch(_){showCarRes('座椅控制失败',false);}
+}
+async function carExt(k,v){
+  try{
+    const r=await fetch('/api/car/ext',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/json'},body:JSON.stringify({k,v})});
+    const j=await r.json().catch(()=>({ok:false,reply:'控车返回异常'}));
+    showCarRes(j.reply||j.msg||'已执行',r.ok&&j.ok!==false);
+    setTimeout(()=>loadCarState(false),260);
+  }catch(_){showCarRes('控车请求失败，请检查连接',false);}
+}
+async function sendCarVoice(){
+  const q=$('carQ').value.trim();
+  if(!q)return;
+  try{
+    const r=await fetch('/api/car/voice',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/json'},body:JSON.stringify({q})});
+    const t=await r.text();
+    let msg=t;try{const j=JSON.parse(t);if(j.msg)msg=j.msg;}catch(_){}
+    const ok=r.ok&&!/失败|未配备|尚未就绪|不支持|拦截|没听懂|未检测/.test(msg);
+    showCarRes('回复：'+msg,ok);
+    setTimeout(()=>loadCarState(false),260);
+  }catch(_){showCarRes('语音指令发送失败',false);}
+}
+$('btnCarVoice').onclick=sendCarVoice;
+$('carQ').addEventListener('keydown',e=>{if(e.key==='Enter')sendCarVoice();});
+
+/* ==================== 仪表配置与车标联动 ==================== */
+function applyAccentUi(hex){
+  curAcc=/^#[0-9a-f]{6}$/i.test(hex||'')?hex.toLowerCase():'#22d3ee';
+  $('accent').value=curAcc;
+  document.querySelectorAll('#accSw .sw').forEach(b=>b.classList.toggle('on',(b.dataset.acc||'').toLowerCase()===curAcc));
+  $('lvGrid').style.setProperty('--lv-acc',curAcc);
+}
+document.querySelectorAll('#accSw .sw').forEach(b=>{b.onclick=()=>applyAccentUi(b.dataset.acc);});
+$('accent').oninput=e=>applyAccentUi(e.target.value);
+
+function clampUpNum(raw,maxVal){const n=parseInt(raw,10);return isNaN(n)?0:Math.max(0,Math.min(maxVal,n));}
+function syncCarAccUp(changed,normalizeSelf){
+  const carEl=$('car_up'),accEl=$('acc_up'),hintEl=$('carUpSumHint');
+  let c=clampUpNum(carEl.value,150),a=clampUpNum(accEl.value,90);
+  if(changed==='car'){if(normalizeSelf||(carEl.value!==''&&String(c)!==carEl.value.trim()))carEl.value=c;if(c+a>150){a=150-c;accEl.value=a;}}
+  else if(changed==='acc'){if(normalizeSelf||(accEl.value!==''&&String(a)!==accEl.value.trim()))accEl.value=a;if(c+a>150){c=150-a;carEl.value=c;}}
+  else{if(c+a>150)a=150-c;carEl.value=c;accEl.value=a;}
+  const sum=c+a,rem=150-sum;
+  hintEl.textContent='当前合计 '+sum+' / 150（还可再调 '+rem+'）'+(sum>90?' · 超出 90 部分启用柔化底边额外上移':' · 90 以内纯无损裁剪');
+  hintEl.style.color=rem===0?'var(--warn)':'var(--acc)';
+}
+$('car_up').addEventListener('input',()=>syncCarAccUp('car',false));
+$('car_up').addEventListener('change',()=>syncCarAccUp('car',true));
+$('acc_up').addEventListener('input',()=>syncCarAccUp('acc',false));
+$('acc_up').addEventListener('change',()=>syncCarAccUp('acc',true));
+
+$('tabSideL').onclick=()=>{curSide='l';renderEditor();};
+$('tabSideR').onclick=()=>{curSide='r';renderEditor();};
+$('sideEnable').onchange=e=>{if(curSide==='l')lOn=e.target.checked;else rOn=e.target.checked;renderSideTabs();};
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{
   const v=b.dataset.p?b.dataset.p.split(','):[];
   if(curSide==='l'){L=v;if(v.length)lOn=true;}else{R=v;if(v.length)rOn=true;}
   renderEditor();
 });
 
-document.getElementById('btnPinOk').onclick=()=>{
-  PIN=document.getElementById('pinInput').value.trim();
+$('btnPinOk').onclick=()=>{
+  PIN=$('pinInput').value.trim();
   localStorage.setItem('mh2p_pin',PIN);
-  document.getElementById('pinErr').textContent='';
-  document.getElementById('pinModal').classList.remove('on');
+  $('pinErr').textContent='';
+  $('pinModal').classList.remove('on');
   loadStatus();
 };
-document.getElementById('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('btnPinOk').click();});
+$('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('btnPinOk').click();});
 
 function renderSideTabs(){
-  const tl=document.getElementById('tabSideL'),tr=document.getElementById('tabSideR');
+  const tl=$('tabSideL'),tr=$('tabSideR');
   tl.classList.toggle('on',curSide==='l');tr.classList.toggle('on',curSide==='r');
   tl.textContent='左信息框'+(lOn?` (${L.length}项)`:' (关)');
   tr.textContent='右信息框'+(rOn?` (${R.length}项)`:' (关)');
 }
-
 function renderEditor(){
-  const arr=curSide==='l'?L:R;
-  const on=curSide==='l'?lOn:rOn;
+  const arr=curSide==='l'?L:R,on=curSide==='l'?lOn:rOn;
   renderSideTabs();
-  document.getElementById('sideEnable').checked=on;
-  document.getElementById('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
-  document.getElementById('sideEnableSub').textContent=curSide==='l'
-    ?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条'
-    :'对齐右下车速斜边，未导航时显示；开启导航自动切为大字导航卡';
-  document.getElementById('sizeBadge').textContent=`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
-
-  const sel=document.getElementById('selList');
-  sel.innerHTML='';
+  $('sideEnable').checked=on;
+  $('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
+  $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
+  $('sizeBadge').textContent=`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  const sel=$('selList');sel.innerHTML='';
   if(!arr.length){
     const e=document.createElement('div');e.className='sub';e.textContent='尚未选择项目，点击下方标签添加';sel.appendChild(e);
   }else{
@@ -611,22 +933,11 @@ function renderEditor(){
       d.append(nm,ut,bUp,bDn,bDel);sel.appendChild(d);
     });
   }
-
-  const wrap=document.getElementById('poolWrap');
-  wrap.innerHTML='';
+  const wrap=$('poolWrap');wrap.innerHTML='';
   const groups=[];
-  ITEMS.forEach(it=>{
-    let g=groups.find(x=>x.name===it[3]);
-    if(!g){g={name:it[3],list:[]};groups.push(g);}
-    g.list.push(it);
-  });
+  ITEMS.forEach(it=>{let g=groups.find(x=>x.name===it[3]);if(!g){g={name:it[3],list:[]};groups.push(g);}g.list.push(it);});
   groups.forEach(g=>{
     const t=document.createElement('div');t.className='grp-title';t.textContent=g.name;wrap.appendChild(t);
-    if(g.name==='胎压与越野'){
-      const h=document.createElement('div');h.className='sub';h.style.margin='0 0 6px';
-      h.textContent='注：俯仰角/侧倾角需空气悬架；无空悬车型（如中规 eHybrid）自动优雅替补为航向/海拔';
-      wrap.appendChild(h);
-    }
     const p=document.createElement('div');p.className='pool';
     g.list.forEach(([k,nm])=>{
       const c=document.createElement('span');
@@ -652,13 +963,8 @@ async function downloadWithPin(url,fallbackName,btn){
     const ct=r.headers.get('Content-Type')||'';
     if(r.status===401||ct.indexOf('application/json')>=0){
       const j=await r.json().catch(()=>({}));
-      if(r.status===401||j.need_pin){
-        document.getElementById('pinErr').textContent=j.msg||'管理口令错误，请重试';
-        document.getElementById('pinModal').classList.add('on');
-        return;
-      }
-      toast(j.msg||('下载失败 (HTTP '+r.status+')'));
-      return;
+      if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'管理口令错误，请重试';$('pinModal').classList.add('on');return;}
+      toast(j.msg||('下载失败 (HTTP '+r.status+')'));return;
     }
     if(!r.ok){toast('下载失败 (HTTP '+r.status+')');return;}
     const blob=await r.blob();
@@ -667,20 +973,15 @@ async function downloadWithPin(url,fallbackName,btn){
     const m=cd.match(/filename="([^"]+)"/);
     if(m&&m[1])fname=m[1];
     const objUrl=URL.createObjectURL(blob);
-    const a=document.createElement('a');
-    a.href=objUrl;a.download=fname;a.style.display='none';
+    const a=document.createElement('a');a.href=objUrl;a.download=fname;a.style.display='none';
     document.body.appendChild(a);a.click();document.body.removeChild(a);
     setTimeout(()=>URL.revokeObjectURL(objUrl),1500);
   }catch(e){toast('下载失败: '+e.message);}
   finally{if(btn)btn.disabled=false;}
 }
-
 function renderFileList(elId,files,type,emptyTxt){
-  const box=document.getElementById(elId);
-  box.innerHTML='';
-  if(!files||!files.length){
-    const e=document.createElement('div');e.className='sub';e.textContent=emptyTxt;box.appendChild(e);return;
-  }
+  const box=$(elId);box.innerHTML='';
+  if(!files||!files.length){const e=document.createElement('div');e.className='sub';e.textContent=emptyTxt;box.appendChild(e);return;}
   files.forEach(f=>{
     const row=document.createElement('div');row.className='fitem';
     const info=document.createElement('div');
@@ -694,102 +995,62 @@ function renderFileList(elId,files,type,emptyTxt){
   });
 }
 
-function fmtRemain(sec){
-  const s=Math.max(0,Math.floor(Number(sec)||0));
-  const m=Math.floor(s/60), r=s%60;
-  return m>0?(m+'分'+String(r).padStart(2,'0')+'秒'):(r+'秒');
-}
-
+function fmtRemain(sec){const s=Math.max(0,Math.floor(Number(sec)||0)),m=Math.floor(s/60),r=s%60;return m>0?(m+'分'+String(r).padStart(2,'0')+'秒'):(r+'秒');}
 function updateTempDevUi(j){
-  const bd=document.getElementById('tempDevBadge');
-  const mt=document.getElementById('tempDevMeta');
-  const sw=document.getElementById('stockWpaWarn');
-  const bOn=document.getElementById('btnTempDevOn');
-  const bOff=document.getElementById('btnTempDevOff');
-  const chkAuto=document.getElementById('tg_auto_bcm2');
-  const box=document.getElementById('sshBox');
-  if(!bd||!mt)return;
+  const bd=$('tempDevBadge'),mt=$('tempDevMeta'),sw=$('stockWpaWarn'),bOn=$('btnTempDevOn'),bOff=$('btnTempDevOff'),chkAuto=$('tg_auto_bcm2'),box=$('sshBox');
   const active=!!j.temp_dev_active||!!j.wpa_running||!!j.sshd_running;
   const hasIp=j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0';
   const driving=j.speed>3;
-  if(j.auto_bcm2){
-    bd.textContent='常开热点模式 (auto_bcm2)';
-    bd.className='badge warn';
-  }else if(active){
-    bd.textContent=j.temp_dev_remain>0?('临时开启 · 剩 '+fmtRemain(j.temp_dev_remain)):'临时热点已开';
-    bd.className='badge warn';
-  }else{
-    bd.textContent='日常零干扰';
-    bd.className='badge ok';
-  }
-  const parts=[];
-  parts.push('CarPlay直连: '+(j.bcm0_ip||'10.174.189.1')+':8080');
-  parts.push('热点(bcm2): '+(hasIp?j.bcm2_ip:(j.wpa_running?'扫描连接中...':'未启动')));
-  parts.push('SSH(2012): '+(j.sshd_running?'监听中':'已休眠'));
-  if(!j.has_wpa_conf)parts.push('尚未配置手机热点（可在下方追加）');
+  if(j.auto_bcm2){bd.textContent='常开热点';bd.className='badge warn';}
+  else if(active){bd.textContent=j.temp_dev_remain>0?('临时开启 · '+fmtRemain(j.temp_dev_remain)):'临时开启';bd.className='badge warn';}
+  else{bd.textContent='日常零干扰';bd.className='badge ok';}
+  const parts=['直连: '+(j.bcm0_ip||'10.174.189.1')+':8080','热点: '+(hasIp?j.bcm2_ip:(j.wpa_running?'连接中':'休眠')),'SSH: '+(j.sshd_running?'开':'休眠')];
+  if(!j.has_wpa_conf)parts.push('未配置热点');
   mt.textContent=parts.join(' ｜ ');
-  if(sw){
-    if(j.stock_wpa&&!hasIp){
-      sw.style.display='block';
-      if(active||j.auto_bcm2){
-        sw.className='warn-box';
-        sw.textContent='检测到车机原厂「外部热点 / WLAN 客户端」正占用无线网卡：开着该开关时原厂会锁死 2.4GHz 并在 2 秒内踢断外部热点。请在车机中控大屏进入「设置 → WLAN」关闭“连接外部热点 / WLAN 客户端”（只保留无线 CarPlay 即可），几秒后即可正常连上 5GHz / 2.4GHz 手机热点。';
-      }else{
-        sw.className='warn-box soft';
-        sw.textContent='提示：检测到车机中控「设置 → WLAN」外部热点客户端处于开启状态。如需使用手机热点或 SSH，建议先在车机中控关闭该开关以免抢占无线网卡。';
-      }
-    }else{
-      sw.style.display='none';
-    }
-  }
-  if(chkAuto&&!busy)chkAuto.checked=!!j.auto_bcm2;
-  if(bOn)bOn.disabled=driving||busy||!!j.auto_bcm2;
-  if(bOff)bOff.disabled=driving||busy||!active||!!j.auto_bcm2;
-  if(box){
-    if(j.ssh_enabled===0){
-      box.textContent='当前未启用 SSH（仅开启网页控制台）。如需 SSH 自由开发，请在 U 盘「改装设置」里勾选开启 SSH。';
-    }else if(!active&&!j.auto_bcm2){
-      box.textContent='当前为日常零干扰模式（SSH 与热点已休眠，CarPlay 无干扰）。\n如需电脑 SSH：先点上方「临时开启热点 / SSH（30 分钟）」并打开手机热点：\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
-    }else if(hasIp){
-      box.textContent='ssh -i touareg_ed25519 -p 2012 root@touareg.local\n# 若不解析 .local，直连当前热点 IP：\nssh -i touareg_ed25519 -p 2012 root@'+j.bcm2_ip;
-    }else{
-      box.textContent=(j.auto_bcm2?'常开热点模式已启用':'临时热点 / SSH 已触发（约 5 秒就绪）')+'，请打开手机「个人热点」等待车机连入...\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
-    }
-  }
+  if(j.stock_wpa&&!hasIp){
+    sw.style.display='block';
+    sw.className=(active||j.auto_bcm2)?'warn-box':'warn-box soft';
+    sw.textContent='提示：车机中控「设置 → WLAN」外部热点客户端已开启，如需连手机热点或 SSH 请先在中控关闭该开关。';
+  }else sw.style.display='none';
+  if(!busy)chkAuto.checked=!!j.auto_bcm2;
+  bOn.disabled=driving||busy||!!j.auto_bcm2;
+  bOff.disabled=driving||busy||!active||!!j.auto_bcm2;
+  if(j.ssh_enabled===0)box.textContent='当前未启用 SSH（仅网页控制台）。如需 SSH 请在 U 盘「改装设置」勾选开启。';
+  else if(!active&&!j.auto_bcm2)box.textContent='当前日常零干扰模式（SSH 休眠）。点上方「临时开热点 / SSH」后连接：\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
+  else if(hasIp)box.textContent='ssh -i touareg_ed25519 -p 2012 root@touareg.local\n# 直连热点 IP：\nssh -i touareg_ed25519 -p 2012 root@'+j.bcm2_ip;
+  else box.textContent='临时热点/SSH 已触发，请打开手机热点等待连入...\nssh -i touareg_ed25519 -p 2012 root@touareg.local';
 }
 
 function updateHeaderStatus(j){
-  const b=document.getElementById('spdBadge');
-  const driving=j.speed>3;
-  if(driving){b.textContent='行驶 '+j.speed.toFixed(0)+' km/h · 只读';b.className='badge err';}
+  const b=$('spdBadge'),driving=j.speed>3;
+  if(driving){b.textContent='行驶 '+j.speed.toFixed(0)+' km/h · 设置只读';b.className='badge err';}
   else if(j.speed>=0){b.textContent='停车就绪';b.className='badge ok';}
   else{b.textContent='已连接';b.className='badge warn';}
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
-  const rb=document.getElementById('btnOtaRollback');
-  if(rb)rb.disabled=driving||busy||!j.has_ota_backup;
-  const ssEl=document.getElementById('tg_auto_ss_off');
-  if(ssEl)ssEl.disabled=driving||busy||(j.ssok===0&&!ssEl.checked);
-  const p360El=document.getElementById('tg_turn_360_on');
-  if(p360El)p360El.disabled=driving||busy||(j.p360ok===0&&!p360El.checked);
-  const r360El=document.getElementById('tg_radar_360_on');
-  if(r360El)r360El.disabled=driving||busy||(j.p360ok===0&&!r360El.checked);
-  document.getElementById('verTxt').textContent=j.ota_ver||j.version||'__TOUAREG_VERSION__';
-  document.getElementById('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'__TOUAREG_VERSION__');
-  const b0=j.bcm0_ip||'10.174.189.1';
-  const b2=(j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0')?(' · 热点: '+j.bcm2_ip):'';
-  document.getElementById('ipTxt').textContent='CarPlay直连: '+b0+':8080'+b2;
-  document.getElementById('procTxt').textContent='进程: clusterd='+(j.clusterd?'开':'关')+' render='+(j.cl_render?'开':'关');
-  document.getElementById('odoTxt').textContent=j.odo>0?('总里程: '+j.odo.toFixed(1)+' km'):'';
+  $('btnOtaRollback').disabled=driving||busy||!j.has_ota_backup;
+  $('tg_auto_ss_off').disabled=driving||busy||(j.ssok===0&&!$('tg_auto_ss_off').checked);
+  $('tg_turn_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_turn_360_on').checked);
+  $('tg_radar_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_radar_360_on').checked);
+  $('verTxt').textContent=j.ota_ver||j.version||'__TOUAREG_VERSION__';
+  $('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'__TOUAREG_VERSION__');
+  const b0=j.bcm0_ip||'10.174.189.1',b2=(j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0')?(' · 热点 '+j.bcm2_ip):'';
+  $('ipTxt').textContent='MH2p · '+b0+':8080'+b2;
+  $('procTxt').textContent='仪表: '+(j.cl_render?'运行':'待机');
+  $('odoTxt').textContent=j.odo>0?('总里程 '+j.odo.toFixed(1)+' km'):'';
   updateTempDevUi(j);
-  const sm=j.safe_mode||{};
-  const reasons=[];
+  const sm=j.safe_mode||{},reasons=[];
   if(sm.manual)reasons.push('手动安全模式已开启');
-  if(sm.hmi)reasons.push('J9 HMI 连续 3 次崩溃触发熔断');
-  if(sm.dio)reasons.push('dio_manager 连续 3 次崩溃触发熔断');
-  if(sm.cluster)reasons.push('仪表模块连续 3 次崩溃触发熔断');
-  if(sm.render_fused)reasons.push('cl_render 30 秒内连续 3 次崩溃已暂停投屏');
-  document.getElementById('safeBanner').style.display=reasons.length?'block':'none';
-  document.getElementById('safeReason').textContent=reasons.join('；');
+  if(sm.hmi)reasons.push('HMI 连续崩溃触发熔断');
+  if(sm.dio)reasons.push('CarPlay 进程连续崩溃触发熔断');
+  if(sm.cluster)reasons.push('仪表模块连续崩溃触发熔断');
+  if(sm.render_fused)reasons.push('渲染进程熔断已退回原车地图');
+  $('safeBanner').style.display=reasons.length?'block':'none';
+  $('safeReason').textContent=reasons.join('；');
+  updateOffroadUi(j);
+  if(j.toggles){
+    updateV23IdleHint(!!j.toggles.v23_mode,!!j.toggles.v23_idle,!!j.toggles.dash_overlay,!!j.toggles.dash_overlay_native);
+    updateV23NetStatus();
+  }
 }
 
 async function postForm(url,obj,extraHeaders){
@@ -798,25 +1059,17 @@ async function postForm(url,obj,extraHeaders){
   const headers=Object.assign({'Content-Type':'application/x-www-form-urlencoded','X-Pin':PIN,'X-Requested-With':'touareg-webui'},extraHeaders||{});
   const r=await fetch(url,{method:'POST',headers,body:body.toString()});
   const j=await r.json();
-  if(r.status===401||j.need_pin){
-    document.getElementById('pinErr').textContent=j.msg||'管理口令错误，请重试';
-    document.getElementById('pinModal').classList.add('on');
-    throw new Error(j.msg||'需要验证管理口令');
-  }
+  if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'管理口令错误，请重试';$('pinModal').classList.add('on');throw new Error(j.msg||'需要验证管理口令');}
   if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
   return j;
 }
-
-function confirmReboot(btn){
+function confirmReboot(){
   const noSpd=!S||S.speed<0;
-  const msg=noSpd?'当前未读取到实时车速（遥测未就绪），请务必先确认车辆已停稳挂 P 挡！\n确定软重启车机（过程约 35 秒）？':'确认软重启车机？请先确保车辆已挂入 P 挡停稳，过程约 35 秒。';
-  if(confirm(msg)){
-    doActWithOpts('reboot_hu',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});
-  }
+  const msg=noSpd?'当前未读取到车速信号，请务必确认已挂 P 挡停稳！\n确定软重启车机（约 35 秒）？':'确认软重启车机？请先确保车辆已挂 P 挡停稳（约 35 秒）。';
+  if(confirm(msg))doActWithOpts('reboot_hu',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});
 }
-
 async function pollBadgeOnly(){
-  if(document.hidden||document.getElementById('pinModal').classList.contains('on'))return;
+  if(document.hidden||$('pinModal').classList.contains('on'))return;
   try{
     const r=await fetch('/api/status',{headers:{'X-Pin':PIN}});
     if(!r.ok)return;
@@ -829,440 +1082,339 @@ async function loadStatus(){
   try{
     const r=await fetch('/api/status',{headers:{'X-Pin':PIN}});
     const j=await r.json();
-    if(r.status===401||j.need_pin){
-      document.getElementById('pinErr').textContent=PIN?(j.msg||'管理口令错误，请重新输入'):'';
-      document.getElementById('pinModal').classList.add('on');
-      return;
-    }
-    if(!r.ok||!j.ok){
-      toast(j.msg||('请求受限 (HTTP '+r.status+')'));
-      return;
-    }
+    if(r.status===401||j.need_pin){$('pinErr').textContent=PIN?(j.msg||'管理口令错误，请重新输入'):'';$('pinModal').classList.add('on');return;}
+    if(!r.ok||!j.ok){toast(j.msg||('请求受限 (HTTP '+r.status+')'));return;}
     S=j;
     updateHeaderStatus(S);
-
-    const hasCl=S.has_cluster_mod!==0;
-    const hasPf=S.has_popup_filter!==0;
-    document.getElementById('noClusterNote').style.display=hasCl?'none':'block';
-    document.getElementById('clusterCards').style.display=hasCl?'block':'none';
-    document.getElementById('ctrlAssist').style.display=hasCl?'block':'none';
-    document.getElementById('ctrlToggles').style.display=(hasCl||hasPf)?'block':'none';
-    document.querySelectorAll('#ctrlToggles .cl-only').forEach(el=>{el.style.display=hasCl?'':'none';});
+    const hasCl=S.has_cluster_mod!==0,hasPf=S.has_popup_filter!==0;
+    $('noClusterNote').style.display=hasCl?'none':'block';
+    $('clusterCards').style.display=hasCl?'block':'none';
+    $('ctrlAssist').style.display=hasCl?'block':'none';
+    $('ctrlToggles').style.display=(hasCl||hasPf)?'block':'none';
+    $('advWideBlk').style.display=hasCl?'block':'none';
+    document.querySelectorAll('#ctrlToggles .cl-only,.cl-only-adv').forEach(el=>{el.style.display=hasCl?'':'none';});
 
     const d=S.dash||{};
     L=(d.items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
     R=(d.r_items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
     lOn=d.show!=0;rOn=d.r_show==1;
-    document.getElementById('bars').checked=d.bars!==0;
-    document.getElementById('smooth').checked=d.smooth!==0;
+    $('bars').checked=d.bars!==0;
+    $('smooth').checked=d.smooth!==0;
     applyAccentUi(d.accent||'#22d3ee');
-    ['car_up','acc_up','alpha','tank_l','trip_base','nav_tz'].forEach(k=>{
-      if(d[k]!==undefined)document.getElementById(k).value=d[k];
-    });
+    ['car_up','acc_up','alpha','tank_l','trip_base','nav_tz'].forEach(k=>{if(d[k]!==undefined)$(k).value=d[k];});
     syncCarAccUp('init',true);
-    document.getElementById('amap_turn').checked=Number(d.amap_turn==null?3:d.amap_turn)!==0;
+    $('amap_turn').checked=Number(d.amap_turn==null?3:d.amap_turn)!==0;
     const nb=Number(d.nav_box==null?1:d.nav_box);
-    document.getElementById('nav_mode').value=nb===0?'off':((d.nav_side==='left'?'left':'right')+(nb>=2?'_always':''));
-    document.getElementById('lat_flip').checked=d.lat_flip==1;
+    $('nav_mode').value=nb===0?'off':((d.nav_side==='left'?'left':'right')+(nb>=2?'_always':''));
+    $('lat_flip').checked=d.lat_flip==1;
     renderEditor();
 
     const cl=S.cl||{};
-    document.getElementById('wide_on').checked=!!cl.wide_on;
-    document.getElementById('cl_wide').value=cl.wide||2688;
-    document.getElementById('cl_view').value=cl.view||85;
+    $('wide_on').checked=!!cl.wide_on;
+    $('cl_wide').value=cl.wide||2688;
+    $('cl_view').value=cl.view||85;
 
     const tg=S.toggles||{};
-    document.getElementById('tg_auto_ss_off').checked=!!tg.auto_ss_off;
-    document.getElementById('tg_turn_360_on').checked=!!tg.turn_360_on;
-    document.getElementById('tg_radar_360_on').checked=!!tg.radar_360_on;
-    const noSs=(S.ssok===0);
-    const no360=(S.p360ok===0);
-    document.getElementById('row_auto_ss_off').style.opacity=noSs?'0.52':'1';
-    document.getElementById('ssHint').textContent=noSs
-      ?'本车未配备自动启停系统，已自动禁用'
-      :'冷启静默关闭一次，不与手动重开打架；无启停车型自动跳过';
-    document.getElementById('row_turn_360_on').style.opacity=no360?'0.52':'1';
-    document.getElementById('p360Hint').textContent=no360
-      ?'本车未配备原厂 360 全景，已自动禁用'
-      :'低速前进挡打转向灯自动拉起原厂 360 全景，1.2 秒去抖防闪烁；无 360 车型自动跳过';
-    document.getElementById('row_radar_360_on').style.opacity=no360?'0.52':'1';
-    document.getElementById('r360Hint').textContent=no360
-      ?'本车未配备原厂 360 全景，已自动禁用'
-      :'前进挡低速行进（0.5–12 km/h）遇前/前侧极近红区长鸣自动弹 360；等红灯静止不弹、手关不复弹，无 360 自动跳过';
-    document.getElementById('tg_disable').checked=!!tg.disable;
-    document.getElementById('tg_zoom_flip').checked=!!tg.zoom_flip;
-    document.getElementById('tg_switch_off').checked=!!tg.switch_off;
-    document.getElementById('tg_ud_theme').checked=!!tg.ud_theme;
-    document.getElementById('tg_siri_short').checked=!!tg.siri_short;
-    document.getElementById('tg_v23_mode').checked=!!tg.v23_mode;
-    document.getElementById('tg_no_online_main_user').checked=!!tg.no_online_main_user;
-    document.getElementById('tg_v23_rate10').checked=!!tg.v23_rate10;
-    document.getElementById('tg_v23_fps20').checked=!!tg.v23_fps20;
-    document.getElementById('tg_safe_mode').checked=!!tg.safe_mode;
-    const pfHint=document.getElementById('pfOnlineHint');
-    if(pfHint){
-      pfHint.textContent=S.has_popup_filter===0
-        ?'当前车机尚未安装仪表/弹窗屏蔽模块（VWClusterNav_v6.jar / VWPopupFilter.jar），勾选前请先通过 U 盘「改装设置」安装'
-        :'连手机热点通外网时自动拦截原厂众行家主用户提示框（已检测到弹窗屏蔽支持，勾上约 5 秒生效；正常使用众行家服务保持关闭）';
-    }
-    const v23s=S.v23||{};
-    document.getElementById('v23NetStatus').textContent=
-      (tg.v23_mode?(v23s.fallback_v22?'⚠️ 本次行车触发第 2 层保险丝，已自动回退经典通道':'✅ v23 皮肤引擎已启用（30fps 稳态）'):'当前未启用 v23（默认经典全屏导航 + 原版左右信息框）')+
-      (v23s.has_live?' · 内存热试跑中':(v23s.has_saved?' · 已固化自定义皮肤 my_theme.js':' · 内置默认经典皮肤'));
-    loadV23ThemeStatus();
+    $('tg_auto_ss_off').checked=!!tg.auto_ss_off;
+    $('tg_turn_360_on').checked=!!tg.turn_360_on;
+    $('tg_radar_360_on').checked=!!tg.radar_360_on;
+    const noSs=(S.ssok===0),no360=(S.p360ok===0);
+    $('row_auto_ss_off').style.opacity=noSs?'0.52':'1';
+    $('ssHint').textContent=noSs?'本车未配备自动启停，已自动禁用':'每次点火静默关闭一次，不与手动重开打架；无启停自动跳过';
+    $('row_turn_360_on').style.opacity=no360?'0.52':'1';
+    $('p360Hint').textContent=no360?'本车未配备原厂 360 全景，已自动禁用':'低速打转向灯自动开 360，交由原厂超速/手动自退；无 360 自动跳过';
+    $('row_radar_360_on').style.opacity=no360?'0.52':'1';
+    $('r360Hint').textContent=no360?'本车未配备原厂 360 全景，已自动禁用':'低速前进挡前/前侧雷达报警发声自动开 360，交由原厂自退；无 360 自动跳过';
 
-    renderFileList('driveList',S.drive_logs,'drive','未检测到 U 盘 drive_logs 目录或暂无 CSV');
+    $('tg_disable').checked=!!tg.disable;
+    $('tg_siri_short').checked=!!tg.siri_short;
+    $('tg_v23_mode').checked=!!tg.v23_mode;
+    $('tg_v23_idle').checked=!!tg.v23_idle;
+    $('tg_dash_overlay').checked=!!tg.dash_overlay;
+    $('tg_dash_overlay_native').checked=!!tg.dash_overlay_native;
+    $('tg_offroad_auto').checked=!!tg.offroad_auto;
+    updateV23IdleHint(!!tg.v23_mode,!!tg.v23_idle,!!tg.dash_overlay,!!tg.dash_overlay_native);
+    updateOffroadUi(S);
+    $('tg_no_online_main_user').checked=!!tg.no_online_main_user;
+    $('tg_v23_rate10').checked=!!tg.v23_rate10;
+    $('tg_v23_fps20').checked=!!tg.v23_fps20;
+    $('tg_safe_mode').checked=!!tg.safe_mode;
+    $('pfOnlineHint').textContent=S.has_popup_filter===0
+      ?'未安装仪表/弹窗屏蔽模块，请先通过 U 盘「改装设置」安装'
+      :'连手机热点通外网时自动拦截众行家主用户提示框（勾上约 5 秒生效）';
+    updateV23NetStatus();
+    renderFileList('driveList',S.drive_logs,'drive','暂无 U 盘行车记录 CSV');
     renderFileList('logList',S.sys_logs,'log','暂无日志');
-    document.getElementById('wifiSaved').textContent='车机已保存热点条目：'+(S.wifi_count||0)+' 条';
+    $('wifiSaved').textContent='车机已保存热点条目：'+(S.wifi_count||0)+' 条';
+
+    /* 按当前激活页轻按需拉取，守住 bcm0 pf 并发连接红线 */
+    if($('p-car').classList.contains('on'))loadCarState(false);
+    else if($('p-dash').classList.contains('on'))loadV23ThemeStatus();
   }catch(e){toast('读取状态失败: '+e.message);}
 }
 
-document.getElementById('btnDiagDl').onclick=function(){
-  downloadWithPin('/api/diag','touareg_diag_sanitized.txt',this);
-};
-
-document.getElementById('btnZeroTrip').onclick=()=>{
-  if(S&&S.odo>0){document.getElementById('trip_base').value=S.odo.toFixed(1);toast('已填入当前总里程，别忘了点保存');}
-  else toast('当前未读到总里程（需在仪表显示 CarPlay 地图时读取）');
-};
-
-document.getElementById('btnSaveDash').onclick=async()=>{
+$('btnDiagDl').onclick=function(){downloadWithPin('/api/diag','touareg_diag_sanitized.txt',this);};
+$('btnZeroTrip').onclick=()=>{if(S&&S.odo>0){$('trip_base').value=S.odo.toFixed(1);toast('已填入当前总里程，记得点保存');}else toast('当前未读到总里程');};
+$('btnSaveDash').onclick=async()=>{
   if(busy)return;
   if(lOn&&!L.length)return toast('左信息框至少选 1 项，或取消勾选启用');
   if(rOn&&!R.length)return toast('右信息框至少选 1 项，或取消勾选启用');
   syncCarAccUp('init',true);
   busy=true;if(S)updateHeaderStatus(S);
   try{
-    const nm=document.getElementById('nav_mode').value;
+    const nm=$('nav_mode').value;
     const j=await postForm('/api/dash',{
-      items:L.join(','),show:lOn?1:0,
-      r_items:R.join(','),r_show:rOn?1:0,
-      bars:document.getElementById('bars').checked?1:0,
-      smooth:document.getElementById('smooth').checked?1:0,
-      accent:curAcc,
-      car_up:document.getElementById('car_up').value||'0',
-      acc_up:document.getElementById('acc_up').value||'0',
-      amap_turn:document.getElementById('amap_turn').checked?'3':'0',
-      alpha:document.getElementById('alpha').value||'200',
-      tank_l:document.getElementById('tank_l').value||'90',
-      lat_flip:document.getElementById('lat_flip').checked?1:0,
-      nav_box:nm==='off'?0:(nm.endsWith('_always')?2:1),
-      nav_side:nm.startsWith('left')?'left':'right',
-      nav_tz:document.getElementById('nav_tz').value||'8',
-      trip_base:document.getElementById('trip_base').value||'0'
+      items:L.join(','),show:lOn?1:0,r_items:R.join(','),r_show:rOn?1:0,
+      bars:$('bars').checked?1:0,smooth:$('smooth').checked?1:0,accent:curAcc,
+      car_up:$('car_up').value||'0',acc_up:$('acc_up').value||'0',
+      amap_turn:$('amap_turn').checked?'3':'0',alpha:$('alpha').value||'200',
+      tank_l:$('tank_l').value||'90',lat_flip:$('lat_flip').checked?1:0,
+      nav_box:nm==='off'?0:(nm.endsWith('_always')?2:1),nav_side:nm.startsWith('left')?'left':'right',
+      nav_tz:$('nav_tz').value||'8',trip_base:$('trip_base').value||'0'
     });
     toast(j.msg||'已保存并刷新仪表');
   }catch(e){toast('保存失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
-
-document.getElementById('btnSaveCl').onclick=async()=>{
-  if(busy)return;
-  busy=true;if(S)updateHeaderStatus(S);
-  try{
-    const j=await postForm('/api/cl',{
-      wide_on:document.getElementById('wide_on').checked?1:0,
-      wide:document.getElementById('cl_wide').value||'2688',
-      view:document.getElementById('cl_view').value||'85'
-    });
-    toast(j.msg||'已保存，请点「重连 CarPlay」生效');
-  }catch(e){toast('保存失败: '+e.message);}
+$('btnSaveCl').onclick=async()=>{
+  if(busy)return;busy=true;if(S)updateHeaderStatus(S);
+  try{const j=await postForm('/api/cl',{wide_on:$('wide_on').checked?1:0,wide:$('cl_wide').value||'2688',view:$('cl_view').value||'85'});toast(j.msg||'已保存，请点重连 CarPlay 生效');}
+  catch(e){toast('保存失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
 
-async function doToggle(name,val){
-  try{const j=await postForm('/api/toggle',{name,val:val?1:0});toast(j.msg||'已更新');setTimeout(pollBadgeOnly,600);}
-  catch(e){toast('操作失败: '+e.message);document.getElementById('tg_'+name).checked=!val;}
+function updateOffroadUi(j){
+  const v23s=(j&&j.v23)||{},sm=(j&&j.safe_mode)||{},prevOn=!!v23s.offroad_preview,shown=!!v23s.offroad_shown;
+  ['btnOffroadPreview','btnOffroadPreviewDash'].forEach(id=>{
+    const b=$(id);if(!b)return;
+    b.textContent=prevOn?'退出预览':(id==='btnOffroadPreview'?'预览':'越野仪表预览');
+    b.className='btn sm write-act'+(prevOn?' pri':'');
+  });
+  const hint=$('offroadHint');
+  if(sm.offroad_fused){hint.style.color='var(--warn)';hint.textContent='⚠ 越野仪表触发保护熔断（不影响 CarPlay 与原车地图）；重新开关或点预览恢复';}
+  else if(prevOn){hint.style.color='var(--ok)';hint.textContent='正在预览纯黑原厂风越野仪表'+(shown?'（仪表已显示）':'（约 1 秒切入…）')+'；再点退出或双击 OK 退回';}
+  else if(shown){hint.style.color='var(--ok)';hint.textContent='当前仪表正处于自动越野模式；方向盘双击 OK 可临时退回地图';}
+  else{hint.style.color='';hint.textContent='旋钮切越野/雪地/沙地模式自动展开纯黑原厂风越野仪表（倾角/空悬/托森四驱/胎压/热管理，双击 OK 临时退回）';}
+}
+function toggleOffroadPreview(){const prevOn=!!(S&&S.v23&&S.v23.offroad_preview);doAct(prevOn?'offroad_preview_off':'offroad_preview_on');}
+
+function updateV23NetStatus(){
+  const el=$('v23NetStatus');if(!S)return;
+  const tg=S.toggles||{},v23s=S.v23||{},sm=S.safe_mode||{};
+  el.textContent=(tg.v23_mode?(v23s.fallback_v22?'⚠️ 已触发保底回退经典通道':'✅ v23 引擎运行中（方向盘上下键直切皮肤与越野仪表）'):'未启用 v23（默认经典全屏导航）')+
+    (tg.dash_overlay&&!(tg.v23_mode&&tg.v23_idle)?(sm.overlay_fused?' · ⚠️ 透明叠框已熔断':' · 原车地图叠框已开'+(tg.dash_overlay_native?'（含双击切原车）':'')):'')+
+    (v23s.has_live?' · 内存热试跑中':(v23s.has_saved?' · 已固化 my_theme.js':' · 内置默认经典 + 越野仪表'));
+}
+function updateV23IdleHint(v23On,idleOn,ovOn,ovNatOn){
+  const sm=(S&&S.safe_mode)||{};
+  $('row_v23_idle').style.opacity=(!v23On&&!idleOn)?'0.72':'1';
+  $('v23IdleHint').textContent=(!v23On&&idleOn)?'v23 引擎未开，请同时开启上方「v23 皮肤引擎」':(v23On&&idleOn?'已生效：未连 CarPlay 时自动展示待机皮肤':'未连 CarPlay 时显示待机皮肤；开启自动联动启用 v23 皮肤引擎');
+  const shadowed=!!(v23On&&idleOn&&ovOn);
+  $('row_dash_overlay').style.opacity=shadowed?'0.72':'1';
+  const oh=$('dashOverlayHint');
+  if(sm.overlay_fused){oh.style.color='var(--warn)';oh.textContent='⚠ 原车地图透明信息框已独立熔断，退回纯原车地图；重新开关恢复';}
+  else{oh.style.color='';oh.textContent=shadowed?'已同时开启待机皮肤，未连 CarPlay 时待机皮肤优先':(ovOn?'已生效：未连 CarPlay 时在原车地图上透明浮显左右信息框（方向盘缩放与倒车 360 照常）':'未连 CarPlay 时在原车仪表地图上透明浮显左右信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常）');}
+  $('row_dash_overlay_native').style.opacity=(!ovOn&&!ovNatOn)?'0.72':'1';
+  $('dashOverlayNativeHint').innerHTML=(!ovOn&&ovNatOn)
+    ?'当前「原车地图透明叠加信息框」未开，请先开启上方透明信息框使其生效（开启后双击切换会有约 1.5～2 秒延迟）'
+    :(ovNatOn?'已生效：连 CarPlay 双击 OK 切原车地图也会透明叠加左右信息框（<b>双击切换会有约 1.5～2 秒延迟</b>；原车地图下方向盘上下键照常缩放）'
+      :'连 CarPlay 时双击 OK 切原车地图也透明叠加左右信息框（默认关闭，开启自动联动启用上方透明信息框；<b>开启后双击切换会有约 1.5～2 秒延迟</b>）');
 }
 
-async function doAct(act){
-  return doActWithOpts(act,{},{});
+async function doToggle(name,val){
+  try{
+    const j=await postForm('/api/toggle',{name,val:val?1:0});
+    toast(j.msg||'已更新');
+    if(S&&S.toggles)S.toggles[name]=val?1:0;
+    if(val&&S&&S.safe_mode){
+      if(name==='dash_overlay'||name==='dash_overlay_native')S.safe_mode.overlay_fused=0;
+      if(name==='offroad_auto')S.safe_mode.offroad_fused=0;
+    }
+    if(j.auto_enabled_v23){$('tg_v23_mode').checked=true;if(S&&S.toggles)S.toggles.v23_mode=1;}
+    if(j.auto_enabled_dash_overlay){$('tg_dash_overlay').checked=true;if(S&&S.toggles)S.toggles.dash_overlay=1;}
+    if(name==='v23_mode'||name==='v23_idle'||name==='dash_overlay'||name==='dash_overlay_native'||name==='offroad_auto'){
+      updateV23IdleHint($('tg_v23_mode').checked,$('tg_v23_idle').checked,$('tg_dash_overlay').checked,$('tg_dash_overlay_native').checked);
+      if(S)updateOffroadUi(S);
+      updateV23NetStatus();
+    }
+    setTimeout(pollBadgeOnly,600);
+  }catch(e){toast('操作失败: '+e.message);$('tg_'+name).checked=!val;}
 }
+async function doAct(act){return doActWithOpts(act,{},{});}
 async function doActWithOpts(act,extraBody,extraHeaders){
-  if(busy)return;
-  busy=true;if(S)updateHeaderStatus(S);
-  try{const j=await postForm('/api/action',Object.assign({act},extraBody||{}),extraHeaders);toast(j.msg||'已执行');setTimeout(loadStatus,1200);}
+  if(busy)return;busy=true;if(S)updateHeaderStatus(S);
+  try{const j=await postForm('/api/action',Object.assign({act},extraBody||{}),extraHeaders);toast(j.msg||'已执行');setTimeout(loadStatus,1100);}
   catch(e){toast('执行失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 }
-
 async function doAutoBcm2(val){
-  const el=document.getElementById('tg_auto_bcm2');
-  if(busy){if(el)el.checked=!val;return;}
-  if(val&&(!S||!S.has_wpa_conf)){
-    if(el)el.checked=false;
-    toast('请先在下方追加至少 1 个手机热点，再开启「开机自动连手机热点」');
-    return;
-  }
+  const el=$('tg_auto_bcm2');
+  if(busy){el.checked=!val;return;}
+  if(val&&(!S||!S.has_wpa_conf)){el.checked=false;toast('请先在下方追加至少 1 个手机热点');return;}
   busy=true;if(S)updateHeaderStatus(S);
-  try{
-    const j=await postForm('/api/action',{act:val?'auto_bcm2_on':'auto_bcm2_off'});
-    toast(j.msg||'已更新');
-    setTimeout(loadStatus,1200);
-  }catch(e){
-    if(el)el.checked=!val;
-    toast('操作失败: '+e.message);
-  }finally{busy=false;if(S)updateHeaderStatus(S);}
+  try{const j=await postForm('/api/action',{act:val?'auto_bcm2_on':'auto_bcm2_off'});toast(j.msg||'已更新');setTimeout(loadStatus,1100);}
+  catch(e){el.checked=!val;toast('操作失败: '+e.message);}
+  finally{busy=false;if(S)updateHeaderStatus(S);}
 }
 
-document.getElementById('btnOtaUpload').onclick=async()=>{
+$('btnOtaUpload').onclick=async()=>{
   if(busy)return;
-  const f=document.getElementById('otaFile').files[0];
-  if(!f)return toast('请先选择 touareg-ota-*.tar 离线升级包');
-  if(!f.name.endsWith('.tar'))return toast('请上传标准 .tar 格式离线升级包（不要解压，也不要上传 .zip）');
+  const f=$('otaFile').files[0];
+  if(!f)return toast('请先选择 touareg-ota-*.tar 升级包');
+  if(!f.name.endsWith('.tar'))return toast('请上传 .tar 格式升级包');
   if(f.size>6*1024*1024)return toast('升级包超过 6 MB 限制');
-  const noSpd=!S||S.speed<0;
-  const cmsg=(noSpd?'⚠ 当前未读取到实时车速信号，请先确认车辆已完全停稳并挂入 P 挡！\n\n':'请先确认车辆已挂入 P 挡停稳！\n\n')+
-    '确认将 '+f.name+' ('+fmtSz(f.size)+') 写入车机？\n车机会先校验官方 Ed25519 签名与 SHA-256 并自动备份旧版，期间请勿熄火。';
-  if(!confirm(cmsg))return;
+  if(!confirm('请确认已挂 P 挡停稳！\n将 '+f.name+' ('+fmtSz(f.size)+') 验签写入车机？期间请勿熄火。'))return;
   busy=true;if(S)updateHeaderStatus(S);
-  const msgEl=document.getElementById('otaMsg');
-  msgEl.textContent='正在上传并校验 Ed25519 签名与 SHA-256，请勿关闭页面或熄火...';
+  $('otaMsg').textContent='正在上传并校验 Ed25519 签名与 SHA-256...';
   try{
-    const hdrs={'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/octet-stream','X-Confirm-Parked':'1'};
-    const r=await fetch('/api/ota/upload',{
-      method:'POST',
-      headers:hdrs,
-      body:f
-    });
+    const r=await fetch('/api/ota/upload',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/octet-stream','X-Confirm-Parked':'1'},body:f});
     const j=await r.json();
-    if(r.status===401||j.need_pin){
-      document.getElementById('pinErr').textContent=j.msg||'管理口令错误';
-      document.getElementById('pinModal').classList.add('on');
-      throw new Error(j.msg||'需要验证管理口令');
-    }
+    if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'管理口令错误';$('pinModal').classList.add('on');throw new Error(j.msg||'需要口令');}
     if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
-    msgEl.textContent='✓ '+(j.msg||'升级成功，请点击「软重启车机」生效');
-    toast(j.msg||'离线升级成功，请重启车机生效');
-    document.getElementById('otaFile').value='';
-    loadStatus();
-  }catch(e){
-    msgEl.textContent='✗ 升级失败：'+e.message;
-    toast('升级失败: '+e.message);
-  }finally{busy=false;if(S)updateHeaderStatus(S);}
+    $('otaMsg').textContent='✓ '+(j.msg||'升级成功，请点「软重启车机」生效');
+    toast(j.msg||'升级成功，请软重启生效');
+    $('otaFile').value='';loadStatus();
+  }catch(e){$('otaMsg').textContent='✗ 升级失败：'+e.message;toast('升级失败: '+e.message);}
+  finally{busy=false;if(S)updateHeaderStatus(S);}
 };
-
-document.getElementById('btnOtaRollback').onclick=async()=>{
+$('btnOtaRollback').onclick=async()=>{
   if(busy)return;
-  const noSpd=!S||S.speed<0;
-  const cmsg=(noSpd?'⚠ 当前未读取到实时车速信号，请先确认车辆已完全停稳并挂入 P 挡！\n\n':'请先确认车辆已挂入 P 挡停稳！\n\n')+
-    '确认回滚到上一次无线升级前的备份？回滚后请点「软重启车机」生效。';
-  if(!confirm(cmsg))return;
+  if(!confirm('确认回滚上一版 OTA 备份？回滚后请点软重启生效。'))return;
   busy=true;if(S)updateHeaderStatus(S);
-  const msgEl=document.getElementById('otaMsg');
-  msgEl.textContent='正在从备份恢复旧版文件...';
-  try{
-    const j=await postForm('/api/ota/rollback',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});
-    msgEl.textContent='✓ '+(j.msg||'已回滚备份，请重启车机');
-    toast(j.msg||'已回滚');
-    loadStatus();
-  }catch(e){
-    msgEl.textContent='✗ 回滚失败：'+e.message;
-    toast('回滚失败: '+e.message);
-  }finally{busy=false;if(S)updateHeaderStatus(S);}
+  $('otaMsg').textContent='正在恢复备份...';
+  try{const j=await postForm('/api/ota/rollback',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});$('otaMsg').textContent='✓ '+(j.msg||'已回滚，请软重启');toast(j.msg||'已回滚');loadStatus();}
+  catch(e){$('otaMsg').textContent='✗ 回滚失败：'+e.message;toast('回滚失败: '+e.message);}
+  finally{busy=false;if(S)updateHeaderStatus(S);}
 };
 
 async function loadV23ThemeStatus(){
-  const bar=document.getElementById('v23ThemeBar');
-  const stEl=document.getElementById('v23NetStatus');
-  if(!bar)return;
+  const bar=$('v23ThemeBar'),stEl=$('v23NetStatus');
   try{
     const r=await fetch('/api/theme/status',{headers:{'X-Pin':PIN}});
     if(!r.ok)return;
     const j=await r.json();
     if(j.mode==='v23_gles60'){
-      const zc=j.map_zero_copy?'实验零拷贝':'双纹理稳态';
-      const fpsTxt=(j.fps?(' · '+j.fps+'fps（'+zc+'）'):'')+(j.night?' · 夜间':' · 白天');
+      const fpsTxt=(j.fps?(' · '+j.fps+'fps'):'')+(j.night?' · 夜间':' · 白天');
       const curTxt=j.fallback?(' · 当前回退内置默认'+(j.error?'（'+j.error+'）':'')):(' · 当前：'+(j.theme_name||'内置默认经典'));
-      stEl.textContent=(j.ok?'✅ v23 引擎运行中':'⚠️ v23 皮肤异常已保底')+fpsTxt+curTxt;
+      stEl.textContent=(j.ok?'✅ v23 引擎运行中':'⚠️ 皮肤异常已保底')+fpsTxt+curTxt;
     }
     const list=Array.isArray(j.themes)?j.themes:[];
-    const hasCustom=list.length>0&&(j.source==='live_ram'||j.source==='saved_user');
+    const hasCustom=(j.source==='live_ram'||j.source==='saved_user');
     bar.textContent='';
-    if(!hasCustom){bar.style.display='none';return;}
+    if(list.length<2&&!hasCustom){bar.style.display='none';return;}
     bar.style.display='flex';
     const driving=S&&S.speed>3;
     list.forEach((t,i)=>{
-      const b=document.createElement('button');
-      b.type='button';
+      const b=document.createElement('button');b.type='button';
       b.className='btn sm write-act'+(!j.fallback&&j.active_idx===i?' pri':'');
       b.textContent=(i+1)+'. '+(t.name||t.id||('皮肤'+(i+1)));
       b.disabled=driving||busy;
       b.onclick=()=>selectV23Theme(i,t.name||('皮肤'+(i+1)));
       bar.appendChild(b);
     });
-    const defBtn=document.createElement('button');
-    defBtn.type='button';
-    defBtn.className='btn sm write-act'+(j.fallback?' pri':'');
-    defBtn.textContent='内置默认经典';
-    defBtn.disabled=driving||busy;
-    defBtn.onclick=()=>selectV23Theme(-1,'内置默认经典');
-    bar.appendChild(defBtn);
+    if(hasCustom){
+      const defBtn=document.createElement('button');defBtn.type='button';
+      defBtn.className='btn sm write-act'+(j.fallback?' pri':'');
+      defBtn.textContent='内置默认经典';
+      defBtn.disabled=driving||busy;
+      defBtn.onclick=()=>selectV23Theme(-1,'内置默认经典');
+      bar.appendChild(defBtn);
+    }
   }catch(_){}
 }
 async function selectV23Theme(idx,label){
-  if(busy)return;
-  busy=true;if(S)updateHeaderStatus(S);
-  const msgEl=document.getElementById('v23ThemeMsg');
-  try{
-    const j=await postForm('/api/theme/select',{idx:String(idx)});
-    msgEl.textContent='✓ 已切换至：'+label;
-    toast('已切换：'+label);
-    setTimeout(loadV23ThemeStatus,600);
-  }catch(e){
-    msgEl.textContent='✗ 切换失败：'+e.message;
-    toast('切换失败: '+e.message);
-  }finally{busy=false;if(S)updateHeaderStatus(S);}
+  if(busy)return;busy=true;if(S)updateHeaderStatus(S);
+  try{const j=await postForm('/api/theme/select',{idx:String(idx)});$('v23ThemeMsg').textContent='✓ 已切换至：'+label;toast('已切换：'+label);setTimeout(loadV23ThemeStatus,600);}
+  catch(e){$('v23ThemeMsg').textContent='✗ 切换失败：'+e.message;toast('切换失败: '+e.message);}
+  finally{busy=false;if(S)updateHeaderStatus(S);}
 }
 async function uploadV23Theme(endpoint,label){
   if(busy)return;
-  const f=document.getElementById('v23ThemeFile').files[0];
-  if(!f)return toast('请先选择 AI 写好的 my_theme.js 皮肤文件');
+  const f=$('v23ThemeFile').files[0];
+  if(!f)return toast('请先选择 my_theme.js 皮肤文件');
   if(f.size===0||f.size>131072)return toast('皮肤文件需在 1 B ～ 128 KB 之间');
   busy=true;if(S)updateHeaderStatus(S);
-  const msgEl=document.getElementById('v23ThemeMsg');
-  msgEl.textContent='正在'+label+'（'+(f.size/1024).toFixed(1)+' KB）...';
+  const msgEl=$('v23ThemeMsg');msgEl.textContent='正在'+label+'...';
   try{
-    const r=await fetch(endpoint,{
-      method:'POST',
-      headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'text/javascript; charset=utf-8'},
-      body:f
-    });
+    const r=await fetch(endpoint,{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'text/javascript; charset=utf-8'},body:f});
     const j=await r.json().catch(()=>({ok:false,msg:'HTTP '+r.status}));
-    if(r.status===401||j.need_pin){
-      document.getElementById('pinErr').textContent=j.msg||'请输入管理口令';
-      document.getElementById('pinModal').classList.add('on');
-      throw new Error(j.msg||'需要输入管理口令');
-    }
+    if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'请输入口令';$('pinModal').classList.add('on');throw new Error(j.msg||'需要口令');}
     if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
-    if(j.auto_enabled_v23){
-      document.getElementById('tg_v23_mode').checked=true;
-      if(S&&S.toggles)S.toggles.v23_mode=1;
-      msgEl.style.color='var(--ok)';
-      msgEl.textContent='✓ '+(j.msg||'皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效');
-      toast(j.msg||'皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效');
-    }else if(j.v23_mode_off){
-      msgEl.style.color='var(--warn)';
-      msgEl.textContent='⚠ '+(j.msg||'热试跑已传至内存，但当前尚未开启 v23 皮肤引擎；请先在上方勾选开启「v23 皮肤引擎」并软重启，或直接点「固化保存」自动开启');
-      toast(j.msg||'热试跑已传至内存，但当前尚未开启 v23 皮肤引擎');
-    }else{
-      msgEl.style.color='';
-      msgEl.textContent='✓ '+(j.msg||'成功');
-      toast(j.msg||'操作成功');
-    }
-    loadStatus();
-    setTimeout(loadV23ThemeStatus,1100);
-  }catch(e){
-    msgEl.style.color='var(--err)';
-    msgEl.textContent='✗ 失败：'+e.message;
-    toast('失败: '+e.message);
-  }finally{busy=false;if(S)updateHeaderStatus(S);}
+    if(j.auto_enabled_v23){$('tg_v23_mode').checked=true;if(S&&S.toggles)S.toggles.v23_mode=1;}
+    msgEl.style.color=j.v23_mode_off?'var(--warn)':'var(--ok)';
+    msgEl.textContent='✓ '+(j.msg||'成功');toast(j.msg||'成功');
+    loadStatus();setTimeout(loadV23ThemeStatus,1100);
+  }catch(e){msgEl.style.color='var(--err)';msgEl.textContent='✗ 失败：'+e.message;toast('失败: '+e.message);}
+  finally{busy=false;if(S)updateHeaderStatus(S);}
 }
-document.getElementById('btnThemeLive').onclick=()=>uploadV23Theme('/api/theme/live','内存热试跑');
-document.getElementById('btnThemeSave').onclick=()=>uploadV23Theme('/api/theme/save','固化保存');
-document.getElementById('btnThemeReset').onclick=async()=>{
-  if(busy)return;
-  busy=true;if(S)updateHeaderStatus(S);
-  try{
-    const j=await postForm('/api/theme/select',{act:'reset'});
-    document.getElementById('v23ThemeMsg').textContent='✓ '+(j.msg||'已恢复默认经典皮肤');
-    toast(j.msg||'已恢复默认');
-    loadStatus();
-    setTimeout(loadV23ThemeStatus,800);
-  }catch(e){toast('恢复失败: '+e.message);}
+$('btnThemeLive').onclick=()=>uploadV23Theme('/api/theme/live','内存热试跑');
+$('btnThemeSave').onclick=()=>uploadV23Theme('/api/theme/save','固化保存');
+$('btnThemeReset').onclick=async()=>{
+  if(busy)return;busy=true;if(S)updateHeaderStatus(S);
+  try{const j=await postForm('/api/theme/select',{act:'reset'});$('v23ThemeMsg').textContent='✓ '+(j.msg||'已恢复内置默认经典');toast(j.msg||'已恢复默认');loadStatus();setTimeout(loadV23ThemeStatus,800);}
+  catch(e){toast('恢复失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
-
-document.getElementById('btnAddWifi').onclick=async()=>{
+$('btnAddWifi').onclick=async()=>{
   if(busy)return;
-  const ssid=document.getElementById('w_ssid').value.trim();
-  const psk=document.getElementById('w_psk').value;
+  const ssid=$('w_ssid').value.trim(),psk=$('w_psk').value;
   if(!ssid)return toast('请填写热点名称');
   if(psk.length<8)return toast('WPA2 密码至少 8 位');
   busy=true;if(S)updateHeaderStatus(S);
-  try{
-    const j=await postForm('/api/wifi',{ssid,psk});
-    document.getElementById('w_ssid').value='';
-    document.getElementById('w_psk').value='';
-    toast(j.msg||'已追加热点');
-    loadStatus();
-  }catch(e){toast('添加失败: '+e.message);}
+  try{const j=await postForm('/api/wifi',{ssid,psk});$('w_ssid').value='';$('w_psk').value='';toast(j.msg||'已追加热点');loadStatus();}
+  catch(e){toast('添加失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
 
-function parseRawKv(raw){
-  const m={};
-  (raw||'').trim().split(/\s+/).forEach(tok=>{
-    const i=tok.indexOf('=');
-    if(i>0)m[tok.slice(0,i)]=Number(tok.slice(i+1));
-  });
-  return m;
-}
-function fmtGear(gm,gc){
-  const mp={1:'P',2:'R',3:'N',4:'D',13:'D',5:'S',11:'S',6:'M',7:'M',10:'M',12:'M',8:'E',9:'B'};
-  const c=mp[gm];
-  if(!c)return '-';
-  if(gm<=3)return c;
-  return (gc>=1&&gc<=10)?(c+gc):c;
-}
-function setFlag(id,active,txt,hot){
-  const el=document.getElementById(id);
-  el.className='b-flg'+(hot?' hot':(active?' on':''));
-  el.lastElementChild.textContent=txt;
-}
+/* ==================== 实时行车副屏 ==================== */
+function parseRawKv(raw){const m={};(raw||'').trim().split(/\s+/).forEach(tok=>{const i=tok.indexOf('=');if(i>0)m[tok.slice(0,i)]=Number(tok.slice(i+1));});return m;}
+function fmtGear(gm,gc){const mp={1:'P',2:'R',3:'N',4:'D',13:'D',5:'S',11:'S',6:'M',7:'M',10:'M',12:'M',8:'E',9:'B'},c=mp[gm];if(!c)return '-';return gm<=3?c:((gc>=1&&gc<=10)?(c+gc):c);}
+function setFlag(id,active,txt,hot){const el=$(id);el.className='b-flg'+(hot?' hot':(active?' on':''));el.lastElementChild.textContent=txt;}
 function renderLive(kv,tankL,latFlip,isDemo){
   const has=k=>kv[k]!==undefined&&isFinite(kv[k]);
   const rspd=has('rspd')?kv.rspd:(has('spd')?kv.spd:NaN);
-  document.getElementById('lvRspd').textContent=isFinite(rspd)?Math.round(rspd):'--';
-  document.getElementById('lvSpdSub').textContent='表显 '+(has('spd')?Math.round(kv.spd)+' km/h':'--');
-  document.getElementById('lvGear').textContent=has('gm')?fmtGear(kv.gm,kv.gc||0):'-';
+  $('lvRspd').textContent=isFinite(rspd)?Math.round(rspd):'--';
+  $('lvSpdSub').textContent='表显 '+(has('spd')?Math.round(kv.spd)+' km/h':'--');
+  $('lvGear').textContent=has('gm')?fmtGear(kv.gm,kv.gc||0):'-';
   const rpm=has('rpm')?kv.rpm:0;
-  document.getElementById('lvRpm').textContent=has('rpm')?(Math.round(rpm)+' rpm'):'-- rpm';
+  $('lvRpm').textContent=has('rpm')?(Math.round(rpm)+' rpm'):'-- rpm';
   const rf=Math.max(0,Math.min(1,rpm/6500));
-  const rbar=document.getElementById('lvRpmBar');
-  rbar.style.width=(rf*100).toFixed(1)+'%';
-  rbar.className='b-fill'+(rf>0.82?' red':'');
+  $('lvRpmBar').style.width=(rf*100).toFixed(1)+'%';
+  $('lvRpmBar').className='b-fill'+(rf>0.82?' red':'');
   const ped=has('ped')?Math.max(0,Math.min(100,kv.ped)):0;
-  document.getElementById('lvPed').textContent=has('ped')?(Math.round(ped)+'%'):'--%';
-  document.getElementById('lvPedBar').style.width=(Math.pow(ped/100,0.72)*100).toFixed(1)+'%';
+  $('lvPed').textContent=has('ped')?(Math.round(ped)+'%'):'--%';
+  $('lvPedBar').style.width=(Math.pow(ped/100,0.72)*100).toFixed(1)+'%';
   const brk=has('brk')?Math.max(0,kv.brk):0;
-  document.getElementById('lvBrk').textContent=has('brk')?(brk.toFixed(1)+' bar'):'-- bar';
-  document.getElementById('lvBrkBar').style.width=(Math.min(1,brk/60)*100).toFixed(1)+'%';
-  const showPwr=kv.pok!==0||kv.tqok!==0;
-  document.getElementById('lvPwrRow').style.display=showPwr?'grid':'none';
-  document.getElementById('lvPwr').textContent=(kv.pok!==0&&has('p'))?(Math.round(kv.p)+' kW'):'--';
-  document.getElementById('lvTq').textContent=(kv.tqok!==0&&has('tq'))?(Math.round(kv.tq)+' Nm'):'--';
-  document.getElementById('lvT100').textContent=has('t1r')?(kv.t1r.toFixed(1)+' s'):(has('t1')?(kv.t1.toFixed(2)+' s'):'-- s');
+  $('lvBrk').textContent=has('brk')?(brk.toFixed(1)+' bar'):'-- bar';
+  $('lvBrkBar').style.width=(Math.min(1,brk/60)*100).toFixed(1)+'%';
+  $('lvPwrRow').style.display=(kv.pok!==0||kv.tqok!==0)?'grid':'none';
+  $('lvPwr').textContent=(kv.pok!==0&&has('p'))?(Math.round(kv.p)+' kW'):'--';
+  $('lvTq').textContent=(kv.tqok!==0&&has('tq'))?(Math.round(kv.tq)+' Nm'):'--';
+  $('lvT100').textContent=has('t1r')?(kv.t1r.toFixed(1)+' s'):(has('t1')?(kv.t1.toFixed(2)+' s'):'-- s');
   const str=has('str')?kv.str:0;
-  document.getElementById('lvSteer').textContent=!has('str')?'转向 --':(Math.abs(str)<1?'回正 0°':(str<0?('左 '+Math.round(-str)+'°'):('右 '+Math.round(str)+'°')));
+  $('lvSteer').textContent=!has('str')?'转向 --':(Math.abs(str)<1?'回正 0°':(str>0?('左 '+Math.round(str)+'°'):('右 '+Math.round(-str)+'°')));
   const tpst=has('tpst')?kv.tpst:0;
-  [['lvTpFl','tpfl',1],['lvTpFr','tpfr',2],['lvTpRl','tprl',4],['lvTpRr','tprr',8]].forEach(([id,k,bit])=>{
-    document.getElementById(id).textContent=has(k)?(kv[k].toFixed(1)+' bar'+(tpst&bit?' !':'')):'-- bar';
-  });
-  [['lvWsFl','wfl'],['lvWsFr','wfr'],['lvWsRl','wrl'],['lvWsRr','wrr']].forEach(([id,k])=>{
-    document.getElementById(id).textContent='轮速 '+(has(k)?kv[k].toFixed(1):'--')+' km/h';
-  });
-  const gx=has('gx')?kv.gx:0, gy=(has('gy')?kv.gy:0)*(latFlip?-1:1);
-  const gt=Math.hypot(gx,gy);
-  document.getElementById('lvGdot').style.transform=`translate(${Math.max(-32,Math.min(32,-gy*40)).toFixed(1)}px,${Math.max(-32,Math.min(32,-gx*40)).toFixed(1)}px)`;
-  document.getElementById('lvGval').textContent=(has('gx')?gt.toFixed(2):'--')+' / '+(has('gmx')?kv.gmx.toFixed(2):'--')+' g';
-  document.getElementById('lvGxy').textContent=(has('gx')?((gx>=0?'+':'')+gx.toFixed(2)):'--')+' / '+(has('gy')?((gy>=0?'+':'')+gy.toFixed(2)):'--')+' g';
-  document.getElementById('lvYaw').textContent=has('yaw')?((kv.yaw>=0?'+':'')+kv.yaw.toFixed(1)+' °/s'):'-- °/s';
+  [['lvTpFl','tpfl',1],['lvTpFr','tpfr',2],['lvTpRl','tprl',4],['lvTpRr','tprr',8]].forEach(([id,k,bit])=>{$(id).textContent=has(k)?(kv[k].toFixed(1)+' bar'+(tpst&bit?' !':'')):'-- bar';});
+  [['lvWsFl','wfl'],['lvWsFr','wfr'],['lvWsRl','wrl'],['lvWsRr','wrr']].forEach(([id,k])=>{$(id).textContent='轮速 '+(has(k)?kv[k].toFixed(1):'--')+' km/h';});
+  const gx=has('gx')?kv.gx:0,gy=(has('gy')?kv.gy:0)*(latFlip?-1:1),gt=Math.hypot(gx,gy);
+  $('lvGdot').style.transform=`translate(${Math.max(-30,Math.min(30,-gy*38)).toFixed(1)}px,${Math.max(-30,Math.min(30,-gx*38)).toFixed(1)}px)`;
+  $('lvGval').textContent=(has('gx')?gt.toFixed(2):'--')+' / '+(has('gmx')?kv.gmx.toFixed(2):'--')+' g';
+  $('lvGxy').textContent=(has('gx')?((gx>=0?'+':'')+gx.toFixed(2)):'--')+' / '+(has('gy')?((gy>=0?'+':'')+gy.toFixed(2)):'--')+' g';
+  $('lvYaw').textContent=has('yaw')?((kv.yaw>=0?'+':'')+kv.yaw.toFixed(1)+' °/s'):'-- °/s';
   const cu=kv.cu===2?' L/h':(kv.cu===1?' km/L':' L/100km');
-  document.getElementById('lvCons').textContent=has('cv')?(kv.cv.toFixed(1)+cu):'--';
+  $('lvCons').textContent=has('cv')?(kv.cv.toFixed(1)+cu):'--';
   const fuelTxt=has('tank')?(tankL>0?(Math.round(kv.tank*tankL/100)+' L'):(Math.round(kv.tank)+'%')):'--';
-  document.getElementById('lvFuel').textContent=fuelTxt+' · '+(has('rng')?(Math.round(kv.rng)+' km'):'-- km');
-  document.getElementById('lvPit').textContent=(kv.incok!==0&&has('pitch'))?((kv.pitch>=0?'+':'')+kv.pitch.toFixed(1)+'°'):'--°';
-  document.getElementById('lvRol').textContent=(kv.incok!==0&&has('roll'))?((kv.roll>=0?'+':'')+kv.roll.toFixed(1)+'°'):'--°';
-  document.getElementById('lvAlt').textContent=has('alt')?(Math.round(kv.alt)+' m'):'-- m';
-  document.getElementById('lvHdg').textContent=has('hdg')&&kv.hdg>=0?(Math.round(kv.hdg)%360+'°'):'--°';
-  document.getElementById('lvOil').textContent=has('oil')?(Math.round(kv.oil)+'°C'):'--°C';
-  document.getElementById('lvGbt').textContent=has('gbt')?(Math.round(kv.gbt)+'°C'):'--°C';
-  document.getElementById('lvCool').textContent=has('cool')?(Math.round(kv.cool)+'°C'):'--°C';
-  document.getElementById('lvCab').textContent=has('cab')?(kv.cab.toFixed(1)+'°C'):'--°C';
-  document.getElementById('lvOut').textContent=has('out')?(Math.round(kv.out)+'°C'):'--°C';
-  const cf=has('cf')?kv.cf:0;
-  const hot=(cf&((1<<6)|(1<<7)|(1<<8)))!==0;
+  $('lvFuel').textContent=fuelTxt+' · '+(has('rng')?(Math.round(kv.rng)+' km'):'-- km');
+  $('lvPit').textContent=(kv.incok!==0&&has('pitch'))?((kv.pitch>=0?'+':'')+kv.pitch.toFixed(1)+'°'):'--°';
+  $('lvRol').textContent=(kv.incok!==0&&has('roll'))?((kv.roll>=0?'+':'')+kv.roll.toFixed(1)+'°'):'--°';
+  $('lvAlt').textContent=has('alt')?(Math.round(kv.alt)+' m'):'-- m';
+  $('lvHdg').textContent=has('hdg')&&kv.hdg>=0?(Math.round(kv.hdg)%360+'°'):'--°';
+  $('lvOil').textContent=has('oil')?(Math.round(kv.oil)+'°C'):'--°C';
+  $('lvGbt').textContent=has('gbt')?(Math.round(kv.gbt)+'°C'):'--°C';
+  $('lvCool').textContent=has('cool')?(Math.round(kv.cool)+'°C'):'--°C';
+  $('lvCab').textContent=has('cab')?(kv.cab.toFixed(1)+'°C'):'--°C';
+  $('lvOut').textContent=has('out')?(Math.round(kv.out)+'°C'):'--°C';
+  const cf=has('cf')?kv.cf:0,hot=(cf&((1<<6)|(1<<7)|(1<<8)))!==0;
   setFlag('lvFHot',false,hot?'高温告警!':'正常',hot);
   setFlag('lvFAcc',kv.acc===1,kv.acc===1?'控车中':'待命',false);
   setFlag('lvFKd',(cf&1)!==0,(cf&1)!==0?'强制降挡':'待命',false);
@@ -1270,64 +1422,44 @@ function renderLive(kv,tankL,latFlip,isDemo){
   const esp=(cf&8)!==0,eds=(cf&16)!==0;
   setFlag('lvFEsp',esp||eds,eds?'EDS 锁止':(esp?'ESP 介入':'护航'),false);
   setFlag('lvFHdc',(cf&32)!==0,(cf&32)!==0?'激活':'待命',false);
-  const st=document.getElementById('lvState');
-  st.textContent=isDemo?'演示模式':'实车实时';
-  st.className='badge '+(isDemo?'warn':'ok');
+  $('lvState').textContent=isDemo?'演示模式':'实车实时';
+  $('lvState').className='badge '+(isDemo?'warn':'ok');
 }
 async function pollLiveOnce(){
-  if(document.hidden||document.getElementById('pinModal').classList.contains('on'))return;
+  if(document.hidden||$('pinModal').classList.contains('on'))return;
   if(lvDemo){
-    lvDemoT+=0.25;
-    const s=83+14*Math.sin(lvDemoT*0.7);
-    const kv={spd:s+3,rspd:s,rpm:2400+1400*Math.abs(Math.sin(lvDemoT*0.7)),ped:28+32*Math.abs(Math.sin(lvDemoT*0.7)),brk:0,p:142,tq:368,pok:1,tqok:1,t1:5.88,gm:4,gc:4,str:Math.round(-18*Math.sin(lvDemoT*0.5)),tpfl:2.2,tpfr:2.3,tprl:2.1,tprr:2.3,wfl:s-0.2,wfr:s+0.3,wrl:s-0.3,wrr:s+0.1,gx:0.18*Math.sin(lvDemoT*0.9),gy:-0.15*Math.cos(lvDemoT*0.6),gmx:0.64,yaw:6.2*Math.cos(lvDemoT*0.6),cv:8.6,cu:0,tank:78,rng:590,pitch:-1.5,roll:-3.2*Math.cos(lvDemoT*0.6),alt:48,hdg:(284+Math.round(lvDemoT*8))%360,incok:1,oil:94,gbt:73,cool:90,cab:24.5,out:21,acc:1,cf:0};
-    renderLive(kv,90,0,true);
+    lvDemoT+=0.25;const s=83+14*Math.sin(lvDemoT*0.7);
+    renderLive({spd:s+3,rspd:s,rpm:2400+1400*Math.abs(Math.sin(lvDemoT*0.7)),ped:28+32*Math.abs(Math.sin(lvDemoT*0.7)),brk:0,p:142,tq:368,pok:1,tqok:1,t1:5.88,gm:4,gc:4,str:Math.round(18*Math.sin(lvDemoT*0.5)),tpfl:2.5,tpfr:2.5,tprl:2.5,tprr:2.5,wfl:s-0.2,wfr:s+0.3,wrl:s-0.3,wrr:s+0.1,gx:0.18*Math.sin(lvDemoT*0.9),gy:-0.15*Math.cos(lvDemoT*0.6),gmx:0.64,yaw:6.2*Math.cos(lvDemoT*0.6),cv:8.6,cu:0,tank:78,rng:590,pitch:-1.5,roll:-3.2*Math.cos(lvDemoT*0.6),alt:48,hdg:(284+Math.round(lvDemoT*8))%360,incok:1,oil:94,gbt:73,cool:90,cab:24.5,out:21,acc:1,cf:0},90,0,true);
     return;
   }
   try{
     const r=await fetch('/api/live',{headers:{'X-Pin':PIN}});
     if(!r.ok)return;
     const j=await r.json();
-    if(j&&j.accent)document.getElementById('lvGrid').style.setProperty('--lv-acc',j.accent);
-    if(j&&j.live&&j.raw){renderLive(parseRawKv(j.raw),j.tank_l||90,j.lat_flip||0,false);}
-    else{
-      const st=document.getElementById('lvState');
-      st.textContent='等待车机数据';st.className='badge warn';
-    }
+    if(j&&j.accent)$('lvGrid').style.setProperty('--lv-acc',j.accent);
+    if(j&&j.live&&j.raw)renderLive(parseRawKv(j.raw),j.tank_l||90,j.lat_flip||0,false);
+    else{$('lvState').textContent='等待数据';$('lvState').className='badge warn';}
   }catch(_){}
 }
-function startLivePoll(){
-  stopLivePoll();
-  pollLiveOnce();
-  lvTimer=setInterval(pollLiveOnce,250);
-}
-function stopLivePoll(){
-  if(lvTimer){clearInterval(lvTimer);lvTimer=null;}
-}
-document.getElementById('btnLvDemo').onclick=function(){
-  lvDemo=!lvDemo;
-  this.textContent=lvDemo?'切回实车':'模拟演示';
-  pollLiveOnce();
-};
-document.getElementById('btnLvFs').onclick=function(){
-  const on=document.body.classList.toggle('live-fs');
-  this.textContent=on?'退出全屏':'全屏副屏';
-};
+function startLivePoll(){stopLivePoll();pollLiveOnce();lvTimer=setInterval(pollLiveOnce,280);}
+function stopLivePoll(){if(lvTimer){clearInterval(lvTimer);lvTimer=null;}}
+$('btnLvDemo').onclick=function(){lvDemo=!lvDemo;this.textContent=lvDemo?'切回实车':'模拟演示';pollLiveOnce();};
+$('btnLvFs').onclick=function(){const on=document.body.classList.toggle('live-fs');this.textContent=on?'退出全屏':'全屏副屏';};
+
+/* 日间/夜间切换（同步 PWA 状态栏底色） */
 (function(){
-  const b=document.getElementById('btnTheme');
+  const b=$('btnTheme'),mc=$('metaThemeCol');
   const apply=dark=>{
     document.body.classList.toggle('dark',!!dark);
     if(b)b.textContent=dark?'☀ 日间':'🌙 夜间';
+    if(mc)mc.setAttribute('content',dark?'#0b0f17':'#f5f7fb');
   };
-  try{ apply(localStorage.getItem('touareg_theme')==='dark'); }catch(_){ apply(false); }
-  if(b)b.onclick=()=>{
-    const next=!document.body.classList.contains('dark');
-    apply(next);
-    try{ localStorage.setItem('touareg_theme',next?'dark':'light'); }catch(_){}
-  };
+  try{apply(localStorage.getItem('touareg_theme')==='dark');}catch(_){apply(false);}
+  if(b)b.onclick=()=>{const next=!document.body.classList.contains('dark');apply(next);try{localStorage.setItem('touareg_theme',next?'dark':'light');}catch(_){}};
 })();
 
 loadStatus();
-setInterval(pollBadgeOnly,8000);
+setInterval(pollBadgeOnly,10000);
 </script>
 </body>
 </html>

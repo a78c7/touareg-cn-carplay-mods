@@ -153,6 +153,7 @@ typedef struct {
     float tpfl, tpfr, tprl, tprr, pitch, roll, hdg;
     float rspd, yaw, cab, wfl, wfr, wrl, wrr;
     int   cf, pok, tqok, incok, ssok, p360ok;
+    int   dmode, offr, sok, slvl, stgt, smov, sh[4], rsw, rhw, dng;
 } dash_vals_t;
 
 /* ---- layout (computed once in dash_layout) ---- */
@@ -444,6 +445,9 @@ static void dash_parse(const char *line, dash_vals_t *o) {
     o->tpfl = o->tpfr = o->tprl = o->tprr = o->pitch = o->roll = o->hdg = nanv;
     o->rspd = o->yaw = o->cab = o->wfl = o->wfr = o->wrl = o->wrr = nanv;
     o->cf = -999; o->pok = -1; o->tqok = -1; o->incok = -1; o->ssok = -1; o->p360ok = -1;
+    o->dmode = -1; o->offr = 0; o->sok = -1; o->slvl = 0; o->stgt = 0; o->smov = 0;
+    o->sh[0] = o->sh[1] = o->sh[2] = o->sh[3] = -1;
+    o->rsw = 20; o->rhw = 35; o->dng = -1;
     static const char *BK[3][5] = { { "ca", "au", "td", "ts", "tt" }, { "cr", "cru", "rd", "rs", "rt" },
                                     { "cl", "clu", "ld", "ls", "lt" } };
     const char *s = line;
@@ -454,6 +458,16 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         if (!eq) break;
         char key[8]; int kl = (int)(eq - s); if (kl > 7) kl = 7;
         memcpy(key, s, kl); key[kl] = 0;
+        if (!strcmp(key, "sh")) {
+            int f0 = -1, f1 = -1, r0 = -1, r1 = -1;
+            if (sscanf(eq + 1, "%d,%d,%d,%d", &f0, &f1, &r0, &r1) == 4 &&
+                f0 >= 0 && f0 <= 100 && f1 >= 0 && f1 <= 100 &&
+                r0 >= 0 && r0 <= 100 && r1 >= 0 && r1 <= 100) {
+                o->sh[0] = f0; o->sh[1] = f1; o->sh[2] = r0; o->sh[3] = r1;
+            }
+            while (*s && *s != ' ') s++;
+            continue;
+        }
         double d = strtod(eq + 1, NULL);
         if (d != d || d > 2000000000.0 || d < -2000000000.0) d = 0.0;
         int di = dash_round(d);
@@ -506,6 +520,15 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         else if (!strcmp(key, "incok")) o->incok = di;
         else if (!strcmp(key, "ssok"))  o->ssok = di;
         else if (!strcmp(key, "p360ok")) o->p360ok = di;
+        else if (!strcmp(key, "dmode")) o->dmode = di;
+        else if (!strcmp(key, "offr"))  o->offr = (di != 0) ? 1 : 0;
+        else if (!strcmp(key, "sok"))   o->sok = di;
+        else if (!strcmp(key, "slvl"))  o->slvl = (di >= 0 && di <= 5) ? di : 0;
+        else if (!strcmp(key, "stgt"))  o->stgt = (di >= 0 && di <= 5) ? di : 0;
+        else if (!strcmp(key, "smov"))  o->smov = (di >= 0 && di <= 3) ? di : 0;
+        else if (!strcmp(key, "rsw"))   { if (di >= 5 && di <= 40) o->rsw = di; }
+        else if (!strcmp(key, "rhw"))   { if (di >= 15 && di <= 55) o->rhw = di; }
+        else if (!strcmp(key, "dng"))   o->dng = (di == 0 || di == 1) ? di : -1;
         else {
             for (int m = 0; m < 3; m++) {
                 if      (!strcmp(key, BK[m][0])) o->avg[m] = (float)d;
@@ -554,7 +577,8 @@ static void dash_fill_bg(void) {
                 cov = (float)R + 0.5f - sqrtf(dx * dx + dy * dy);
                 if (cov < 0) cov = 0; if (cov > 1) cov = 1;
             }
-            g_dash_px[y * W + x] = dash_px(14, 18, 24, (int)(g_dash_conf.alpha * cov + 0.5f));
+            int a = (int)(g_dash_conf.alpha * cov + 0.5f);
+            g_dash_px[y * W + x] = (a > 0) ? dash_px(14, 18, 24, a) : 0u;
         }
     }
     /* Crisp subtle top edge border tinted with user accent color (default #22d3ee) */

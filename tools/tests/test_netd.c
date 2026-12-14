@@ -118,16 +118,23 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     char resp[131072];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.2 UI with Discussion #19 OK-key copy */
+    /* 1) Landing page "/" does not require PIN and serves v25.3 UI with unified steering-wheel keys */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.2") != NULL);
-    assert(strstr(resp, "专注切皮肤模式") != NULL);
+    assert(strstr(resp, "v25.3") != NULL);
+    assert(strstr(resp, "方向盘按键已统一") != NULL);
+    assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);
     assert(strstr(resp, "官方默认经典") == NULL);
+    assert(strstr(resp, "apple-mobile-web-app-capable") != NULL);
+    assert(strstr(resp, "途锐中控") != NULL);
+    assert(strstr(resp, "apple-touch-icon") != NULL);
+    assert(strstr(resp, "/api/car/caps") != NULL);
+    assert(strstr(resp, "dash_overlay_native") != NULL);
+    assert(strstr(resp, "高级与排障") != NULL);
 
     /* 1.5) Unified dash.conf defaults: car_up=35, acc_up=55 (sum=90 <= 90) */
     {
@@ -371,7 +378,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.2\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.3\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -662,28 +669,40 @@ static void test_http_security_and_routing(void) {
 
     /* 14) v25.0 开关矩阵：保留 v23_rate10 / v23_fps20，新增 auto_ss_off / turn_360_on，拒绝已退役僵尸开关，同步 status + diag + Fail-Safe 行车锁 */
     {
-        char cl_dir[320], pf_dir[320], f_r10[384], f_20[384], f_ss[384], f_360[384], f_r360[384], f_ud[384], f_pf[384];
+        char cl_dir[320], pf_dir[320], f_r10[384], f_20[384], f_ss[384], f_360[384], f_r360[384], f_v23[384], f_idle[384], f_ov[384], f_pf[384];
         snprintf(cl_dir, sizeof(cl_dir), "%s/cl_toggles", tmpdir);
         snprintf(pf_dir, sizeof(pf_dir), "%s/pf_toggles", tmpdir);
         assert(mkdir(cl_dir, 0755) == 0);
+        char f_offr[384], f_offr_force[384], f_g60[384];
         snprintf(f_r10, sizeof(f_r10), "%s/v23_rate10", cl_dir);
         snprintf(f_20, sizeof(f_20), "%s/v23_fps20", cl_dir);
         snprintf(f_ss, sizeof(f_ss), "%s/auto_ss_off", cl_dir);
         snprintf(f_360, sizeof(f_360), "%s/turn_360_on", cl_dir);
         snprintf(f_r360, sizeof(f_r360), "%s/radar_360_on", cl_dir);
-        snprintf(f_ud, sizeof(f_ud), "%s/ud_theme", cl_dir);
+        snprintf(f_v23, sizeof(f_v23), "%s/v23_mode", cl_dir);
+        snprintf(f_idle, sizeof(f_idle), "%s/v23_idle", cl_dir);
+        snprintf(f_ov, sizeof(f_ov), "%s/dash_overlay", cl_dir);
+        snprintf(f_offr, sizeof(f_offr), "%s/offroad_auto", cl_dir);
+        snprintf(f_offr_force, sizeof(f_offr_force), "%s/offroad_force", tmpdir);
+        snprintf(f_g60, sizeof(f_g60), "%s/gles60_mode", cl_dir);
         snprintf(f_pf, sizeof(f_pf), "%s/no_online_main_user", pf_dir);
         setenv("NETD_CLUSTER_DIR", cl_dir, 1);
         setenv("NETD_POPUP_FILTER_DIR", pf_dir, 1);
+        setenv("NETD_OFFROAD_FORCE_PATH", f_offr_force, 1);
 
         const char *req_st = "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_mode\":0") != NULL);
+        assert(strstr(resp, "\"v23_idle\":0") != NULL);
+        assert(strstr(resp, "\"dash_overlay\":0") != NULL);
+        assert(strstr(resp, "\"offroad_auto\":0") != NULL);
+        assert(strstr(resp, "\"offroad_preview\":0") != NULL);
+        assert(strstr(resp, "\"offroad_fused\":0") != NULL);
         assert(strstr(resp, "\"v23_rate10\":0") != NULL);
         assert(strstr(resp, "\"v23_fps20\":0") != NULL);
         assert(strstr(resp, "\"auto_ss_off\":0") != NULL);
         assert(strstr(resp, "\"turn_360_on\":0") != NULL);
         assert(strstr(resp, "\"radar_360_on\":0") != NULL);
-        assert(strstr(resp, "\"ud_theme\":0") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":0") != NULL);
 
         const char *req_dead =
@@ -696,6 +715,24 @@ static void test_http_security_and_routing(void) {
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
             "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nname=gles60_mode&val=1";
         run_http_req(req_dead2, strlen(req_dead2), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
+        const char *req_dead3 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nname=switch_off&val=1";
+        run_http_req(req_dead3, strlen(req_dead3), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
+        const char *req_dead4 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=ud_theme&val=1";
+        run_http_req(req_dead4, strlen(req_dead4), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
+        const char *req_dead5 =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 20\r\n\r\nname=zoom_flip&val=1";
+        run_http_req(req_dead5, strlen(req_dead5), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 400") != NULL);
 
         const char *req_r10 =
@@ -728,11 +765,48 @@ static void test_http_security_and_routing(void) {
         run_http_req(req_r360, strlen(req_r360), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_r360));
 
-        const char *req_ud =
+        /* Issue #32: 开启 v23_idle 时若 v23_mode 未开必须顺手联动创建 v23_mode 并返回 auto_enabled_v23:true；
+         * 关闭 v23_idle 仅删除 v23_idle 保留 v23_mode；再开 v23_idle 返回 auto_enabled_v23:false */
+        const char *req_idle_on =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=ud_theme&val=1";
-        run_http_req(req_ud, strlen(req_ud), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ud));
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=v23_idle&val=1";
+        assert(!file_exists(f_v23) && !file_exists(f_idle));
+        run_http_req(req_idle_on, strlen(req_idle_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_idle) && file_exists(f_v23));
+        assert(strstr(resp, "\"auto_enabled_v23\":true") != NULL);
+
+        /* 关闭 v23_idle 时若存在残留旧版 gles60_mode 必须顺手清理，防止下次开机误迁回 */
+        write_pin_file(f_g60, "1\n");
+        assert(file_exists(f_g60));
+        const char *req_idle_off =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=v23_idle&val=0";
+        run_http_req(req_idle_off, strlen(req_idle_off), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_idle) && file_exists(f_v23) && !file_exists(f_g60));
+
+        run_http_req(req_idle_on, strlen(req_idle_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_idle) && file_exists(f_v23));
+        assert(strstr(resp, "\"auto_enabled_v23\":false") != NULL);
+
+        /* Discussion #48: 开启/关闭原车地图透明叠加信息框（dash_overlay） */
+        const char *req_ov_on =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nname=dash_overlay&val=1";
+        run_http_req(req_ov_on, strlen(req_ov_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_ov));
+
+        /* Item 6: 开启全屏越野仪表（offroad_auto）及停车预览开关（offroad_preview_on/off） */
+        const char *req_offr_on =
+            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nname=offroad_auto&val=1";
+        run_http_req(req_offr_on, strlen(req_offr_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_offr));
+
+        const char *req_prev_on =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nact=offroad_preview_on";
+        run_http_req(req_prev_on, strlen(req_prev_on), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_offr_force));
 
         const char *req_pf =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -741,19 +815,30 @@ static void test_http_security_and_routing(void) {
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(f_pf));
 
         run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "\"v23_mode\":1") != NULL);
+        assert(strstr(resp, "\"v23_idle\":1") != NULL);
+        assert(strstr(resp, "\"dash_overlay\":1") != NULL);
+        assert(strstr(resp, "\"offroad_auto\":1") != NULL);
+        assert(strstr(resp, "\"offroad_preview\":1") != NULL);
         assert(strstr(resp, "\"v23_rate10\":1") != NULL);
         assert(strstr(resp, "\"v23_fps20\":1") != NULL);
         assert(strstr(resp, "\"auto_ss_off\":1") != NULL);
         assert(strstr(resp, "\"turn_360_on\":1") != NULL);
         assert(strstr(resp, "\"radar_360_on\":1") != NULL);
-        assert(strstr(resp, "\"ud_theme\":1") != NULL);
         assert(strstr(resp, "\"no_online_main_user\":1") != NULL);
 
         const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_diag, strlen(req_diag), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
-        assert(strstr(resp, "ud_theme=1") != NULL);
-        assert(strstr(resp, "v23_rate10=1 v23_fps20=1 auto_ss_off=1 turn_360_on=1 radar_360_on=1 no_online_main_user=1") != NULL);
+        assert(strstr(resp, "offroad_fused=0") != NULL);
+        assert(strstr(resp, "v23_mode=1 v23_idle=1 dash_overlay=1 v23_rate10=1 v23_fps20=1 auto_ss_off=1 turn_360_on=1 radar_360_on=1 no_online_main_user=1 offroad_auto=1") != NULL);
+        assert(strstr(resp, "offroad: preview=1") != NULL);
+
+        const char *req_prev_off =
+            "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nact=offroad_preview_off";
+        run_http_req(req_prev_off, strlen(req_prev_off), ip_owner, resp, sizeof(resp));
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_offr_force));
 
         const char *req_rb_no =
             "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -785,8 +870,8 @@ static void test_http_security_and_routing(void) {
             dbuf[dn] = '\0';
             assert(strstr(dbuf, "car_up=42") != NULL);
 
-            /* Issue #44: POST /api/dash 强钳位 car_up + acc_up <= 90（保留 car_up、裁切 acc_up） */
-            const char *b_clamp1 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=60&acc_up=50";
+            /* Issue #44: POST /api/dash 强钳位 car_up ∈ [0,150]、acc_up ∈ [0,90] 且合计 <= 150（保留 car_up、裁切 acc_up） */
+            const char *b_clamp1 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=135&acc_up=40";
             char req_d1[512];
             int n_d1 = snprintf(req_d1, sizeof(req_d1),
                 "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -801,13 +886,13 @@ static void test_http_security_and_routing(void) {
             dn = fread(dbuf2, 1, sizeof(dbuf2) - 1, df);
             fclose(df);
             dbuf2[dn] = '\0';
-            assert(strstr(dbuf2, "car_up=60\n") != NULL);
-            assert(strstr(dbuf2, "acc_up=30\n") != NULL);
+            assert(strstr(dbuf2, "car_up=135\n") != NULL);
+            assert(strstr(dbuf2, "acc_up=15\n") != NULL);
             run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
-            assert(strstr(resp, "\"car_up\":60,\"acc_up\":30") != NULL);
+            assert(strstr(resp, "\"car_up\":135,\"acc_up\":15") != NULL);
 
-            /* Issue #44: 非法大数 car_up=120&acc_up=90 -> 钳位为 90, 0 */
-            const char *b_clamp2 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=120&acc_up=90";
+            /* Issue #44: 非法大数 car_up=180&acc_up=95 -> 钳位为 150, 0 */
+            const char *b_clamp2 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=180&acc_up=95";
             char req_d2[512];
             int n_d2 = snprintf(req_d2, sizeof(req_d2),
                 "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -821,24 +906,55 @@ static void test_http_security_and_routing(void) {
             dn = fread(dbuf2, 1, sizeof(dbuf2) - 1, df);
             fclose(df);
             dbuf2[dn] = '\0';
-            assert(strstr(dbuf2, "car_up=90\n") != NULL);
+            assert(strstr(dbuf2, "car_up=150\n") != NULL);
             assert(strstr(dbuf2, "acc_up=0\n") != NULL);
             run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
-            assert(strstr(resp, "\"car_up\":90,\"acc_up\":0") != NULL);
+            assert(strstr(resp, "\"car_up\":150,\"acc_up\":0") != NULL);
 
             /* Issue #44: parse_dash_conf 读取手工篡改的超限配置时亦强钳位 */
-            write_pin_file(dconf, "items=rpm,speed\ncar_up=75\nacc_up=40\n");
+            write_pin_file(dconf, "items=rpm,speed\ncar_up=135\nacc_up=40\n");
             invalidate_dash_conf_cache();
             dash_cfg_t dc_clamped;
             parse_dash_conf(&dc_clamped);
-            assert(dc_clamped.car_up == 75 && dc_clamped.acc_up == 15);
-            write_pin_file(dconf, "items=rpm,speed\ncar_up=150\nacc_up=95\n");
+            assert(dc_clamped.car_up == 135 && dc_clamped.acc_up == 15);
+            write_pin_file(dconf, "items=rpm,speed\ncar_up=200\nacc_up=95\n");
             invalidate_dash_conf_cache();
             parse_dash_conf(&dc_clamped);
-            assert(dc_clamped.car_up == 90 && dc_clamped.acc_up == 0);
+            assert(dc_clamped.car_up == 150 && dc_clamped.acc_up == 0);
+
+            /* v24.3.3 OTA 开机迁移回归测试：migrate_retired_flags_on_boot() */
+            {
+                char mroot[320], md1[384], md2[384], md3[384], md4[384];
+                snprintf(mroot, sizeof(mroot), "%s/boot_mig_root", tmpdir);
+                snprintf(md1, sizeof(md1), "%s/eso", mroot);
+                snprintf(md2, sizeof(md2), "%s/eso/bin", mroot);
+                snprintf(md3, sizeof(md3), "%s/eso/bin/apps", mroot);
+                snprintf(md4, sizeof(md4), "%s/eso/bin/apps/cluster", mroot);
+                mkdir(mroot, 0755); mkdir(md1, 0755); mkdir(md2, 0755); mkdir(md3, 0755); mkdir(md4, 0755);
+                char mp_v23[448], mp_g60[448], mp_idle[448], mp_safe[448];
+                snprintf(mp_v23, sizeof(mp_v23), "%s/v23_mode", md4);
+                snprintf(mp_g60, sizeof(mp_g60), "%s/gles60_mode", md4);
+                snprintf(mp_idle, sizeof(mp_idle), "%s/v23_idle", md4);
+                snprintf(mp_safe, sizeof(mp_safe), "%s/safe_mode", md4);
+                setenv("NETD_APP_ROOT", mroot, 1);
+                /* 1) 安全模式下绝不触碰 */
+                write_pin_file(mp_v23, "1\n");
+                write_pin_file(mp_g60, "1\n");
+                write_pin_file(mp_safe, "1\n");
+                assert(migrate_retired_flags_on_boot() == 0);
+                assert(file_exists(mp_g60) && !file_exists(mp_idle));
+                /* 2) 解除安全模式后首次启动自动迁出 v23_idle 并清理 gles60_mode */
+                unlink(mp_safe);
+                assert(migrate_retired_flags_on_boot() == 1);
+                assert(file_exists(mp_idle) && !file_exists(mp_g60) && file_exists(mp_v23));
+                /* 3) 再次调用零操作 */
+                assert(migrate_retired_flags_on_boot() == 0);
+                setenv("NETD_APP_ROOT", tmpdir, 1);
+            }
 
             unlink(dconf);
             invalidate_dash_conf_cache();
+            unsetenv("NETD_OFFROAD_FORCE_PATH");
         }
 
         const char *req_r100 =
@@ -870,12 +986,6 @@ static void test_http_security_and_routing(void) {
             "X-Requested-With: touareg-webui\r\nContent-Length: 23\r\n\r\nname=radar_360_on&val=0";
         run_http_req(req_r3600, strlen(req_r3600), ip_owner, resp, sizeof(resp));
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_r360));
-
-        const char *req_ud0 =
-            "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
-            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nname=ud_theme&val=0";
-        run_http_req(req_ud0, strlen(req_ud0), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(f_ud));
 
         const char *req_pf0 =
             "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -1811,6 +1921,33 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         /* 普通无关行与常规心跳噪声仍返回 0 */
         assert(diag_slog_line_match("Dec 09 01:02:08 5 1000 audio mixer volume=12") == 0);
         assert(diag_slog_line_match("Jan 01 00:24:43 4 10208 0 [CQNXScreenRenderDM] <SCREEN_RENDER> Frames: 42 | buffer: 78b96ba0") == 0);
+        /* Issue #14 (diag 8): 常规 CarPlay/AirPlay/ScreenStream/AudioStream/SI 握手与切流状态行必须过滤，释放 96 行尾窗 */
+        assert(diag_slog_line_match("Jan 01 00:47:10 3 10208 0 [AirPlay] Session started wired carplay") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:11 3 10208 0 [ScreenStream] Start main screen 1680x752") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:12 3 10208 0 [AudioStream] Main audio active sampleRate=48000") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:13 3 10208 0 [SI] CarPlay mode changed screen=host") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:13 3 10208 0 [AirPlay] plugin installed ok") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:13 3 10208 0 [AudioStream] call hangup completed err=0") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:13 4 10208 0 [CQNXScreenRenderDM] Surface reconfigured 1920x639") == 0);
+        /* 逃生阀与底层驱动词豁免：含异常词（含 err=- / ### / timed out）或显示驱动词（含 tegradc）的流日志绝不能误杀 */
+        assert(diag_slog_line_match("Dec 09 01:02:05 2 1000 tegradc: flip retry on head 1") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [AudioStream] codec write error rc=-5") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [SI] ### transport reset err=-6722") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [iAP2] session timed out waiting ack") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [ScreenStream] decode failed err=-6722") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [ScreenStream] pipeline stalled waiting frame") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:14 2 10208 0 [AirPlay] session hang detected") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:15 2 10208 0 [AirPlay] control socket timeout") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:16 2 10208 0 [SI] CarPlay crash detected") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:17 2 10208 0 [ScreenStream] nvhost syncpt wait expired") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:17 2 10208 0 [AirPlay] WFD commit stalled") == 1);
+        /* 词边界守卫：default 绝不误命中 fault、zoom/room 绝不误命中 oom；真实 fault/segfault/oom 必命中 */
+        assert(diag_slog_line_match("Jan 01 00:47:18 4 10208 0 QWDI: using default value for param 3") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:18 4 10208 0 map zoom level 5 room=1") == 0);
+        assert(diag_slog_line_match("Jan 01 00:47:19 2 10208 0 kernel: page fault at 0x00000000") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:19 2 10208 0 gpu_fault detected on channel 2") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:19 2 10208 0 segfault in worker thread") == 1);
+        assert(diag_slog_line_match("Jan 01 00:47:20 2 10208 0 kernel: OOM killer invoked") == 1);
     }
 
     free(resp);
@@ -1823,9 +1960,391 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     if (system(rmcmd) != 0) {}
 }
 
+typedef struct {
+    int          lfd;
+    volatile int stop;
+    volatile int hang_mode;
+    volatile int req_count;
+    char         last_req_line[256];
+    char         last_body[256];
+} mock_car_srv_t;
+
+static void *mock_car_thread(void *arg) {
+    mock_car_srv_t *s = (mock_car_srv_t *)arg;
+    while (!s->stop) {
+        struct pollfd pfd;
+        pfd.fd = s->lfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, 30) <= 0) continue;
+        int cfd = accept(s->lfd, NULL, NULL);
+        if (cfd < 0) continue;
+
+        char buf[2048];
+        size_t got = 0;
+        char *hend = NULL;
+        size_t clen = 0;
+        uint64_t dl = diag_mono_ms() + 800ULL;
+        while (got + 1 < sizeof(buf) && diag_mono_ms() < dl) {
+            struct pollfd rp;
+            rp.fd = cfd;
+            rp.events = POLLIN;
+            rp.revents = 0;
+            if (poll(&rp, 1, 50) <= 0) {
+                if (hend && got >= (size_t)(hend - buf) + 4 + clen) break;
+                continue;
+            }
+            ssize_t r = recv(cfd, buf + got, sizeof(buf) - 1 - got, 0);
+            if (r <= 0) break;
+            got += (size_t)r;
+            buf[got] = '\0';
+            if (!hend) {
+                hend = strstr(buf, "\r\n\r\n");
+                if (hend) {
+                    const char *clh = strcasestr(buf, "Content-Length:");
+                    if (clh && clh < hend) clen = (size_t)strtoul(clh + 15, NULL, 10);
+                }
+            }
+            if (hend && got >= (size_t)(hend - buf) + 4 + clen) break;
+        }
+        buf[got] = '\0';
+        s->req_count++;
+        char *eol = strstr(buf, "\r\n");
+        if (eol) {
+            size_t rl = (size_t)(eol - buf);
+            if (rl >= sizeof(s->last_req_line)) rl = sizeof(s->last_req_line) - 1;
+            memcpy(s->last_req_line, buf, rl);
+            s->last_req_line[rl] = '\0';
+        }
+        s->last_body[0] = '\0';
+        if (hend && clen > 0) {
+            size_t bl = got - ((size_t)(hend - buf) + 4);
+            if (bl >= sizeof(s->last_body)) bl = sizeof(s->last_body) - 1;
+            memcpy(s->last_body, hend + 4, bl);
+            s->last_body[bl] = '\0';
+        }
+
+        if (s->hang_mode) {
+            uint64_t end_ms = diag_mono_ms() + 900ULL;
+            while (!s->stop && diag_mono_ms() < end_ms) usleep(20000);
+            close(cfd);
+            continue;
+        }
+
+        const char *out = NULL;
+        char out_buf[1024];
+        if (strncmp(buf, "GET /caps ", 10) == 0) {
+            const char *jb = "{\"ok\":true,\"drvTempC\":22.5,\"psgTempC\":23.0,\"zones\":4}";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(jb), jb);
+            out = out_buf;
+        } else if (strncmp(buf, "GET /snapshot ", 14) == 0) {
+            const char *jb = "{\"ok\":true,\"fuelPct\":72,\"warn\":false}";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(jb), jb);
+            out = out_buf;
+        } else if (strncmp(buf, "GET /status ", 12) == 0) {
+            const char *tb = "VWVoiceClimate OK";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(tb), tb);
+            out = out_buf;
+        } else if (strncmp(buf, "GET /ac?", 8) == 0) {
+            const char *tb = "主驾调高1度";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(tb), tb);
+            out = out_buf;
+        } else if (strncmp(buf, "POST /ext ", 10) == 0) {
+            const char *jb = "{\"ok\":true,\"key\":\"sunshade\",\"reply\":\"遮阳帘已关闭\"}";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(jb), jb);
+            out = out_buf;
+        } else if (strncmp(buf, "POST /voice ", 12) == 0) {
+            const char *tb = "已调至24度";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(tb), tb);
+            out = out_buf;
+        } else if (strncmp(buf, "GET /shortcut/ai ", 17) == 0) {
+            const char *bin = "AEA1MOCKSHORTCUT";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                "Content-Disposition: attachment; filename=\"touareg_ai_control.shortcut\"\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(bin), bin);
+            out = out_buf;
+        } else {
+            const char *nf = "not found";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(nf), nf);
+            out = out_buf;
+        }
+        size_t olen = strlen(out);
+        size_t sent = 0;
+        while (sent < olen) {
+            ssize_t w = send(cfd, out + sent, olen - sent, 0);
+            if (w <= 0) break;
+            sent += (size_t)w;
+        }
+        close(cfd);
+    }
+    return NULL;
+}
+
+static void test_unified_portal_and_dash_overlay_native(void) {
+    g_dry_test = 1;
+    char tmpdir[] = "/tmp/touareg_portal_test_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    char pin_path[256], cl_dir[256], f_ov[320], f_ovn[320], dstate[320];
+    snprintf(pin_path, sizeof(pin_path), "%s/web.pin", tmpdir);
+    snprintf(cl_dir, sizeof(cl_dir), "%s/cl", tmpdir);
+    snprintf(f_ov, sizeof(f_ov), "%s/dash_overlay", cl_dir);
+    snprintf(f_ovn, sizeof(f_ovn), "%s/dash_overlay_native", cl_dir);
+    snprintf(dstate, sizeof(dstate), "%s/dash.state", tmpdir);
+    assert(mkdir(cl_dir, 0755) == 0);
+    write_pin_file(pin_path, "839201\n");
+    write_pin_file(dstate, "n=1 spd=0.0 rspd=0.0\n");
+
+    setenv("NETD_PIN_FILE", pin_path, 1);
+    setenv("NETD_APP_ROOT", tmpdir, 1);
+    setenv("NETD_CLUSTER_DIR", cl_dir, 1);
+    setenv("NETD_DASH_STATE_PATH", dstate, 1);
+    pin_reset_rate_limit();
+
+    uint32_t ip_owner = htonl(0xC0A82B02u);
+    size_t rcap = 65536u;
+    char *resp = (char *)malloc(rcap);
+    assert(resp != NULL);
+
+    /* 1) dash_overlay_native 开关联动 dash_overlay + /api/status + /api/diag 透出 */
+    {
+        const char *req_st = "GET /api/status HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_st, strlen(req_st), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"has_voice_climate\":0") != NULL);
+        assert(strstr(resp, "\"dash_overlay\":0") != NULL);
+        assert(strstr(resp, "\"dash_overlay_native\":0") != NULL);
+
+        const char *req_ovn_on =
+            "POST /api/toggle HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=dash_overlay_native&val=1";
+        run_http_req(req_ovn_on, strlen(req_ovn_on), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"auto_enabled_dash_overlay\":true") != NULL);
+        assert(file_exists(f_ovn) && file_exists(f_ov));
+
+        run_http_req(req_st, strlen(req_st), ip_owner, resp, rcap);
+        assert(strstr(resp, "\"dash_overlay\":1") != NULL);
+        assert(strstr(resp, "\"dash_overlay_native\":1") != NULL);
+
+        const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "dash_overlay_native=1") != NULL);
+
+        /* 再次开启应返回 auto_enabled_dash_overlay:false */
+        run_http_req(req_ovn_on, strlen(req_ovn_on), ip_owner, resp, rcap);
+        assert(strstr(resp, "\"auto_enabled_dash_overlay\":false") != NULL);
+
+        /* 关闭 dash_overlay_native 仅移除自身，保留 dash_overlay */
+        const char *req_ovn_off =
+            "POST /api/toggle HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=dash_overlay_native&val=0";
+        run_http_req(req_ovn_off, strlen(req_ovn_off), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(!file_exists(f_ovn) && file_exists(f_ov));
+    }
+
+    /* 2) /api/car/ 离线降级（port=0 与未监听端口 ECONNREFUSED 均快速优雅返回 installed:false） */
+    {
+        setenv("NETD_CAR_PORT", "0", 1);
+        const char *req_caps = "GET /api/car/caps HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_caps, strlen(req_caps), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"installed\":false") != NULL);
+
+        const char *req_ac =
+            "POST /api/car/ac HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nk=drv_temp_delta&v=1.";
+        run_http_req(req_ac, strlen(req_ac), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 503") != NULL);
+        assert(strstr(resp, "\"installed\":false") != NULL);
+
+        /* 申请临时端口后立刻关闭，测试真实 TCP 拒绝连接时的非阻塞降级 */
+        int probe_fd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(probe_fd >= 0);
+        struct sockaddr_in psa;
+        memset(&psa, 0, sizeof(psa));
+        psa.sin_family = AF_INET;
+        psa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        psa.sin_port = 0;
+        assert(bind(probe_fd, (struct sockaddr *)&psa, sizeof(psa)) == 0);
+        socklen_t plen = sizeof(psa);
+        assert(getsockname(probe_fd, (struct sockaddr *)&psa, &plen) == 0);
+        int closed_port = (int)ntohs(psa.sin_port);
+        close(probe_fd);
+
+        char pbuf[16];
+        snprintf(pbuf, sizeof(pbuf), "%d", closed_port);
+        setenv("NETD_CAR_PORT", pbuf, 1);
+        uint64_t t0 = diag_mono_ms();
+        run_http_req(req_caps, strlen(req_caps), ip_owner, resp, rcap);
+        assert(diag_mono_ms() - t0 < 800ULL);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"installed\":false") != NULL);
+        run_http_req(req_ac, strlen(req_ac), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 503") != NULL);
+        assert(strstr(resp, "\"installed\":false") != NULL);
+    }
+
+    /* 3) /api/car/ 实跑环回反代 + 鉴权/CSRF/行车锁分层 + 白名单/防注入 + 短超时不阻塞 */
+    {
+        int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        assert(lfd >= 0);
+        int yes = 1;
+        (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        struct sockaddr_in lsa;
+        memset(&lsa, 0, sizeof(lsa));
+        lsa.sin_family = AF_INET;
+        lsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        lsa.sin_port = 0;
+        assert(bind(lfd, (struct sockaddr *)&lsa, sizeof(lsa)) == 0);
+        assert(listen(lfd, 8) == 0);
+        socklen_t llen = sizeof(lsa);
+        assert(getsockname(lfd, (struct sockaddr *)&lsa, &llen) == 0);
+        int car_port = (int)ntohs(lsa.sin_port);
+
+        mock_car_srv_t srv;
+        memset(&srv, 0, sizeof(srv));
+        srv.lfd = lfd;
+        pthread_t th;
+        assert(pthread_create(&th, NULL, mock_car_thread, &srv) == 0);
+
+        char pbuf[16];
+        snprintf(pbuf, sizeof(pbuf), "%d", car_port);
+        setenv("NETD_CAR_PORT", pbuf, 1);
+        setenv("NETD_CAR_TIMEOUT_MS", "250", 1);
+
+        /* 3a) 无 X-Pin -> 401 */
+        const char *req_nopin = "GET /api/car/caps HTTP/1.1\r\nHost: touareg.local:8080\r\n\r\n";
+        run_http_req(req_nopin, strlen(req_nopin), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 401") != NULL);
+
+        /* 3b) 有 PIN 但写操作缺 X-Requested-With -> 403 */
+        const char *req_ext_nocsrf =
+            "POST /api/car/ext HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "Content-Type: application/json\r\nContent-Length: 28\r\n\r\n{\"k\":\"sunshade\",\"v\":\"close\"}";
+        run_http_req(req_ext_nocsrf, strlen(req_ext_nocsrf), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+        /* 3c) 非白名单路径 -> 404；含空白非法参数 -> 400 */
+        const char *req_bad_sub = "GET /api/car/probe_all_vo HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_bad_sub, strlen(req_bad_sub), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 404") != NULL);
+
+        const char *req_bad_q =
+            "POST /api/car/ac HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nk=t&v=1 HTTP/1.1\r\nX";
+        run_http_req(req_bad_q, strlen(req_bad_q), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
+        /* 3d) 正常反代 caps / snapshot / status / shortcut */
+        const char *req_caps = "GET /api/car/caps HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_caps, strlen(req_caps), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"drvTempC\":22.5") != NULL);
+
+        const char *req_snap = "GET /api/car/snapshot HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_snap, strlen(req_snap), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "\"fuelPct\":72") != NULL);
+
+        const char *req_sc = "GET /api/car/shortcut/ai HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_sc, strlen(req_sc), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "Content-Disposition: attachment; filename=\"touareg_ai_control.shortcut\"") != NULL);
+        assert(strstr(resp, "AEA1MOCKSHORTCUT") != NULL);
+
+        /* 3e) 行车锁分层验证：车速 65 km/h 时系统配置(/api/toggle, /api/dash)必须 403 锁死，
+         *     但已鉴权控车反代(/api/car/ac, /api/car/ext, /api/car/voice)必须放行 200 OK！ */
+        write_pin_file(dstate, "n=2 spd=65.0 rspd=64.0\n");
+
+        const char *req_sys_drv =
+            "POST /api/toggle HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 30\r\n\r\nname=dash_overlay_native&val=1";
+        run_http_req(req_sys_drv, strlen(req_sys_drv), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+        const char *req_dash_drv =
+            "POST /api/dash HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 18\r\n\r\nitems=rpm&show=1&x=0";
+        run_http_req(req_dash_drv, strlen(req_dash_drv), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+        const char *req_ac_drv =
+            "POST /api/car/ac HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Length: 22\r\n\r\nk=drv_temp_delta&v=1.0";
+        run_http_req(req_ac_drv, strlen(req_ac_drv), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "主驾调高1度") != NULL);
+        assert(strstr(srv.last_req_line, "GET /ac?k=drv_temp_delta&v=1.0") != NULL);
+
+        const char *req_ext_drv =
+            "POST /api/car/ext HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Type: application/json; charset=utf-8\r\n"
+            "Content-Length: 28\r\n\r\n{\"k\":\"sunshade\",\"v\":\"close\"}";
+        run_http_req(req_ext_drv, strlen(req_ext_drv), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "遮阳帘已关闭") != NULL);
+        assert(strstr(srv.last_body, "\"sunshade\"") != NULL);
+
+        const char *vbody = "{\"q\":\"主驾24度\"}";
+        char req_voice_drv[512];
+        int vn = snprintf(req_voice_drv, sizeof(req_voice_drv),
+            "POST /api/car/voice HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n"
+            "X-Requested-With: touareg-webui\r\nContent-Type: application/json\r\n"
+            "Content-Length: %zu\r\n\r\n%s", strlen(vbody), vbody);
+        assert(vn > 0 && (size_t)vn < sizeof(req_voice_drv));
+        run_http_req(req_voice_drv, (size_t)vn, ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "已调至24度") != NULL);
+
+        /* 3f) 上游卡顿超时保护：250ms 超时返回 504 timeout:true，绝不阻塞 8080 主循环 */
+        srv.hang_mode = 1;
+        uint64_t t0 = diag_mono_ms();
+        run_http_req(req_caps, strlen(req_caps), ip_owner, resp, rcap);
+        uint64_t dt = diag_mono_ms() - t0;
+        assert(dt >= 180ULL && dt < 750ULL);
+        assert(strstr(resp, "HTTP/1.1 504") != NULL);
+        assert(strstr(resp, "\"timeout\":true") != NULL);
+
+        srv.stop = 1;
+        pthread_join(th, NULL);
+        close(lfd);
+    }
+
+    free(resp);
+    unsetenv("NETD_CAR_PORT");
+    unsetenv("NETD_CAR_TIMEOUT_MS");
+    unsetenv("NETD_DASH_STATE_PATH");
+    unsetenv("NETD_CLUSTER_DIR");
+    unsetenv("NETD_APP_ROOT");
+    unsetenv("NETD_PIN_FILE");
+
+    char rmcmd[320];
+    snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);
+    if (system(rmcmd) != 0) {}
+}
+
 int main(void) {
     test_dns_read_name();
     test_http_security_and_routing();
+    test_unified_portal_and_dash_overlay_native();
     test_diag_bundle_head_tail_and_fold();
     test_wpa_ctrl_zero_kill();
     puts("test_netd: ALL PASSED");

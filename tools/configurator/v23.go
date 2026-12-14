@@ -6,6 +6,7 @@ package main
 
 // v23 30fps AI custom theme configuration inside VW_HUD_3_CarPlayCluster/Update/:
 //   - v23_mode                 : opt-in flag (default absent -> head unit runs stable v22.1 path)
+//   - v23_idle / v23_idle_off  : optional idle custom theme when no CarPlay map stream (Issue #32)
 //   - themes_user/my_theme.js  : optional single-file 1..8 skin JS bundle written once via USB flash
 
 import (
@@ -22,6 +23,7 @@ const v23MaxThemeBytes = 128 * 1024
 
 type v23State struct {
 	Enabled   bool   `json:"enabled"`
+	Idle      bool   `json:"idle"`
 	VinylSkin bool   `json:"vinylSkin"`
 	UltraSkin bool   `json:"ultraSkin"`
 	HasTheme  bool   `json:"hasTheme"`
@@ -31,6 +33,8 @@ type v23State struct {
 
 type v23ApplyReq struct {
 	Enabled     bool   `json:"enabled"`
+	Idle        bool   `json:"idle,omitempty"`
+	IdleOff     bool   `json:"idleOff,omitempty"` // 显式写 v23_idle_off 覆盖车机已有开关（CLI --v23-idle off 或取消 U 盘已有 v23_idle）
 	VinylSkin   bool   `json:"vinylSkin,omitempty"`
 	UltraSkin   bool   `json:"ultraSkin,omitempty"`
 	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear" | "vinyl" | "ultra"
@@ -108,8 +112,9 @@ func (p pkg) readV23() v23State {
 			st.ThemeName = "my_theme.js"
 		}
 	}
-	// 与车机 install.sh 保持一致：有 v23_mode，或存在非空自定义皮肤且未显式写 v23_off，均视作启用 v23
-	st.Enabled = isFile(filepath.Join(dir, "v23_mode")) || (st.HasTheme && !isFile(filepath.Join(dir, "v23_off")))
+	// 与车机 install.sh 保持一致：有 v23_mode，或存在非空自定义皮肤/v23_idle 且未显式写 v23_off，均视作启用 v23
+	st.Idle = isFile(filepath.Join(dir, "v23_idle"))
+	st.Enabled = isFile(filepath.Join(dir, "v23_mode")) || ((st.HasTheme || st.Idle) && !isFile(filepath.Join(dir, "v23_off")))
 	st.VinylSkin = st.Enabled && st.HasTheme && isVinylMusicTheme(themeBytes)
 	st.UltraSkin = st.Enabled && st.HasTheme && isUltraDualTheme(themeBytes)
 	return st
@@ -218,6 +223,10 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 		logs = append(logs, "已清除 U 盘自定义皮肤（保持经典全屏导航 + 原版左右信息框）")
 	}
 
+	if r.Idle {
+		r.Enabled = true
+	}
+
 	flagPath := filepath.Join(dir, "v23_mode")
 	offPath := filepath.Join(dir, "v23_off")
 	if r.Enabled {
@@ -242,6 +251,31 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 			_ = os.Remove(offPath)
 		}
 		logs = append(logs, "v23 皮肤引擎：关闭（默认保持经典全屏导航 + 原版左右信息框）")
+	}
+
+	idlePath := filepath.Join(dir, "v23_idle")
+	idleOffPath := filepath.Join(dir, "v23_idle_off")
+	if r.Idle {
+		if isFile(idleOffPath) {
+			_ = os.Remove(idleOffPath)
+		}
+		if err := writeFileSync(idlePath, []byte("1\n"), 0o644); err != nil {
+			return logs, err
+		}
+		logs = append(logs, "无地图流 / 断联待机皮肤（v23_idle）：已开启（未连 CarPlay 或连单屏盒子时仪表显示待机皮肤）")
+	} else {
+		hadIdle := isFile(idlePath)
+		if hadIdle {
+			if err := os.Remove(idlePath); err != nil {
+				return logs, err
+			}
+		}
+		if hadIdle || r.IdleOff {
+			if err := writeFileSync(idleOffPath, []byte("1\n"), 0o644); err != nil {
+				return logs, err
+			}
+			logs = append(logs, "无地图流 / 断联待机皮肤（v23_idle）：已显式关闭（无 CarPlay 地图流时退回原车地图）")
+		}
 	}
 	return logs, nil
 }

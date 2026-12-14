@@ -118,6 +118,9 @@ final class VoiceParser {
         // 处理简称“内循/外循”（避免重复替换已完整的“内循环/外循环”）
         t = replacePrefixNotFollowedBy(t, "内循", '环', "内循环");
         t = replacePrefixNotFollowedBy(t, "外循", '环', "外循环");
+        // 兼容无斜杠独立词 "a c" / "ac"（如“关闭空调ac”“把ac关掉”“把a c打开”），严格检查 ASCII 字母词边界防误伤英文短语（如 play a car song / extra cold）
+        t = replaceStandaloneAsciiToken(t, "a c", "压缩机制冷");
+        t = replaceStandaloneAsciiToken(t, "ac", "压缩机制冷");
 
         // 合并“前挡除雾和后挡除雾”
         t = replaceAll(t, "前挡除雾和后挡除雾", "前后除雾");
@@ -195,7 +198,7 @@ final class VoiceParser {
     private static final String[] NEXT_TARGET_TOKENS = new String[] {
         "副驾驶", "副驾", "主驾驶", "主驾", "后排", "右边", "右侧", "左边", "左侧",
         "座椅", "方向盘", "前挡", "后挡", "前后除雾", "除雾", "风速", "风量", "风力",
-        "内循环", "外循环", "自动空调", "同步", "空气净化", "节能空调", "最大制冷",
+        "内循环", "外循环", "自动空调", "同步", "空气净化", "节能空调", "最大制冷", "压缩机制冷", "制冷",
         "吹脸", "吹脚", "吹玻璃", "自动风向", "空调",
         "氛围灯", "按摩", "驾驶模式", "运动模式", "舒适模式", "经济模式", "标准模式",
         "越野模式", "雪地模式", "个性化模式", "悬架", "底盘", "自动启停", "启停",
@@ -553,8 +556,19 @@ final class VoiceParser {
             return ctrl.formatStatusSummary();
         }
 
-        // 2) 方向盘加热
+        // 2) 方向盘加热（支持相对调高/调低、最高/最低、开大/关小、显式 1~3 档及关闭）
         if (c.indexOf("方向盘加热") >= 0 || (c.indexOf("方向盘") >= 0 && c.indexOf("加热") >= 0)) {
+            boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "调为", "高到", "低到", "大到", "小到" });
+            boolean up = !hasTo && containsAny(c, new String[] { "调高", "调大", "高一", "高1", "高2", "加一", "加1", "加2", "加3", "高一点", "大一点", "热一点", "开大", "强一点", "加档", "升一", "升1", "升2" });
+            boolean dn = !hasTo && containsAny(c, new String[] { "调低", "调小", "低一", "低1", "低2", "减一", "减1", "减2", "减3", "低一点", "小一点", "弱一点", "关小", "减档", "降一", "降1", "降2" });
+            if (up && !dn) {
+                int step = extractSmallInt(c, 1, 3, 1);
+                return ctrl.adjustSteeringWheelHeatRelative(step);
+            }
+            if (dn && !up) {
+                int step = extractSmallInt(c, 1, 3, 1);
+                return ctrl.adjustSteeringWheelHeatRelative(-step);
+            }
             if (off) return ctrl.setSteeringWheelHeat(false, 0);
             int lvl = extractGearLevel(c, 1, 3, 3);
             return ctrl.setSteeringWheelHeat(true, lvl);
@@ -731,8 +745,8 @@ final class VoiceParser {
     private static String handleSeatControl(String c, ClimateController ctrl, boolean isHeat,
                                             boolean off, boolean dual, boolean psg) {
         boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "高到", "低到", "大到", "小到" });
-        boolean up = !hasTo && containsAny(c, new String[] { "调高", "调大", "高一", "加一", "高一点", "大一点" });
-        boolean dn = !hasTo && containsAny(c, new String[] { "调低", "调小", "低一", "减一", "低一点", "小一点" });
+        boolean up = !hasTo && containsAny(c, new String[] { "调高", "调大", "高一", "高1", "高2", "加一", "加1", "加2", "加3", "高一点", "大一点" });
+        boolean dn = !hasTo && containsAny(c, new String[] { "调低", "调小", "低一", "低1", "低2", "减一", "减1", "减2", "减3", "低一点", "小一点" });
 
         if (dual) {
             String r1 = execOneSeat(c, ctrl, isHeat, 1, off, up, dn);
@@ -877,6 +891,35 @@ final class VoiceParser {
             sb.append(to);
             start = pos + from.length();
             pos = src.indexOf(from, start);
+        }
+        sb.append(src.substring(start));
+        return sb.toString();
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static String replaceStandaloneAsciiToken(String src, String token, String to) {
+        if (src == null || token == null || token.length() == 0) return src;
+        int pos = src.indexOf(token);
+        if (pos < 0) return src;
+        int tlen = token.length();
+        int slen = src.length();
+        StringBuffer sb = new StringBuffer(slen + 16);
+        int start = 0;
+        while (pos >= 0) {
+            boolean leftOk = (pos == 0) || !isAsciiLetter(src.charAt(pos - 1));
+            int after = pos + tlen;
+            boolean rightOk = (after >= slen) || !isAsciiLetter(src.charAt(after));
+            if (leftOk && rightOk) {
+                sb.append(src.substring(start, pos));
+                sb.append(to);
+            } else {
+                sb.append(src.substring(start, after));
+            }
+            start = after;
+            pos = src.indexOf(token, start);
         }
         sb.append(src.substring(start));
         return sb.toString();

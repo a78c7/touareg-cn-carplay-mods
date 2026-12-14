@@ -618,19 +618,20 @@ static void test_ota_batch_rollback_and_tx_safety(void) {
 }
 
 static void test_ota_cleanup_retired_flags(void) {
-    /* 核验退役白名单精确为 13 项（含 v25.0 退役的 gles60_mode），绝不包含任何现役或用户开关 */
+    /* 核验退役白名单精确为 16 项（含 gles60_mode 与退役的方向盘旧开关 zoom_flip/switch_off/ud_theme），绝不包含任何现役开关 */
     static const char *const retired_flags[] = {
         "v23_always_clear",
         "v23_gl_finish", "v23_no_gl_finish", "v23_map_rgba32",
         "v23_force_zerocopy", "v23_no_zerocopy", "v23_map_roi",
         "v23_nvwsi_fifo", "v23_no_nvwsi_fifo", "v23_no_fifo",
         "v23_force_vis0", "v23_keep_vis1",
-        "gles60_mode"
+        "gles60_mode",
+        "zoom_flip", "switch_off", "ud_theme"
     };
     static const char *const preserved_flags[] = {
-        "v23_fps20", "v23_mode", "auto_ss_off", "turn_360_on", "radar_360_on",
+        "v23_fps20", "v23_mode", "v23_idle", "dash_overlay", "offroad_auto", "auto_ss_off", "turn_360_on", "radar_360_on",
         "v23_rate10", "v23_rate60", "v23_no_white_shield",
-        "switch_off", "ud_theme", "siri_short", "zoom_flip", "ka_off", "disable", "safe_mode"
+        "siri_short", "ka_off", "disable", "safe_mode"
     };
     const size_t n_retired = sizeof(retired_flags) / sizeof(retired_flags[0]);
     const size_t n_preserved = sizeof(preserved_flags) / sizeof(preserved_flags[0]);
@@ -755,7 +756,7 @@ static void test_ota_cleanup_retired_flags(void) {
     close(tfd);
     assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
     assert(strstr(msg, "升级成功") != NULL);
-    assert(strstr(msg, "已清理 13 项旧排查开关") != NULL);
+    assert(strstr(msg, "已清理 16 项旧排查开关") != NULL);
     for (size_t i = 0; i < n_retired; i++) {
         snprintf(fpath, sizeof(fpath), "%s/%s", cl_dir, retired_flags[i]);
         assert(stat(fpath, &st) != 0);
@@ -778,6 +779,31 @@ static void test_ota_cleanup_retired_flags(void) {
     close(tfd);
     assert(ota_apply_tar_with_key(root, tar_path, pk0, msg, sizeof(msg)) == 0);
     assert(strstr(msg, "升级成功") != NULL);
+
+    /* 6) Issue #32 平滑迁移：v24.x 同时开着 v23_mode + gles60_mode 时自动迁出 v23_idle；
+     *    仅有 gles60_mode 而无 v23_mode 时绝不盲目迁出 v23_idle */
+    {
+        char f_v23[448], f_old[448], f_idle[448];
+        snprintf(f_v23, sizeof(f_v23), "%s/v23_mode", cl_dir);
+        snprintf(f_old, sizeof(f_old), "%s/gles60_mode", cl_dir);
+        snprintf(f_idle, sizeof(f_idle), "%s/v23_idle", cl_dir);
+
+        /* 6a) v23_mode + gles60_mode（无 v23_idle） -> 自动迁出 v23_idle 并清理 gles60_mode */
+        unlink(f_idle);
+        write_file_str(f_v23, "1\n", 2);
+        write_file_str(f_old, "1\n", 2);
+        assert(ota_cleanup_retired_flags(root) == 1);
+        assert(stat(f_old, &st) != 0);
+        assert(stat(f_idle, &st) == 0);
+
+        /* 6b) 仅 gles60_mode（无 v23_mode、无 v23_idle） -> 仅清理 gles60_mode，不建 v23_idle */
+        unlink(f_v23);
+        unlink(f_idle);
+        write_file_str(f_old, "1\n", 2);
+        assert(ota_cleanup_retired_flags(root) == 1);
+        assert(stat(f_old, &st) != 0);
+        assert(stat(f_idle, &st) != 0);
+    }
     assert(strstr(msg, "已清理") == NULL);
 
     char cmd[512];

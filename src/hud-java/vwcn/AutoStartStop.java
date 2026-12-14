@@ -18,11 +18,15 @@ import org.dsi.ifc.base.DSIListener;
  * 开关文件：/mnt/app/eso/bin/apps/cluster/auto_ss_off（safe_mode 下强制停用）。
  * 机制：
  * 1. 反射订阅 org.dsi.ifc.careco.DSICarEco 的 ATTR_EAVIEWOPTIONS 与 ATTR_EASTARTSTOP；
- * 2. updateEAViewOptions 读取 vo.startStop.state：state == 2 上报 ssok=1，state == 0 上报 ssok=0
+ * 2. 反射订阅 org.dsi.ifc.powermanagement.DSIPowerManagement 的 ATTR_CLAMPSIGNAL (KL15/KL50)，
+ *    仅在检测到真实熄火再点火（clamp15: true -> false -> true 且起动机 clamp50 释放）时重置单次状态机；
+ *    等红灯启停机熄火期间 clamp15 始终为 true，绝不误触发，亦不与车主手动重开打架；
+ *    若当前车机缺少 DSIPowerManagement，自动优雅退化为开机单次触发；
+ * 3. updateEAViewOptions 读取 vo.startStop.state：state == 2 上报 ssok=1，state == 0 上报 ssok=0
  *    （无启停车型自动跳过，供 8080 控制台与仪表隐藏该项）；
- * 3. 一次性状态机（全部基于 MonoTick，在 vwcn-svc 工作线程执行）：
+ * 4. 每点火周期一次性状态机（全部基于 MonoTick，在 vwcn-svc 工作线程执行）：
  *    就绪后若开关开启且当前启停为 true 且 !doneThisBoot，延迟 1.5s 静默调用 setEAStartStop(false)；
- *    若 2.0s 未收到 false 回执最多重试 1 次，之后永久置 doneThisBoot = true，绝不与车主手动重开打架。
+ *    若 2.0s 未收到 false 回执最多重试 1 次，之后本点火周期置 doneThisBoot = true。
  */
 final class AutoStartStop implements InvocationHandler {
     private static final String FLAG_APP = "/mnt/app/eso/bin/apps/cluster/auto_ss_off";
@@ -31,6 +35,7 @@ final class AutoStartStop implements InvocationHandler {
 
     private static final long DELAY_MS = 1500L;
     private static final long RETRY_WAIT_MS = 2000L;
+    private static final long REARM_OFF_GRACE_MS = 5000L;
     private static final int MAX_ATTEMPTS = 2;
 
     // 导出给 Dash：-1=未知, 0=不支持(state==0), 1=支持(state==2)
@@ -59,6 +64,19 @@ final class AutoStartStop implements InvocationHandler {
     private static long lastSubTryMs;
     private static boolean voLogged;
 
+    // KL15/KL50 点火周期监听（DSIPowerManagement.ATTR_CLAMPSIGNAL = 4）
+    private static boolean pmSubscribed;
+    private static boolean pmUnavailable;
+    private static Object pmSvcObj;
+    private static Method pmClearNotif;
+    private static DSIListener pmListener;
+    private static int[] pmAttrs;
+    private static long lastPmSubTryMs;
+    private static volatile int lastClamp15 = -1; // -1=未知, 0=熄火, 1=点火
+    private static volatile boolean pendingReArm;
+    private static volatile long reArmedAtMs;
+    private static final Object STATE_LOCK = new Object();
+
     private AutoStartStop() {}
 
     static void refreshConfig() {
@@ -66,7 +84,7 @@ final class AutoStartStop implements InvocationHandler {
         cfgEnabled = !safe && new File(FLAG_APP).exists();
     }
 
-    /** 由 vwcn-svc 在开机 >= 9s 后周期调用，负责订阅与一次性关闭状态机推进。 */
+    /** 由 vwcn-svc 在开机 >= 9s 后周期调用，负责订阅与每点火周期一次性关闭状态机推进。 */
     static void poll(long now) {
         if (unavailable) return;
         if (!subscribed) {
@@ -75,7 +93,68 @@ final class AutoStartStop implements InvocationHandler {
             subscribe();
             return;
         }
+        if (!pmSubscribed && !pmUnavailable) {
+            if (lastPmSubTryMs == 0L || (now - lastPmSubTryMs) >= 5000L) {
+                lastPmSubTryMs = now;
+                subscribePowerMgmt();
+            }
+        }
         stepStateMachine(now);
+    }
+
+    private static void subscribePowerMgmt() {
+        String[] svcNames = new String[] {
+            "org.dsi.ifc.powermanagement.DSIPowerManagement",
+            "de.vw.mib.dsi.powermanagement.DSIPowerManagement"
+        };
+        String[] lsnNames = new String[] {
+            "org.dsi.ifc.powermanagement.DSIPowerManagementListener",
+            "de.vw.mib.dsi.powermanagement.DSIPowerManagementListener"
+        };
+        DSIProxy p;
+        try {
+            p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
+        } catch (Throwable t) {
+            return;
+        }
+        if (p == null) return;
+
+        boolean anyClassFound = false;
+        for (int i = 0; i < svcNames.length; i++) {
+            try {
+                Class sc = Class.forName(svcNames[i]);
+                Class lc = Class.forName(lsnNames[i]);
+                anyClassFound = true;
+                Object svc = p.getService(null, sc);
+                if (svc == null) continue;
+
+                int aClamp = Reflect.resolveIntConst(sc, "ATTR_CLAMPSIGNAL", 4);
+                if (aClamp <= 0) aClamp = 4;
+                int[] a = new int[] { aClamp };
+                Method ms = Reflect.findNotifMethod(sc, "setNotification");
+                Method mc = Reflect.findNotifMethod(sc, "clearNotification");
+                if (ms == null) continue;
+
+                DSIListener lsn = (DSIListener) Reflect.newProxy(lc, INSTANCE);
+                ms.invoke(svc, new Object[] { a, lsn });
+
+                pmSvcObj = svc;
+                pmAttrs = a;
+                pmClearNotif = mc;
+                pmListener = lsn;
+                pmSubscribed = true;
+                Log.log("autoss: subscribed " + svcNames[i] + " (clampAttr=" + aClamp + ") for per-KL15 re-arm");
+                return;
+            } catch (ClassNotFoundException cnf) {
+                // 尝试下一个包名
+            } catch (Throwable t) {
+                Log.log("autoss: sub " + svcNames[i] + " err: " + t);
+            }
+        }
+        if (!anyClassFound) {
+            pmUnavailable = true;
+            Log.log("autoss: DSIPowerManagement unavailable, falling back to boot-once mode");
+        }
     }
 
     private static void subscribe() {
@@ -145,51 +224,60 @@ final class AutoStartStop implements InvocationHandler {
     }
 
     private static void stepStateMachine(long now) {
-        if (doneThisBoot || !cfgEnabled) {
-            armedAtMs = 0L;
-            return;
-        }
-        if (ssOk == 0) {
-            // 当前未配备自动启停（或冷启 CAN 暂未就绪）：本轮跳过，不锁死 doneThisBoot 防瞬态误跳过
-            armedAtMs = 0L;
-            return;
-        }
-        if (waitingAck) {
-            if (curStartStop == 0) {
-                waitingAck = false;
-                doneThisBoot = true;
-                Log.log("autoss: confirmed off (attempt #" + attempts + ")");
+        boolean doSend = false;
+        synchronized (STATE_LOCK) {
+            if (doneThisBoot || !cfgEnabled) {
+                armedAtMs = 0L;
                 return;
             }
-            if ((now - lastSentAtMs) >= RETRY_WAIT_MS) {
-                if (attempts < MAX_ATTEMPTS) {
-                    sendDisable(now);
-                } else {
+            if (lastClamp15 == 0) {
+                // KL15 熄火态（含 KL-S 开门提前唤醒 / 短时熄火）：既不发控制指令也不提前锁死 doneThisBoot
+                armedAtMs = 0L;
+                return;
+            }
+            if (ssOk == 0) {
+                // 当前未配备自动启停（或冷启 CAN 暂未就绪）：本轮跳过，不锁死 doneThisBoot 防瞬态误跳过
+                armedAtMs = 0L;
+                return;
+            }
+            if (waitingAck) {
+                if (curStartStop == 0) {
                     waitingAck = false;
                     doneThisBoot = true;
-                    Log.log("autoss: no off-ack after " + attempts + " attempts, stopping for this boot");
+                    Log.log("autoss: confirmed off (attempt #" + attempts + ")");
+                    return;
                 }
+                if ((now - lastSentAtMs) >= RETRY_WAIT_MS) {
+                    if (attempts < MAX_ATTEMPTS) {
+                        doSend = true;
+                    } else {
+                        waitingAck = false;
+                        doneThisBoot = true;
+                        Log.log("autoss: no off-ack after " + attempts + " attempts, stopping for this boot");
+                    }
+                }
+            } else if (ssOk == 1 && curStartStop == 0) {
+                // 若本趟点火就绪时启停已处于关闭状态（例如车主前 10s 已手按关闭），标记完成绝不与后续手动重开打架；
+                // 重臂后 5s 宽限期内不因残留 false 帧抢先锁死，等待新周期 CAN 网关回传真实启停态
+                if (reArmedAtMs == 0L || (now - reArmedAtMs) >= REARM_OFF_GRACE_MS) {
+                    armedAtMs = 0L;
+                    doneThisBoot = true;
+                    Log.log("autoss: already off on ignition -> marking doneThisBoot");
+                }
+                return;
+            } else if (ssOk == 1 && curStartStop == 1) {
+                // 就绪且当前启停为开启(true)时，开始 1.5s 静默延迟
+                if (armedAtMs == 0L) {
+                    armedAtMs = now;
+                } else if ((now - armedAtMs) >= DELAY_MS) {
+                    doSend = true;
+                }
+            } else {
+                armedAtMs = 0L;
             }
-            return;
         }
-
-        // 若本趟开机就绪时启停已处于关闭状态（例如车主前 10s 已手按关闭），标记完成绝不与后续手动重开打架
-        if (ssOk == 1 && curStartStop == 0) {
-            armedAtMs = 0L;
-            doneThisBoot = true;
-            Log.log("autoss: already off on boot -> marking doneThisBoot");
-            return;
-        }
-
-        // 就绪且当前启停为开启(true)时，开始 1.5s 静默延迟
-        if (ssOk == 1 && curStartStop == 1) {
-            if (armedAtMs == 0L) {
-                armedAtMs = now;
-            } else if ((now - armedAtMs) >= DELAY_MS) {
-                sendDisable(now);
-            }
-        } else {
-            armedAtMs = 0L;
+        if (doSend) {
+            sendDisable(now);
         }
     }
 
@@ -213,6 +301,14 @@ final class AutoStartStop implements InvocationHandler {
     }
 
     static void unsubscribe() {
+        if (pmSubscribed) {
+            try {
+                if (pmSvcObj != null && pmListener != null && pmAttrs != null && pmClearNotif != null) {
+                    pmClearNotif.invoke(pmSvcObj, new Object[] { pmAttrs, pmListener });
+                }
+            } catch (Throwable ig) {}
+            pmSubscribed = false;
+        }
         if (!subscribed) return;
         try {
             if (svcObj != null && listener != null && attrs != null && mClearNotif != null) {
@@ -242,11 +338,64 @@ final class AutoStartStop implements InvocationHandler {
                         }
                     } else if ("updateEAStartStop".equals(name) && args[0] instanceof Boolean) {
                         boolean on = ((Boolean) args[0]).booleanValue();
-                        curStartStop = on ? 1 : 0;
-                        if (!on && waitingAck) {
-                            waitingAck = false;
-                            doneThisBoot = true;
+                        int nv = on ? 1 : 0;
+                        boolean changed;
+                        boolean acked = false;
+                        synchronized (STATE_LOCK) {
+                            changed = (nv != curStartStop);
+                            curStartStop = nv;
+                            if (!on && waitingAck) {
+                                waitingAck = false;
+                                doneThisBoot = true;
+                                acked = true;
+                            }
+                        }
+                        if (changed) {
+                            Log.log("autoss: EAStartStop -> " + on);
+                        }
+                        if (acked) {
                             Log.log("autoss: confirmed off via callback");
+                        }
+                    } else if ("updateClampSignal".equals(name) && args[0] != null) {
+                        int c15 = Reflect.readFlag(args[0], "clamp15");
+                        int c50 = Reflect.readFlag(args[0], "clamp50");
+                        if (c15 == 0 || c15 == 1) {
+                            boolean logOff = false;
+                            boolean logOn = false;
+                            int prev15Log = -1;
+                            int ssOkLog = -1;
+                            synchronized (STATE_LOCK) {
+                                int prev15 = lastClamp15;
+                                lastClamp15 = c15;
+                                if (c15 == 0) {
+                                    // KL15 熄火态（含首次 KL-S 解锁唤醒 c15==0 与行车后熄火 1->0）：
+                                    // 清除旧周期残留 curStartStop 并置 pendingReArm；等红灯启停机熄火时 KL15 保持 1 绝不进入此分支
+                                    if (prev15 != 0 || !pendingReArm) {
+                                        logOff = true;
+                                        prev15Log = prev15;
+                                    }
+                                    pendingReArm = true;
+                                    curStartStop = -1;
+                                    waitingAck = false;
+                                    armedAtMs = 0L;
+                                } else if (pendingReArm && c50 != 1) {
+                                    // KL15 重新接通且起动机 KL50 已释放：保留打火期间刚到达的新周期 true，仅清可能滞后残留的 false，并开启 5s 宽限窗
+                                    pendingReArm = false;
+                                    doneThisBoot = false;
+                                    attempts = 0;
+                                    waitingAck = false;
+                                    armedAtMs = 0L;
+                                    if (curStartStop == 0) curStartStop = -1;
+                                    reArmedAtMs = MonoTick.nowMs();
+                                    logOn = true;
+                                    ssOkLog = ssOk;
+                                }
+                            }
+                            if (logOff) {
+                                Log.log("autoss: KL15 off (prev=" + prev15Log + ") -> armed for next ignition cycle");
+                            } else if (logOn) {
+                                Log.log("autoss: KL15 on (c50=0) -> re-armed auto disable (ssOk=" + ssOkLog + ")");
+                            }
                         }
                     }
                 }

@@ -1228,6 +1228,9 @@ typedef struct {
     v23_atlas_t     atlas;
     v23_media_ctx_t media;
     v23_bus_t       cur_bus;
+    dash_vals_t     cur_raw;
+    int             offroad_active;
+    int             offroad_manual;
 
     /* 顶部安全提示横幅 */
     char     banner_text[320];
@@ -1488,6 +1491,8 @@ static void v23_op_clear(void *u, float r, float g, float b, float a) {
     gc->clear_a = a;
 }
 
+static void v23_op_rect(void *u, float x, float y, float w, float h, const v23_rect_opts_t *o);
+
 static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v23_map_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
     /* 首帧未晋升前绝不采样未初始化纹理，保持暗色干净底衬 */
@@ -1496,11 +1501,18 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
     GLuint tex = gc->map_tex_fb[gc->map_fb_idx % V23_MAP_FB_BUFS];
     if (!tex) return;
 
+    int extra_up = g_v23_extra_up;
+    if (extra_up < 0) extra_up = 0;
+    if (extra_up > 60) extra_up = 60;
+    int is_fullscreen_map = (x <= 0.0f && y <= 0.0f &&
+                             (x + w) >= (float)gc->win_w && (y + h) >= (float)gc->win_h &&
+                             o->radius <= 0.01f && !o->is_circle && o->border_width <= 0.01f);
+    int apply_extra = (is_fullscreen_map && extra_up > 0) ? extra_up : 0;
+
     int is_fullscreen_opaque = (!gc->force_clear_next &&
-                                x <= 0.0f && y <= 0.0f &&
-                                (x + w) >= (float)gc->win_w && (y + h) >= (float)gc->win_h &&
-                                o->alpha >= 0.999f && o->radius <= 0.01f && !o->is_circle &&
-                                o->border_width <= 0.01f);
+                                is_fullscreen_map &&
+                                o->alpha >= 0.999f &&
+                                apply_extra == 0);
     if (is_fullscreen_opaque) {
         gc->pending_clear = 0;
     }
@@ -1518,7 +1530,9 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
     }
 
     float q[24];
-    v23_ndc_quad(q, x, y, w, h, (float)gc->win_w, (float)gc->win_h);
+    /* 超 90px 上移（高德极简蓝点模式，Issue #44）：保持 1:1 比例把整幅全屏地图上移 apply_extra 像素，
+     * 底部露出区随后由柔和暗渐层 + 实底矩形无缝衔接原车仪表底框（零拉伸畸变、零旧帧残影）。 */
+    v23_ndc_quad(q, x, y - (float)apply_extra, w, h, (float)gc->win_w, (float)gc->win_h);
     v23_use_prog(gc, gc->prog_map);
     v23_bind_tex0(gc, tex);
     gl_Uniform1i(gc->loc.map_tex, 0);
@@ -1545,6 +1559,22 @@ static void v23_op_draw_map(void *u, float x, float y, float w, float h, const v
     if (is_fullscreen_opaque && v23gl.Enable) v23gl.Enable(GL_BLEND);
     v23_disable_attr(lp);
     v23_disable_attr(lu);
+
+    if (apply_extra > 0 && gc->prog_rrect) {
+        const float fade_h = 28.0f;
+        float split_y = y + h - (float)apply_extra;
+        float top_y = split_y - fade_h;
+        if (top_y < 0.0f) top_y = 0.0f;
+        v23_rect_opts_t fro;
+        memset(&fro, 0, sizeof(fro));
+        fro.fill  = (v23_rgba_t){ 8.0f/255.0f, 13.0f/255.0f, 20.0f/255.0f, 0.0f, 1 };
+        fro.fill2 = (v23_rgba_t){ 8.0f/255.0f, 13.0f/255.0f, 20.0f/255.0f, o->alpha, 1 };
+        fro.grad_h = 0;
+        v23_op_rect(gc, x, top_y, w, split_y - top_y, &fro);
+        fro.fill  = (v23_rgba_t){ 8.0f/255.0f, 13.0f/255.0f, 20.0f/255.0f, o->alpha, 1 };
+        fro.fill2 = fro.fill;
+        v23_op_rect(gc, x, split_y, w, (float)apply_extra + 2.0f, &fro);
+    }
 }
 
 static void v23_op_draw_shader(void *u, const v23_shader_opts_t *o) {
@@ -2357,14 +2387,39 @@ static void v23_render_classic_c(v23_gl_ctx_t *gc) {
     }
 }
 
+/* 纯 C 全屏 5 区专业越野仪表渲染器（零 QuickJS，严格复用 v23_op_* 原语与安全区规范） */
+#include "v23_offroad.h"
+
 /* ---- 写出 /tmp/theme_status.json 原地覆写（严禁 /tmp rename；target_fps 由主循环直接传入） ---- */
 static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_t *gc,
                                   const char *source, int fallback, const char *err_msg,
                                   int target_fps, int fps, int map_fps) {
     char id_e[128], name_e[192], err_e[512], sh_e[384], src_e[64];
-    int idx = fallback ? -1 : ((cur_sb && cur_sb->entry_count > 0) ? cur_sb->active_idx : 0);
-    const char *tid = (!fallback && cur_sb && cur_sb->entry_count > 0) ? cur_sb->metas[idx].id : "default_classic";
-    const char *tnm = (!fallback && cur_sb && cur_sb->entry_count > 0) ? cur_sb->metas[idx].name : "内置默认经典版";
+    int has_user = (cur_sb && cur_sb->entry_count > 0);
+    int base_cnt = has_user ? cur_sb->entry_count : 1;
+    int total_cnt = base_cnt + 1; /* 末尾常驻内置纯 C 越野仪表槽 */
+    int is_manual_offr = gc->offroad_manual || (source && strcmp(source, "offroad") == 0);
+    int idx;
+    const char *tid;
+    const char *tnm;
+    if (is_manual_offr) {
+        idx = base_cnt;
+        tid = "builtin_offroad";
+        tnm = "越野仪表";
+    } else if (fallback) {
+        idx = -1;
+        tid = "default_classic";
+        tnm = "内置默认经典版";
+    } else if (has_user) {
+        idx = cur_sb->active_idx;
+        if (idx < 0 || idx >= cur_sb->entry_count) idx = 0;
+        tid = cur_sb->metas[idx].id;
+        tnm = cur_sb->metas[idx].name;
+    } else {
+        idx = 0;
+        tid = "default_classic";
+        tnm = "内置默认经典版";
+    }
     v23_json_escape(tid, id_e, sizeof(id_e));
     v23_json_escape(tnm, name_e, sizeof(name_e));
     v23_json_escape(err_msg ? err_msg : "", err_e, sizeof(err_e));
@@ -2381,24 +2436,25 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
         "\"source\":\"%s\",\"theme_id\":\"%s\",\"theme_name\":\"%s\","
         "\"active_idx\":%d,\"theme_count\":%d,\"compile_ms\":%.2f,\"fps\":%d,\"map_fps\":%d,"
-        "\"map_zero_copy\":false,\"night\":%s,\"fallback\":%s,\"error\":%s%s%s,\"shader_error\":%s%s%s,\"themes\":[",
-        (!fallback && (!err_msg || !err_msg[0])) ? "true" : "false",
+        "\"map_zero_copy\":false,\"night\":%s,\"offroad\":%s,\"fallback\":%s,\"error\":%s%s%s,\"shader_error\":%s%s%s,\"themes\":[",
+        ((is_manual_offr || !fallback) && (!err_msg || !err_msg[0])) ? "true" : "false",
         TOUAREG_VERSION,
         target_fps,
         V23_CPU_SLOTS, V23_MAP_FB_BUFS, gc->win_bufs,
         mfmt, gc->map_w, gc->map_h, (double)gc->map_copy_ms, (double)gc->map_up_ms_ema, (unsigned)g_shm_overrun_cnt,
         (unsigned)g_v23_probe.traps, (unsigned)g_v23_probe.shield_blocked, (unsigned)g_v23_probe.shield_events,
         gc->media.cover_valid ? 1 : 0, (unsigned)gc->media.decode_cnt, (unsigned)gc->media.decode_fail_cnt,
-        src_e, id_e, name_e, idx, (cur_sb && cur_sb->entry_count > 0) ? cur_sb->entry_count : 1,
+        src_e, id_e, name_e, idx, total_cnt,
         cur_sb ? cur_sb->last_compile_ms : 0.0, fps, map_fps,
         gc->cur_bus.sys_night ? "true" : "false",
-        fallback ? "true" : "false",
+        gc->offroad_active ? "true" : "false",
+        (!is_manual_offr && fallback) ? "true" : "false",
         (err_msg && err_msg[0]) ? "\"" : "", (err_msg && err_msg[0]) ? err_e : "null", (err_msg && err_msg[0]) ? "\"" : "",
         gc->shader_err[0] ? "\"" : "", gc->shader_err[0] ? sh_e : "null", gc->shader_err[0] ? "\"" : "");
     if (o < 0) o = 0;
     else if ((size_t)o >= sizeof(buf)) o = (int)(sizeof(buf) - 1u);
-    if (cur_sb && cur_sb->entry_count > 0) {
-        for (int i = 0; i < cur_sb->entry_count && o < (int)sizeof(buf) - 300; i++) {
+    if (has_user) {
+        for (int i = 0; i < cur_sb->entry_count && o < (int)sizeof(buf) - 360; i++) {
             char ei[96], en[144];
             v23_json_escape(cur_sb->metas[i].id, ei, sizeof(ei));
             v23_json_escape(cur_sb->metas[i].name, en, sizeof(en));
@@ -2414,6 +2470,11 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
     } else if ((size_t)o < sizeof(buf) - 1u) {
         size_t rem = sizeof(buf) - (size_t)o;
         int n = snprintf(buf + o, rem, "{\"id\":\"default_classic\",\"name\":\"内置默认经典版\"}");
+        if (n > 0) o += ((size_t)n < rem) ? n : (int)(rem - 1u);
+    }
+    if ((size_t)o < sizeof(buf) - 1u) {
+        size_t rem = sizeof(buf) - (size_t)o;
+        int n = snprintf(buf + o, rem, ",{\"id\":\"builtin_offroad\",\"name\":\"越野仪表\"}");
         if (n > 0) o += ((size_t)n < rem) ? n : (int)(rem - 1u);
     }
     if ((size_t)o < sizeof(buf) - 1u) {
@@ -2454,7 +2515,7 @@ static char *v23_read_theme_file(const char *path, size_t *len_out) {
 }
 
 /* ---- 从 dash.c + navbox.c 复用单次读盘/SHM 快照刷新平滑车辆与导航总线 ---- */
-static void v23_update_telemetry(v23_bus_t *bus, float dt, int map_live, int auto_night, int fps, int map_fps, double sim_t) {
+static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt, int map_live, int auto_night, int fps, int map_fps, double sim_t) {
     static uint64_t last_poll_ms = 0;
     static dash_vals_t raw_v;
     static int raw_inited = 0;
@@ -2476,6 +2537,7 @@ static void v23_update_telemetry(v23_bus_t *bus, float dt, int map_live, int aut
         if (dash_get_latest_snapshot(now_ms, &snap, NULL, NULL, NULL)) {
             raw_v = snap;
         }
+        if (raw_out) *raw_out = raw_v;
 
         /* 与 nav_poll() 共享单次 /tmp/cluster_cp.state 读取（已内置 >=1000ms 单调时钟防抖，防 O_TRUNC 读空瞬灭） */
         if (!g_nav_conf.enabled || g_nav_mode_cur == 3) {
@@ -2650,8 +2712,12 @@ static void v23_upload_map_slot(v23_gl_ctx_t *gc, int sl) {
     gc->map_fb_idx = next_fb;
 }
 
-/* ---- 统一 30fps GLES2 + QuickJS 主循环（with_carplay_map=1 与 =0 一律自建独立 own_ctx + 4 缓冲 own_win） ---- */
-static int v23_run_gl_loop(int with_carplay_map) {
+/* ---- 统一 30fps GLES2 + QuickJS 主循环 ----
+ * run_mode: 0 = v23_idle（驻车皮肤+越野无缝切换）, 1 = v23（CarPlay 地图+皮肤+越野无缝切换）,
+ *           2 = v23_offroad（独立全屏越野通道，零 QuickJS、不碰 v23_fallback_v22） */
+static int v23_run_gl_loop(int run_mode) {
+    int with_carplay_map = (run_mode == 1) ? 1 : 0;
+    int standalone_offroad = (run_mode == 2) ? 1 : 0;
     /* GL 渲染线程保持默认优先级 [10]（实车 slog 实锤原厂音频/视频/屏幕/UI 线程全在 [11~21]），
      * 后台 carpos_worker / 封面解码 / 中文字库线程仍保持 [8]（base-2），兼顾高载抗抢占与零音频卡顿。 */
     screen_context_t own_ctx = NULL;
@@ -2921,7 +2987,7 @@ static int v23_run_gl_loop(int with_carplay_map) {
     /* 冷启动死循环哨兵检测：若上次加载固化皮肤直接进程崩溃，本次跳过该旧版本固化皮肤保底进默认经典版，
      * 并记录其文件指纹（mtime/size/ino）；运行中一旦在 8080 重新固化保存新皮肤即自动解锁热加载（#14）。 */
     v23_theme_watch_t theme_watch;
-    {
+    if (!standalone_offroad) {
         int boot_sentinel = (access("/tmp/v23_theme_loading", F_OK) == 0);
         v23_file_sig_t boot_saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
         v23_theme_watch_init(&theme_watch, boot_sentinel, boot_saved_sig);
@@ -2933,7 +2999,25 @@ static int v23_run_gl_loop(int with_carplay_map) {
             v23_diag("boot sentinel detected -> skipping persisted my_theme.js (exists=%d sz=%llu mt=%lld) until updated",
                      boot_saved_sig.exists, (unsigned long long)boot_saved_sig.size, (long long)boot_saved_sig.mtime);
         }
+    } else {
+        v23_file_sig_t empty_sig;
+        memset(&empty_sig, 0, sizeof(empty_sig));
+        v23_theme_watch_init(&theme_watch, 0, empty_sig);
+        snprintf(cur_source, sizeof(cur_source), "offroad");
     }
+
+    int offroad_showing = 0;
+    int manual_offroad = 0;
+    int offroad_dismissed = 0;
+    int offroad_prev_want = 0;
+    int offroad_prev_force = 0;
+    int offroad_auto_cfg = 0;
+    int offroad_force_cfg = 0;
+    uint64_t last_offroad_chk_ms = 0;
+    uint64_t last_sel_ms = 0;
+    time_t last_dismiss_mt = 0;
+    char last_dismiss_txt[48] = "";
+    dash_parse("", &gc->cur_raw);
 
     /* 帧率网格对齐：默认 30fps (33,333us)；保留 v23_fps20 (20fps) 与 v23_rate60 (60fps) 供实车对照 */
     int target_fps = (access("/mnt/app/eso/bin/apps/cluster/v23_rate60", F_OK) == 0 ||
@@ -2951,7 +3035,9 @@ static int v23_run_gl_loop(int with_carplay_map) {
     uint64_t next_frame_us = t_start + frame_us;
 
     while (!g_v23_stop) {
-        if (access("/tmp/vwcn_user_native", F_OK) == 0) {
+        /* 仅在首帧完成 eglSwapBuffers 并写出 /tmp/cl_render_ready 之后才响应 vwcn_user_native 休眠，
+         * 防止残留 /tmp/vwcn_user_native 阻塞 v23_offroad / v23_idle 冷启报平安导致 clusterd 死锁误熔断。 */
+        if (ready_written && access("/tmp/vwcn_user_native", F_OK) == 0) {
             usleep(200000);
             t_prev = v23_now_us();
             continue;
@@ -2963,11 +3049,10 @@ static int v23_run_gl_loop(int with_carplay_map) {
         t_prev = t_now;
         uint64_t now_ms = t_now / 1000ULL;
 
-        /* 1. 首帧先以纯 C 内置经典版完成 eglSwapBuffers 并写出 cl_render_ready 向 clusterd 报平安，
+        /* 1. 首帧先以纯 C 内置经典版/越野仪表完成 eglSwapBuffers 并写出 cl_render_ready 向 clusterd 报平安，
          *    随后立即（第 2 帧，last_hot_ms==0）及每 250ms 轮询加载热试跑 / 固化皮肤与皮肤切换索引（#14）。 */
-        if (ready_written && (last_hot_ms == 0 || now_ms - last_hot_ms >= 250ULL)) {
+        if (!standalone_offroad && ready_written && (last_hot_ms == 0 || now_ms - last_hot_ms >= 250ULL)) {
             last_hot_ms = now_ms;
-            struct stat st_sel;
             v23_file_sig_t live_sig  = v23_stat_live_sig(V23_LIVE_THEME_PATH);
             v23_file_sig_t saved_sig = v23_stat_theme_sig(V23_SAVED_THEME_PATH);
             int prev_had_live  = theme_watch.had_live;
@@ -3086,16 +3171,22 @@ static int v23_run_gl_loop(int with_carplay_map) {
                              prev_had_live, prev_had_saved, saved_sig.exists);
                 }
                 if (!skipped_same_hash) {
+                    manual_offroad = 0;
+                    gc->offroad_manual = 0;
                     if (with_carplay_map && gc->map_ever_flipped) {
                         v23_upload_map_slot(gc, gc->map_active_slot);
                     }
                     v23_write_status_json(using_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
                 }
             }
+        }
 
-            /* 检查多皮肤切换索引 /tmp/v23_theme_select（支持整数 0..7 / -1 及 "next #seq" / "prev #seq"，
-             * 同时比对 mtime 与内容，彻底消除 QNX 1 秒 mtime 粒度导致的连续切换漏检） */
-            if (using_user && user_sb && stat("/tmp/v23_theme_select", &st_sel) == 0) {
+        /* 1b. 每 100ms 轮询 RAM 内 /tmp/v23_theme_select（支持整数 0..N / -1 及 next/prev，无论有无 my_theme.js
+         *     均将纯 C 内置「越野仪表」常驻追加在皮肤列表末尾，方向盘上下键随时 0 延迟秒切！） */
+        if (!standalone_offroad && ready_written && (last_sel_ms == 0 || now_ms - last_sel_ms >= 100ULL)) {
+            last_sel_ms = now_ms;
+            struct stat st_sel;
+            if (stat("/tmp/v23_theme_select", &st_sel) == 0) {
                 FILE *sf = fopen("/tmp/v23_theme_select", "r");
                 if (sf) {
                     char sb_txt[64];
@@ -3104,45 +3195,74 @@ static int v23_run_gl_loop(int with_carplay_map) {
                         (st_sel.st_mtime != last_sel_mt || strcmp(sb_txt, last_sel_txt) != 0)) {
                         last_sel_mt = st_sel.st_mtime;
                         snprintf(last_sel_txt, sizeof(last_sel_txt), "%s", sb_txt);
+                        int has_user = (using_user && user_sb && user_sb->entry_count > 0);
+                        int base_cnt = has_user ? user_sb->entry_count : 1;
+                        int offroad_idx = base_cnt;
+                        int total_cnt = base_cnt + 1;
+                        int cur_idx = (offroad_showing || manual_offroad) ? offroad_idx
+                                    : (has_user ? (fallback_active ? -1 : user_sb->active_idx) : 0);
                         int want = 0;
                         if (strncmp(sb_txt, "next", 4) == 0) {
-                            if (fallback_active) {
-                                want = 0;
-                            } else if (user_sb->entry_count > 1) {
-                                want = (user_sb->active_idx + 1) % user_sb->entry_count;
-                            } else {
-                                want = -1; /* 单皮肤包时在自定义皮肤 ↔ 内置默认经典间往返 */
-                            }
+                            want = (cur_idx < 0) ? 0 : ((cur_idx + 1) % total_cnt);
                         } else if (strncmp(sb_txt, "prev", 4) == 0) {
-                            if (fallback_active) {
-                                want = user_sb->entry_count - 1;
-                            } else if (user_sb->entry_count > 1) {
-                                want = (user_sb->active_idx + user_sb->entry_count - 1) % user_sb->entry_count;
-                            } else {
-                                want = -1;
-                            }
+                            want = (cur_idx < 0) ? offroad_idx : ((cur_idx + total_cnt - 1) % total_cnt);
                         } else {
                             want = atoi(sb_txt);
                         }
+                        /* 自动弹出/预览越野态下若用户主动按上下键切往非越野皮肤，同步解除自动/预览锁定 */
+                        if (want != offroad_idx && (offroad_showing || offroad_force_cfg)) {
+                            if (offroad_force_cfg) {
+                                unlink("/tmp/offroad_force");
+                                offroad_force_cfg = 0;
+                                offroad_prev_force = 0;
+                            }
+                            if (gc->cur_raw.offr == 1) {
+                                offroad_dismissed = 1;
+                            }
+                            if (offroad_showing) {
+                                offroad_showing = 0;
+                                unlink("/tmp/v23_offroad_shown");
+                            }
+                        }
                         if (want < 0) {
                             /* -1 表示暂时切回纯 C 默认经典版，同步释放音乐解码线程与封面纹理 */
-                            fallback_active = 1;
-                            v23_media_teardown(gc);
-                            if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
-                            v23_compile_user_shader(gc, NULL);
+                            manual_offroad = 0;
+                            gc->offroad_manual = 0;
+                            if (has_user) {
+                                fallback_active = 1;
+                                v23_media_teardown(gc);
+                                if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
+                                v23_compile_user_shader(gc, NULL);
+                            }
                             v23_set_banner(gc, "已切回内置默认经典版", 0, 3);
-                        } else if (want < user_sb->entry_count) {
-                            fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
-                            user_sb->active_idx = want;
-                            v23_compile_user_shader(gc, &user_sb->metas[want]);
-                            char bm[200];
-                            snprintf(bm, sizeof(bm), "已切换风格：%s", user_sb->metas[want].name);
-                            v23_set_banner(gc, bm, 0, 3);
+                        } else if (want == offroad_idx) {
+                            manual_offroad = 1;
+                            gc->offroad_manual = 1;
+                            if (cur_err[0] == '\0') fallback_active = 0;
+                            v23_media_teardown(gc);
+                            v23_compile_user_shader(gc, NULL);
+                            v23_set_banner(gc, "已切换风格：越野仪表", 0, 3);
+                        } else if (want < base_cnt) {
+                            manual_offroad = 0;
+                            gc->offroad_manual = 0;
+                            if (has_user) {
+                                fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
+                                user_sb->active_idx = want;
+                                v23_compile_user_shader(gc, &user_sb->metas[want]);
+                                char bm[200];
+                                snprintf(bm, sizeof(bm), "已切换风格：%s", user_sb->metas[want].name);
+                                v23_set_banner(gc, bm, 0, 3);
+                            } else {
+                                fallback_active = 0; cur_err[0] = '\0';
+                                v23_compile_user_shader(gc, NULL);
+                                v23_set_banner(gc, "已切换风格：内置默认经典版", 0, 3);
+                            }
                         }
+                        gc->offroad_active = (offroad_showing || manual_offroad) ? 1 : 0;
                         if (with_carplay_map && gc->map_ever_flipped) {
                             v23_upload_map_slot(gc, gc->map_active_slot);
                         }
-                        v23_write_status_json(user_sb, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                        v23_write_status_json(has_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
                     }
                     fclose(sf);
                 }
@@ -3200,14 +3320,79 @@ static int v23_run_gl_loop(int with_carplay_map) {
             }
         }
 
-        /* 4. 更新平滑总线；仅用户皮肤活跃时轮询实时音乐媒体状态 */
-        v23_update_telemetry(&gc->cur_bus, dt, with_carplay_map, cur_night, meas_fps, meas_map_fps,
+        /* 4. 更新平滑总线与越野开关状态；仅用户皮肤活跃且未切越野时轮询实时音乐媒体状态 */
+        v23_update_telemetry(&gc->cur_bus, &gc->cur_raw, dt, with_carplay_map, cur_night, meas_fps, meas_map_fps,
                              (double)(t_now - t_start) * 1e-6);
-        if (using_user && user_sb && !fallback_active) {
+
+        if (last_offroad_chk_ms == 0 || now_ms - last_offroad_chk_ms >= 250ULL) {
+            last_offroad_chk_ms = now_ms;
+            offroad_auto_cfg = (access("/mnt/app/eso/bin/apps/cluster/offroad_auto", F_OK) == 0 ||
+                                access("/tmp/offroad_auto", F_OK) == 0) ? 1 : 0;
+            offroad_force_cfg = (access("/tmp/offroad_force", F_OK) == 0) ? 1 : 0;
+            if (offroad_force_cfg && !offroad_prev_force) {
+                offroad_dismissed = 0;
+            }
+            offroad_prev_force = offroad_force_cfg;
+            /* 独立越野进程模式下由 clusterd 独占消费 /tmp/offroad_dismiss 与 /tmp/offroad_force，避免双端竞争 */
+            if (!standalone_offroad) {
+                /* 检查双击 OK 临时退回地图命令（/tmp/offroad_dismiss） */
+                struct stat st_dis;
+                if (stat("/tmp/offroad_dismiss", &st_dis) == 0) {
+                    FILE *df = fopen("/tmp/offroad_dismiss", "r");
+                    if (df) {
+                        char db[48];
+                        db[0] = '\0';
+                        if (fgets(db, sizeof(db), df) &&
+                            (st_dis.st_mtime != last_dismiss_mt || strcmp(db, last_dismiss_txt) != 0)) {
+                            last_dismiss_mt = st_dis.st_mtime;
+                            snprintf(last_dismiss_txt, sizeof(last_dismiss_txt), "%s", db);
+                            if (offroad_force_cfg) {
+                                unlink("/tmp/offroad_force");
+                                offroad_force_cfg = 0;
+                                offroad_prev_force = 0;
+                            }
+                            if (gc->cur_raw.offr == 1) {
+                                offroad_dismissed = 1;
+                            }
+                            v23_diag("offroad: dismissed via OK double-tap");
+                        }
+                        fclose(df);
+                    }
+                }
+            }
+        }
+        int want_offroad_now = standalone_offroad ? 1
+            : (offroad_force_cfg || (offroad_auto_cfg && gc->cur_raw.offr == 1));
+        if (!standalone_offroad && !want_offroad_now && offroad_prev_want) {
+            offroad_dismissed = 0;
+            unlink("/tmp/offroad_dismiss");
+        }
+        offroad_prev_want = want_offroad_now;
+        /* 仅自动越野/预览/独立越野进程写 /tmp/v23_offroad_shown（使双击 OK 临时退回地图）；
+         * 用户通过方向盘上下键手动切到「越野仪表」皮肤槽时不写该文件，双击 OK 正常切原车地图！ */
+        int next_auto_offroad = standalone_offroad ? 1
+            : (want_offroad_now && !offroad_dismissed && (!manual_offroad || offroad_force_cfg));
+        if (next_auto_offroad != offroad_showing) {
+            offroad_showing = next_auto_offroad;
+            if (offroad_showing) {
+                int ofd = open("/tmp/v23_offroad_shown", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                if (ofd >= 0) { (void)write(ofd, "1\n", 2); close(ofd); }
+                v23_diag("offroad: auto/preview dashboard entered (mode=%d preview=%d dmode=%d)",
+                         run_mode, offroad_force_cfg, gc->cur_raw.dmode);
+            } else {
+                unlink("/tmp/v23_offroad_shown");
+                v23_diag("offroad: auto/preview dashboard exited -> back to normal view");
+            }
+        }
+        int draw_offroad = (offroad_showing || manual_offroad) ? 1 : 0;
+        gc->offroad_active = draw_offroad;
+        gc->offroad_manual = manual_offroad;
+
+        if (!draw_offroad && using_user && user_sb && !fallback_active) {
             v23_media_poll_and_update(&gc->media, &gc->cur_bus, dt, t_now, &gc->cur_tex0);
         }
 
-        /* 5. 执行皮肤渲染（帧头图集安全水位重置 + 用户皮肤 80ms 硬中断 + 故障自动切纯 C 经典保底） */
+        /* 5. 执行渲染（全屏越野纯 C 仪表优先，否则运行用户皮肤 / 纯 C 经典版） */
         v23_atlas_maybe_reset_frame_start(gc);
         gl_Viewport(0, 0, ww, wh);
         if (v23gl.Enable) v23gl.Enable(GL_BLEND);
@@ -3215,7 +3400,11 @@ static int v23_run_gl_loop(int with_carplay_map) {
 
         int skip_swap = 0;
         gc->did_clear = 0;
-        if (using_user && user_sb && !fallback_active) {
+        if (draw_offroad) {
+            gc->cur_bus.sys_night = 1;
+            v23_render_offroad_c(gc, &gc->cur_raw, dt, (double)(t_now - t_start) * 1e-6,
+                                 1, with_carplay_map, offroad_force_cfg && gc->cur_raw.offr != 1);
+        } else if (using_user && user_sb && !fallback_active) {
             uint64_t js_us = 0;
             int rrc = v23_sandbox_render_frame(user_sb, &gc->cur_bus, &js_us, NULL);
             if (rrc != 0) {
@@ -3326,7 +3515,11 @@ static int v23_run_gl_loop(int with_carplay_map) {
         }
     }
 
-    /* 退出循环第一时间删除冷启动哨兵，抢在 EGL/QuickJS 清理及 clusterd 300ms SIGKILL 之前完成 */
+    /* 退出循环第一时间删除冷启动哨兵与越野在位标记，抢在 EGL/QuickJS 清理及 clusterd 300ms SIGKILL 之前完成 */
+    if (offroad_showing) {
+        unlink("/tmp/v23_offroad_shown");
+        offroad_showing = 0;
+    }
     if (boot_sentinel_active) {
         unlink("/tmp/v23_theme_loading");
         boot_sentinel_active = 0;
@@ -3374,6 +3567,325 @@ static void *v23_render_thread_entry(void *arg) {
 static int run_v23_idle_mode(int argc, char **argv) {
     (void)argc; (void)argv;
     return v23_run_gl_loop(0);
+}
+
+static int run_v23_offroad_mode(int argc, char **argv) {
+    (void)argc; (void)argv;
+    return v23_run_gl_loop(2);
+}
+
+/* ==================== 原车仪表地图透明信息框叠加通道（capture=dash_overlay） ====================
+ * Discussion #48：未连 CarPlay 时在原车仪表地图（displayable 33）上透明叠加左右 52 项真车数据框。
+ * 设计要点：
+ *   1. 零 QuickJS、零 NVDEC、零导航卡、零媒体线程；仅编译 1 个 prog_bgra 着色器并以 10fps（对齐原厂 rate10）运行；
+ *   2. 窗口 58 设为 SCREEN_FORMAT_RGBA8888 + SCREEN_TRANSPARENCY_SOURCE_OVER + SCREEN_NON_PRE_MULTIPLIED_ALPHA + COLOR=0；
+ *   3. 每帧 glClearColor(0,0,0,0) 清成全透明后关闭 GL_BLEND 直接写入精确 straight-alpha BGRA->RGBA 像素，
+ *      防止双重混合导致半透明卡底 alpha 平方失真；圆角外像素已在 dash.c 归零 (0,0,0,0) 杜绝黑角。 */
+static int run_dash_overlay_mode(int argc, char **argv) {
+    (void)argc; (void)argv;
+    g_v23_stop = 0;
+    signal(SIGTERM, v23_on_sig);
+    signal(SIGINT,  v23_on_sig);
+
+    int ww = (DISP_W >= 64) ? DISP_W : V23_CANVAS_W;
+    int wh = (DISP_H >= 64) ? DISP_H : V23_CANVAS_H;
+
+    /* 1. 读取 cl.conf + dash.conf 并按与经典通道完全一致的坐标规则排布左右信息框 */
+    {
+        static const char *cl[] = { "/tmp/cl.conf", "/mnt/app/eso/bin/apps/cluster/cl.conf" };
+        static const char *dc[] = { "/tmp/dash.conf", "/mnt/app/eso/bin/apps/cluster/dash.conf" };
+        dash_read_conf_file(cl);
+        dash_read_conf_file(dc);
+        dash_layout_all();
+    }
+    int bx[2] = { 0, 0 }, by[2] = { 0, 0 }, bw[2] = { 0, 0 }, bh[2] = { 0, 0 }, ben[2] = { 0, 0 };
+    for (int b = 0; b < 2; b++) {
+        dash_use(b);
+        if (g_dash_conf.enabled && g_nrows > 0 && g_dash_w > 0 && g_dash_h > 0) {
+            int x = g_dash_conf.x;
+            int y = g_dash_conf.y < 0 ? (wh - g_dash_h) / 2 : g_dash_conf.y;
+            if (x < 0) x = 0;
+            if (x + g_dash_w > ww) x = ww - g_dash_w;
+            if (y < 0) y = 0;
+            if (y + g_dash_h > wh) y = wh - g_dash_h;
+            bx[b] = x; by[b] = y; bw[b] = g_dash_w; bh[b] = g_dash_h; ben[b] = 1;
+        }
+    }
+    dash_use(0);
+
+    /* 2. 创建透明 RGBA8888 叠加窗口（id_string="58"，4 缓冲抗 LVDS2 扫屏撕裂） */
+    screen_context_t own_ctx = NULL;
+    screen_window_t  own_win = NULL;
+    int alloc_win_bufs = 0;
+    if (screen_create_context(&own_ctx, SCREEN_APPLICATION_CONTEXT) != 0) {
+        LOG("dash_overlay: screen_create_context failed errno=%d\n", errno);
+        return 10;
+    }
+    {
+        typedef int (*fn_cwt_t)(screen_window_t *, screen_context_t, int);
+        fn_cwt_t cwt = (fn_cwt_t)dlsym(RTLD_DEFAULT, "screen_create_window_type");
+        int wrc = cwt ? cwt(&own_win, own_ctx, 0) : screen_create_window(&own_win, own_ctx);
+        if (wrc != 0) {
+            LOG("dash_overlay: screen_create_window failed rc=%d errno=%d\n", wrc, errno);
+            screen_destroy_context(own_ctx);
+            return 11;
+        }
+    }
+    {
+        const char *did = cl_disp_id();
+        int sz[2] = { ww, wh };
+        int fmt = SCREEN_FORMAT_RGBA8888;
+        int usage = SCREEN_USAGE_OPENGL_ES2;
+        int transp = SCREEN_TRANSPARENCY_SOURCE_OVER;
+        int bg_col = 0;
+        int vis = 1;
+        int swap_iv = 1;
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_SIZE, sz);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_BUFFER_SIZE, sz);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_FORMAT, &fmt);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_USAGE, &usage);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_TRANSPARENCY, &transp);
+        /* QNX <screen/screen.h> 中 SCREEN_PROPERTY_ALPHA_MODE(=1) 与 SCREEN_NON_PRE_MULTIPLIED_ALPHA(=0)
+         * 均为 enum 常量（非宏，严禁用 #ifdef），无条件显式写入 straight-alpha 防止预乘发白光晕。 */
+        {
+            int amode = SCREEN_NON_PRE_MULTIPLIED_ALPHA;
+            screen_set_window_property_iv(own_win, SCREEN_PROPERTY_ALPHA_MODE, &amode);
+        }
+#ifdef SCREEN_PROPERTY_COLOR
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_COLOR, &bg_col);
+#else
+        screen_set_window_property_iv(own_win, 93, &bg_col);
+#endif
+        screen_set_window_property_cv(own_win, SCREEN_PROPERTY_ID_STRING, (int)strlen(did), did);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_VISIBLE, &vis);
+        screen_set_window_property_iv(own_win, SCREEN_PROPERTY_SWAP_INTERVAL, &swap_iv);
+        screen_flush_context(own_ctx, 0);
+
+        for (int want_nb = V23_WIN_BUFFERS; want_nb >= 2; want_nb--) {
+            int brc;
+            do { brc = screen_create_window_buffers(own_win, want_nb); } while (brc < 0 && errno == EINTR);
+            if (brc == 0) { alloc_win_bufs = want_nb; break; }
+        }
+        if (alloc_win_bufs < 2) {
+            LOG("dash_overlay: screen_create_window_buffers failed errno=%d\n", errno);
+            screen_destroy_window(own_win);
+            screen_destroy_context(own_ctx);
+            return 12;
+        }
+    }
+
+    /* 3. 初始化 RGBA8888 (EGL_ALPHA_SIZE=8) EGL 上下文 */
+    EGLDisplay edpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (edpy == EGL_NO_DISPLAY || !eglInitialize(edpy, NULL, NULL)) {
+        LOG("dash_overlay: eglInitialize failed err=0x%x\n", eglGetError());
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 13;
+    }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    EGLint cfg_attr[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_NONE
+    };
+    EGLConfig cfgs[32];
+    EGLint ncfg = 0;
+    if (!eglChooseConfig(edpy, cfg_attr, cfgs, 32, &ncfg) || ncfg < 1) {
+        LOG("dash_overlay: eglChooseConfig(RGBA8) failed ncfg=%d err=0x%x\n", (int)ncfg, eglGetError());
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 14;
+    }
+    EGLConfig ecfg = cfgs[0];
+    for (EGLint ci = 0; ci < ncfg; ci++) {
+        EGLint nvid = 0;
+        if (eglGetConfigAttrib(edpy, cfgs[ci], EGL_NATIVE_VISUAL_ID, &nvid) && nvid == SCREEN_FORMAT_RGBA8888) {
+            ecfg = cfgs[ci];
+            break;
+        }
+    }
+    EGLSurface esurf = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)own_win, NULL);
+    if (esurf == EGL_NO_SURFACE) {
+        LOG("dash_overlay: eglCreateWindowSurface failed err=0x%x\n", eglGetError());
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 15;
+    }
+    EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLContext ectx = eglCreateContext(edpy, ecfg, EGL_NO_CONTEXT, ctx_attr);
+    if (ectx == EGL_NO_CONTEXT || !eglMakeCurrent(edpy, esurf, esurf, ectx)) {
+        LOG("dash_overlay: eglMakeCurrent failed ctx=%p err=0x%x\n", (void *)ectx, eglGetError());
+        if (ectx != EGL_NO_CONTEXT) eglDestroyContext(edpy, ectx);
+        eglDestroySurface(edpy, esurf);
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 16;
+    }
+    eglSwapInterval(edpy, 1);
+    while (eglGetError() != EGL_SUCCESS) {}
+
+    load_gl();
+    if (v23_load_extra_gl() != 0) {
+        LOG("dash_overlay: missing GLES2 symbols\n");
+        eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(edpy, ectx);
+        eglDestroySurface(edpy, esurf);
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 18;
+    }
+
+    v23_gl_ctx_t *gc = (v23_gl_ctx_t *)calloc(1, sizeof(v23_gl_ctx_t));
+    if (!gc) {
+        eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(edpy, ectx);
+        eglDestroySurface(edpy, esurf);
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 17;
+    }
+    gc->win_w = ww;
+    gc->win_h = wh;
+    gc->win_bufs = alloc_win_bufs;
+
+    char sh_err[256];
+    gc->prog_bgra = v23_compile_prog(v23_vs_quad, v23_fs_bgra, sh_err, sizeof(sh_err));
+    if (!gc->prog_bgra) {
+        LOG("dash_overlay: prog_bgra compile failed: %s\n", sh_err);
+        free(gc);
+        eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroyContext(edpy, ectx);
+        eglDestroySurface(edpy, esurf);
+        eglTerminate(edpy);
+        screen_destroy_window(own_win);
+        screen_destroy_context(own_ctx);
+        return 19;
+    }
+    gc->loc.bgra_pos   = gl_GetAttribLocation(gc->prog_bgra,  "a_pos");
+    gc->loc.bgra_uv    = gl_GetAttribLocation(gc->prog_bgra,  "a_uv");
+    gc->loc.bgra_tex   = gl_GetUniformLocation(gc->prog_bgra, "u_tex");
+    gc->loc.bgra_alpha = gl_GetUniformLocation(gc->prog_bgra, "u_alpha");
+
+    if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    for (int b = 0; b < 2; b++) {
+        gc->dash_tex_slot[b] = 0;
+        if (!ben[b]) continue;
+        gc->dash_en[b] = 1;
+        gc->dash_w[b] = bw[b];
+        gc->dash_h[b] = bh[b];
+        gl_GenTextures(V23_MAP_FB_BUFS, gc->dash_tex[b]);
+        for (int s = 0; s < V23_MAP_FB_BUFS; s++) {
+            gl_BindTexture(GL_TEXTURE_2D, gc->dash_tex[b][s]);
+            gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl_TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl_TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bw[b], bh[b], 0, GL_RGBA, GL_UNSIGNED_BYTE, g_dash_pxbuf[b]);
+        }
+    }
+    gc->cur_tex0 = 0;
+
+    LOG("dash_overlay: started %dx%d win_bufs=%d L=%d(%dx%d@%d,%d) R=%d(%dx%d@%d,%d)\n",
+        ww, wh, alloc_win_bufs,
+        ben[0], bw[0], bh[0], bx[0], by[0],
+        ben[1], bw[1], bh[1], bx[1], by[1]);
+
+    /* 4. 10fps（100ms 步进，对齐原厂 Display 4 rate10）轻量透明合成主循环 */
+    const uint64_t frame_us = 100000ULL;
+    uint64_t next_frame_us = v23_now_us() + frame_us;
+    int ready_written = 0;
+
+    while (!g_v23_stop) {
+        uint64_t now_ms = v23_now_us() / 1000ULL;
+        if (dash_poll(now_ms) && g_dash_have) {
+            for (int b = 0; b < 2; b++) {
+                if (gc->dash_en[b]) gc->dash_dirty[b] = 1;
+            }
+        }
+
+        gl_Viewport(0, 0, ww, wh);
+        if (v23gl.Disable) v23gl.Disable(GL_BLEND);
+        gl_ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        gl_Clear(GL_COLOR_BUFFER_BIT);
+
+        if (g_dash_have) {
+            for (int b = 0; b < 2; b++) {
+                if (!gc->dash_en[b]) continue;
+                if (gc->dash_dirty[b]) {
+                    int next = (gc->dash_tex_slot[b] + 1) % V23_MAP_FB_BUFS;
+                    GLuint tex = gc->dash_tex[b][next];
+                    gl_ActiveTexture(GL_TEXTURE0);
+                    gl_BindTexture(GL_TEXTURE_2D, tex);
+                    gc->cur_tex0 = tex;
+                    if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, bw[b], bh[b],
+                                     GL_RGBA, GL_UNSIGNED_BYTE, g_dash_pxbuf[b]);
+                    gc->dash_tex_slot[b] = next;
+                    gc->dash_dirty[b] = 0;
+                }
+                GLuint cur_tex = gc->dash_tex[b][gc->dash_tex_slot[b]];
+                v23_draw_bgra_quad(gc, cur_tex, (float)bx[b], (float)by[b], (float)bw[b], (float)bh[b], 1.0f);
+            }
+        }
+
+        eglSwapBuffers(edpy, esurf);
+
+        if (!ready_written) {
+            ready_written = 1;
+            int rfd = open("/tmp/cl_render_ready", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (rfd >= 0) {
+                char rb[24];
+                int rl = snprintf(rb, sizeof(rb), "%d\n", (int)getpid());
+                if (rl > 0) (void)write(rfd, rb, (size_t)rl);
+                close(rfd);
+            }
+            g_rdbg = 0;
+            LOG("dash_overlay: first transparent frame ready (cl_render_ready written)\n");
+        }
+
+        uint64_t t_after = v23_now_us();
+        if (t_after + 1100ULL < next_frame_us) {
+            uint64_t rem_us = next_frame_us - t_after - 1000ULL;
+            /* 分段 25ms 睡眠，保证收到 SIGTERM 时 25ms 内迅速退出 */
+            while (rem_us > 0 && !g_v23_stop) {
+                useconds_t chunk = (rem_us > 25000ULL) ? 25000U : (useconds_t)rem_us;
+                usleep(chunk);
+                if (rem_us <= chunk) break;
+                rem_us -= chunk;
+            }
+        }
+        next_frame_us += frame_us;
+        t_after = v23_now_us();
+        if (next_frame_us < t_after || next_frame_us > t_after + frame_us * 2ULL) {
+            next_frame_us = t_after + frame_us;
+        }
+    }
+
+    if (v23gl.DeleteTextures) {
+        for (int b = 0; b < 2; b++) {
+            if (gc->dash_en[b] && gc->dash_tex[b][0]) {
+                v23gl.DeleteTextures(V23_MAP_FB_BUFS, gc->dash_tex[b]);
+            }
+        }
+    }
+    if (v23gl.DeleteProgram && gc->prog_bgra) {
+        v23gl.DeleteProgram(gc->prog_bgra);
+    }
+    free(gc);
+    eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(edpy, ectx);
+    eglDestroySurface(edpy, esurf);
+    eglTerminate(edpy);
+    if (own_win) screen_destroy_window(own_win);
+    if (own_ctx) screen_destroy_context(own_ctx);
+    LOG("dash_overlay: exited cleanly\n");
+    return 0;
 }
 
 #endif /* USE_DASH */

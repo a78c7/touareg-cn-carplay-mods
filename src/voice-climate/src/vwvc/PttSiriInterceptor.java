@@ -23,12 +23,15 @@ import java.util.Vector;
  *        既同步维护 writes/cachedSizeWritesCount，又确保我们的代理位于 KeyHandler 之后执行。
  *   2) speechgeneral.ptt.DialogActivatorManager 通过 AsyncServiceFactory.create(...) 以 $ProxyXX
  *      注册为 KeyListener，需递归剥壳识别底层目标。
- *   3) carplay.speech.KeyHandler 字段与行为：
+ *   3) carplay.speech.KeyHandler 字段与行为（P2878 lsd.jxe 字节码逐条核验）：
  *      - properties (CarPlayGlobalProperies).isConnected()：判定 CarPlay 是否已连接；
- *      - speech (SpeechApplicant).isCarplayActive()：判定 Siri 语音会话当前是否处于激活态；
+ *      - speech (SpeechApplicant).isCarplayActive() / wasSiriStart()：判定 Siri 是否激活或刚拉起；
  *      - onPressed() 预热 Siri（空闲时 PrewarmSiri），onReleased() 在 Siri 激活时调用 StopSiri()，
- *        onLongPressed() 在 Siri 空闲时调用 speech.readActivationState() 正式拉起 Siri。
- *      因此短按释放时：若按下时 Siri 空闲，则吞掉原厂语音并调用 KeyHandler.onLongPressed() 唤起 Siri；
+ *        onLongPressed() 在 Siri 空闲时调用 speech.readActivationState() 异步授权后发 requestSIRIAction(1) (ButtonDown)，
+ *        onLongReleased() 在 isCarplayActive() || wasSiriStart() 时调用 StopSiri() 发 requestSIRIAction(2) (ButtonUp)。
+ *      因此短按释放时：若按下时 Siri 空闲，则吞掉原厂语音并调用 KeyHandler.onLongPressed() 唤起 Siri，
+ *      随后在常驻守护线程异步等待 Siri 就绪 + 稳定脉冲窗口后自动补发 KeyHandler.onLongReleased()（Issue #14），
+ *      完成标准 Tap-to-Siri 按松闭环（避免 iPhone 误判按键长按不放而死等倾听）；
  *      若按下时 Siri 已在对话中，则让 KeyHandler.onReleased() 正常 StopSiri()，绝不二次误唤。
  *   4) 纯 Java 1.4（J9 -jcl:foun11 兼容），所有反射调用显式 setAccessible(true)。
  */
@@ -38,25 +41,41 @@ final class PttSiriInterceptor implements Runnable {
     private static final String OFF_TMP  = "/tmp/vw_ptt_siri_off";
     static final String PROP_PTT_HOOKED  = "vw.ptt.siri.hooked";
     private static final long COOLDOWN_MS = 900L;
+    private static final long RELEASE_POLL_MS = 25L;
+    private static final long RELEASE_SETTLE_MS = 120L;
+    private static final long RELEASE_WAIT_TIMEOUT_MS = 2000L;
 
     private volatile boolean stopFlag = false;
     private Thread worker = null;
 
     private final Vector hookRecords = new Vector();
 
-    private Object carplayListEntry = null;
-    private Method mKeyListenerOnLongPressed = null;
-    private Object carplayProps = null;
-    private Method mPropsIsConnected = null;
-    private Object carplaySpeech = null;
-    private Method mSpeechIsCarplayActive = null;
-    private int carplayKeyId = -1;
+    private volatile Object carplayListEntry = null;
+    private volatile Method mKeyListenerOnLongPressed = null;
+    private volatile Method mKeyListenerOnLongReleased = null;
+    private volatile Object carplayProps = null;
+    private volatile Method mPropsIsConnected = null;
+    private volatile Object carplaySpeech = null;
+    private volatile Method mSpeechIsCarplayActive = null;
+    private volatile Method mSpeechWasSiriStart = null;
+    private volatile int carplayKeyId = -1;
+
+    private final Object releaseLock = new Object();
+    private Thread releaseWorker = null;
+    private boolean releaseStop = false;
+    private int releaseGen = 0;
+    private boolean releasePending = false;
+    private int pendingReleaseKey = -1;
+    private int pendingReleaseGen = 0;
+    private long releasePollMs = RELEASE_POLL_MS;
+    private long releaseSettleMs = RELEASE_SETTLE_MS;
+    private long releaseWaitTimeoutMs = RELEASE_WAIT_TIMEOUT_MS;
 
     private boolean longSeen = false;
     private boolean siriActiveAtPress = false;
     private long lastSiriTriggerAt = 0L;
     private String lastStage = "init";
-    private boolean testForceEnabled = false;
+    private volatile boolean testForceEnabled = false;
 
     private static final class SpeechCandidate {
         final Object container;   // IntObjectMultimap 或 java.util.List
@@ -109,6 +128,14 @@ final class PttSiriInterceptor implements Runnable {
         this.testForceEnabled = enabled;
     }
 
+    void setTestReleaseTimings(long pollMs, long settleMs, long timeoutMs) {
+        synchronized (releaseLock) {
+            this.releasePollMs = (pollMs > 0L) ? pollMs : RELEASE_POLL_MS;
+            this.releaseSettleMs = (settleMs >= 0L) ? settleMs : RELEASE_SETTLE_MS;
+            this.releaseWaitTimeoutMs = (timeoutMs > 0L) ? timeoutMs : RELEASE_WAIT_TIMEOUT_MS;
+        }
+    }
+
     private boolean isFeatureEnabled() {
         if (testForceEnabled) return true;
         if (ClimateController.isBypassed()) return false;
@@ -154,6 +181,198 @@ final class PttSiriInterceptor implements Runnable {
             } catch (Throwable ignored) {}
         }
         return false;
+    }
+
+    private boolean isWasSiriStart() {
+        if (carplaySpeech != null && mSpeechWasSiriStart != null) {
+            try {
+                Object r = mSpeechWasSiriStart.invoke(carplaySpeech, new Object[0]);
+                if (r instanceof Boolean) return ((Boolean) r).booleanValue();
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private boolean isSiriReadyForRelease() {
+        return isSiriDialogActive() || isWasSiriStart();
+    }
+
+    private int cancelPendingRelease() {
+        synchronized (releaseLock) {
+            releaseGen++;
+            releasePending = false;
+            releaseLock.notifyAll();
+            return releaseGen;
+        }
+    }
+
+    private void stopReleaseWorker() {
+        Thread rw;
+        synchronized (releaseLock) {
+            releaseGen++;
+            releasePending = false;
+            releaseStop = true;
+            rw = releaseWorker;
+            releaseWorker = null;
+            releaseLock.notifyAll();
+        }
+        if (rw != null) {
+            try { rw.interrupt(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void scheduleSyntheticLongRelease(int targetKey, int gen) {
+        if (carplayListEntry == null || mKeyListenerOnLongReleased == null) return;
+        synchronized (releaseLock) {
+            if (stopFlag || gen != releaseGen) return;
+            releaseStop = false;
+            pendingReleaseKey = targetKey;
+            pendingReleaseGen = gen;
+            releasePending = true;
+            if (releaseWorker == null || !releaseWorker.isAlive()) {
+                releaseWorker = new Thread(new Runnable() {
+                    public void run() {
+                        runReleaseLoop();
+                    }
+                }, "vwvc-ptt-rel");
+                releaseWorker.setDaemon(true);
+                releaseWorker.start();
+            }
+            releaseLock.notifyAll();
+        }
+    }
+
+    /** 25ms 高频等待循环内的轻量门禁：仅检查内存代际、线程身份与 CarPlay 在线态，避免反复 stat() QNX Flash。 */
+    private boolean isReleaseGenAlive(int gen) {
+        if (stopFlag) return false;
+        synchronized (releaseLock) {
+            if (releaseStop || releaseGen != gen || Thread.currentThread() != releaseWorker) return false;
+        }
+        return isCarPlayOnline();
+    }
+
+    private void waitReleaseInterruptible(long maxWaitMs, int gen) {
+        if (maxWaitMs <= 0L) return;
+        synchronized (releaseLock) {
+            if (stopFlag || releaseStop || releaseGen != gen || Thread.currentThread() != releaseWorker) return;
+            try {
+                releaseLock.wait(maxWaitMs);
+            } catch (InterruptedException ignored) {}
+        }
+    }
+
+    /**
+     * 异步等待 SpeechApplicant.readActivationState() 授权回调拉起 Siri 后补发配对 onLongReleased()，
+     * 使用步进耗时累加防车机 1970->2026 NTP/GPS 时钟跳变。
+     */
+    private void runReleaseLoop() {
+        while (true) {
+            int targetKey;
+            int gen;
+            long pollMs;
+            long settleMs;
+            long timeoutMs;
+            synchronized (releaseLock) {
+                while (!stopFlag && !releaseStop && !releasePending && Thread.currentThread() == releaseWorker) {
+                    try {
+                        releaseLock.wait();
+                    } catch (InterruptedException ignored) {
+                        if (stopFlag || releaseStop || Thread.currentThread() != releaseWorker) return;
+                    }
+                }
+                if (stopFlag || releaseStop || Thread.currentThread() != releaseWorker) return;
+                targetKey = pendingReleaseKey;
+                gen = pendingReleaseGen;
+                releasePending = false;
+                pollMs = releasePollMs;
+                settleMs = releaseSettleMs;
+                timeoutMs = releaseWaitTimeoutMs;
+            }
+
+            if (!isFeatureEnabled() || !isReleaseGenAlive(gen)) continue;
+
+            boolean hasSpeechProbe = (carplaySpeech != null)
+                && (mSpeechIsCarplayActive != null || mSpeechWasSiriStart != null);
+            boolean ready = !hasSpeechProbe;
+            long waitedMs = 0L;
+
+            if (hasSpeechProbe) {
+                long prevWall = System.currentTimeMillis();
+                while (true) {
+                    if (!isReleaseGenAlive(gen)) {
+                        VoiceLog.log("PTT auto-release cancelled while waiting (gen=" + gen + ")");
+                        break;
+                    }
+                    if (isSiriReadyForRelease()) {
+                        ready = true;
+                        break;
+                    }
+                    if (waitedMs >= timeoutMs) {
+                        VoiceLog.log("PTT auto-release timeout (" + waitedMs + "ms) waiting for Siri activation; skipped");
+                        break;
+                    }
+                    long step = timeoutMs - waitedMs;
+                    if (step > pollMs) step = pollMs;
+                    waitReleaseInterruptible(step, gen);
+                    long nowWall = System.currentTimeMillis();
+                    long dt = nowWall - prevWall;
+                    prevWall = nowWall;
+                    if (dt <= 0L || dt > 500L) dt = step;
+                    waitedMs += dt;
+                }
+            }
+
+            if (!ready || !isReleaseGenAlive(gen)) continue;
+
+            // 稳定脉冲窗口：保证 resultChangeActivationState() 紧跟的 requestSIRIAction(1) 先发出再补 ButtonUp(2)
+            long settledMs = 0L;
+            long prevWall = System.currentTimeMillis();
+            while (settledMs < settleMs) {
+                if (!isReleaseGenAlive(gen)) break;
+                long rem = settleMs - settledMs;
+                long step = (rem > pollMs) ? pollMs : rem;
+                waitReleaseInterruptible(step, gen);
+                long nowWall = System.currentTimeMillis();
+                long dt = nowWall - prevWall;
+                prevWall = nowWall;
+                if (dt <= 0L || dt > 500L) dt = step;
+                settledMs += dt;
+            }
+
+            if (!isFeatureEnabled() || !isReleaseGenAlive(gen)) {
+                VoiceLog.log("PTT auto-release cancelled during settle window (gen=" + gen + ")");
+                continue;
+            }
+            boolean activeNow = false;
+            boolean startedNow = false;
+            if (hasSpeechProbe) {
+                activeNow = isSiriDialogActive();
+                startedNow = isWasSiriStart();
+                if (!activeNow && !startedNow) {
+                    VoiceLog.log("PTT auto-release skipped: Siri no longer active after settle");
+                    continue;
+                }
+            }
+
+            Object targetEntry = this.carplayListEntry;
+            Method mRel = this.mKeyListenerOnLongReleased;
+            if (targetEntry != null && mRel != null) {
+                // 最终持锁复核代际（收口 TOCTOU 窗口），确认未在反射探测间隙被新按键/停机取消
+                synchronized (releaseLock) {
+                    if (stopFlag || releaseStop || releaseGen != gen || Thread.currentThread() != releaseWorker) {
+                        continue;
+                    }
+                }
+                try {
+                    mRel.invoke(targetEntry, new Object[] { new Integer(targetKey) });
+                    VoiceLog.log("PTT short-press auto-invoked CarPlay onLongReleased(" + targetKey
+                        + ") after wait=" + waitedMs + "ms+settle=" + settledMs
+                        + "ms (siriActive=" + activeNow + " wasSiriStart=" + startedNow + ")");
+                } catch (Throwable t) {
+                    VoiceLog.log("PTT invoke CarPlay onLongReleased err: " + t);
+                }
+            }
+        }
     }
 
     public void run() {
@@ -428,6 +647,11 @@ final class PttSiriInterceptor implements Runnable {
         Class klIface = Class.forName(keyListenerClassName);
         Method mLong = klIface.getMethod("onLongPressed", new Class[] { Integer.TYPE });
         mLong.setAccessible(true);
+        Method mLongRel = null;
+        try {
+            mLongRel = klIface.getMethod("onLongReleased", new Class[] { Integer.TYPE });
+            mLongRel.setAccessible(true);
+        } catch (NoSuchMethodException ignored) {}
         resolveCarplayRefs(st.foundCarplayReal);
 
         ClassLoader cl = klIface.getClassLoader();
@@ -436,7 +660,11 @@ final class PttSiriInterceptor implements Runnable {
 
         this.carplayListEntry = st.foundCarplayEntry;
         this.mKeyListenerOnLongPressed = mLong;
+        this.mKeyListenerOnLongReleased = mLongRel;
         this.carplayKeyId = st.foundCarplayKey;
+        synchronized (releaseLock) {
+            releaseStop = false;
+        }
 
         for (int i = 0; i < st.speechCandidates.size(); i++) {
             SpeechCandidate cand = (SpeechCandidate) st.speechCandidates.elementAt(i);
@@ -519,11 +747,16 @@ final class PttSiriInterceptor implements Runnable {
                         this.mPropsIsConnected = m;
                         VoiceLog.log("PttSiriInterceptor bound CarPlayGlobalProperies." + m.getName() + "()");
                     } else if (this.carplaySpeech == null && cn.indexOf("SpeechApplicant") >= 0) {
+                        this.carplaySpeech = v;
                         try {
                             Method m = findMethodAccessible(v.getClass(), "isCarplayActive", new Class[0]);
-                            this.carplaySpeech = v;
                             this.mSpeechIsCarplayActive = m;
                             VoiceLog.log("PttSiriInterceptor bound SpeechApplicant.isCarplayActive()");
+                        } catch (NoSuchMethodException ignored) {}
+                        try {
+                            Method m2 = findMethodAccessible(v.getClass(), "wasSiriStart", new Class[0]);
+                            this.mSpeechWasSiriStart = m2;
+                            VoiceLog.log("PttSiriInterceptor bound SpeechApplicant.wasSiriStart()");
                         } catch (NoSuchMethodException ignored) {}
                     }
                 }
@@ -566,6 +799,7 @@ final class PttSiriInterceptor implements Runnable {
             } catch (Throwable ignored) {}
         }
         hookRecords.removeAllElements();
+        stopReleaseWorker();
         try { System.setProperty(PROP_PTT_HOOKED, "0"); } catch (Throwable ignored) {}
     }
 
@@ -594,17 +828,20 @@ final class PttSiriInterceptor implements Runnable {
                     ? ((Number) args[0]).intValue() : carplayKeyId;
 
                 if ("onPressed".equals(name)) {
+                    cancelPendingRelease();
                     longSeen = false;
                     siriActiveAtPress = isSiriDialogActive();
                     VoiceLog.log("PTT intercepted onPressed(key=" + kid + " siriActive=" + siriActiveAtPress + ") -> suppressed VW speech");
                     return null;
                 }
                 if ("onLongPressed".equals(name) || "onUltraLongPressed".equals(name)) {
+                    cancelPendingRelease();
                     longSeen = true;
                     VoiceLog.log("PTT intercepted " + name + "(key=" + kid + ") -> native CarPlay handles");
                     return null;
                 }
                 if ("onLongReleased".equals(name)) {
+                    cancelPendingRelease();
                     longSeen = false;
                     siriActiveAtPress = false;
                     return null;
@@ -615,12 +852,15 @@ final class PttSiriInterceptor implements Runnable {
                             VoiceLog.log("PTT short-press RELEASED while Siri active -> StopSiri handled by KeyHandler");
                         } else {
                             long now = System.currentTimeMillis();
-                            if (now - lastSiriTriggerAt >= COOLDOWN_MS) {
+                            long diff = now - lastSiriTriggerAt;
+                            if (diff < 0L || diff >= COOLDOWN_MS) {
                                 lastSiriTriggerAt = now;
                                 int targetKey = (carplayKeyId >= 0) ? carplayKeyId : kid;
+                                int gen = cancelPendingRelease();
                                 VoiceLog.log("PTT short-press RELEASED -> invoking CarPlay onLongPressed(" + targetKey + ")");
                                 try {
                                     mKeyListenerOnLongPressed.invoke(carplayListEntry, new Object[] { new Integer(targetKey) });
+                                    scheduleSyntheticLongRelease(targetKey, gen);
                                 } catch (Throwable t) {
                                     VoiceLog.log("PTT invoke CarPlay onLongPressed err: " + t);
                                 }

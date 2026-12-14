@@ -388,8 +388,9 @@ if errors:
 print(f'ALL PYTHON CHECKS PASSED ({len(c_items)} telemetry items, VERSION={ver}, web_ui SHA-256, DOM IDs, USB scripts, slot-99 sandbox, repo hygiene)')
 PY
 
-echo "=== [5/7] QNX 6.6 ARMv7 ABI & IBM J9 Java 1.4 bytecode gates ==="
+echo "=== [5/7] QNX 6.6 ARMv7 ABI, QNX Shell & IBM J9 Java 1.4 bytecode gates ==="
 python3 tools/check_qnx_abi.py
+python3 tools/check_qnx_sh.py
 python3 tools/check_j9_jar.py --pkg vwcn USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoBtAuthPopup/Update/VWPopupFilter.jar
 python3 tools/check_j9_jar.py --pkg vwpopup USB/未选模块/VW_NoSimPopup/Update/VWPopupFilter.jar

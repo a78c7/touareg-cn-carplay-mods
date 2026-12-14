@@ -93,7 +93,6 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			NavBox:   2,
 			NavSide:  "right",
 			NavTz:    8,
-			OkSwitch: true,
 			AutoSSOff:  false,
 			Turn360On:  false,
 			Radar360On: false,
@@ -117,8 +116,8 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		t.Fatalf("expected VW_HUD_5_SiriShortPress in Mods/ when siri=install")
 	}
 	clUpd := filepath.Join(tmp, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
-	if isFile(filepath.Join(clUpd, "switch_off")) || !isFile(filepath.Join(clUpd, "switch_on")) {
-		t.Fatalf("expected switch_off absent and switch_on present for smart OK mode")
+	if isFile(filepath.Join(clUpd, "switch_off")) || isFile(filepath.Join(clUpd, "switch_on")) || isFile(filepath.Join(clUpd, "ud_theme")) {
+		t.Fatalf("expected legacy switch_off/switch_on/ud_theme cleaned by unified steering-wheel keys")
 	}
 	if isFile(filepath.Join(clUpd, "auto_ss_off")) || !isFile(filepath.Join(clUpd, "auto_ss_on")) {
 		t.Fatalf("expected auto_ss_off absent and auto_ss_on present by default")
@@ -134,7 +133,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatalf("expected dash.conf to be found")
 	}
-	if !got.Bars || !got.Smooth || !got.OkSwitch || got.AutoSSOff || got.Turn360On || got.Radar360On || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
+	if !got.Bars || !got.Smooth || got.AutoSSOff || got.Turn360On || got.Radar360On || got.NavBox != 2 || got.NavSide != "right" || got.Accent != "#d926ef" {
 		t.Fatalf("unexpected dash fields: %+v", got)
 	}
 	if strings.Join(got.Items, ",") != "realspeed,rpm,yaw,cabin,cond" {
@@ -181,31 +180,20 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		t.Fatalf("expected radar_360_on removed and radar_360_off restored")
 	}
 
-	// 关闭运动条、平滑动画并切换 OK 键为「专注切皮肤模式」（写入 switch_off、删 switch_on）
-	req.Dash.OkSwitch = false
+	// 关闭运动条、平滑动画并确认残留的 switch_off/ud_theme 会被自动清理
+	_ = writeFileSync(filepath.Join(clUpd, "switch_off"), []byte{}, 0o644)
+	_ = writeFileSync(filepath.Join(clUpd, "ud_theme"), []byte("1\n"), 0o644)
 	req.Dash.Bars = false
 	req.Dash.Smooth = false
 	if _, _, err := p.apply(req); err != nil {
 		t.Fatalf("re-apply failed: %v", err)
 	}
-	if !isFile(filepath.Join(clUpd, "switch_off")) || isFile(filepath.Join(clUpd, "switch_on")) {
-		t.Fatalf("expected switch_off present and switch_on absent for focus-theme OK mode")
+	if isFile(filepath.Join(clUpd, "switch_off")) || isFile(filepath.Join(clUpd, "ud_theme")) {
+		t.Fatalf("expected legacy switch_off and ud_theme cleaned on apply")
 	}
 	got2, _ := p.readDash()
-	if got2.Bars || got2.Smooth || got2.OkSwitch {
-		t.Fatalf("expected Bars=false Smooth=false OkSwitch=false, got %+v", got2)
-	}
-
-	// 再次切回「默认智能切换」（清理 switch_off、写回 switch_on）
-	req.Dash.OkSwitch = true
-	if _, _, err := p.apply(req); err != nil {
-		t.Fatalf("re-apply smart ok mode failed: %v", err)
-	}
-	if isFile(filepath.Join(clUpd, "switch_off")) || !isFile(filepath.Join(clUpd, "switch_on")) {
-		t.Fatalf("expected switch_off removed and switch_on written when restoring smart OK mode")
-	}
-	if got3, _ := p.readDash(); !got3.OkSwitch {
-		t.Fatalf("expected OkSwitch=true after restoring smart mode, got %+v", got3)
+	if got2.Bars || got2.Smooth {
+		t.Fatalf("expected Bars=false Smooth=false, got %+v", got2)
 	}
 
 	// Switch to record mode and verify AI guide contains 34 real sensor columns
@@ -253,12 +241,12 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 			}
 		}
 	}
-	if !st.Dash.OkSwitch || !st.Dash.Bars || !st.Dash.Smooth {
-		t.Fatalf("expected OkSwitch=true (smart switch default), Bars=true, Smooth=true by default, got OkSwitch=%v Bars=%v Smooth=%v", st.Dash.OkSwitch, st.Dash.Bars, st.Dash.Smooth)
+	if !st.Dash.Bars || !st.Dash.Smooth {
+		t.Fatalf("expected Bars=true, Smooth=true by default, got Bars=%v Smooth=%v", st.Dash.Bars, st.Dash.Smooth)
 	}
-	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.Dash.Radar360On || st.V23.VinylSkin || st.V23.UltraSkin || st.V23.Enabled {
-		t.Fatalf("expected AutoSSOff/Turn360On/Radar360On/VinylSkin/UltraSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v Radar360On=%v VinylSkin=%v UltraSkin=%v V23=%v",
-			st.Dash.AutoSSOff, st.Dash.Turn360On, st.Dash.Radar360On, st.V23.VinylSkin, st.V23.UltraSkin, st.V23.Enabled)
+	if st.Dash.AutoSSOff || st.Dash.Turn360On || st.Dash.Radar360On || st.Dash.DashOverlayNative || st.V23.VinylSkin || st.V23.UltraSkin || st.V23.Enabled {
+		t.Fatalf("expected AutoSSOff/Turn360On/Radar360On/DashOverlayNative/VinylSkin/UltraSkin/V23 all default OFF on real USB, got AutoSSOff=%v Turn360On=%v Radar360On=%v DashOverlayNative=%v VinylSkin=%v UltraSkin=%v V23=%v",
+			st.Dash.AutoSSOff, st.Dash.Turn360On, st.Dash.Radar360On, st.Dash.DashOverlayNative, st.V23.VinylSkin, st.V23.UltraSkin, st.V23.Enabled)
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)
@@ -280,10 +268,11 @@ func TestDashCarUpAccUpSumClamp(t *testing.T) {
 		wantCar int
 		wantAcc int
 	}{
-		{"sum_over_90_preserves_car_up", 60, 50, 60, 30},
-		{"both_over_90_clamps_to_90_0", 120, 90, 90, 0},
-		{"negative_and_over_90", -10, 110, 0, 90},
-		{"exact_90_boundary", 35, 55, 35, 55},
+		{"amap_extra_up_within_150", 130, 20, 130, 20},
+		{"sum_over_150_preserves_car_up", 140, 30, 140, 10},
+		{"both_over_limit_clamps_to_150_0", 180, 95, 150, 0},
+		{"negative_and_over_90_acc", -10, 110, 0, 90},
+		{"exact_90_lossless_boundary", 35, 55, 35, 55},
 		{"under_90_unchanged", 30, 40, 30, 40},
 	}
 	for _, tc := range cases {
@@ -308,21 +297,21 @@ func TestDashCarUpAccUpSumClamp(t *testing.T) {
 			if !ok {
 				t.Fatalf("readDash failed")
 			}
-			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 90 {
+			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 150 {
 				t.Fatalf("readDash got CarUp=%d AccUp=%d, want %d %d", got.CarUp, got.AccUp, tc.wantCar, tc.wantAcc)
 			}
 		})
 	}
 
-	// 手工构造超限 dash.conf，验证 readDash() 读取时也强制钳位（保留 car_up、裁切 acc_up）
+	// 手工构造超限 dash.conf，验证 readDash() 读取时也强制钳位（car_up<=150, acc_up<=90, 合计<=150）
 	rawCases := []struct {
 		name    string
 		body    string
 		wantCar int
 		wantAcc int
 	}{
-		{"raw_sum_over_90", "items=rpm,speed\ncar_up=70\nacc_up=50\n", 70, 20},
-		{"raw_huge_values", "items=rpm,speed\ncar_up=150\nacc_up=95\n", 90, 0},
+		{"raw_sum_over_150", "items=rpm,speed\ncar_up=135\nacc_up=40\n", 135, 15},
+		{"raw_huge_values", "items=rpm,speed\ncar_up=200\nacc_up=95\n", 150, 0},
 		{"raw_negative_car", "items=rpm,speed\ncar_up=-8\nacc_up=95\n", 0, 90},
 	}
 	for _, tc := range rawCases {
@@ -334,7 +323,7 @@ func TestDashCarUpAccUpSumClamp(t *testing.T) {
 			if !ok {
 				t.Fatalf("readDash failed")
 			}
-			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 90 {
+			if got.CarUp != tc.wantCar || got.AccUp != tc.wantAcc || got.CarUp+got.AccUp > 150 {
 				t.Fatalf("readDash(%s) got CarUp=%d AccUp=%d, want %d %d", tc.name, got.CarUp, got.AccUp, tc.wantCar, tc.wantAcc)
 			}
 		})

@@ -288,3 +288,44 @@ func TestUltraSkinOptInRoundTrip(t *testing.T) {
 		t.Fatalf("expected ultra_skin cleared, got %+v", st2)
 	}
 }
+
+func TestV23IdleRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	upd := filepath.Join(root, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
+	if err := os.MkdirAll(upd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := pkg{Root: root}
+
+	// 1) 全新 U 盘默认关闭且不写 v23_idle_off（保障升级老车机无损保留/迁移）
+	if _, err := p.writeV23(v23ApplyReq{Enabled: false, Idle: false, ThemeAction: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if isFile(filepath.Join(upd, "v23_idle")) || isFile(filepath.Join(upd, "v23_idle_off")) {
+		t.Fatalf("expected neither v23_idle nor v23_idle_off on fresh untouched USB")
+	}
+
+	// 2) 开启 v23_idle（即使 Enabled=false）-> 自动联动开启 v23_mode，写入 v23_idle
+	if _, err := p.writeV23(v23ApplyReq{Enabled: false, Idle: true, ThemeAction: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if !isFile(filepath.Join(upd, "v23_mode")) || !isFile(filepath.Join(upd, "v23_idle")) || isFile(filepath.Join(upd, "v23_idle_off")) {
+		t.Fatalf("expected v23_mode and v23_idle present, v23_idle_off absent")
+	}
+	stOn := p.readV23()
+	if !stOn.Enabled || !stOn.Idle {
+		t.Fatalf("expected Enabled=true Idle=true, got %+v", stOn)
+	}
+
+	// 3) 曾开启过 v23_idle 后取消勾选 -> 删除 v23_idle 并写入 v23_idle_off 显式覆盖车机端
+	if _, err := p.writeV23(v23ApplyReq{Enabled: true, Idle: false, ThemeAction: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if !isFile(filepath.Join(upd, "v23_mode")) || isFile(filepath.Join(upd, "v23_idle")) || !isFile(filepath.Join(upd, "v23_idle_off")) {
+		t.Fatalf("expected v23_mode kept, v23_idle removed, v23_idle_off written")
+	}
+	stOff := p.readV23()
+	if !stOff.Enabled || stOff.Idle {
+		t.Fatalf("expected Enabled=true Idle=false, got %+v", stOff)
+	}
+}

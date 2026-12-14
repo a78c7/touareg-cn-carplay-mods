@@ -42,8 +42,31 @@ final class ExtraDSI {
     static volatile int pwrOpt = -1;
     static volatile int tqOpt = -1;
 
-    private static Slot sDrv, sComf, sNav, sVsOpt;
-    private static boolean rdkLogged, drvLogged, tadVoLogged, navLogged, vsOptLogged;
+    // 越野全屏仪表真实 DSI 遥测：驾驶模式、空悬 5 档高度与四角行程、侧倾告警阈值、原车昼夜状态
+    // canonical driveProfileId: 1=舒适, 2=标准, 3=运动, 4=越野, 5=经济, 7=个性化, 10=雪地, 11=沙地/越野专家
+    static volatile int driveProfileId = -1;
+    static volatile int offroadActive = 0;
+    static volatile int suspOk = -1;
+    static volatile int suspCur = 0;   // 1=装载, 2=运动, 3=标准, 4=越野, 5=举升 (0=未知)
+    static volatile int suspTgt = 0;   // 升降目标档 1..5 (0=稳态)
+    static volatile int suspMove = 0;  // 0=静, 1=升, 2=降, 3=保持
+    static volatile boolean suspLift = false;
+    static volatile boolean suspLoading = false;
+    static volatile int shFL = -1, shFR = -1, shRL = -1, shRR = -1;
+    static volatile int rollSoftWarn = 20;
+    static volatile int rollHardWarn = 35;
+    static volatile int carNight = -1; // -1=未知, 0=白天, 1=夜间
+
+    // 动态解析的 Charisma / SuspensionControl 枚举常量（防不同固件枚举值漂移）
+    private static volatile int cProfComfort = 1, cProfNormal = 2, cProfSport = 3, cProfOffroad = 4;
+    private static volatile int cProfEco = 5, cProfIndiv = 7;
+    private static volatile int cProfOffL2 = 10, cProfOffL3 = 11, cProfOffL4 = -1, cProfOffL5 = -1, cProfOffL6 = -1;
+    private static volatile int cSuspLvl1 = 1, cSuspLvl2 = 2, cSuspLvl3 = 3, cSuspLvl4 = 4, cSuspLvl5 = 5;
+    private static volatile int cSuspNoLvl = 0;
+    private static volatile int cSuspStInactive = 0, cSuspStLift = 1, cSuspStSink = 2, cSuspStHold = 3;
+
+    private static Slot sDrv, sComf, sNav, sVsOpt, sGen;
+    private static boolean rdkLogged, drvLogged, tadVoLogged, navLogged, vsOptLogged, suspVoLogged, genLogged;
     private static volatile boolean navGotData;
     private static long lastNavResubMono;
     private static int navResubAttempts;
@@ -64,6 +87,7 @@ final class ExtraDSI {
         sComf.subscribe();
         sNav.subscribe();
         sVsOpt.subscribe();
+        sGen.subscribe();
     }
 
     /** 温和重试开机早期尚未就绪的通道，并对冷启早订被原厂导航吞掉的 DSIPositionInformation 自动补订。 */
@@ -85,6 +109,7 @@ final class ExtraDSI {
             }
         }
         if (sVsOpt != null && !sVsOpt.on) sVsOpt.subscribe();
+        if (sGen != null && !sGen.on) sGen.subscribe();
     }
 
     static synchronized void unsubscribeAll() {
@@ -92,9 +117,72 @@ final class ExtraDSI {
         if (sComf != null) sComf.unsubscribe();
         if (sNav != null) sNav.unsubscribe();
         if (sVsOpt != null) sVsOpt.unsubscribe();
+        if (sGen != null) sGen.unsubscribe();
         navGotData = false;
         lastNavResubMono = 0L;
         navResubAttempts = 0;
+    }
+
+    private static void resolveDriveConsts(Class sc) {
+        if (sc == null) return;
+        cProfComfort = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_COMFORT", 1);
+        cProfNormal  = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_AUTO_NORMAL", 2);
+        int sp = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_DYNAMIC", -1);
+        if (sp < 0) sp = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_SPORT_RACE", 3);
+        cProfSport   = sp;
+        cProfOffroad = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROAD_ALLROAD", 4);
+        cProfEco     = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_EFFICIENCY", 5);
+        cProfIndiv   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_INDIVIDUAL", 7);
+        cProfOffL2   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROADLEVEL2", 10);
+        cProfOffL3   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROADLEVEL3", 11);
+        cProfOffL4   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROADLEVEL4", -1);
+        cProfOffL5   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROADLEVEL5", -1);
+        cProfOffL6   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROADLEVEL6", -1);
+        cSuspNoLvl   = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_NOLEVEL", 0);
+        cSuspLvl1    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL1", 1);
+        cSuspLvl2    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL2", 2);
+        cSuspLvl3    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL3", 3);
+        cSuspLvl4    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL4", 4);
+        cSuspLvl5    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL5", 5);
+        cSuspStInactive = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_INACTIVE", 0);
+        cSuspStLift     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_LIFT_VEHICLE", 1);
+        cSuspStSink     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_SINK_VEHICLE", 2);
+        cSuspStHold     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_HOLD_LEVEL", 3);
+    }
+
+    private static int normalizeDriveProfile(int raw) {
+        if (raw == cProfComfort) return 1;
+        if (raw == cProfNormal) return 2;
+        if (raw == cProfSport) return 3;
+        if (raw == cProfOffroad) return 4;
+        if (raw == cProfEco) return 5;
+        if (raw == cProfIndiv) return 7;
+        if (raw == cProfOffL2) return 10;
+        if (raw == cProfOffL3) return 11;
+        if ((cProfOffL4 >= 0 && raw == cProfOffL4)
+            || (cProfOffL5 >= 0 && raw == cProfOffL5)
+            || (cProfOffL6 >= 0 && raw == cProfOffL6)) {
+            return 11;
+        }
+        return raw;
+    }
+
+    private static int normalizeSuspLevel(int raw) {
+        if (raw == cSuspNoLvl || raw <= 0) return 0;
+        if (raw == cSuspLvl1) return 1;
+        if (raw == cSuspLvl2) return 2;
+        if (raw == cSuspLvl3) return 3;
+        if (raw == cSuspLvl4) return 4;
+        if (raw == cSuspLvl5) return 5;
+        return (raw >= 1 && raw <= 5) ? raw : 0;
+    }
+
+    private static int normalizeSuspMove(int raw) {
+        if (raw == cSuspStLift) return 1;
+        if (raw == cSuspStSink) return 2;
+        if (raw == cSuspStHold) return 3;
+        if (raw == cSuspStInactive) return 0;
+        return 0;
     }
 
     private static void ensureSlots() {
@@ -102,8 +190,15 @@ final class ExtraDSI {
             sDrv = new Slot(
                 new String[] { "org.dsi.ifc.cardrivingcharacteristics.DSICarDrivingCharacteristics" },
                 new String[] { "org.dsi.ifc.cardrivingcharacteristics.DSICarDrivingCharacteristicsListener" },
-                new String[] { "ATTR_TADVIEWOPTIONS", "ATTR_TADCURRENTROLLANGLE", "ATTR_TADCURRENTPITCHANGLE" },
-                new int[] { -1, 22, 23 },
+                new String[] {
+                    "ATTR_TADVIEWOPTIONS", "ATTR_TADCURRENTROLLANGLE", "ATTR_TADCURRENTPITCHANGLE",
+                    "ATTR_CHARISMAVIEWOPTIONS", "ATTR_CHARISMAACTIVEPROFILE",
+                    "ATTR_SUSPENSIONCONTROLVIEWOPTIONS", "ATTR_SUSPENSIONCONTROLCURRENTLEVEL",
+                    "ATTR_SUSPENSIONCONTROLTARGETLEVEL", "ATTR_SUSPENSIONCONTROLVEHICLESTATUS",
+                    "ATTR_SUSPENSIONCONTROLLIFTMODE", "ATTR_SUSPENSIONCONTROLLOADINGMODE",
+                    "ATTR_SUSPENSIONCONTROLHEIGHTINFO"
+                },
+                new int[] { -1, 22, 23, -1, -1, -1, -1, -1, -1, -1, -1, -1 },
                 new DrvHandler(),
                 false
             );
@@ -150,6 +245,16 @@ final class ExtraDSI {
                 new String[] { "ATTR_DYNAMICVEHICLEINFOHIGHFREQUENTVIEWOPTIONS" },
                 new int[] { 12 },
                 new VsOptHandler(),
+                false
+            );
+        }
+        if (sGen == null) {
+            sGen = new Slot(
+                new String[] { "org.dsi.ifc.generalvehiclestates.DSIGeneralVehicleStates" },
+                new String[] { "org.dsi.ifc.generalvehiclestates.DSIGeneralVehicleStatesListener" },
+                new String[] { "ATTR_DISPLAYDAYNIGHTDESIGN" },
+                new int[] { -1 },
+                new GenHandler(),
                 false
             );
         }
@@ -271,6 +376,9 @@ final class ExtraDSI {
                     if (prx == null) {
                         prx = (DSIListener) Reflect.newProxy(lc, handler);
                     }
+                    if (handler instanceof DrvHandler) {
+                        resolveDriveConsts(sc);
+                    }
                     ms.invoke(s, new Object[] { a, prx });
                     activeSvcName = sName;
                     svcCls = sc;
@@ -337,6 +445,12 @@ final class ExtraDSI {
                         Object cfg = Reflect.readMember(vo, "configuration");
                         int rollInst = cfg != null ? Reflect.readFlag(cfg, "rollAngleInstallation") : -1;
                         int pitchInst = cfg != null ? Reflect.readFlag(cfg, "pitchAngleInstallation") : -1;
+                        if (cfg != null) {
+                            int sw = Reflect.readInt(cfg, "rollAngleStartSoftWarning", -1);
+                            int hw = Reflect.readInt(cfg, "rollAngleStartHardWarning", -1);
+                            if (sw >= 5 && sw <= 40) rollSoftWarn = sw;
+                            if (hw >= 15 && hw <= 55 && hw > rollSoftWarn) rollHardWarn = hw;
+                        }
                         if (angleSt == 0 || (cfg != null && rollInst == 0 && pitchInst == 0)) {
                             inclineOk = 0;
                             rollDeg = Float.NaN;
@@ -348,6 +462,7 @@ final class ExtraDSI {
                             tadVoLogged = true;
                             Log.log("extradsi: tadViewOptions angleDisplay=" + angleSt
                                 + " rollInst=" + rollInst + " pitchInst=" + pitchInst
+                                + " warn=" + rollSoftWarn + "/" + rollHardWarn
                                 + " -> incok=" + inclineOk);
                         }
                     }
@@ -365,6 +480,57 @@ final class ExtraDSI {
                     } else {
                         float v = ((Number) args[0]).floatValue();
                         if (!Float.isNaN(v) && v >= -60f && v <= 60f) pitchDeg = v;
+                    }
+                } else if ("updateCharismaActiveProfile".equals(name) && args[0] instanceof Number) {
+                    int raw = ((Number) args[0]).intValue();
+                    int norm = normalizeDriveProfile(raw);
+                    driveProfileId = norm;
+                    offroadActive = (norm == 4 || norm == 10 || norm == 11) ? 1 : 0;
+                } else if ("updateSuspensionControlViewOptions".equals(name)) {
+                    Object vo = args[0];
+                    if (vo != null) {
+                        int stLift = Reflect.readViewOptState(vo, "liftMode");
+                        int stAir = Reflect.readViewOptState(vo, "airsuspActiveMode");
+                        int stH = Reflect.readViewOptState(vo, "heightInfo");
+                        int stLvl = Reflect.readViewOptState(vo, "currentLevel");
+                        boolean eq = (stLift == 1 || stLift == 2 || stAir == 1 || stAir == 2
+                            || stH == 1 || stH == 2 || stLvl == 1 || stLvl == 2);
+                        suspOk = eq ? 1 : 0;
+                        if (!suspVoLogged) {
+                            suspVoLogged = true;
+                            Log.log("extradsi: suspVO lift=" + stLift + " air=" + stAir
+                                + " height=" + stH + " lvl=" + stLvl + " -> sok=" + suspOk);
+                        }
+                    }
+                } else if ("updateSuspensionControlCurrentLevel".equals(name) && args[0] instanceof Number) {
+                    suspCur = normalizeSuspLevel(((Number) args[0]).intValue());
+                } else if ("updateSuspensionControlTargetLevel".equals(name) && args[0] instanceof Number) {
+                    suspTgt = normalizeSuspLevel(((Number) args[0]).intValue());
+                } else if ("updateSuspensionControlVehicleStatus".equals(name) && args[0] instanceof Number) {
+                    suspMove = normalizeSuspMove(((Number) args[0]).intValue());
+                } else if ("updateSuspensionControlLiftMode".equals(name)) {
+                    suspLift = (args[0] instanceof Boolean)
+                        ? ((Boolean) args[0]).booleanValue()
+                        : (args[0] instanceof Number && ((Number) args[0]).intValue() != 0);
+                } else if ("updateSuspensionControlLoadingMode".equals(name)) {
+                    suspLoading = (args[0] instanceof Boolean)
+                        ? ((Boolean) args[0]).booleanValue()
+                        : (args[0] instanceof Number && ((Number) args[0]).intValue() != 0);
+                } else if ("updateSuspensionControlHeightInfo".equals(name) && args[0] != null) {
+                    Object hi = args[0];
+                    int fl = Reflect.readInt(hi, "frontLeft", -1);
+                    int fr = Reflect.readInt(hi, "frontRight", -1);
+                    int rl = Reflect.readInt(hi, "rearLeft", -1);
+                    int rr = Reflect.readInt(hi, "rearRight", -1);
+                    if (fl < 0 && fr < 0 && rl < 0 && rr < 0) {
+                        int fa = Reflect.readInt(hi, "frontAxle", -1);
+                        int ra = Reflect.readInt(hi, "rearAxle", -1);
+                        if (fa >= 0 && fa <= 100 && ra >= 0 && ra <= 100) {
+                            fl = fa; fr = fa; rl = ra; rr = ra;
+                        }
+                    }
+                    if (fl >= 0 && fl <= 100 && fr >= 0 && fr <= 100 && rl >= 0 && rl <= 100 && rr >= 0 && rr <= 100) {
+                        shFL = fl; shFR = fr; shRL = rl; shRR = rr;
                     }
                 }
             } catch (Throwable t) {
@@ -524,6 +690,33 @@ final class ExtraDSI {
                     if (!vsOptLogged) {
                         vsOptLogged = true;
                         Log.log("extradsi: hf viewOptions power=" + ps + " torque=" + ts);
+                    }
+                }
+            } catch (Throwable t) {
+            }
+            return Reflect.defaultReturn(m);
+        }
+    }
+
+    private static final class GenHandler implements InvocationHandler {
+        public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+            String name = m.getName();
+            if (Reflect.isObjectMethod(name)) {
+                return Reflect.handleObjectMethod(proxy, name, args, "vwcn.ExtraDSI.Gen");
+            }
+            try {
+                if ("updateDisplayDayNightDesign".equals(name) && args != null && args.length >= 2) {
+                    int valid = (args[args.length - 1] instanceof Number)
+                        ? ((Number) args[args.length - 1]).intValue() : 0;
+                    if (valid == 1) {
+                        boolean isNight = (args[0] instanceof Boolean)
+                            ? ((Boolean) args[0]).booleanValue()
+                            : (args[0] instanceof Number && ((Number) args[0]).intValue() != 0);
+                        carNight = isNight ? 1 : 0;
+                        if (!genLogged) {
+                            genLogged = true;
+                            Log.log("extradsi: displayDayNightDesign isNight=" + isNight);
+                        }
                     }
                 }
             } catch (Throwable t) {

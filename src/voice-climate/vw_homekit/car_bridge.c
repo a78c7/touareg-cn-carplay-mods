@@ -58,6 +58,7 @@ void car_bridge_init(car_state_t *st, int mock_mode, uint16_t backend_port) {
 
     st->hvac_on = 1;
     st->row2_on = 0;
+    st->ac_on = 1;
     st->drv_temp_c = 22.0;
     st->psg_temp_c = 22.0;
     st->rear_temp_c = 22.0;
@@ -247,6 +248,7 @@ int car_bridge_refresh(car_state_t *st) {
 
     st->hvac_on = json_get_bool(body, "hvacOn", st->hvac_on);
     st->row2_on = json_get_bool(body, "row2On", st->row2_on);
+    st->ac_on = json_get_bool(body, "acOn", st->ac_on);
     double dt = json_get_double(body, "drvTempC", st->drv_temp_c);
     if (dt >= 15.0 && dt <= 31.0) st->drv_temp_c = dt;
     double pt = json_get_double(body, "psgTempC", st->psg_temp_c);
@@ -335,6 +337,7 @@ int car_bridge_set(car_state_t *st, const char *key, const char *val) {
     else if (strcmp(key, "rear_defrost") == 0) st->rear_defrost_on = (atoi(val) != 0);
     else if (strcmp(key, "recirc") == 0) st->recirc_on = (atoi(val) != 0);
     else if (strcmp(key, "auto_climate") == 0) { st->auto_on = (atoi(val) != 0); if (st->auto_on) st->hvac_on = 1; }
+    else if (strcmp(key, "ac") == 0) { st->ac_on = (atoi(val) != 0); if (st->ac_on) st->hvac_on = 1; }
     else if (strcmp(key, "aircare") == 0) st->aircare_on = (atoi(val) != 0);
 
     if (st->mock_mode) {

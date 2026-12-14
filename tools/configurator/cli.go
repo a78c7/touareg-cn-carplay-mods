@@ -27,9 +27,11 @@ type verifyReport struct {
 	V23       v23State          `json:"v23"`
 	AutoSSOff  bool              `json:"autoSSOff"`
 	Turn360On  bool              `json:"turn360On"`
-	Radar360On bool              `json:"radar360On"`
-	UdTheme    bool              `json:"udTheme"`
-	MacJunk   int               `json:"macJunk"`
+	Radar360On  bool              `json:"radar360On"`
+	DashOverlay       bool              `json:"dashOverlay"`
+	DashOverlayNative bool              `json:"dashOverlayNative"`
+	OffroadAuto       bool              `json:"offroadAuto"`
+	MacJunk     int               `json:"macJunk"`
 	Logs      []string          `json:"logs,omitempty"`
 	Errors    []string          `json:"errors,omitempty"`
 	Warnings  []string          `json:"warnings,omitempty"`
@@ -155,9 +157,11 @@ func (p pkg) verify() verifyReport {
 		V23:       p.readV23(),
 		AutoSSOff:  dash.AutoSSOff,
 		Turn360On:  dash.Turn360On,
-		Radar360On: dash.Radar360On,
-		UdTheme:    dash.UdTheme,
-		MacJunk:   len(p.macJunk()),
+		Radar360On:  dash.Radar360On,
+		DashOverlay:       dash.DashOverlay,
+		DashOverlayNative: dash.DashOverlayNative,
+		OffroadAuto:       dash.OffroadAuto,
+		MacJunk:     len(p.macJunk()),
 	}
 
 	if rep.UsbMode != "flash" {
@@ -215,6 +219,12 @@ func (p pkg) verify() verifyReport {
 		if rep.States["cluster"] == "install" && isFile(themePath) && !isFile(filepath.Join(dir, "v23_mode")) && !isFile(filepath.Join(dir, "v23_off")) {
 			rep.Warnings = append(rep.Warnings, "缺少显式 v23_mode 标志文件（新版 install.sh 会自动兜底开启，仍建议用 --v23 on 补齐）")
 		}
+		if isFile(filepath.Join(dir, "v23_idle")) && isFile(filepath.Join(dir, "v23_off")) && !isFile(filepath.Join(dir, "v23_mode")) {
+			rep.Warnings = append(rep.Warnings, "U 盘已开启待机皮肤（v23_idle），但 v23 皮肤引擎被显式关闭（v23_off），上车待机皮肤不会激活")
+		}
+		if rep.V23.Enabled && rep.V23.Idle && rep.DashOverlay {
+			rep.Warnings = append(rep.Warnings, "U 盘同时开启了待机皮肤（v23_idle）与原车地图透明信息框（dash_overlay）：未连 CarPlay 时待机皮肤优先，关闭待机皮肤后透明信息框自动生效")
+		}
 	}
 
 	// Wi-Fi 模块完整性检查（v24.2+ 零干扰无线控制台默认不写 wpa.conf，仅强制校验 web.pin；仅当启用 auto_bcm2 时才需 wpa.conf）
@@ -262,15 +272,16 @@ func printCLIUsage(w io.Writer) {
   --install <ID列表>     逗号分隔功能 ID 设为安装并自动补齐前置依赖
   --uninstall <ID列表>   逗号分隔功能 ID 设为卸载
   --skip <ID列表>        逗号分隔功能 ID 设为不处理
-  --ok-mode <smart|focus> 方向盘 OK 键二态：smart（默认智能切换）| focus（专注切皮肤，禁用 OK 切原车）
-  --auto-ss-off <on|off> 开机自动关闭自动启停（冷启静默关闭一次，无启停车型自动跳过，默认关闭）
-  --turn-360 <on|off>    低速转向联动原厂 360 全景（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过，默认关闭）
-  --radar-360 <on|off>   雷达近距红区联动原厂 360 全景（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过，默认关闭）
-  --ud-theme <on|off>    方向盘上下键直接切换自定义皮肤（自定义皮肤下上下键切上/下一套皮肤，替代地图缩放，默认关闭）
+  --auto-ss-off <on|off> 每次点火自动关闭自动启停（含短时熄火再启动，等红灯启停不误触，无启停车型自动跳过，默认关闭）
+  --turn-360 <on|off>    低速转向联动原厂 360 全景（低速打转向灯自动开 360，交由原厂超速/手动自退，无 360 自动跳过，默认关闭）
+  --radar-360 <on|off>   雷达近距联动原厂 360 全景（低速前进挡遇前/前侧雷达报警发声自动开 360，交由原厂自退，无 360 自动跳过，默认关闭）
+  --dash-overlay <on|off> 未连 CarPlay 时在原车仪表地图上透明叠加左右 52 项信息框（10fps 对齐原厂，默认关闭）
+  --offroad-auto <on|off> 旋钮切越野/雪地/沙地/砾石模式自动展开大字极简全屏越野仪表（默认开启）
   --vinyl-skin <on|off>  选装公开版黑胶音乐皮肤（默认关闭保持经典全屏导航+原版左右框；开启自动装入 vinyl_music_theme.js 并启用 v23_mode，注意：CarPlay 歌词存在约 0.5 秒延迟）
   --ultra-skin <on|off>  选装 Ultra 双主题大字皮肤（≥24px 高对比度大字：全屏地图 + 苹果大封面黑胶音乐，默认关闭；开启自动装入 ultra_dual_theme.js 并启用 v23_mode）
   --deploy-theme <路径>  校验并写入自定义 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
   --v23 <on|off>         显式开启或关闭 v23 自定义皮肤引擎
+  --v23-idle <on|off>    开启或关闭无地图流 / 断联待机皮肤（未连 CarPlay 或连单屏盒子时显示待机皮肤；on 会联动启用 v23_mode）
   --clear-theme          清除 U 盘自定义皮肤 themes_user/my_theme.js
   --clean                清理 Mac 隐藏文件（._* / .DS_Store）并强制刷盘
   --verify / --status    自检 U 盘目录、模块依赖、v23 皮肤合法性与垃圾文件（异常返回退出码 1）
@@ -295,11 +306,15 @@ func runCLI(args []string) int {
 		autoSSFlag    string
 		turn360Flag   string
 		radar360Flag  string
-		udThemeFlag   string
-		vinylSkinFlag string
+		udThemeFlag     string
+		dashOverlayFlag       string
+		dashOverlayNativeFlag string
+		offroadAutoFlag       string
+		vinylSkinFlag   string
 		ultraSkinFlag string
 		deployTheme   string
 		v23Flag       string
+		v23IdleFlag   string
 		clearTheme    bool
 		cleanFlag     bool
 		verifyFlag    bool
@@ -316,12 +331,16 @@ func runCLI(args []string) int {
 	fs.StringVar(&okModeFlag, "ok-mode", "", "方向盘 OK 键手势模式：smart | focus")
 	fs.StringVar(&autoSSFlag, "auto-ss-off", "", "开机自动关闭自动启停：on | off")
 	fs.StringVar(&turn360Flag, "turn-360", "", "低速转向联动原厂 360 全景：on | off")
-	fs.StringVar(&radar360Flag, "radar-360", "", "雷达近距红区联动原厂 360 全景：on | off")
+	fs.StringVar(&radar360Flag, "radar-360", "", "雷达近距联动原厂 360 全景：on | off")
 	fs.StringVar(&udThemeFlag, "ud-theme", "", "方向盘上下键直接切换自定义皮肤：on | off")
+	fs.StringVar(&dashOverlayFlag, "dash-overlay", "", "未连 CarPlay 时原车地图透明叠加左右信息框：on | off")
+	fs.StringVar(&dashOverlayNativeFlag, "dash-overlay-native", "", "连 CarPlay 双击切原车地图也叠加信息框（约 1.5～2 秒切换延迟）：on | off")
+	fs.StringVar(&offroadAutoFlag, "offroad-auto", "", "越野模式自动展开 5 区全屏越野仪表：on | off")
 	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
 	fs.StringVar(&ultraSkinFlag, "ultra-skin", "", "选装 Ultra 双主题大字皮肤（≥24px 高对比度大字）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
 	fs.StringVar(&v23Flag, "v23", "", "开启或关闭 v23：on | off")
+	fs.StringVar(&v23IdleFlag, "v23-idle", "", "开启或关闭无地图流待机皮肤（v23_idle）：on | off")
 	fs.BoolVar(&clearTheme, "clear-theme", false, "清除 U 盘自定义皮肤")
 	fs.BoolVar(&cleanFlag, "clean", false, "清理 Mac 隐藏文件并刷盘")
 	fs.BoolVar(&verifyFlag, "verify", false, "自检 U 盘是否可安全刷机")
@@ -394,6 +413,25 @@ func runCLI(args []string) int {
 		emitCLIError(jsonFlag, perr.Error())
 		return 1
 	}
+	dashOverlayVal, hasDashOverlay, perr := parseOnOff("--dash-overlay", dashOverlayFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	dashOverlayNativeVal, hasDashOverlayNative, perr := parseOnOff("--dash-overlay-native", dashOverlayNativeFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	if hasDashOverlayNative && dashOverlayNativeVal && hasDashOverlay && !dashOverlayVal {
+		emitCLIError(jsonFlag, "--dash-overlay off 与 --dash-overlay-native on 不能同时指定（连 CarPlay 切原车叠框依赖透明叠加信息框）")
+		return 1
+	}
+	offroadAutoVal, hasOffroadAuto, perr := parseOnOff("--offroad-auto", offroadAutoFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
 	vinylVal, hasVinyl, perr := parseOnOff("--vinyl-skin", vinylSkinFlag)
 	if perr != nil {
 		emitCLIError(jsonFlag, perr.Error())
@@ -403,6 +441,18 @@ func runCLI(args []string) int {
 	if perr != nil {
 		emitCLIError(jsonFlag, perr.Error())
 		return 1
+	}
+	v23IdleVal, hasV23Idle, perr := parseOnOff("--v23-idle", v23IdleFlag)
+	if perr != nil {
+		emitCLIError(jsonFlag, perr.Error())
+		return 1
+	}
+	if hasV23Idle && v23IdleVal {
+		switch strings.ToLower(strings.TrimSpace(v23Flag)) {
+		case "off", "0", "false":
+			emitCLIError(jsonFlag, "--v23 off 与 --v23-idle on 不能同时指定（待机皮肤需依赖 v23 皮肤引擎）")
+			return 1
+		}
 	}
 	if hasVinyl && vinylVal && hasUltra && ultraVal {
 		emitCLIError(jsonFlag, "--vinyl-skin on 与 --ultra-skin on 不能同时指定，请二选一")
@@ -534,33 +584,13 @@ func runCLI(args []string) int {
 		mutated = true
 	}
 
-	// 2.5. 方向盘 OK 键二态（smart / focus）
+	// 2.5. 已退役的旧方向盘开关（--ok-mode / --ud-theme）：优雅兼容忽略并清理残留文件
 	if okModeFlag != "" {
-		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
-			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --ok-mode")
-			return 1
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc != "" {
+			_ = os.Remove(p.switchOffPath())
+			_ = os.Remove(p.switchOnPath())
 		}
-		swOff := p.switchOffPath()
-		swOn := p.switchOnPath()
-		switch strings.ToLower(strings.TrimSpace(okModeFlag)) {
-		case "smart", "default", "on":
-			_ = os.Remove(swOff)
-			if err := writeFileSync(swOn, []byte("1\n"), 0o644); err != nil {
-				emitCLIError(jsonFlag, "写入 switch_on 失败："+err.Error())
-				return 1
-			}
-			logs = append(logs, "方向盘 OK 键：默认智能切换（有皮肤双击切皮肤/三击切原车，无皮肤 0 延迟双击切原车）")
-		case "focus", "theme", "off":
-			_ = os.Remove(swOn)
-			if err := writeFileSync(swOff, []byte{}, 0o644); err != nil {
-				emitCLIError(jsonFlag, "写入 switch_off 失败："+err.Error())
-				return 1
-			}
-			logs = append(logs, "方向盘 OK 键：专注切皮肤模式（0 延迟双击切皮肤，禁用 OK 切原车）")
-		default:
-			emitCLIError(jsonFlag, "无效的 --ok-mode 值（仅支持 smart / focus）："+okModeFlag)
-			return 1
-		}
+		logs = append(logs, "提示：--ok-mode 已退役（现已统一为唯一默认：方向盘上下键 ▲/▼ 直接切皮肤，双击 OK 键 0 延迟切原车地图），已自动清理旧标记")
 		mutated = true
 	}
 
@@ -598,7 +628,7 @@ func runCLI(args []string) int {
 				emitCLIError(jsonFlag, "写入 turn_360_on 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速前进挡打转向灯自动拉起，1.2 秒去抖，无 360 车型自动跳过）")
+			logs = append(logs, "低速转向联动原厂 360 全景（turn_360_on）：开启（低速打转向灯自动开 360，交由原厂超速/手动自退，无 360 自动跳过）")
 		} else {
 			_ = os.Remove(p.turn360OnPath())
 			if err := writeFileSync(p.turn360OffPath(), []byte("1\n"), 0o644); err != nil {
@@ -620,45 +650,106 @@ func runCLI(args []string) int {
 				emitCLIError(jsonFlag, "写入 radar_360_on 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "雷达近距红区联动原厂 360 全景（radar_360_on）：开启（前进挡低速 0.5–12 km/h 极近红区长鸣自动弹 360，无 360 自动跳过）")
+			logs = append(logs, "雷达近距联动原厂 360 全景（radar_360_on）：开启（低速前进挡遇前/前侧雷达报警发声自动开 360，交由原厂自退，无 360 自动跳过）")
 		} else {
 			_ = os.Remove(p.radar360OnPath())
 			if err := writeFileSync(p.radar360OffPath(), []byte("1\n"), 0o644); err != nil {
 				emitCLIError(jsonFlag, "写入 radar_360_off 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "雷达近距红区联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
+			logs = append(logs, "雷达近距联动原厂 360 全景（radar_360_on）：关闭（保持原车默认）")
 		}
 		mutated = true
 	}
 	if hasUdTheme {
+		_ = udThemeVal
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc != "" {
+			_ = os.Remove(p.udThemePath())
+			_ = os.Remove(p.udThemeOffPath())
+		}
+		logs = append(logs, "提示：--ud-theme 已退役（方向盘上下键 ▲/▼ 现已永久默认直接切皮肤，无需再配置），已自动清理旧标记")
+		mutated = true
+	}
+	if hasDashOverlay {
 		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
-			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --ud-theme")
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --dash-overlay")
 			return 1
 		}
-		if udThemeVal {
-			_ = os.Remove(p.udThemeOffPath())
-			if err := writeFileSync(p.udThemePath(), []byte("1\n"), 0o644); err != nil {
-				emitCLIError(jsonFlag, "写入 ud_theme 失败："+err.Error())
+		if dashOverlayVal {
+			_ = os.Remove(p.dashOverlayOffPath())
+			if err := writeFileSync(p.dashOverlayPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 dash_overlay 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "方向盘上下键直接切皮肤（ud_theme）：开启（自定义皮肤下上下键切上/下一套皮肤，无需双击 OK）")
+			logs = append(logs, "原车地图透明叠加信息框（dash_overlay）：开启（未连 CarPlay 时在原车仪表地图上透明浮显左右 52 项真车数据框）")
 		} else {
-			_ = os.Remove(p.udThemePath())
-			if err := writeFileSync(p.udThemeOffPath(), []byte("1\n"), 0o644); err != nil {
-				emitCLIError(jsonFlag, "写入 ud_theme_off 失败："+err.Error())
+			_ = os.Remove(p.dashOverlayPath())
+			if err := writeFileSync(p.dashOverlayOffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 dash_overlay_off 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "方向盘上下键直接切皮肤（ud_theme）：关闭（上下键保持地图缩放）")
+			_ = os.Remove(p.dashOverlayNativePath())
+			_ = writeFileSync(p.dashOverlayNativeOffPath(), []byte("1\n"), 0o644)
+			logs = append(logs, "原车地图透明叠加信息框（dash_overlay）：关闭（未连 CarPlay 时保持纯原车地图，同步关闭连 CarPlay 切原车叠框）")
+		}
+		mutated = true
+	}
+	if hasDashOverlayNative {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --dash-overlay-native")
+			return 1
+		}
+		if dashOverlayNativeVal {
+			_ = os.Remove(p.dashOverlayOffPath())
+			_ = os.Remove(p.dashOverlayNativeOffPath())
+			if err := writeFileSync(p.dashOverlayPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "联动写入 dash_overlay 失败："+err.Error())
+				return 1
+			}
+			if err := writeFileSync(p.dashOverlayNativePath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 dash_overlay_native 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "连 CarPlay 双击切原车地图叠框（dash_overlay_native）：开启（已联动开启透明信息框；双击切换会有约 1.5～2 秒延迟）")
+		} else {
+			_ = os.Remove(p.dashOverlayNativePath())
+			if err := writeFileSync(p.dashOverlayNativeOffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 dash_overlay_native_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "连 CarPlay 双击切原车地图叠框（dash_overlay_native）：关闭（保持 0.3 秒极速纯原车地图切换）")
+		}
+		mutated = true
+	}
+	if hasOffroadAuto {
+		if loc, _ := p.location("VW_HUD_3_CarPlayCluster"); loc == "" {
+			emitCLIError(jsonFlag, "U 盘里找不到 VW_HUD_3_CarPlayCluster 文件夹，无法设置 --offroad-auto")
+			return 1
+		}
+		if offroadAutoVal {
+			_ = os.Remove(p.offroadAutoOffPath())
+			if err := writeFileSync(p.offroadAutoPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 offroad_auto 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "越野模式自动全屏越野仪表（offroad_auto）：开启（旋钮切越野/雪地/沙地/砾石模式自动展开 5 区全屏越野仪表）")
+		} else {
+			_ = os.Remove(p.offroadAutoPath())
+			if err := writeFileSync(p.offroadAutoOffPath(), []byte("1\n"), 0o644); err != nil {
+				emitCLIError(jsonFlag, "写入 offroad_auto_off 失败："+err.Error())
+				return 1
+			}
+			logs = append(logs, "越野模式自动全屏越野仪表（offroad_auto）：关闭")
 		}
 		mutated = true
 	}
 
-	// 3. 处理 v23 开关、内置双主题皮肤选装与自定义皮肤写入
-	if deployTheme != "" || v23Flag != "" || clearTheme || hasVinyl || hasUltra {
+	// 3. 处理 v23 开关、待机皮肤（v23_idle）、内置双主题皮肤选装与自定义皮肤写入
+	if deployTheme != "" || v23Flag != "" || hasV23Idle || clearTheme || hasVinyl || hasUltra {
 		curV23 := p.readV23()
 		req := v23ApplyReq{
 			Enabled:     curV23.Enabled,
+			Idle:        curV23.Idle,
 			ThemeAction: "keep",
 		}
 		if hasVinyl {
@@ -669,6 +760,7 @@ func runCLI(args []string) int {
 				req.ThemeAction = "vinyl"
 			} else if !(hasUltra && ultraVal) {
 				req.Enabled = false
+				req.Idle = false
 				req.VinylSkin = false
 				if curV23.VinylSkin || curV23.HasTheme {
 					req.ThemeAction = "clear"
@@ -683,6 +775,7 @@ func runCLI(args []string) int {
 				req.ThemeAction = "ultra"
 			} else if !(hasVinyl && vinylVal) {
 				req.Enabled = false
+				req.Idle = false
 				req.UltraSkin = false
 				if curV23.UltraSkin || curV23.HasTheme {
 					req.ThemeAction = "clear"
@@ -708,9 +801,18 @@ func runCLI(args []string) int {
 				req.Enabled = true
 			case "off", "0", "false":
 				req.Enabled = false
+				req.Idle = false
 			default:
 				emitCLIError(jsonFlag, "无效的 --v23 值（仅支持 on / off）："+v23Flag)
 				return 1
+			}
+		}
+		if hasV23Idle {
+			req.Idle = v23IdleVal
+			if v23IdleVal {
+				req.Enabled = true
+			} else {
+				req.IdleOff = true
 			}
 		}
 		vlogs, verr := p.writeV23(req)
@@ -819,8 +921,22 @@ func printVerifyText(rep verifyReport) {
 	} else {
 		fmt.Println("  v23 自定义皮肤引擎：未启用（默认保持经典全屏导航 + 原版左右信息框）")
 	}
+	if rep.V23.Idle {
+		fmt.Println("  无地图流待机皮肤（v23_idle）：已开启（未连 CarPlay 或连单屏盒子时自动切入待机皮肤）")
+	}
+	if rep.DashOverlay {
+		fmt.Println("  原车地图透明叠加信息框（dash_overlay）：已开启（未连 CarPlay 时在原车地图上透明显示左右信息框）")
+	}
+	if rep.DashOverlayNative {
+		fmt.Println("  连 CarPlay 双击切原车地图叠框（dash_overlay_native）：已开启（开启后双击切换会有约 1.5～2 秒延迟）")
+	}
+	if rep.OffroadAuto {
+		fmt.Println("  越野模式全屏越野仪表（offroad_auto）：已开启（切越野/雪地/沙地/砾石模式自动展开 5 区全屏越野仪表）")
+	} else {
+		fmt.Println("  越野模式全屏越野仪表（offroad_auto）：已关闭")
+	}
 	if rep.AutoSSOff || rep.Turn360On || rep.Radar360On {
-		fmt.Printf("  原车便利增强：开机自动关启停=%v · 低速转向360=%v · 雷达红区360=%v\n", rep.AutoSSOff, rep.Turn360On, rep.Radar360On)
+		fmt.Printf("  原车便利增强：开机自动关启停=%v · 低速转向360=%v · 雷达近距360=%v\n", rep.AutoSSOff, rep.Turn360On, rep.Radar360On)
 	}
 	if len(rep.Warnings) > 0 {
 		fmt.Println("【提示】")

@@ -51,6 +51,7 @@ typedef struct {
     /* 空调/座椅实时状态缓存 */
     int hvac_on;
     int row2_on;
+    int ac_on;          /* 独立 A/C 压缩机制冷开关（与 hvac_on 解耦） */
     double drv_temp_c;
     double psg_temp_c;
     double rear_temp_c;

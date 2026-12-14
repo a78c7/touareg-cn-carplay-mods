@@ -73,7 +73,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.2"
+#define NETD_VERSION "v25.3"
 #endif
 
 static int g_dry_test = 0;
@@ -441,9 +441,31 @@ static const char *get_toggle_path(void) {
     return (p && p[0]) ? p : "/tmp/vwcn_toggle";
 }
 
+static const char *get_offroad_force_path(void) {
+    const char *p = getenv("NETD_OFFROAD_FORCE_PATH");
+    return (p && p[0]) ? p : "/tmp/offroad_force";
+}
+
 static const char *get_sys_log_dir(void) {
     const char *p = getenv("NETD_SYS_LOG_DIR");
     return (p && p[0]) ? p : "/tmp";
+}
+
+static int get_car_backend_port(void) {
+    const char *p = getenv("NETD_CAR_PORT");
+    if (!p || !p[0]) return 6001;
+    int v = atoi(p);
+    if (v <= 0 || v > 65535) return 0;
+    return v;
+}
+
+static uint64_t get_car_backend_timeout_ms(void) {
+    const char *p = getenv("NETD_CAR_TIMEOUT_MS");
+    if (!p || !p[0]) return 1200ULL;
+    long v = strtol(p, NULL, 10);
+    if (v < 150L) v = 150L;
+    if (v > 3000L) v = 3000L;
+    return (uint64_t)v;
 }
 
 /* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑明文，零隐私泄露） */
@@ -1140,6 +1162,28 @@ static int ensure_web_pin_boot(void) {
     return 1;
 }
 
+/* v24.3.3 等老版本通过 8080 无线 OTA 升级时，执行 ota_apply() 的仍是旧版 touareg_netd，
+ * 不会运行新版 ota_cleanup_retired_flags()；因此在新版首次启动时做一次零额外磨损自检：
+ * 仅当 cluster/gles60_mode 残留且未处于安全模式时，短时挂载可写并复用 ota_cleanup_retired_flags()
+ * 将旧版 (v23_mode + gles60_mode) 平滑迁出 v23_idle 并清理已退役排查标志。
+ * 正常新装/已迁移车机 gles60_mode 不存在，0 次 mount、0 次闪存写。 */
+static int migrate_retired_flags_on_boot(void) {
+    const char *app_root = get_app_root();
+    char p_old[512], p_safe[512];
+    int n1 = snprintf(p_old, sizeof(p_old), "%s/eso/bin/apps/cluster/gles60_mode", app_root);
+    int n2 = snprintf(p_safe, sizeof(p_safe), "%s/eso/bin/apps/cluster/safe_mode", app_root);
+    if (n1 <= 0 || (size_t)n1 >= sizeof(p_old) || n2 <= 0 || (size_t)n2 >= sizeof(p_safe)) return 0;
+    if (!file_exists(p_old)) return 0;
+    if (file_exists(p_safe) || file_exists("/tmp/vw_cluster_safe_mode")) return 0;
+    mount_app_rw();
+    int removed = ota_cleanup_retired_flags(app_root);
+    mount_app_ro();
+    if (removed > 0) {
+        nlog("boot migration: migrated legacy gles60_mode -> v23_idle (if v23_mode active) and cleaned %d retired flag(s)", removed);
+    }
+    return removed;
+}
+
 /* 校验管理口令 web.pin（fail-closed：未配置或为空一律拒绝；仅接受 X-Pin 请求头，拒绝 URL query 传参；
  * 按来源 IP 独立限速（16 槽防挤占）并阶梯退避 30s -> 120s -> 300s -> 900s；
  * 首次登录成功自动删除 /tmp/touareg_setup_pin 与 web.pin.unconfirmed；
@@ -1315,7 +1359,7 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "bars") == 0) c->bars = atoi(v);
         else if (strcmp(k, "smooth") == 0) c->smooth = atoi(v);
         else if (strcmp(k, "accent") == 0) norm_accent(v, c->accent);
-        else if (strcmp(k, "car_up") == 0) c->car_up = clamp_int(v, 0, 90, c->car_up);
+        else if (strcmp(k, "car_up") == 0) c->car_up = clamp_int(v, 0, 150, c->car_up);
         else if (strcmp(k, "acc_up") == 0) c->acc_up = clamp_int(v, 0, 90, c->acc_up);
         else if (strcmp(k, "amap_turn") == 0) c->amap_turn = atoi(v);
         else if (strcmp(k, "alpha") == 0) c->alpha = atoi(v);
@@ -1327,12 +1371,13 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "trip_base") == 0) c->trip_base = strtod(v, NULL);
     }
     fclose(fp);
-    /* Issue #44: 强钳位 car_up、acc_up 均在 [0, 90] 且合计 <= 90（保留常驻上移 car_up、裁切 acc_up） */
+    /* Issue #44: car_up 支持 0..150（0..90 纯无损裁剪 + 91..150 高德极简蓝点额外上移柔化底边），
+     * acc_up 保持 0..90，且合计 <= 150（保留常驻上移 car_up、裁切 acc_up） */
     if (c->car_up < 0) c->car_up = 0;
-    else if (c->car_up > 90) c->car_up = 90;
+    else if (c->car_up > 150) c->car_up = 150;
     if (c->acc_up < 0) c->acc_up = 0;
     else if (c->acc_up > 90) c->acc_up = 90;
-    if (c->car_up + c->acc_up > 90) c->acc_up = 90 - c->car_up;
+    if (c->car_up + c->acc_up > 150) c->acc_up = 150 - c->car_up;
     if (has_st) {
         g_dash_cfg_cache = *c;
         g_dash_cfg_mtime = st.st_mtime;
@@ -1382,10 +1427,10 @@ static int save_dash_conf(const char *body) {
     int r_show = clamp_int(form_get(body, "r_show", bufv, sizeof(bufv)) ? bufv : "0", 0, 1, 0);
     int bars = clamp_int(form_get(body, "bars", bufv, sizeof(bufv)) ? bufv : "1", 0, 1, 1);
     int smooth = clamp_int(form_get(body, "smooth", bufv, sizeof(bufv)) ? bufv : "1", 0, 1, 1);
-    int car_up = clamp_int(form_get(body, "car_up", bufv, sizeof(bufv)) ? bufv : "35", 0, 90, 35);
+    int car_up = clamp_int(form_get(body, "car_up", bufv, sizeof(bufv)) ? bufv : "35", 0, 150, 35);
     int acc_up = clamp_int(form_get(body, "acc_up", bufv, sizeof(bufv)) ? bufv : "55", 0, 90, 55);
-    /* Issue #44: 保证 car_up + acc_up <= 90（保留常驻上移 car_up、裁切 acc_up），绝不写出非法超限配置 */
-    if (car_up + acc_up > 90) acc_up = 90 - car_up;
+    /* Issue #44: 保证 car_up ∈ [0,150]、acc_up ∈ [0,90] 且合计 <= 150（保留常驻上移 car_up、裁切 acc_up） */
+    if (car_up + acc_up > 150) acc_up = 150 - car_up;
     int amap_turn = clamp_int(form_get(body, "amap_turn", bufv, sizeof(bufv)) ? bufv : "3", 0, 3, 3);
     int alpha = clamp_int(form_get(body, "alpha", bufv, sizeof(bufv)) ? bufv : "200", 0, 255, 200);
     int tank_l = clamp_int(form_get(body, "tank_l", bufv, sizeof(bufv)) ? bufv : "90", 0, 200, 90);
@@ -2085,8 +2130,91 @@ static const char *diag_resolve_sloginfo_bin(void) {
     return NULL;
 }
 
-/* 排除实车 1 Hz / 5 s 常规周期心跳刷屏行（Issue #14：防止 20 秒内顶满 12 KB 尾窗）；
- * 若同行夹带严重异常词（error/fail/sigsegv/crash/oom/fault/dumper/abort/panic）则绝不丢弃。 */
+/* 大小写不敏感词边界匹配（ASCII 英文字母判定）：
+ * - 始终要求首字符之前不是英文字母（避免 "fault" 误命中 "default"、"oom" 误命中 "zoom"/"room"）
+ * - check_tail != 0 时同时要求尾字符之后不是英文字母（用于极短词如 "oom"） */
+static int diag_is_ascii_alpha(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static int diag_contains_word_ci(const char *hay, const char *needle, int check_tail) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (size_t i = 0; hay[i]; i++) {
+        if (i > 0 && diag_is_ascii_alpha((unsigned char)hay[i - 1])) continue;
+        size_t j = 0;
+        while (j < nlen && hay[i + j]) {
+            unsigned char a = (unsigned char)hay[i + j];
+            unsigned char b = (unsigned char)needle[j];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+            if (a != b) break;
+            j++;
+        }
+        if (j == nlen) {
+            if (!check_tail || !diag_is_ascii_alpha((unsigned char)hay[i + nlen])) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* 严重异常逃生阀：任意心跳/常规连接日志只要夹带真实异常词，绝不丢弃 */
+static int diag_slog_has_severity(const char *line) {
+    static const char *const sev_keep[] = {
+        "error", "fail", "timeout", "timed out", "sigsegv", "segfault",
+        "crash", "dumper", "abort", "panic", "underrun", "underflow",
+        "corrupt", "fatal", "exception", "err=-", "###", NULL
+    };
+    for (int i = 0; sev_keep[i]; i++) {
+        if (diag_contains_ci(line, sev_keep[i])) return 1;
+    }
+    if (diag_contains_word_ci(line, "fault", 0)) return 1;
+    if (diag_contains_word_ci(line, "hang", 1) ||
+        diag_contains_word_ci(line, "hanging", 1) ||
+        diag_contains_word_ci(line, "hanged", 1)) return 1;
+    if (diag_contains_word_ci(line, "stall", 0)) return 1;
+    if (diag_contains_word_ci(line, "oom", 1)) return 1;
+    return 0;
+}
+
+/* 底层显示驱动与合成器核心词：即便出现在 CarPlay/SI 关联日志中也不当作常规连接噪声滤掉 */
+static int diag_slog_has_display_driver_kw(const char *line) {
+    static const char *const drv_kws[] = {
+        "displaymanager", "nvmap", "wfd", "nvhost", "nvrm", "nvdc",
+        "nvwsi", "tegradc", "cl_render", "clusterd", NULL
+    };
+    for (int i = 0; drv_kws[i]; i++) {
+        if (diag_contains_ci(line, drv_kws[i])) return 1;
+    }
+    return 0;
+}
+
+static int diag_slog_has_routine_tag(const char *line) {
+    static const char *const routine_tags[] = {
+        "[airplay]",
+        "[airplayreceiversession",
+        "[screenstream]",
+        "[audiostream]",
+        "[si]",
+        "[carplay]",
+        "[iap2]",
+        "[cinemo]",
+        "[cqnxscreenrenderdm]",
+        NULL
+    };
+    for (int i = 0; routine_tags[i]; i++) {
+        if (diag_contains_ci(line, routine_tags[i])) return 1;
+    }
+    return 0;
+}
+
+/* 排除实车两类刷屏噪声（Issue #14，防止 96 行 / 12 KB 尾窗被常规状态冲空）：
+ *   1) 1 Hz / 5 s 常规周期心跳（<SCREEN_RENDER> Frames / <SCREEN> Frames / _UpdateEstimatedRate / HB:）
+ *   2) 常规 [AirPlay] / [AirPlayReceiverSession*] / [ScreenStream] / [AudioStream] / [SI] / [CarPlay] /
+ *      [iAP2] / [Cinemo] / [CQNXScreenRenderDM] 连接握手与切流状态行（无异常词且无底层显示驱动词）
+ * 若同行夹带任何严重异常词则绝不丢弃。 */
 static int diag_slog_is_heartbeat_noise(const char *line) {
     static const char *const hb_noise[] = {
         "<screen_render> frames:",
@@ -2095,45 +2223,45 @@ static int diag_slog_is_heartbeat_noise(const char *line) {
         " hb: ",
         NULL
     };
-    int is_hb = 0;
     for (int i = 0; hb_noise[i]; i++) {
         if (diag_contains_ci(line, hb_noise[i])) {
-            is_hb = 1;
-            break;
+            return diag_slog_has_severity(line) ? 0 : 1;
         }
     }
-    if (!is_hb) return 0;
-    static const char *const sev_keep[] = {
-        "error", "fail", "timeout", "sigsegv", "crash", "oom", "fault", "dumper", "abort", "panic", NULL
-    };
-    for (int i = 0; sev_keep[i]; i++) {
-        if (diag_contains_ci(line, sev_keep[i])) return 0;
+    if (diag_slog_has_routine_tag(line)) {
+        if (diag_slog_has_severity(line) || diag_slog_has_display_driver_kw(line)) return 0;
+        return 1;
     }
-    return 1;
+    return 0;
 }
 
 static int diag_slog_line_match(const char *line) {
     if (diag_slog_is_heartbeat_noise(line)) return 0;
     /* Issue #14: 按风险分层匹配白闪/合成器/GPU 驱动相关 sloginfo 行：
      *   - 核心既有词：screen / displaymanager / nvmap / wfd / dio_manager / cl_render /
-     *                 clusterd / airplay / carplay / carlife / dumper / sigsegv / crash / oom / fault / timeout
+     *                 clusterd / airplay / carplay / carlife / dumper / sigsegv / segfault / crash / timeout / timed out
+     *   - 词边界词：fault（避开 QWDI default value 误命中）、oom（避开 zoom/room 误命中）
      *   - 低风险补充：underrun / underflow（显示管线欠载/下溢异常，噪声极低）
-     *   - 中风险补充：nvhost / nvrm / nvdc / nvwsi（Tegra K1 显示与同步点驱动层关键词）
+     *   - 中风险补充：nvhost / nvrm / nvdc / nvwsi / tegradc（Tegra K1 显示与同步点驱动层关键词）
+     *   - 带严重异常或驱动词逃生留下的 CarPlay/SI/AudioStream/iAP2/Cinemo 标签行直接放行
      *   - 显式暂不纳入："lvds"（部分车机周期性链路巡检噪音偏高，待实车验证前暂不放开） */
     static const char *const kws[] = {
         /* 原有核心关键词 */
         "screen", "displaymanager", "nvmap", "wfd", "dio_manager",
         "cl_render", "clusterd", "airplay", "carplay", "carlife",
-        "dumper", "sigsegv", "crash", "oom", "fault", "timeout",
+        "dumper", "sigsegv", "segfault", "crash", "timeout", "timed out",
         /* Issue #14 低风险补充 */
         "underrun", "underflow",
         /* Issue #14 中风险补充（Tegra K1 显示/图形栈；显式暂不纳入 "lvds"） */
-        "nvhost", "nvrm", "nvdc", "nvwsi",
+        "nvhost", "nvrm", "nvdc", "nvwsi", "tegradc",
         NULL
     };
     for (int i = 0; kws[i]; i++) {
         if (diag_contains_ci(line, kws[i])) return 1;
     }
+    if (diag_contains_word_ci(line, "fault", 0)) return 1;
+    if (diag_contains_word_ci(line, "oom", 1)) return 1;
+    if (diag_slog_has_routine_tag(line)) return 1;
     return 0;
 }
 
@@ -2348,19 +2476,22 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
-        "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d\n"
-        "toggles: disable=%d zoom_flip=%d switch_off=%d ud_theme=%d siri_short=%d v23_mode=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d\n",
+        "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d overlay_fused=%d offroad_fused=%d\n"
+        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d\n"
+        "offroad: preview=%d shown=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
-        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "zoom_flip"),
-        dir_file_exists(cl_dir, "switch_off"), dir_file_exists(cl_dir, "ud_theme"), dir_file_exists(cl_dir, "siri_short"),
-        dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_rate10"),
+        file_exists("/tmp/dash_overlay_fused"), file_exists("/tmp/offroad_fused"),
+        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "siri_short"),
+        dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_idle"), dir_file_exists(cl_dir, "dash_overlay"), dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"), dir_file_exists(cl_dir, "auto_ss_off"),
         dir_file_exists(cl_dir, "turn_360_on"), dir_file_exists(cl_dir, "radar_360_on"),
-        dir_file_exists(pf_dir, "no_online_main_user")));
+        dir_file_exists(pf_dir, "no_online_main_user"), dir_file_exists(cl_dir, "offroad_auto"),
+        dir_file_exists(cl_dir, "dash_overlay_native"),
+        file_exists(get_offroad_force_path()), file_exists("/tmp/v23_offroad_shown")));
     if (l + 256 < CAP) {
         l += append_media_state_summary(buf + l, CAP - l);
         diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "\n"));
@@ -2436,10 +2567,12 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
     dash_tele_t tele;
     read_dash_state_ext(&tele);
-    char dash_p[384];
+    char dash_p[384], vc_jar_p[384];
     int has_cl = g_dry_test ? 1 : (file_exists(get_dash_conf_path(dash_p, sizeof(dash_p))) ? 1 : 0);
     /* v25.0 起弹窗屏蔽并入 Bundle 97（VWClusterNav_v6.jar），同时兼容独立 VWPopupFilter.jar */
     int has_pf = g_dry_test ? 1 : ((file_exists(POPUP_FILTER_JAR) || file_exists(CLUSTER_NAV_JAR)) ? 1 : 0);
+    snprintf(vc_jar_p, sizeof(vc_jar_p), "%s/eso/hmi/lsd/jars/VWVoiceClimate.jar", get_app_root());
+    int has_vc = file_exists(vc_jar_p) ? 1 : 0;
     int ssh_on = g_dry_test ? 1 : (file_exists(WIFI_DIR "/no_ssh") ? 0 : 1);
     dash_cfg_t dc;
     parse_dash_conf(&dc);
@@ -2467,20 +2600,20 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
-        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"ssh_enabled\":%d,"
+        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"ssh_enabled\":%d,"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
-        "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d},"
-        "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d},"
+        "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d},"
+        "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d,\"offroad_preview\":%d,\"offroad_shown\":%d},"
         "\"dash\":{\"items\":\"%s\",\"show\":%d,\"r_items\":\"%s\",\"r_show\":%d,\"bars\":%d,\"smooth\":%d,\"accent\":\"%s\","
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"zoom_flip\":%d,\"switch_off\":%d,\"ud_theme\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
-        has_cl, has_pf, ssh_on,
+        has_cl, has_pf, has_vc, ssh_on,
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
         dir_file_exists(cl_dir, "safe_mode"),
@@ -2488,19 +2621,24 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         file_exists("/tmp/vw_dio_safe_mode"),
         file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"),
+        file_exists("/tmp/dash_overlay_fused"),
+        file_exists("/tmp/offroad_fused"),
         file_exists("/tmp/v23_fallback_v22"),
         file_exists("/tmp/theme_live.js"),
         file_exists(CLUSTER_DIR "/themes_user/my_theme.js"),
+        file_exists(get_offroad_force_path()),
+        file_exists("/tmp/v23_offroad_shown"),
         esc1, dc.show, esc2, dc.r_show, dc.bars, dc.smooth, dc.accent,
         dc.car_up, dc.acc_up, dc.amap_turn, dc.alpha, dc.tank_l, dc.lat_flip, dc.trip_base,
         dc.nav_box, dc.nav_side, dc.nav_tz,
         wide_on, wide, view,
         dir_file_exists(cl_dir, "disable"),
-        dir_file_exists(cl_dir, "zoom_flip"),
-        dir_file_exists(cl_dir, "switch_off"),
-        dir_file_exists(cl_dir, "ud_theme"),
         dir_file_exists(cl_dir, "siri_short"),
         dir_file_exists(cl_dir, "v23_mode"),
+        dir_file_exists(cl_dir, "v23_idle"),
+        dir_file_exists(cl_dir, "dash_overlay"),
+        dir_file_exists(cl_dir, "dash_overlay_native"),
+        dir_file_exists(cl_dir, "offroad_auto"),
         dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "auto_ss_off"),
@@ -2636,6 +2774,272 @@ static void handle_download(int fd, const char *query) {
         }
     }
     close(ffd);
+}
+
+static int is_safe_query_str(const char *s) {
+    if (!s) return 1;
+    for (size_t i = 0; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7f) return 0;
+    }
+    return 1;
+}
+
+static const char *http_status_reason(int code) {
+    switch (code) {
+    case 200: return "OK";
+    case 400: return "Bad Request";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 409: return "Conflict";
+    case 413: return "Payload Too Large";
+    case 500: return "Internal Server Error";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    default:  return "OK";
+    }
+}
+
+/* 统一车主入口内部反代：将已通过 web.pin 鉴权的 /api/car/ 请求安全转发至本机 127.0.0.1:6001（VW_VoiceClimate）
+ * - 严格路由白名单，零开放代理面；
+ * - 非阻塞 connect(<=400ms) + 有界 recv(默认 1200ms)，6001 未安装或卡顿绝不阻塞 8080 主循环；
+ * - 控车写操作要求 X-Requested-With 防 CSRF，行车中允许副驾/车主调空调座椅等（系统/OTA/皮肤仍严格行车锁死）。 */
+static void handle_car_proxy(int cfd, const char *method, const char *target,
+                             const char *query, const char *req, const char *hdr_end,
+                             const char *body, size_t body_len) {
+    const char *sub = target + 8; /* skip "/api/car" */
+    int is_get = (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0);
+    int is_post = (strcmp(method, "POST") == 0);
+    int is_shortcut = 0;
+    int is_soft_offline = 0;
+    const char *up_method = "GET";
+    char up_path[768];
+    const char *up_body = NULL;
+    size_t up_blen = 0;
+    char up_ctype[96] = "";
+
+    if (is_get && (strcmp(sub, "/caps") == 0 || strcmp(sub, "/snapshot") == 0 || strcmp(sub, "/status") == 0)) {
+        is_soft_offline = 1;
+        snprintf(up_path, sizeof(up_path), "%s", sub);
+    } else if (is_get && (strcmp(sub, "/shortcut/ai") == 0 || strcmp(sub, "/shortcut/snapshot") == 0)) {
+        is_shortcut = 1;
+        g_conn_keepalive = 0;
+        snprintf(up_path, sizeof(up_path), "%s", sub);
+    } else if ((is_post || is_get) && strcmp(sub, "/ac") == 0) {
+        if (is_post) {
+            char xrw[64];
+            header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
+            if (strcmp(xrw, "touareg-webui") != 0) {
+                send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
+                return;
+            }
+        }
+        const char *qsrc = (is_post && body && body_len > 0) ? body : query;
+        if (!qsrc || !qsrc[0] || !is_safe_query_str(qsrc)) {
+            send_json(cfd, 400, 0, "控车参数不合法");
+            return;
+        }
+        int pn = snprintf(up_path, sizeof(up_path), "/ac?%s", qsrc);
+        if (pn <= 0 || (size_t)pn >= sizeof(up_path)) {
+            send_json(cfd, 400, 0, "控车参数过长");
+            return;
+        }
+    } else if (is_post && (strcmp(sub, "/ext") == 0 || strcmp(sub, "/voice") == 0)) {
+        char xrw[64];
+        header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
+        if (strcmp(xrw, "touareg-webui") != 0) {
+            send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
+            return;
+        }
+        up_method = "POST";
+        snprintf(up_path, sizeof(up_path), "%s", sub);
+        up_body = body;
+        up_blen = body_len;
+        header_get(req, hdr_end, "Content-Type", up_ctype, sizeof(up_ctype));
+        if (!up_ctype[0] || !is_safe_query_str(up_ctype)) {
+            /* Content-Type 可能含 "; charset=utf-8" 中的空格，做安全白名单归一 */
+            if (strstr(up_ctype, "json") != NULL) {
+                snprintf(up_ctype, sizeof(up_ctype), "application/json; charset=utf-8");
+            } else if (strstr(up_ctype, "form-urlencoded") != NULL) {
+                snprintf(up_ctype, sizeof(up_ctype), "application/x-www-form-urlencoded");
+            } else {
+                snprintf(up_ctype, sizeof(up_ctype), "text/plain; charset=utf-8");
+            }
+        }
+    } else {
+        send_json(cfd, 404, 0, "未找到控车接口");
+        return;
+    }
+
+    int port = get_car_backend_port();
+    const char *off_json = "{\"ok\":false,\"installed\":false,\"msg\":\"未检测到语音控车模块（VW_VoiceClimate :6001 未运行）\"}";
+    if (port <= 0) {
+        send_resp(cfd, is_soft_offline ? 200 : 503, is_soft_offline ? "OK" : "Service Unavailable",
+                  "application/json; charset=utf-8", off_json, strlen(off_json));
+        return;
+    }
+
+    uint64_t timeout_ms = get_car_backend_timeout_ms();
+    uint64_t start_ms = diag_mono_ms();
+    uint64_t deadline = start_ms + timeout_ms;
+    int sfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sfd < 0) {
+        send_resp(cfd, 503, "Service Unavailable", "application/json; charset=utf-8", off_json, strlen(off_json));
+        return;
+    }
+    set_fd_nonblock(sfd);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons((uint16_t)port);
+
+    int crc = connect(sfd, (struct sockaddr *)&sa, sizeof(sa));
+    if (crc < 0) {
+        if (errno != EINPROGRESS) {
+            close(sfd);
+            send_resp(cfd, is_soft_offline ? 200 : 503, is_soft_offline ? "OK" : "Service Unavailable",
+                      "application/json; charset=utf-8", off_json, strlen(off_json));
+            return;
+        }
+        int conn_ms = (timeout_ms < 400ULL) ? (int)timeout_ms : 400;
+        struct pollfd pfd;
+        pfd.fd = sfd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, conn_ms);
+        if (pr <= 0) {
+            close(sfd);
+            const char *to_json = "{\"ok\":false,\"installed\":true,\"timeout\":true,\"msg\":\"控车服务连接超时，请稍后再试\"}";
+            send_resp(cfd, 504, "Gateway Timeout", "application/json; charset=utf-8", to_json, strlen(to_json));
+            return;
+        }
+        int so_err = 0;
+        socklen_t slen = sizeof(so_err);
+        if (getsockopt(sfd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
+            close(sfd);
+            send_resp(cfd, is_soft_offline ? 200 : 503, is_soft_offline ? "OK" : "Service Unavailable",
+                      "application/json; charset=utf-8", off_json, strlen(off_json));
+            return;
+        }
+    }
+
+    char up_req[1280];
+    size_t uhl;
+    if (up_blen > 0 || strcmp(up_method, "POST") == 0) {
+        uhl = clamp_snprintf(snprintf(up_req, sizeof(up_req),
+            "%s %s HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Content-Type: %s\r\n"
+            "Content-Length: %lu\r\n"
+            "Connection: close\r\n\r\n",
+            up_method, up_path, port,
+            up_ctype[0] ? up_ctype : "application/json; charset=utf-8",
+            (unsigned long)up_blen), sizeof(up_req));
+    } else {
+        uhl = clamp_snprintf(snprintf(up_req, sizeof(up_req),
+            "%s %s HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Connection: close\r\n\r\n",
+            up_method, up_path, port), sizeof(up_req));
+    }
+    if (uhl == 0 || send_all_bounded(sfd, up_req, uhl, 400ULL) != 0 ||
+        (up_blen > 0 && send_all_bounded(sfd, up_body, up_blen, 400ULL) != 0)) {
+        close(sfd);
+        const char *to_json = "{\"ok\":false,\"installed\":true,\"timeout\":true,\"msg\":\"向控车服务发送指令失败或超时\"}";
+        send_resp(cfd, 504, "Gateway Timeout", "application/json; charset=utf-8", to_json, strlen(to_json));
+        return;
+    }
+
+    size_t max_buf = is_shortcut ? 262144u : 65536u;
+    char *rbuf = (char *)malloc(max_buf);
+    if (!rbuf) {
+        close(sfd);
+        send_json(cfd, 500, 0, "内存不足");
+        return;
+    }
+    size_t rgot = 0;
+    char *rh_end = NULL;
+    size_t rh_len = 0;
+    int has_rclen = 0;
+    size_t rclen = 0;
+    int timed_out = 0;
+    while (rgot + 1 < max_buf) {
+        ssize_t r = recv_bounded(sfd, rbuf + rgot, max_buf - 1 - rgot, deadline);
+        if (r < 0) {
+            if (errno == ETIMEDOUT) timed_out = 1;
+            break;
+        }
+        if (r == 0) break;
+        rgot += (size_t)r;
+        if (!rh_end) {
+            rbuf[rgot] = '\0';
+            rh_end = strstr(rbuf, "\r\n\r\n");
+            if (rh_end) {
+                rh_len = (size_t)(rh_end - rbuf) + 4;
+                const char *hp = rbuf;
+                while (hp < rh_end) {
+                    if (strncasecmp(hp, "Content-Length:", 15) == 0) {
+                        rclen = (size_t)strtoul(hp + 15, NULL, 10);
+                        has_rclen = 1;
+                        break;
+                    }
+                    const char *nl = strstr(hp, "\r\n");
+                    if (!nl) break;
+                    hp = nl + 2;
+                }
+            }
+        }
+        if (rh_end && has_rclen && rgot >= rh_len + rclen) break;
+    }
+    close(sfd);
+
+    if (timed_out && (!rh_end || (has_rclen && rgot < rh_len + rclen))) {
+        free(rbuf);
+        const char *to_json = "{\"ok\":false,\"installed\":true,\"timeout\":true,\"msg\":\"控车服务响应超时，请稍后再试\"}";
+        send_resp(cfd, 504, "Gateway Timeout", "application/json; charset=utf-8", to_json, strlen(to_json));
+        return;
+    }
+    if (!rh_end) {
+        free(rbuf);
+        const char *bg_json = "{\"ok\":false,\"installed\":true,\"msg\":\"控车服务返回异常\"}";
+        send_resp(cfd, 502, "Bad Gateway", "application/json; charset=utf-8", bg_json, strlen(bg_json));
+        return;
+    }
+
+    int up_code = 200;
+    (void)sscanf(rbuf, "HTTP/%*s %d", &up_code);
+    if (up_code < 100 || up_code > 599) up_code = 502;
+
+    char resp_ct[128], resp_cd[256];
+    header_get(rbuf, rh_end, "Content-Type", resp_ct, sizeof(resp_ct));
+    header_get(rbuf, rh_end, "Content-Disposition", resp_cd, sizeof(resp_cd));
+    if (!resp_ct[0]) snprintf(resp_ct, sizeof(resp_ct), "application/json; charset=utf-8");
+
+    size_t rblen = (rgot > rh_len) ? (rgot - rh_len) : 0;
+    if (has_rclen && rblen > rclen) rblen = rclen;
+    const char *rbody = rbuf + rh_len;
+
+    if (is_shortcut && resp_cd[0]) {
+        char out_hdr[768];
+        size_t ohl = clamp_snprintf(snprintf(out_hdr, sizeof(out_hdr),
+            "HTTP/1.1 %d %s\r\n"
+            "Content-Type: %s\r\n"
+            "Content-Disposition: %s\r\n"
+            "Content-Length: %lu\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n",
+            up_code, http_status_reason(up_code), resp_ct, resp_cd, (unsigned long)rblen), sizeof(out_hdr));
+        if (ohl > 0 && send_all_bounded(cfd, out_hdr, ohl, 5000ULL) == 0 && rblen > 0 && strcmp(method, "HEAD") != 0) {
+            send_all_bounded(cfd, rbody, rblen, 15000ULL);
+        }
+    } else if (strcmp(method, "HEAD") == 0) {
+        send_resp(cfd, up_code, http_status_reason(up_code), resp_ct, "", 0);
+    } else {
+        send_resp(cfd, up_code, http_status_reason(up_code), resp_ct, rbody, rblen);
+    }
+    free(rbuf);
 }
 
 static int has_confirm_parked(const char *req, const char *hdr_end, const char *form_or_query) {
@@ -3058,6 +3462,13 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
     req[got] = '\0';
     const char *body = req + hdr_len;
 
+    /* 统一入口控车内部反代（/api/car/ -> 127.0.0.1:6001）：已过 web.pin 鉴权，允许行车中供副驾/车主调空调座椅等，
+     * 写操作在 handle_car_proxy 内强制校 X-Requested-With；其余系统/皮肤/OTA 路由保持严格行车只读锁。 */
+    if (strncmp(target, "/api/car/", 9) == 0) {
+        handle_car_proxy(cfd, method, target, query, req, hdr_end, body, clen);
+        return g_conn_keepalive;
+    }
+
     if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
         if (strcmp(target, "/api/status") == 0) handle_status(cfd, bcm2_ip);
         else if (strcmp(target, "/api/live") == 0) handle_live(cfd);
@@ -3113,9 +3524,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                              strcmp(name, "radar_360_on") == 0);
             if (!is_popup && !is_flash_ab && !is_assist &&
                 strcmp(name, "disable") != 0 &&
-                strcmp(name, "zoom_flip") != 0 && strcmp(name, "switch_off") != 0 &&
-                strcmp(name, "ud_theme") != 0 && strcmp(name, "siri_short") != 0 &&
-                strcmp(name, "v23_mode") != 0 &&
+                strcmp(name, "siri_short") != 0 &&
+                strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_idle") != 0 &&
+                strcmp(name, "dash_overlay") != 0 && strcmp(name, "dash_overlay_native") != 0 &&
+                strcmp(name, "offroad_auto") != 0 &&
                 strcmp(name, "safe_mode") != 0) {
                 send_json(cfd, 400, 0, "不支持的开关");
                 return g_conn_keepalive;
@@ -3127,25 +3539,103 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 send_json(cfd, 500, 0, "开关路径过长");
                 return g_conn_keepalive;
             }
+            int want_on = (atoi(val) != 0);
+            int is_v23_idle = (strcmp(name, "v23_idle") == 0);
+            int is_dash_overlay = (strcmp(name, "dash_overlay") == 0);
+            int is_dash_overlay_native = (strcmp(name, "dash_overlay_native") == 0);
+            int is_offroad_auto = (strcmp(name, "offroad_auto") == 0);
+            int auto_enabled_v23 = 0;
+            int auto_enabled_overlay = 0;
             mount_app_rw();
             int ok = 0;
-            if (atoi(val)) {
+            if (want_on) {
                 (void)mkdir(base_dir, 0755);
                 int tf = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
                 if (tf >= 0) { close(tf); ok = 1; }
+                /* Issue #32 防呆：开启 v23_idle 但 v23_mode 尚未开启时，在同一可写窗口顺手联动开启 v23_mode */
+                if (ok && is_v23_idle) {
+                    char v23_path[384];
+                    int vn = snprintf(v23_path, sizeof(v23_path), "%s/v23_mode", base_dir);
+                    if (vn > 0 && (size_t)vn < sizeof(v23_path) && !file_exists(v23_path)) {
+                        int vf = open(v23_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        if (vf >= 0) {
+                            close(vf);
+                            auto_enabled_v23 = 1;
+                        }
+                    }
+                }
+                /* 开启 dash_overlay_native 但 dash_overlay 尚未开启时，同一可写窗口联动开启 dash_overlay */
+                if (ok && is_dash_overlay_native) {
+                    char ov_path[384];
+                    int on = snprintf(ov_path, sizeof(ov_path), "%s/dash_overlay", base_dir);
+                    if (on > 0 && (size_t)on < sizeof(ov_path) && !file_exists(ov_path)) {
+                        int ofd = open(ov_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        if (ofd >= 0) {
+                            close(ofd);
+                            auto_enabled_overlay = 1;
+                        }
+                    }
+                }
             } else {
                 ok = (unlink(path) == 0 || errno == ENOENT);
+                /* v24.3.3 OTA 平滑迁移闭环：关闭 v23_idle 时顺手清除可能残留的旧版 gles60_mode，防止下次开机误迁回 */
+                if (ok && is_v23_idle) {
+                    char old_g60[384];
+                    int gn = snprintf(old_g60, sizeof(old_g60), "%s/gles60_mode", base_dir);
+                    if (gn > 0 && (size_t)gn < sizeof(old_g60)) unlink(old_g60);
+                }
             }
             mount_app_ro();
-            if (ok && strcmp(name, "v23_mode") == 0 && !g_dry_test) {
+            if (ok && (strcmp(name, "v23_mode") == 0 || auto_enabled_v23) && !g_dry_test) {
                 unlink("/tmp/v23_fallback_v22");
                 unlink("/tmp/v23_theme_loading");
-                run_const_cmd("slay -f cl_render >/dev/null 2>&1");
+                /* 仅在开启 v23_mode、联动开启或 CarPlay 投屏流活跃时立刻重启 cl_render；
+                 * 无流待机皮肤态关闭 v23_mode 时交由 clusterd 0.5s 内优雅停进程并切回原车 33，避免误触发保险丝或黑屏 */
+                int cp_live = 0;
+                FILE *cfp = fopen("/tmp/cluster_cp_active", "r");
+                if (cfp) { cp_live = (fgetc(cfp) == '1'); fclose(cfp); }
+                if (want_on || auto_enabled_v23 || cp_live) {
+                    run_const_cmd("slay -f cl_render >/dev/null 2>&1");
+                }
+            } else if (ok && is_v23_idle && want_on && !g_dry_test) {
+                unlink("/tmp/v23_fallback_v22");
+                unlink("/tmp/v23_theme_loading");
+            } else if (ok && (is_dash_overlay || is_dash_overlay_native) && want_on && !g_dry_test) {
+                unlink("/tmp/dash_overlay_fused");
+            } else if (ok && is_offroad_auto && want_on && !g_dry_test) {
+                unlink("/tmp/offroad_fused");
+                unlink("/tmp/offroad_dismiss");
             }
-            const char *ok_msg = is_flash_ab ? "开关已更新，请点「软重启车机」生效" :
-                                 (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" :
-                                 (is_assist ? "开关已更新（下次冷启或约 5 秒内生效，无对应硬件自动跳过）" : "开关已更新"));
-            send_json(cfd, ok ? 200 : 500, ok, ok ? ok_msg : "开关写入失败");
+            if (ok && is_v23_idle) {
+                const char *jb = want_on
+                    ? (auto_enabled_v23
+                        ? "{\"ok\":true,\"auto_enabled_v23\":true,\"msg\":\"开关已更新（已自动联动开启 v23 皮肤引擎，无 CarPlay 地图流时约 2 秒切入待机皮肤）\"}"
+                        : "{\"ok\":true,\"auto_enabled_v23\":false,\"msg\":\"开关已更新（未连 CarPlay 或单屏盒子连接时约 2 秒自动切入待机皮肤）\"}")
+                    : "{\"ok\":true,\"auto_enabled_v23\":false,\"msg\":\"开关已更新（无 CarPlay 地图流时约 1 秒退回原车地图或透明信息框）\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            } else if (ok && is_dash_overlay_native) {
+                const char *jb = want_on
+                    ? (auto_enabled_overlay
+                        ? "{\"ok\":true,\"auto_enabled_dash_overlay\":true,\"msg\":\"开关已更新（已自动联动开启透明信息框；连 CarPlay 双击 OK 切原车地图将透明叠框，切换约有 1.5～2 秒延迟）\"}"
+                        : "{\"ok\":true,\"auto_enabled_dash_overlay\":false,\"msg\":\"开关已更新（连 CarPlay 双击 OK 切原车地图将透明叠框，切换约有 1.5～2 秒延迟）\"}")
+                    : "{\"ok\":true,\"auto_enabled_dash_overlay\":false,\"msg\":\"开关已更新（连 CarPlay 双击 OK 切原车地图恢复 0.3 秒极速纯原车地图）\"}";
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
+            } else if (ok && is_dash_overlay) {
+                const char *msg = want_on
+                    ? "开关已更新（未连 CarPlay 且未开待机皮肤时约 2 秒在原车地图上叠加左右信息框）"
+                    : "开关已更新（未连 CarPlay 时约 1 秒恢复纯原车地图）";
+                send_json(cfd, 200, 1, msg);
+            } else if (ok && is_offroad_auto) {
+                const char *msg = want_on
+                    ? "开关已更新（旋钮切越野/雪地/沙地/砾石模式时自动展开全屏越野仪表；停车可点「立即预览越野仪表」体验）"
+                    : "开关已更新（切越野驾驶模式时不再自动展开全屏越野仪表）";
+                send_json(cfd, 200, 1, msg);
+            } else {
+                const char *ok_msg = is_flash_ab ? "开关已更新，请点「软重启车机」生效" :
+                                     (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" :
+                                     (is_assist ? "开关已更新（下次冷启或约 5 秒内生效，无对应硬件自动跳过）" : "开关已更新"));
+                send_json(cfd, ok ? 200 : 500, ok, ok ? ok_msg : "开关写入失败");
+            }
         } else if (strcmp(target, "/api/theme/select") == 0) {
             static unsigned int s_theme_sel_seq = 0;
             char act[24], idx_s[16];
@@ -3269,9 +3759,25 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 } else {
                     send_json(cfd, 500, 0, "关闭开机自动连热点开关失败");
                 }
+            } else if (strcmp(act, "offroad_preview_on") == 0) {
+                if (!g_dry_test || getenv("NETD_OFFROAD_FORCE_PATH") != NULL) {
+                    if (!g_dry_test) {
+                        unlink("/tmp/offroad_fused");
+                        unlink("/tmp/offroad_dismiss");
+                    }
+                    (void)write_tmp_file_inplace(get_offroad_force_path(), "1\n", 2, 0666);
+                }
+                send_json(cfd, 200, 1, "已开启全屏越野仪表预览（约 1 秒显示；再次点击或方向盘双击 OK 退出）");
+            } else if (strcmp(act, "offroad_preview_off") == 0) {
+                if (!g_dry_test || getenv("NETD_OFFROAD_FORCE_PATH") != NULL) {
+                    unlink(get_offroad_force_path());
+                }
+                send_json(cfd, 200, 1, "已退出全屏越野仪表预览");
             } else if (strcmp(act, "restart_render") == 0) {
                 if (!g_dry_test) {
                     unlink("/tmp/cl_render_fused");
+                    unlink("/tmp/dash_overlay_fused");
+                    unlink("/tmp/offroad_fused");
                     unlink("/tmp/v23_fallback_v22");
                     unlink("/tmp/v23_theme_loading");
                     run_const_cmd("slay -f cl_render >/dev/null 2>&1");
@@ -3286,6 +3792,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     unlink("/tmp/vw_dio_safe_mode");
                     unlink("/tmp/vw_cluster_safe_mode");
                     unlink("/tmp/cl_render_fused");
+                    unlink("/tmp/dash_overlay_fused");
+                    unlink("/tmp/offroad_fused");
                     unlink("/tmp/v23_fallback_v22");
                     unlink("/tmp/v23_theme_loading");
                     mount_app_rw();
@@ -4066,6 +4574,10 @@ int main(void) {
         nlog("web.pin missing on boot: generated random 6-digit setup PIN (displayed on cluster screen until first login)");
     } else if (pin_init_rc < 0) {
         nlog("WARNING: web.pin missing and could not be created; HTTP /api/ remains fail-closed (503)");
+    }
+
+    if (!g_dry_test) {
+        (void)migrate_retired_flags_on_boot();
     }
 
     uint32_t cur_ip0 = 0, cur_ip2 = 0;
