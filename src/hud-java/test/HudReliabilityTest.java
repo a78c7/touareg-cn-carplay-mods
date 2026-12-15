@@ -13,7 +13,8 @@ import org.osgi.framework.ServiceReference;
 
 // Only shadows the UDP/file transport on the test class path.
 final class UdpBridge {
-    static String line;
+    static String line, command;
+    static void sendCmd(String s) { command = s; }
     static boolean isShmPresent() { return true; }
     static boolean sendDash(long n, String value) { line = value; return true; }
     static boolean writeFallbackFile(String path, String value) { throw new AssertionError(path); }
@@ -221,6 +222,7 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         check(Rebind.resumeDisplay() && shows == 1 && lastDisplay == 33, "latest display only");
         check(!Rebind.resumeDisplay() && shows == 1 && !Rebind.toggleRequested, "no repeat");
     }
+    public interface ZoomApi { void incrementZoomIndex(); }
     public static void main(String[] args) throws Throwable {
         Log.setAsyncMode(true);
         MonoTick.ticks = 100;
@@ -241,6 +243,30 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         check(opens == 0 && closes == 0, "never close a new native view");
         radar();
         display();
+        check(Rebind.rebind("idle58,33") && Rebind.idleMode, "idle handoff");
+        check(Rebind.nativeReplacedIdle(new int[] {33}), "idle yields to factory");
+        check(!Rebind.nativeReplacedIdle(new int[] {58,33}), "idle acknowledged");
+        Rebind.userNative = true;
+        Rebind.restoreCarPlayOnNavStart();
+        check(!Rebind.toggleRequested, "no restoration from navigation alone");
+        check(Rebind.rebind("idle58,33") && Rebind.userNative, "stale idle cannot steal focus");
+        Rebind.userNative = false;
+        check(Rebind.rebind("hold58,33") && !Rebind.idleMode, "live video takes over");
+        check(!Rebind.nativeReplacedIdle(new int[] {33}), "live not idle");
+        NavZoom.wrap(fake, ZoomApi.class);
+        NavZoom.zoomPreferred = true;
+        Method inc = ZoomApi.class.getMethod("incrementZoomIndex");
+        NavZoom.activeInstance.invoke(null, inc, null);
+        check("zoomout 1".equals(UdpBridge.command), "up zoom dispatched");
+        UdpBridge.command = null;
+        NavZoom.activeInstance.invoke(null, inc, null);
+        check(UdpBridge.command == null, "no duplicate zoom");
+        NavZoom.clearInstance();
+        NavZoom.zoomPreferred = false;
+        Rebind.userNative = true;
+        Rebind.restoreCarPlayOnNavStart();
+        check(Rebind.toggleRequested, "real stream auto restore unchanged");
+        Rebind.userNative = Rebind.toggleRequested = false;
         Dash.shutdown();
         check(!UdpBridge.line.contains("spd=") && !UdpBridge.line.contains("gm="), "withdraw on unsubscribe");
         System.out.println("HudReliabilityTest: PASS (" + assertions + " assertions)");

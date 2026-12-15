@@ -438,6 +438,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
       </div>
       <div class="sec-label">其他扩展与弹窗修复</div>
       <div class="feat-grid" id="featsExtra"></div>
+      <div id="lifeChoice" hidden>
+        <label class="switch"><input type="checkbox" id="lifekeep"> <span>有线 CarLife 保留商改画面，仅补导航（试验）</span></label>
+        <p class="hint">仅限已改 1680×760 的已知版本，需同时或此前安装「导航上 HUD」。匹配失败会停止该模块安装，原厂车请勿勾选。</p>
+      </div>
     </section>
   </div>
 
@@ -507,7 +511,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
 
             <div class="subcard">
               <h3>方向盘按键与仪表扩展</h3>
-              <p class="hint" style="margin-top:2px">方向盘按键已统一为唯一默认（无需配置）：<b>上下键（▲/▼）直接切换自定义皮肤 · 双击 OK 键 0 延迟切换原车地图</b>（越野仪表下双击 OK 退回地图，切回原车地图后上下键照常缩放原车地图）。</p>
+              <label class="switch"><input type="checkbox" id="keyszoom"> <span>方向盘上下键改为缩放 CarPlay 地图</span></label>
+              <p class="hint">默认上下键切皮肤。改为缩放后，需地图应用支持，自动导航可能重新调整比例。双击 OK 始终切换原车地图或退出自动越野页。</p>
+              <label class="switch"><input type="checkbox" id="hideoffroad"> <span>手动切皮肤时跳过越野仪表</span></label>
+              <p class="hint">不影响越野模式自动展开。只有一套皮肤时上下切换不会改变画面。</p>
               <div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
                 <label class="switch"><input type="checkbox" id="dashoverlay"> <span>未连 CarPlay 时原车地图透明叠加信息框（dash_overlay）</span></label>
                 <p class="hint" style="margin-top:3px">未连 CarPlay 时在原车仪表地图上透明浮显左右 52 项真车信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常；若同时开待机皮肤则待机皮肤优先）。</p>
@@ -895,6 +902,8 @@ function featCardHtml(f){
 }
 
 function renderFeats(){
+  $('lifeChoice').hidden = sel.carlife !== 'install';
+  $('lifekeep').checked = !!dash.life_keep;
   const core = S.features.filter(f => CORE_IDS.includes(f.id));
   const extra = S.features.filter(f => !CORE_IDS.includes(f.id));
   $('featsCore').innerHTML = core.map(featCardHtml).join('');
@@ -998,7 +1007,7 @@ function renderCockpitMeta(){
   if (clusterOn && dash.dash_overlay) b.push('<span class="fbadge on">✓ 原车地图透明信息框</span>');
   if (clusterOn && dash.dash_overlay_native) b.push('<span class="fbadge on">✓ 连CarPlay切原车也叠框</span>');
   if (clusterOn && dash.offroad_auto !== false) b.push('<span class="fbadge on">✓ 全屏越野仪表</span>');
-  if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ 全屏 CarLife</span>');
+  if (sel.carlife === 'install') b.push('<span class="fbadge on">✓ '+(dash.life_keep?'CarLife 保留商改':'全屏 CarLife')+'</span>');
   if (sel.voice === 'install') b.push('<span class="fbadge on">✓ Siri/家庭控车 (99槽)</span>');
   else if (sel.voice === 'uninstall') b.push('<span class="fbadge bad">✕ 卸载 Siri/家庭控车</span>');
   if (clusterOn && v23Cfg.ultraSkin) b.push('<span class="fbadge on">✨ Ultra 双主题大字皮肤</span>');
@@ -1072,6 +1081,8 @@ function renderDash(){
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
   $('dashoverlay').checked = !!dash.dash_overlay;
   $('dashoverlaynative').checked = !!dash.dash_overlay_native;
+  $('keyszoom').checked = !!dash.keys_zoom;
+  $('hideoffroad').checked = !!dash.hide_offroad;
   $('offroadauto').checked = dash.offroad_auto !== false;
   updateCarUpUi();
   applyCockpitMapTheme();
@@ -1291,6 +1302,9 @@ $('dashoverlaynative').addEventListener('change', e => {
   }
   renderCockpitMeta(); renderSummary();
 });
+for (const [id,key] of [['keyszoom','keys_zoom'],['hideoffroad','hide_offroad'],['lifekeep','life_keep']]) {
+  $(id).addEventListener('change',e=>{dash[key]=e.target.checked;renderSummary();renderCockpitMeta();});
+}
 $('offroadauto').addEventListener('change', e => {
   dash.offroad_auto = e.target.checked;
   renderCockpitMeta(); renderSummary();
@@ -1423,7 +1437,7 @@ $('save').addEventListener('click', async () => {
   try {
     const r = await api('/api/apply', {
       features: sel,
-      dash: {show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on, radar_360_on: !!dash.radar_360_on, dash_overlay: !!dash.dash_overlay, dash_overlay_native: !!dash.dash_overlay_native, offroad_auto: dash.offroad_auto !== false},
+      dash: {keys_zoom: !!dash.keys_zoom, hide_offroad: !!dash.hide_offroad, life_keep: !!dash.life_keep, show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on, radar_360_on: !!dash.radar_360_on, dash_overlay: !!dash.dash_overlay, dash_overlay_native: !!dash.dash_overlay_native, offroad_auto: dash.offroad_auto !== false},
       v23: {enabled: !!v23Cfg.enabled, idle: !!v23Cfg.idle, vinylSkin: !!v23Cfg.vinylSkin, ultraSkin: !!v23Cfg.ultraSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });

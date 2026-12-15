@@ -269,6 +269,15 @@ func TestShopPreflightReadonlyCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("isolated_public_file", func(t *testing.T) {
+		out := runCase(t, func(appRoot, otaRoot string) {
+			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "servicemgrmibhigh"), elfStub, 0755)
+			_ = os.WriteFile(filepath.Join(otaRoot, "challenge.pub"), []byte("pub"), 0644)
+		})
+		if strings.Contains(out, "WARN:") || !strings.Contains(out, "INFO: standalone challenge.pub") {
+			t.Fatal(out)
+		}
+	})
 	t.Run("modkit_clean", func(t *testing.T) {
 		out := runCase(t, func(appRoot, _ string) {
 			_ = os.WriteFile(filepath.Join(appRoot, "eso", "bin", "servicemgrmibhigh"), []byte("#!/bin/ksh\n/mnt/ota/modkit/modkit_persist.sh &\n"), 0o755)

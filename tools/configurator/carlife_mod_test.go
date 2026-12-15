@@ -151,3 +151,28 @@ func TestCarLifeModLifecycleAndCarPlayCoexistence(t *testing.T) {
 		t.Fatalf("expected Mods/VW_FullScreenCarLife removed after CLI --skip carlife, err=%v", err)
 	}
 }
+
+func TestOwnerOptions(t *testing.T) {
+	p := pkg{Root: makeFakeUSB(t)}
+	r := applyReq{Features: allSkipFeatures(), Dash: defaultDash()}
+	r.Features["hud"] = "install"
+	r.Features["cluster"] = "install"
+	r.Features["carlife"] = "install"
+	for _, v := range []bool{false, true, false} {
+		r.Dash.KeysZoom = v
+		r.Dash.HideOffroad = v
+		r.Dash.LifeKeep = v
+		if _, _, err := p.apply(r); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := p.readDash()
+		if d.KeysZoom != v || d.HideOffroad != v || d.LifeKeep != v {
+			t.Fatalf("USB roundtrip %v failed", v)
+		}
+		for _, k := range []string{"keys_zoom", "hide_offroad"} {
+			if isFile(p.optionPath("VW_HUD_3_CarPlayCluster", k+"_off")) == v {
+				t.Fatalf("wrong %s markers", k)
+			}
+		}
+	}
+}

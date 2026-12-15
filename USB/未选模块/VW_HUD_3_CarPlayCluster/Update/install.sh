@@ -116,7 +116,15 @@ fi
 # Unified steering-wheel keys (up/down = switch custom theme, double-tap OK = instant map switch / dismiss offroad):
 # clean up legacy switch_off / ud_theme / zoom_flip flags so older installs never block OK map switch.
 rm -f $D/switch_off $D/ud_theme $D/zoom_flip || cluster_failed settings
-echo "keys: unified (up/down=theme, double-OK=map; legacy switch_off/ud_theme/zoom_flip cleaned)"
+for option in keys_zoom hide_offroad; do
+    if [ -f "$MOD_PATH/$option" ] && [ -f "$MOD_PATH/${option}_off" ]; then
+        cluster_failed settings
+    elif [ -f "$MOD_PATH/$option" ]; then
+        : > "$D/$option" && chmod 644 "$D/$option" || cluster_failed settings
+    elif [ -f "$MOD_PATH/${option}_off" ] || [ "$HAD_CLUSTER" = "0" ]; then
+        rm -f "$D/$option" || cluster_failed settings
+    fi
+done
 # v25.0 OEM convenience flags (all default OFF; preserve existing head-unit settings when USB omits explicit markers)
 if [[ -f $MOD_PATH/auto_ss_off ]]; then
     : > $D/auto_ss_off && chmod 644 $D/auto_ss_off || cluster_failed settings

@@ -48,6 +48,8 @@ final class NavZoom implements InvocationHandler {
 
     final Object delegate;
     private long lastUdThemeAt;
+    static volatile boolean zoomPreferred;
+    private static final File ZOOM_PREF = new File("/mnt/app/eso/bin/apps/cluster/keys_zoom");
     private int themeSeq;
     private int offroadDismissSeq;
 
@@ -76,6 +78,7 @@ final class NavZoom implements InvocationHandler {
     /** 由 vwcn-svc 周期刷新 /mnt/app 下的 Flash 状态缓存。 */
     static void refreshConfig() {
         cfgV23Flash = V23_MODE.exists();
+        zoomPreferred = ZOOM_PREF.exists();
     }
 
     /** 仅当 CarPlay 仪表/待机皮肤在位时接管上下键；原车地图及透明叠加（overlayMode）必须原样透传给原车地图。 */
@@ -141,19 +144,24 @@ final class NavZoom implements InvocationHandler {
         }
     }
 
-    /** 方向盘上下键（▲/▼）直接切皮肤（CarPlay 仪表在位时永久接管；300ms 防抖并吞掉伴随的 deactivateAutozoom）。 */
+    /** 方向盘上下键（▲/▼）直接切皮肤（默认切皮肤，可选缩放地图；300ms 防抖并吞掉伴随的 deactivateAutozoom）。 */
     private void handleClusterUpDownKey(int step) {
         long now = MonoTick.nowMs();
         boolean fire = false;
         synchronized (this) {
             pendingDeactAt = 0L; // 吞掉按完上下键后原车紧跟的 deactivateAutozoom，绝不误计 OK 按键
-            if (isV23Active()
+            if ((isV23Active() || zoomPreferred)
                 && (lastUdThemeAt == 0L || (now - lastUdThemeAt) >= UD_THEME_DEBOUNCE_MS)) {
                 lastUdThemeAt = now;
                 fire = true;
             }
         }
         if (fire) {
+            if (zoomPreferred && !Rebind.idleMode && !new File(OFFROAD_SHOWN).exists()) {
+                if (isCarPlayHeld() && !Rebind.isDisplay4Protected())
+                    UdpBridge.sendCmd(step > 0 ? "zoomout 1" : "zoomin 1");
+                return;
+            }
             String dir = (step > 0) ? "next" : "prev";
             String src = (step > 0) ? "inc" : "dec";
             fireV23ThemeStep(dir, "theme-ud: " + src);

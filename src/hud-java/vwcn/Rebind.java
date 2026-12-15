@@ -46,6 +46,11 @@ public final class Rebind implements Runnable {
     static volatile int[] hold;
     static volatile int[] streamHold;
     static volatile boolean overlayMode;
+    // Idle has a manual return target, but no live phone video to restore.
+    static volatile boolean idleMode;
+    static boolean nativeReplacedIdle(int[] ids) {
+        return idleMode && ids != null && ids.length == 1 && ids[0] == DISP;
+    }
     static volatile boolean userNative;
     static volatile boolean toggleRequested;
     static final long HOLD_FALLBACK_MS = 5000L;
@@ -185,6 +190,15 @@ public final class Rebind implements Runnable {
                                 if (h != null) {
                                     synchronized (RESTORE_LOCK) {
                                         if (hold == h) {
+                                            if (nativeReplacedIdle(ids) && !isDisplay4Protected()) {
+                                                // The OEM page has already taken over. Do not send another display request.
+                                                hold = null;
+                                                userNative = true;
+                                                restoreNeeded = false;
+                                                restoreFromCtx = false;
+                                                toggleRequested = false;
+                                                return null;
+                                            }
                                             restoreNeeded = !isActivePrefix(ids, h);
                                             lastSeenCluster = restoreNeeded ? list(ids) : null;
                                             restoreFromCtx = false;
@@ -261,7 +275,7 @@ public final class Rebind implements Runnable {
     }
 
     static void restoreCarPlayOnNavStart() {
-        if (userNative && streamHold != null) {
+        if (!idleMode && userNative && streamHold != null) {
             Log.log("switch: new CarPlay guidance started -> auto restore CarPlay map");
             toggleRequested = true;
         }
@@ -308,7 +322,7 @@ public final class Rebind implements Runnable {
                 int r = lastHoldRate >= 10 ? lastHoldRate : 30;
                 // v25.0: 已彻底移除退役的 vis0，永不使原车地图状态机卡死 inst=1
                 Log.log("switch: native -> CarPlay map " + list(sh) + " rate" + r);
-                rebind("hold" + csv(sh) + ";rate" + r + ";st");
+                rebind((idleMode ? "idle" : "hold") + csv(sh) + ";rate" + r + ";st");
             }
         }
     }
@@ -440,7 +454,9 @@ public final class Rebind implements Runnable {
                     Thread.sleep(400L);
                     continue;
                 }
-                if (g.startsWith("hold")) {
+                if (g.startsWith("hold") || g.startsWith("idle")) {
+                    if (g.startsWith("idle") && userNative) return true;
+                    idleMode = g.startsWith("idle");
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(4));
                     streamHold = parsed;
@@ -510,6 +526,7 @@ public final class Rebind implements Runnable {
                 if (g.startsWith("overlay")) {
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(7));
+                    idleMode = false;
                     streamHold = null;
                     overlayMode = true;
                     userNative = false;
@@ -528,6 +545,7 @@ public final class Rebind implements Runnable {
                 }
                 if (g.equals("unhold")) {
                     hold = null;
+                    idleMode = false;
                     streamHold = null;
                     overlayMode = false;
                     userNative = false;
@@ -661,7 +679,7 @@ public final class Rebind implements Runnable {
                         lastAssertMono = now;
                         lastHoldMono = now;
                         try {
-                            if (showClusterDisplayables(h)) {
+                            if (!idleMode && showClusterDisplayables(h)) {
                                 Log.log("rebind: restored display " + CLUSTER_DISPLAY + " -> " + list(h)
                                     + (prev != null ? " (was " + prev + ")" : ""));
                             }
@@ -676,7 +694,7 @@ public final class Rebind implements Runnable {
                         lastAssertMono = now;
                         fallbackHoldCnt++;
                         try {
-                            if (showClusterDisplayables(h)) {
+                            if (!idleMode && showClusterDisplayables(h)) {
                                 if (fallbackHoldCnt <= 5 || (fallbackHoldCnt % 12) == 0) {
                                     Log.log("rebind: fallback hold #" + fallbackHoldCnt + " -> " + list(h));
                                 }

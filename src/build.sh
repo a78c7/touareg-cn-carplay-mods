@@ -68,7 +68,7 @@ arm-linux-gnueabi-strip out/clusterd
 #    stub libraries with the same soname (do NOT use --unresolved-symbols=ignore-all, that crashes).
 QJS_CF="--target=armv7a-none-eabi -mfloat-abi=softfp -mfpu=neon -mthumb -fPIC -Os -fwrapv -DNDEBUG -DQJS_NO_ATOMICS -DCONFIG_VERSION=\"2026-06-04\" -D__QNX__ -D__QNXNTO__ -D__ARM__ -D__LITTLEENDIAN__ -nostdinc -Icl_render/qnx_math_clean -Icommon -Icl_render/quickjs -isystem $(clang -print-resource-dir)/include -isystem $SCREEN_INC -isystem $QNX_TARGET/usr/include -fno-stack-protector -Wno-format -w"
 for f in quickjs dtoa libregexp libunicode cutils; do
-    clang $QJS_CF -c cl_render/quickjs/$f.c -o out/qjs_$f.o
+    clang $QJS_CF -include cl_render/qnx_math_clean/qjs_malloc.h -c cl_render/quickjs/$f.c -o out/qjs_$f.o
 done
 clang $CF -Wall -Wextra -DNDEBUG -DQJS_NO_ATOMICS -Icl_render/qnx_math_clean -DUSE_DASH -Icl_render -include cl_render/glchar.h -c cl_render/cluster.c -o out/cluster.o
 clang $CF -Wall -Wextra -fvisibility=hidden -c cl_render/shim.c -o out/shim.o

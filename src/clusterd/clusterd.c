@@ -600,6 +600,8 @@ int main(int argc, char **argv) {
      * 防止 MH2p displaymanager 对同列表 [58,33] 不重新解析新建窗口 58 导致新画面被原车地图 33 盖住。 */
     char rebind_show_seq[80];
     snprintf(rebind_show_seq, sizeof rebind_show_seq, "unhold;33;hold%s,33;%s;st", did, disp_rate);
+    char idle_seq[64];
+    snprintf(idle_seq, sizeof idle_seq, "idle%s,33;%s;st", did, disp_rate);
     char overlay_seq[64];
     snprintf(overlay_seq, sizeof overlay_seq, "unhold;33;vis1;overlay%s,33;rate10;st", did);
     char native_overlay_seq[64];
@@ -1027,7 +1029,7 @@ int main(int argc, char **argv) {
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
-                    if (strcmp(did, "33") != 0) { rebind(display_held ? rebind_show_seq : show_seq); display_held = 1; }
+                    if (strcmp(did, "33") != 0) { rebind(idle_seq); display_held = 1; }
                     stage = 2; shown_t = mono_sec();
                     v23_fail_cnt = 0;
                     logm("v23 idle window ready", child);

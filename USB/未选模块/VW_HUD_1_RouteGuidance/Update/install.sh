@@ -96,7 +96,7 @@ preflight_readonly_check() {
         [ -e "$_bin/shadow" ] && ls -l "$_bin/shadow" 2>/dev/null || true
     fi
 
-    if [ -e "$_app/eso/hmi/lsd/.j" ] || [ -e "$_ota/challenge.pub" ] || [ -e "$_bin/autorunner" ]; then
+    if [ -e "$_app/eso/hmi/lsd/.j" ] || [ -e "$_bin/autorunner" ]; then
         _warn=1
         echo "WARN: suspected shop payload/hook files (.j / challenge.pub / autorunner) detected (see Issue #16)"
         [ -e "$_app/eso/hmi/lsd/.j" ] && ls -l "$_app/eso/hmi/lsd/.j" 2>/dev/null || true
@@ -204,6 +204,13 @@ preflight_readonly_check() {
         fi
     fi
 
+    if [ -e "$_ota/challenge.pub" ] && [ ! -e "$_app/eso/hmi/lsd/.j" ] && [ ! -e "$_bin/autorunner" ]; then
+        if [ "$_warn" -eq 0 ]; then
+            echo "INFO: standalone challenge.pub; no other preflight indicators"
+        else
+            echo "WARN: challenge.pub alongside other preflight findings"
+        fi
+    fi
     if [ "$_warn" -eq 0 ]; then
         echo "preflight: clean"
     else

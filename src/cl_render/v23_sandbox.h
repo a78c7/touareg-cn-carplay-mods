@@ -396,8 +396,17 @@ static inline void v23_format_gear(int gm, int gc, char *out, size_t sz) {
     else snprintf(out, sz, "%c", m);
 }
 
+/* Only manual next/prev skip the built-in slot. Numeric selection and automatic display stay intact. */
+static inline int v23_step_theme(int base, int current, int step, int skip_offroad) {
+    if (base < 1) return 0;
+    int count = base + (skip_offroad ? 0 : 1);
+    if (current < 0 || current >= count) return step > 0 ? 0 : count - 1;
+    return (current + count + step) % count;
+}
+
 /* 对齐 Mapper.java / navbox.c / clusterd.c 的 iAP2 ManeuverType 映射 */
 static inline const char *v23_map_turn_type(int mt, int junction, int driving_side) {
+    if (mt < 0 || mt > 53) return "unknown";
     if (junction == 1 || mt == 6 || mt == 7 || mt == 19 || (mt >= 28 && mt <= 46))
         return "roundabout";
     if (mt == 4 || mt == 18 || mt == 26)

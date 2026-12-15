@@ -45,7 +45,34 @@ if [ ! -s "$MEDIA_PATH/smartphone_env.awk" ] ||
 fi
 vh_setup || { echo "abort: vhpatch_carlife cannot run on this unit, nothing touched"; exit 0; }
 
-mkdir -p $MOD_PATH/backup $D
+KEEP=0
+if [ -f "$MOD_PATH/keep_view" ]; then
+    HUD_USB=$MEDIA_PATH/Mods/VW_HUD_2_ClusterNav
+    if [ -f "$HUD_USB/uninstall.txt" ] ||
+       { [ ! -s /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar ] &&
+         [ ! -s "$HUD_USB/Update/VWClusterNav_v6.jar" ]; }; then
+        echo "ERROR: CarLife keep_view requires VW_HUD_2_ClusterNav"
+        vh_cleanup
+        exit 1
+    fi
+    if [ "$(vh_state "$VH")" != unknown ] || ! life_keep_supported; then
+        echo "ERROR: CarLife keep_view needs the known 1680x760 view AND canvas. No changes."
+        vh_cleanup
+        exit 1
+    fi
+    if [ -e "$D" ] && [ ! -f "$D/keep_view" ] &&
+       { [ -e "$PR" ] || [ -e "$D/res.conf" ] || [ -e "$D/disable" ]; }; then
+        echo "ERROR: existing CarLife install needs review before keep_view"
+        vh_cleanup
+        exit 1
+    fi
+    KEEP=1
+elif [ -f "$D/keep_view" ]; then
+    echo "ERROR: CarLife keep_view installed; select it again or uninstall first"
+    vh_cleanup
+    exit 1
+fi
+mkdir -p "$MOD_PATH/backup" "$D" || { vh_cleanup; exit 1; }
 BK_VH=$MOD_PATH/backup/viewhandler_${RELEASE_VERSION}.zip
 BK_INFO=$MOD_PATH/backup/info_${RELEASE_VERSION}.txt
 BK_SI=$MOD_PATH/backup/smartphone_integrator_${RELEASE_VERSION}.json
@@ -54,6 +81,11 @@ BK_SI=$MOD_PATH/backup/smartphone_integrator_${RELEASE_VERSION}.json
 if [ ! -e "$BK_SI" ]; then
     cp -v "$SI" "$BK_SI" || { echo "ERROR: cannot back up shared configuration"; vh_cleanup; exit 1; }
 fi
+if [ "$KEEP" = 1 ]; then
+    echo "CarLife keep_view: verified, preserving viewhandler.zip and info.txt"
+    vh_cleanup
+    echo 1 > "$D/keep_view.new" && chmod 644 "$D/keep_view.new" && mv -f "$D/keep_view.new" "$D/keep_view" || exit 1
+else
 ST=$(vh_state $VH)
 echo "skin3 viewhandler.zip CarLife: $ST"
 $VP probe $VH $P 2>&1 || true
@@ -109,10 +141,14 @@ else
     echo "abort: unexpected info.txt CarLife entries, not touching it"
 fi
 
+fi # normal full-screen mode
+
 # ---- 3. 安装 carlife_probe.so 与默认 res.conf（1664 736 20）----
 cp -v $MOD_PATH/carlife_probe.so $D/carlife_probe.so.new && chmod 755 $D/carlife_probe.so.new && mv -f $D/carlife_probe.so.new $PR || { echo "ERROR: failed to install CarLife library"; exit 1; }
 
-if [[ ! -f $D/res.conf ]]; then
+if [ "$KEEP" = 1 ]; then
+    echo "CarLife: keeping existing resolution and touch parameters"
+elif [[ ! -f $D/res.conf ]]; then
     echo "1664 736 20" > $D/res.conf && chmod 644 $D/res.conf
     echo "res.conf created: 1664 736 20"
 else
@@ -120,7 +156,7 @@ else
 fi
 
 # 清理残留禁用/临时调频标记（默认不启用 bt_audio_lock，保留用户既有选择）
-rm -f $D/disable /tmp/carlife_probe_off /tmp/carlife_fps_req
+if [ "$KEEP" = 0 ]; then rm -f $D/disable /tmp/carlife_probe_off /tmp/carlife_fps_req; fi
 
 mount -uw /mnt/system || { echo "ERROR: cannot mount system writable"; exit 1; }
 cp -v /tmp/si_life.json "$SI.new" && chmod 644 "$SI.new" && mv -f "$SI.new" "$SI" || {
@@ -132,9 +168,9 @@ sync
 if [[ -f /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar ]]; then
     echo "detected VWClusterNav_v6.jar: CarLife HUD & cluster turn card enabled"
 else
-    echo "note: VWClusterNav_v6.jar not found; full-screen/FPS/crash-shield work standalone (install VW_HUD_2_ClusterNav for HUD)"
+    echo "note: VWClusterNav_v6.jar not found yet; navigation requires VW_HUD_2_ClusterNav"
 fi
-echo "note: optional bt_audio_lock is OFF by default (create $D/bt_audio_lock to keep VW BT music while using CarLife nav TTS)"
+[ "$KEEP" = 1 ] || echo "note: optional bt_audio_lock is OFF by default (create $D/bt_audio_lock to keep VW BT music while using CarLife nav TTS)"
 
 sync
 echo "done"

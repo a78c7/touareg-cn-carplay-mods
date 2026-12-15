@@ -223,6 +223,8 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_cmd_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Known aftermarket view. Keep the phone and host display negotiation intact. */
+static int g_keep_view;
 static volatile uint32_t g_win_w = 1673u;
 static volatile uint32_t g_win_h = 748u;
 static volatile uint32_t g_req_w = 1664u;
@@ -311,7 +313,7 @@ static int is_disabled(void) {
 }
 
 static int is_bt_audio_locked(void) {
-    return file_exists(BT_LOCK_PERM) || file_exists(BT_LOCK_TMP);
+    return !g_keep_view && (file_exists(BT_LOCK_PERM) || file_exists(BT_LOCK_TMP));
 }
 
 static void plog(const char *fmt, ...) {
@@ -953,7 +955,7 @@ static void *session_worker_thread(void *arg) {
     /* 1. 编码器稳定后下发真帧率指令 98316 */
     usleep(500000);
     if (g_session_gen != my_gen || is_disabled()) return NULL;
-    if (g_req_fps >= 3u) {
+    if (!g_keep_view && g_req_fps >= 3u) {
         send_fps_change(g_req_fps);
     }
 
@@ -977,7 +979,7 @@ static void *session_worker_thread(void *arg) {
 
     /* 3. 若首轮仍被降档则补发一次无痛二次初始化 */
     usleep(1200000);
-    if (g_session_gen == my_gen && !is_disabled() && !g_reinit_done && !file_exists(NO_REINIT_TMP)) {
+    if (!g_keep_view && g_session_gen == my_gen && !is_disabled() && !g_reinit_done && !file_exists(NO_REINIT_TMP)) {
         if (g_req_w >= 640 && g_req_h >= 360 && (g_enc_w != g_req_w || g_enc_h != g_req_h)) {
             g_reinit_done = 1;
             plog("settleReinit: enc=%ux%u != req=%ux%u -> re-sending FeatureConfig + VideoEncoderInit",
@@ -1009,7 +1011,7 @@ static void *session_worker_thread(void *arg) {
             plog("HUD nav watchdog timeout (>10s no update) -> cleared nav state");
         }
         struct stat fst;
-        if (stat(FPS_REQ_TMP, &fst) == 0 && fst.st_mtime != last_fps_mtime) {
+        if (!g_keep_view && stat(FPS_REQ_TMP, &fst) == 0 && fst.st_mtime != last_fps_mtime) {
             last_fps_mtime = fst.st_mtime;
             FILE *f = fopen(FPS_REQ_TMP, "r");
             if (f) {
@@ -1207,7 +1209,7 @@ static void wrapped_video_data(unsigned char *data, unsigned int len) {
 
 static void scale_touch_xy(const char *tag, uint32_t *px, uint32_t *py) {
     if (tag[0] == 'M') g_stat_moves++;
-    if (is_disabled() || !file_exists(FORCE_TOUCH_SCALE_TMP)) return;
+    if (g_keep_view || is_disabled() || !file_exists(FORCE_TOUCH_SCALE_TMP)) return;
     uint32_t ew = g_enc_w, eh = g_enc_h;
     uint32_t ww = g_win_w, wh = g_win_h;
     if (ew == 0 || eh == 0 || ww == 0 || wh == 0) return;
@@ -1234,7 +1236,7 @@ EXPORT int _ZN11CCarLifeLib19cmdVideoEncoderInitEP16VideoEncoderInit(void *self,
     if (!g_real_enc_init) return -1;
     g_carlife_lib_self = self;
 
-    if (p && !is_disabled()) {
+    if (!g_keep_view && p && !is_disabled()) {
         load_res_conf();
         if (!g_feat_sent_passthrough && !file_exists(NO_RES_PASSTHROUGH_TMP)) {
             send_passthrough_feature_config();
@@ -1264,7 +1266,7 @@ EXPORT int _ZN11CCarLifeLib24cmdFeatureConfigResponseEP17FeatureConfigList(void 
     if (!real_fn) return -1;
     g_carlife_lib_self = self;
 
-    if (!list || is_disabled() || file_exists(NO_RES_PASSTHROUGH_TMP)) {
+    if (g_keep_view || !list || is_disabled() || file_exists(NO_RES_PASSTHROUGH_TMP)) {
         return real_fn(self, list);
     }
 
@@ -1456,8 +1458,12 @@ static void carlife_probe_init(void) {
     pthread_mutex_lock(&g_lock);
     if (!g_inited) {
         g_inited = 1;
+        g_keep_view = file_exists(MOD_DIR "/keep_view");
         load_skin_win_size();
-        load_res_conf();
+        if (g_keep_view) {
+            g_req_w = g_req_h = g_req_fps = 0;
+            plog("keep_view: preserve encoder, FPS, feature response and touch");
+        } else load_res_conf();
         clear_stale_carlife_state_on_boot();
         plog("carlife_probe %s loaded (pid=%d disabled=%d win=%ux%u req=%ux%u@%u bt_lock=%d shield=1)",
              TOUAREG_VERSION, (int)getpid(), is_disabled(), g_win_w, g_win_h,

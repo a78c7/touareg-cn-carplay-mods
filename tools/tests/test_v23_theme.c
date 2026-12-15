@@ -429,7 +429,15 @@ int main(void) {
 
     /* 9. iAP2 maneuverType mapping + uturn/roundabout turn arrow dispatch */
     {
-        if (strcmp(v23_map_turn_type(4, 0, 0), "uturn") != 0 ||
+        if (v23_step_theme(2, 1, 1, 0) != 2 || v23_step_theme(2, 0, -1, 0) != 2 ||
+            v23_step_theme(2, 1, 1, 1) != 0 || v23_step_theme(2, 0, -1, 1) != 1 ||
+            v23_step_theme(2, 2, -1, 1) != 1 || v23_step_theme(2, 2, 1, 1) != 0 ||
+            v23_step_theme(1, -1, -1, 1) != 0 || v23_step_theme(1, 0, 1, 1) != 0) {
+            fprintf(stderr, "FAIL manual offroad slot selection\n"); fails++;
+        }
+        if (strcmp(v23_map_turn_type(255, 0, 0), "unknown") != 0 ||
+            strcmp(v23_map_turn_type(-1, 1, 0), "unknown") != 0 ||
+            strcmp(v23_map_turn_type(4, 0, 0), "uturn") != 0 ||
             strcmp(v23_map_turn_type(18, 0, 0), "uturn") != 0 ||
             strcmp(v23_map_turn_type(26, 0, 0), "uturn") != 0 ||
             strcmp(v23_map_turn_type(6, 0, 0), "roundabout") != 0 ||

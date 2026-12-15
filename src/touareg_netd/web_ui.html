@@ -383,9 +383,9 @@ body.dark{color-scheme:dark}
         <div class="card">
           <h2>
             <span>仪表皮肤与越野视图</span>
-            <span class="sub-tag">方向盘上下键直切</span>
+            <span class="sub-tag">默认上下键切换</span>
           </h2>
-          <div id="v23NetStatus" class="sub" style="margin-bottom:8px">方向盘按键已统一：上下键（▲/▼）直接切皮肤（含内置越野仪表）· 双击 OK 键 0 延迟切原车地图。</div>
+          <div id="v23NetStatus" class="sub" style="margin-bottom:8px">上下键默认切皮肤，可在电脑「改装设置」里改成缩放。双击 OK 切原车地图。</div>
           <div id="v23ThemeBar" class="actions" style="margin:0 0 8px;display:none"></div>
           <div class="actions" style="margin-top:6px">
             <button class="btn sm pri write-act" type="button" onclick="doAct('toggle_map')">切换仪表地图 (CarPlay ↔ 原车)</button>
@@ -615,7 +615,7 @@ body.dark{color-scheme:dark}
 
     <div id="ctrlToggles" class="card">
       <h2>仪表显示</h2>
-      <div class="sub">上下键切皮肤，双击 OK 切换原车地图。自动越野页双击 OK 退出，原车地图用上下键缩放。</div>
+      <div class="sub">上下键默认切皮肤，可在电脑「改装设置」里改成缩放。双击 OK 切换原车地图。自动越野页双击 OK 退出，原车地图用上下键缩放。</div>
       <div class="row cl-only" id="row_offroad_auto"><label>越野模式自动展开越野仪表<span class="sub" id="offroadHint">切到越野、雪地或沙地模式时自动展开。</span></label><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" class="btn sm write-act" id="btnOffroadPreview" onclick="toggleOffroadPreview()">预览</button><input type="checkbox" id="tg_offroad_auto" class="write-act" onchange="doToggle('offroad_auto',this.checked)"></div></div>
       <div class="row cl-only"><label>v23 皮肤引擎<span class="sub">使用内置越野仪表和自定义皮肤。</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row cl-only" id="row_v23_idle"><label>无地图流 / 断联待机皮肤<span class="sub" id="v23IdleHint">未连 CarPlay 时显示待机皮肤；开启自动联动启用 v23 皮肤引擎</span></label><input type="checkbox" id="tg_v23_idle" class="write-act" onchange="doToggle('v23_idle',this.checked)"></div>
@@ -1057,7 +1057,7 @@ function renderEditor(){
     g.list.forEach(([k,nm])=>{
       const c=document.createElement('span');
       c.className='chip'+(arr.indexOf(k)>=0?' used':'');
-      c.textContent=nm;
+      c.textContent=k==='tires'?nm+'（前桥均值·后桥均值）':nm;
       c.onclick=()=>{
         const j=arr.indexOf(k);
         if(j>=0)arr.splice(j,1);
@@ -1322,7 +1322,7 @@ function toggleOffroadPreview(){const prevOn=!!(S&&S.v23&&S.v23.offroad_preview)
 function updateV23NetStatus(){
   const el=$('v23NetStatus');if(!S)return;
   const tg=S.toggles||{},v23s=S.v23||{},sm=S.safe_mode||{};
-  el.textContent=(tg.v23_mode?(v23s.fallback_v22?'⚠️ 已触发保底回退经典通道':'✅ v23 引擎运行中（方向盘上下键直切皮肤与越野仪表）'):'未启用 v23（默认经典全屏导航）')+
+  el.textContent=(tg.v23_mode?(v23s.fallback_v22?'⚠️ 已触发保底回退经典通道':'✅ v23 引擎运行中'):'未启用 v23（默认经典全屏导航）')+
     (tg.dash_overlay&&!(tg.v23_mode&&tg.v23_idle)?(sm.overlay_fused?' · ⚠️ 透明叠框已熔断':' · 原车地图叠框已开'+(tg.dash_overlay_native?'（含双击切原车）':'')):'')+
     (v23s.has_live?' · 内存热试跑中':(v23s.has_saved?' · 已固化 my_theme.js':' · 内置默认经典 + 越野仪表'));
 }

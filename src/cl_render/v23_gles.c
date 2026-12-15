@@ -2048,7 +2048,7 @@ static void v23_op_nav_card(void *u, float x, float y, float w, float h, int alp
 }
 
 static void v23_op_turn_arrow(void *u, float x, float y, float sz, const char *tp, v23_rgba_t col) {
-    if (!tp) tp = "straight";
+    if (!tp || !strcmp(tp, "unknown")) return;
     float cx = x + sz * 0.5f, cy = y + sz * 0.5f, s = sz / 64.0f;
     v23_line_opts_t lo = { col, col, 7.0f * s, 0.0f, 1 };
     v23_rgba_t none = {0,0,0,0,0};
@@ -2555,7 +2555,7 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
             snprintf(bus->nav_next_road, sizeof(bus->nav_next_road), "%s", ns->s1_road);
             snprintf(bus->nav_action, sizeof(bus->nav_action), "%s", ns->s0_desc);
             snprintf(bus->nav_turn_type, sizeof(bus->nav_turn_type), "%s",
-                     v23_map_turn_type(ns->s0_type, ns->s0_junction, ns->s0_driving_side));
+                     v23_map_turn_type(ns->slot_count > 0 && ns->cur_slot >= 0 ? ns->s0_type : -1, ns->s0_junction, ns->s0_driving_side));
             v23_format_eta(ns->eta, ns->time_remaining, g_nav_conf.tz_offset,
                            time(NULL), bus->nav_eta, sizeof(bus->nav_eta));
         } else {
@@ -3198,14 +3198,14 @@ static int v23_run_gl_loop(int run_mode) {
                         int has_user = (using_user && user_sb && user_sb->entry_count > 0);
                         int base_cnt = has_user ? user_sb->entry_count : 1;
                         int offroad_idx = base_cnt;
-                        int total_cnt = base_cnt + 1;
+                        int skip_offroad = access("/mnt/app/eso/bin/apps/cluster/hide_offroad", F_OK) == 0;
                         int cur_idx = (offroad_showing || manual_offroad) ? offroad_idx
                                     : (has_user ? (fallback_active ? -1 : user_sb->active_idx) : 0);
                         int want = 0;
                         if (strncmp(sb_txt, "next", 4) == 0) {
-                            want = (cur_idx < 0) ? 0 : ((cur_idx + 1) % total_cnt);
+                            want = v23_step_theme(base_cnt, cur_idx, 1, skip_offroad);
                         } else if (strncmp(sb_txt, "prev", 4) == 0) {
-                            want = (cur_idx < 0) ? offroad_idx : ((cur_idx + total_cnt - 1) % total_cnt);
+                            want = v23_step_theme(base_cnt, cur_idx, -1, skip_offroad);
                         } else {
                             want = atoi(sb_txt);
                         }

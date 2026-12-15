@@ -53,6 +53,7 @@ node tools/tests/test_portal.cjs
 node tools/tests/test_online_ota.cjs
 python3 -B tools/tests/test_ota_channels_and_shortcut.py
 python3 -B tools/tests/test_ota_pair.py
+python3 -B tools/tests/test_carlife_keep.py
 
 echo "=== [4/7] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'

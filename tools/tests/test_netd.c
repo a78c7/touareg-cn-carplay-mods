@@ -118,13 +118,13 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     static char resp[262144];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.3 UI with unified steering-wheel keys */
+    /* 1) Landing page "/" does not require PIN and serves v25.3 UI with steering-wheel defaults and optional zoom */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
     assert(strstr(resp, "v25.3") != NULL);
-    assert(strstr(resp, "方向盘按键已统一") != NULL);
+    assert(strstr(resp, "上下键默认切皮肤，可在电脑「改装设置」里改成缩放") != NULL);
     assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
     assert(strstr(resp, "内置默认经典") != NULL);

@@ -1457,23 +1457,25 @@ static void nav_render(const nav_state_t *st) {
     /* 2. 顶部主转向区（大箭头 + 大字距离 + 粗体动作词；适配 H=308px 黄金栏高度，留足原车车道顶栏空位） */
     int hero_y = 8;
     int icon_s = has_lanes ? 56 : 62;
-    int mtype  = (st->slot_count > 0 && st->cur_slot >= 0 && st->s0_type >= 0) ? st->s0_type : 5;
+    int mtype  = (st->slot_count > 0 && st->cur_slot >= 0 && st->s0_type >= 0 && st->s0_type <= 53) ? st->s0_type : -1;
     nav_shape_t icon_sh;
     int rb_num = 0;
-    nav_build_turn_icon(&icon_sh, icon_s, mtype, st->s0_junction, st->s0_exit_angle, st->s0_driving_side, &rb_num);
-    nav_sh_render(&icon_sh, pad_x - 2, hero_y, icon_s, icon_s,
-                  105, 114, 126, 210,
-                  255, 255, 255, 255);
-    if (rb_num > 0 && rb_num <= 19) {
-        char rbs[8];
-        snprintf(rbs, sizeof(rbs), "%d", rb_num);
-        int rw = nav_text_width(rbs, 19, 0, 1);
-        int rx = (pad_x - 2) + icon_s / 2 - rw / 2;
-        int ry = hero_y + (int)(icon_s * 28.0f / 64.0f) + 6;
-        nav_draw_text(rbs, rx, ry, 19, 0, 1, 255, 255, 255, 255);
-    }
+    if (mtype >= 0) {
+        nav_build_turn_icon(&icon_sh, icon_s, mtype, st->s0_junction, st->s0_exit_angle, st->s0_driving_side, &rb_num);
+        nav_sh_render(&icon_sh, pad_x - 2, hero_y, icon_s, icon_s,
+                      105, 114, 126, 210,
+                      255, 255, 255, 255);
+        if (rb_num > 0 && rb_num <= 19) {
+            char rbs[8];
+            snprintf(rbs, sizeof(rbs), "%d", rb_num);
+            int rw = nav_text_width(rbs, 19, 0, 1);
+            int rx = (pad_x - 2) + icon_s / 2 - rw / 2;
+            int ry = hero_y + (int)(icon_s * 28.0f / 64.0f) + 6;
+            nav_draw_text(rbs, rx, ry, 19, 0, 1, 255, 255, 255, 255);
+        }
 
-    int tx = pad_x + icon_s + 8;
+    }
+    int tx = mtype >= 0 ? pad_x + icon_s + 8 : pad_x;
     int tw = W - pad_x - tx;
     /* 距离数字 + 单位（大字粗体，按宽度自动防裁切） */
     char dnum[16];
@@ -1493,8 +1495,9 @@ static void nav_render(const nav_state_t *st) {
 
     /* 动作词（如 前方左转 / 右侧出口 / 环岛第2出口） */
     char act[32];
-    nav_action_label(mtype, st->s0_junction, st->s0_driving_side, act, sizeof(act));
-    int act_px = has_lanes ? 23 : 26;
+    if (mtype < 0) snprintf(act, sizeof(act), "方向未知");
+    else nav_action_label(mtype, st->s0_junction, st->s0_driving_side, act, sizeof(act));
+    int act_px = has_lanes ? 24 : 26;
     int act_base = hero_y + icon_s;
     nav_draw_text_clip(act, tx, act_base, tw, act_px, 1, 0, 108, 214, 255, 255);
 
@@ -1585,7 +1588,7 @@ static void nav_render(const nav_state_t *st) {
                               96, 104, 114, 170);
             }
         }
-    } else if (st->slot_count >= 2 && st->s1_type >= 0 && st->s1_type != 255) {
+    } else if (st->slot_count >= 2 && st->s1_type >= 0 && st->s1_type <= 53) {
         int pill_h = 38;
         int pill_y = div_trip_y - pill_h - 6;
         nav_overlay_rrect(pad_x, pill_y, inner_w, pill_h, 9, 255, 255, 255, 22);

@@ -88,7 +88,7 @@ var catalogue = []item{
 	{"totalspeed", "累计均速", "km/h", "51", "累计", ""},
 	{"totaltime", "累计时长", "h", "37:51", "累计", ""},
 	{"tripkm", "Trip", "km", "546.3", "行驶", "仪表 Trip 里程（用总里程推算，需在 dash.conf 设 trip_base＝Trip 清零时的总里程）"},
-	{"tires", "四轮胎压", "bar", "2.3·2.2", "胎压与越野", "单行浓缩显示前桥均值·后桥均值胎压（报警附 !）"},
+	{"tires", "四轮胎压", "bar", "2.3·2.2", "胎压与越野", "单行浓缩显示前桥均值·后桥均值胎压"},
 	{"tpfl", "左前胎压", "bar", "2.3", "胎压与越野", "原车 RDK 直接胎压监测传感器数据"},
 	{"tpfr", "右前胎压", "bar", "2.3", "胎压与越野", ""},
 	{"tprl", "左后胎压", "bar", "2.2", "胎压与越野", ""},
@@ -138,7 +138,10 @@ type dashConf struct {
 	Radar360On        bool `json:"radar_360_on"`        // 雷达近距联动原厂 360 全景（radar_360_on / radar_360_off）
 	DashOverlay       bool `json:"dash_overlay"`        // 未连 CarPlay 时在原车地图上透明叠加左右信息框（dash_overlay / dash_overlay_off）
 	DashOverlayNative bool `json:"dash_overlay_native"` // 连 CarPlay 双击 OK 切原车地图也叠加信息框（dash_overlay_native / dash_overlay_native_off，约 1.5~2s 切换延迟）
-	OffroadAuto       bool `json:"offroad_auto"`        // 越野模式自动展开全屏越野仪表（offroad_auto / offroad_auto_off，默认开启）
+	KeysZoom          bool `json:"keys_zoom"`
+	HideOffroad       bool `json:"hide_offroad"`
+	LifeKeep          bool `json:"life_keep"`
+	OffroadAuto       bool `json:"offroad_auto"` // 越野模式自动展开全屏越野仪表（offroad_auto / offroad_auto_off，默认开启）
 }
 
 func normAccent(s string) string {
@@ -356,8 +359,26 @@ func confKV(line string) (string, string, bool) {
 	return strings.TrimSpace(t[:i]), strings.TrimSpace(t[i+1:]), true
 }
 
+func (p pkg) optionPath(mod, key string) string {
+	return filepath.Join(p.modPath(mod), "Update", key)
+}
+
+func (p pkg) setOption(mod, key string, on bool) error {
+	path := p.optionPath(mod, key)
+	if on {
+		return writeFileSync(path, []byte("1\n"), 0644)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (p pkg) readDash() (dashConf, bool) {
 	d := defaultDash()
+	d.LifeKeep = isFile(p.optionPath("VW_FullScreenCarLife", "keep_view"))
+	d.KeysZoom = isFile(p.optionPath("VW_HUD_3_CarPlayCluster", "keys_zoom"))
+	d.HideOffroad = isFile(p.optionPath("VW_HUD_3_CarPlayCluster", "hide_offroad"))
 	b, err := os.ReadFile(p.dashPath())
 	if err != nil {
 		return d, false
@@ -572,7 +593,15 @@ func (p pkg) writeDash(d dashConf) error {
 	if err := writeFileSync(path, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	// 清理已退役的方向盘旧开关文件（现已统一为：上下键直切皮肤 + 双击 OK 秒切原车地图）
+	for key, on := range map[string]bool{"keys_zoom": d.KeysZoom, "hide_offroad": d.HideOffroad} {
+		if err := p.setOption("VW_HUD_3_CarPlayCluster", key, on); err != nil {
+			return err
+		}
+		if err := p.setOption("VW_HUD_3_CarPlayCluster", key+"_off", !on); err != nil {
+			return err
+		}
+	}
+	// Clear retired flags from older USB layouts.
 	for _, legacy := range []string{p.switchOffPath(), p.switchOnPath(), p.udThemePath(), p.udThemeOffPath()} {
 		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -743,6 +772,9 @@ func validate(r applyReq) error {
 			return err
 		}
 	}
+	if r.Features["carlife"] == "install" && r.Dash.LifeKeep && r.Features["hud"] == "uninstall" {
+		return errors.New("商改 CarLife 导航不能同时卸载导航上 HUD")
+	}
 	if r.Features["cluster"] == "install" && r.Features["hud"] != "install" {
 		return errors.New("装「仪表地图 + 大字运动信息框」时「导航上 HUD」也要选安装")
 	}
@@ -792,6 +824,14 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 	log, err := p.setFeatureStates(r.Features)
 	if err != nil {
 		return log, wout, err
+	}
+	if r.Features["carlife"] == "install" {
+		if err := p.setOption("VW_FullScreenCarLife", "keep_view", r.Dash.LifeKeep); err != nil {
+			return log, wout, err
+		}
+		if r.Dash.LifeKeep {
+			log = append(log, "CarLife 商改兼容：仅支持已核对的 1680×760 视图，保留画面配置。需已安装导航上 HUD 或本次同时安装。")
+		}
 	}
 	if r.Features["wifi"] == "install" {
 		if loc, _ := p.location("VW_WiFi_Dev"); loc != "" {
@@ -845,7 +885,14 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 			} else {
 				log = append(log, "大字导航信息卡：关闭")
 			}
-			log = append(log, "方向盘按键：统一默认（上下键 ▲/▼ 直接切皮肤 · 双击 OK 键 0 延迟切原车地图）")
+			if r.Dash.KeysZoom {
+				log = append(log, "方向盘上下键缩放 CarPlay 地图（需地图支持），双击 OK 切原车地图")
+			} else {
+				log = append(log, "方向盘上下键切皮肤，双击 OK 切原车地图")
+			}
+			if r.Dash.HideOffroad {
+				log = append(log, "手动切换皮肤时跳过越野仪表")
+			}
 			if r.Dash.AutoSSOff {
 				log = append(log, "每次点火自动关闭自动启停（auto_ss_off）：开启（含短时熄火再启动，等红灯启停不误触，无启停车型自动跳过）")
 			} else {
