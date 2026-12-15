@@ -10,12 +10,13 @@ export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr
 ST=/tmp/cluster_cp.state
 PL=/tmp/vwcn_persist.log
 D_APP=/mnt/app/eso/bin/apps/cluster
+if [[ ! -f /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar && ! -f /eso/hmi/lsd/jars/VWClusterNav_v6.jar ]]; then
+    echo "WARN: VWClusterNav_v6.jar missing (orphan Persist? VW_HUD_2 Update may have aborted due to Bundle.Name.97 conflict, see Issues #41/#42)" >> $PL
+    exit 1
+fi
 [[ ! -e $ST ]] && : > $ST
 chmod 666 $ST
 echo "boot: $(ls -l $ST)" > $PL
-if [[ ! -f /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar && ! -f /eso/hmi/lsd/jars/VWClusterNav_v6.jar ]]; then
-    echo "WARN: VWClusterNav_v6.jar missing (orphan Persist? VW_HUD_2 Update may have aborted due to Bundle.Name.97 conflict, see Issues #41/#42)" >> $PL
-fi
 # v22.0 zero-wear 3-crash safe-mode fuse for J9 HMI bundles (97 & 98):
 # compares /mnt/crashlogs/java count against install baseline without writing to eMMC on normal boots.
 if [[ -f $D_APP/safe_mode ]]; then

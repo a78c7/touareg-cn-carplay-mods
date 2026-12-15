@@ -5,23 +5,33 @@ D=/mnt/app/eso/bin/apps/wifi_dev
 AK=/mnt/app/root/.ssh/authorized_keys
 
 echo "=== VW_WiFi_Dev uninstall ==="
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
-mount -uw /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
+mount -uw /mnt/app || { echo "ERROR: WiFi update write failed"; exit 1; }
 
 slay -f touareg_netd 2>/dev/null
-slay -f wpa_supplicant-2.5-wapi 2>/dev/null
-for p in $(pidin arg | awk '/dhcp\.client/ && /bcm2/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
-
-rm -rf "$D" /mnt/app/eso/bin/apps/.ota_backup /mnt/app/eso/bin/apps/.ota_stage
+# Do not kill the factory WLAN or DHCP client. The updater reboots after removal.
+rm -rf "$D" /mnt/app/eso/bin/apps/.ota_backup /mnt/app/eso/bin/apps/.ota_stage || { echo "ERROR: WiFi update write failed"; exit 1; }
 [[ ! -e "/mnt/ota" ]] && mount -t qnx6 /dev/mnanda0t177.16 /mnt/ota 2>/dev/null
 mount -uw /mnt/ota 2>/dev/null || true
 rm -rf /mnt/ota/modkit/Mods/VW_WiFi_Dev 2>/dev/null || true
 
 # 只移除本模块追加的公钥行，保留原有其他公钥
 if [ -f "$AK" ]; then
-    grep -v "VW_WiFi_Dev_Managed" "$AK" > "$AK.new" 2>/dev/null || : > "$AK.new"
-    chmod 600 "$AK.new"
-    mv -f "$AK.new" "$AK"
+    awk '!/VW_WiFi_Dev_Managed/' "$AK" > "$AK.new" || { echo "ERROR: existing keys unreadable"; exit 1; }
+    chmod 600 "$AK.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    mv -f "$AK.new" "$AK" || { echo "ERROR: WiFi update write failed"; exit 1; }
 fi
 
 sync

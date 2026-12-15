@@ -28,13 +28,25 @@ if [[ ! -e "$MOD_PATH/test.txt" ]]; then echo "abort: USB is write protected"; e
 rm -f "$MOD_PATH/test.txt"
 [[ ! -f "$MOD_PATH/$JAR" ]] && { echo "abort: $JAR missing on USB"; exit 0; }
 
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 [[ ! -f "$B" ]] && { echo "abort: $B not found"; exit 0; }
 
 # v25.0: 仅当车机已安装整合弹窗过滤的 v25+ Bundle 97（同时存在 b97_has_popup 标记与 Bundle 97）时跳过冗余 Bundle 98；
 # 存量 v24.x 老版 VWClusterNav_v6.jar 无 b97_has_popup，会照常安装新版 VWPopupFilter.jar 保证弹窗过滤生效
 if [ -f "$FDIR/b97_has_popup" ] && [ -f "$JD/VWClusterNav_v6.jar" ] && grep -q '^Bundle\.Name\.97[ 	]*=[ 	]*VWClusterNav' "$B"; then
-    mount -uw /mnt/app
+    mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
     mkdir -p "$FDIR"
     chmod 755 "$FDIR"
     : > "$FDIR/$FLAG_NAME"
@@ -150,7 +162,7 @@ if [ "$LATE_OK" != "1" ] || [ "$NAME_CNT" != "1" ] || [ "$ACT_CNT" != "1" ] || [
     exit 0
 fi
 
-mount -uw /mnt/app
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
 
 mkdir -p "$JD" "$FDIR"
 chmod 755 "$FDIR"
@@ -160,12 +172,12 @@ if [ -f "$JD/VWNoSimPopup.jar" ] && [ ! -f "$FDIR/no_sim_dataonly" ]; then
     chmod 644 "$FDIR/no_sim_dataonly"
     echo "migrated legacy VWNoSimPopup -> no_sim_dataonly flag"
 fi
-rm -fv "$JD/VWNoSimPopup.jar" "$JD/VWNoSimPopup_"*.jar
-cp -v "$MOD_PATH/$JAR" "$JD/$JAR.new" && chmod 644 "$JD/$JAR.new" && mv -f "$JD/$JAR.new" "$JD/$JAR"
+cp -v "$MOD_PATH/$JAR" "$JD/$JAR.new" && chmod 644 "$JD/$JAR.new" && mv -f "$JD/$JAR.new" "$JD/$JAR" || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 : > "$FDIR/$FLAG_NAME"
 chmod 644 "$FDIR/$FLAG_NAME"
-cp -v /tmp/bp_pf_new "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B"
+cp -v /tmp/bp_pf_new "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B" || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 rm -f /tmp/bp_pf_new
+rm -fv "$JD/VWNoSimPopup.jar" "$JD/VWNoSimPopup_"*.jar
 sync
 
 echo "now:"

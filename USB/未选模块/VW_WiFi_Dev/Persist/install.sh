@@ -21,6 +21,10 @@ ED_KEY=$D/ssh_host_ed25519_key
 TEMP_ON=/tmp/wifi_dev_temp_on
 TEMP_OFF=/tmp/wifi_dev_temp_off
 
+if [ ! -x "$D/touareg_netd" ]; then
+    echo "ERROR: incomplete WiFi installation; guard not started"
+    exit 1
+fi
 if [ -e "$D/disable" ]; then
     echo "VW_WiFi_Dev disabled" > "$LOG"
     exit 0

@@ -380,6 +380,196 @@ else:
             if ci == '0' or cu == '0':
                 errors.append(f'vc99 sandbox [{ulabel}] failed to reject unknown slot 99: install_c={ci} uninstall_c={cu}')
 
+
+# 10b) 在主机临时目录执行两份 99 脚本，挂载与 sync 为空操作，其他命令仅处理合成文件。
+def test_voice_update_transaction():
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory(prefix="vc99_publish_") as work:
+        root = Path(work)
+        usb = root / "usb"
+        app = root / "mnt/app/eso"
+        registry = app / "hmi/lsd/config/bundles.properties"
+        jar = app / "hmi/lsd/jars/VWVoiceClimate.jar"
+        bridge = app / "bin/vw_homekit"
+        pairing = root / "mnt/persist_new/vw_homekit/state.dat"
+        for directory in (root / "tmp", usb, root / "mnt/persist_new/fec", registry.parent,
+                          jar.parent, bridge.parent, pairing.parent):
+            directory.mkdir(parents=True)
+        registry.write_text("Bundle.Startup.Lateload = 61,97,98\nBundle.Name.97 = Cluster\nBundle.Name.98 = Popup\n")
+        pairing.write_bytes(b"test-only")
+        (usb / jar.name).write_bytes(b"old jar")
+        (usb / bridge.name).write_bytes(b"old bridge")
+        def installed():
+            return tuple(p.read_bytes() if p.is_file() else None for p in (registry, jar, bridge, pairing))
+
+        def run(script, fail=""):
+            src = script.replace("/mnt/", "./mnt/").replace("/tmp/", "./tmp/").replace("/dev/mnanda", "./dev/mnanda")
+            wrappers = """
+mount() { [ "$FAIL" != mount ]; }
+sync() { :; }
+cp() { [ "$FAIL" != "cp:${3##*/}" ] || return 1; command cp "$@"; }
+mv() { [ "$FAIL" != "mv:${3##*/}" ] || return 1; command mv "$@"; }
+chmod() { [ "$FAIL" != "chmod:${2##*/}" ] || return 1; command chmod "$@"; }
+"""
+            state = installed()
+            result = subprocess.run(["/bin/sh"], input=wrappers+src, cwd=work, text=True,
+                                    env=dict(PATH="/usr/bin:/bin", OEM="VW", MOD_PATH="./usb", FAIL=fail),
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if fail:
+                assert result.returncode != 0 and "ERROR:" in result.stdout and " done ===" not in result.stdout, (fail, result.stdout)
+                assert installed() == state, (fail, "changed live files after failure", result.stdout)
+            else:
+                assert result.returncode == 0 and " done ===" in result.stdout, result.stdout
+            assert pairing.read_bytes() == b"test-only"
+            assert not list(app.rglob("*.vc-*")), (fail, "leftover staging/rollback files")
+
+        stock = installed()
+        run(vc_inst_sh, "cp:vw_homekit.vc-new")
+        run(vc_inst_sh, "mv:vw_homekit")
+        run(vc_inst_sh, "mv:bundles.properties")
+        run(vc_inst_sh)
+        assert installed()[1:3] == (b"old jar", b"old bridge") and "Bundle.Name.99 = VWVoiceClimate" in registry.read_text()
+        (usb / jar.name).write_bytes(b"new jar")
+        (usb / bridge.name).write_bytes(b"")
+        run(vc_inst_sh, "empty package")
+        (usb / bridge.name).write_bytes(b"new bridge")
+        for failure in ("mount", "cp:VWVoiceClimate.jar.vc-new", "cp:vw_homekit.vc-new",
+                        "chmod:vw_homekit.vc-new", "cp:bundles.properties.vc-new", "cp:vw_homekit.vc-prev",
+                        "mv:VWVoiceClimate.jar", "mv:vw_homekit", "mv:bundles.properties"):
+            run(vc_inst_sh, failure)
+        run(vc_inst_sh)
+        updated = installed()
+        assert updated[1:3] == (b"new jar", b"new bridge")
+        run(vc_inst_sh)
+        assert installed() == updated
+        for failure in ("mount", "cp:bundles.properties.vc-new", "mv:VWVoiceClimate.jar.vc-prev",
+                        "mv:vw_homekit.vc-prev", "mv:bundles.properties"):
+            run(vc_un_sh, failure)
+        run(vc_un_sh)
+        assert installed() == stock
+        run(vc_un_sh)
+        assert installed() == stock
+        registry.write_text("Bundle.Startup.Lateload = 61,99\nBundle.Name.99 = Unknown\n")
+        run(vc_inst_sh, "third-party")
+        run(vc_un_sh, "third-party")
+
+test_voice_update_transaction()
+
+# 10c) USB 与 OTA 互斥，仪表中途失败后不能由上游 Persist 启动新旧混装。
+def test_usb_ota_and_cluster():
+    from pathlib import Path
+
+    modules = Path("USB/未选模块")
+    cluster = modules / "VW_HUD_3_CarPlayCluster"
+    with tempfile.TemporaryDirectory(prefix="cluster_usb_") as work:
+        root = Path(work)
+        usb = root / "usb"
+        usb.mkdir()
+        wrappers = """
+mount() { [ "$FAIL" != "mount:$2" ]; }
+sync() { :; }
+cp() { [ "$FAIL" != "cp:$(basename "$3")" ] || return 1; command cp "$@"; }
+mv() { [ "$FAIL" != "mv:$(basename "$3")" ] || return 1; command mv "$@"; }
+"""
+        def run(src, fail="", error=""):
+            for prefix in ("/mnt/", "/tmp/", "/dev/shmem/", "/dev/mnanda", "/dev/fs0"):
+                src = src.replace(prefix, "." + prefix)
+            res = subprocess.run(["/bin/bash"], cwd=work, input=wrappers + src,
+                                 env=dict(PATH="/usr/bin:/bin", MOD_PATH="./usb", MEDIA_PATH="./usb",
+                                          RELEASE_VERSION="MH2p_CN_VWG36_P9999", OEM="VW", FAIL=fail),
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
+            assert (res.returncode != 0 and error in res.stdout if error else res.returncode == 0), (fail, error, res.stdout)
+
+        apps = root / "mnt/app/eso/bin/apps"
+        pending = apps / ".ota_pending"
+        guards = []
+        for module in modules.iterdir():
+            if not module.name.startswith(("VW_HUD_", "VW_WiFi_Dev", "VW_NoBtAuthPopup", "VW_NoSimPopup")):
+                continue
+            for action in ("install", "uninstall"):
+                src = (module / "Update" / (action + ".sh")).read_text()
+                start = src.index("if [ ! -d /mnt/app/eso ]")
+                end = src.index("\nfi\n", src.index("if [ -e /mnt/app/eso/bin/apps/.ota_pending ]")) + 4
+                assert "mount -uw " not in src[:start] and start < end, module
+                guards.append(src[start:end])
+        assert len(guards) == 14
+        for guard in guards:
+            run(guard, "mount:qnx6", "cannot mount app")
+            run(guard, error="app unavailable")
+        apps.mkdir(parents=True)
+        pending.write_text("undo")
+        for guard in guards:
+            run(guard, error="unfinished OTA transaction")
+        pending.unlink()
+        for guard in guards:
+            run(guard)
+
+        live = apps / "cluster"
+        jar = root / "mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar"
+        registry = jar.parent.parent / "config/bundles.properties"
+        si = root / "mnt/system/etc/eso/production/smartphone_integrator.json"
+        for d in (root / "tmp", root / "mnt/ota", live, jar.parent, registry.parent, si.parent):
+            d.mkdir(parents=True)
+        jar.write_text("bundle")
+        registry.write_text("Bundle.Startup.Lateload = 61,97\nBundle.Name.97 = VWClusterNav\nBundle.Activator.97 = vwcn.Activator\n")
+        stock = '{"carplay":{"envs":["LD_PRELOAD=./mnt/app/eso/bin/apps/cluster/dio_cluster.so","DIO_CLUSTER_LOG=1"]}}\n'
+        si.write_text(stock)
+        (live / "dio_cluster.so").write_text("hook")
+        files = ("cl_probe.so", "cl_render", "clusterd", "cl.sh", "cl.conf", "dash.conf")
+        for name in files:
+            (usb / name).write_text("new")
+        (usb / "dash.conf").write_text("trip_base=0\n")
+        (usb / "smartphone_env.awk").write_text(read("USB/smartphone_env.awk").replace("/mnt/", "./mnt/"))
+        install = (cluster / "Update/install.sh").read_text()
+        persist = (cluster / "Persist/install.sh").read_text()
+        persist = persist[:persist.index("# v22.0 zero-wear")]  # 只运行启动前检查，不拉起进程
+        marker = live / ".usb_install_pending"
+        def blocked():
+            run(persist, error="incomplete cluster installation")
+        run(install, "mv:smartphone_integrator.json", "ERROR:")
+        assert marker.exists() and si.read_text() == stock
+        blocked()
+        run(install)
+        assert not marker.exists() and not (live / "disable").exists()
+        run(persist)
+        (live / "dash.conf").write_text("trip_base=123\n")
+        for name in files[:3]:
+            (usb / name).write_text("next")
+        for failure in ("mount:./mnt/system", "cp:clusterd.cluster-new"):
+            run(install, failure, "ERROR:")
+            assert not marker.exists() and all((live / n).read_text() == "new" for n in files[:3])
+            run(persist)
+        run(install, "mv:clusterd", "ERROR:")
+        assert (live / "cl_render").read_text() == "next" and (live / "clusterd").read_text() == "new"
+        assert marker.exists() and (live / "disable").exists()
+        blocked()
+        run(install)
+        assert (live / "dash.conf").read_text() == "trip_base=123\n"
+        assert all((live / n).read_text() == "next" for n in files[:3])
+        run(persist)
+        pending.write_text("backup")
+        blocked()
+        run(install, error="unfinished OTA transaction")
+        pending.unlink()
+        for target in (jar, registry, live / "cl_render"):
+            old = target.read_bytes()
+            target.write_bytes(b"")
+            blocked()
+            target.write_bytes(old)
+        original = registry.read_text()
+        for broken in (original.replace(",97", ""), original.replace("61,97", "97,97"), original.replace("vwcn.", "other.")):
+            registry.write_text(broken)
+            blocked()
+            run(install, error="bundle 97 missing")
+        registry.write_text(original)
+        si.write_text(stock)
+        blocked()
+        run(install)
+        run(persist)
+
+test_usb_ota_and_cluster()
+
 if errors:
     print('PRE-RELEASE CHECK FAILED:')
     for e in errors:

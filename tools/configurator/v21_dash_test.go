@@ -35,6 +35,7 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		}
 	}
 
+	seedPayload(t, tmp)
 	p := pkg{Root: tmp}
 
 	// 验证前置依赖校验：单独装 cluster / siri 而未勾 hud 应被后端拒绝
@@ -75,24 +76,24 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 			"wifi":       "skip",
 		},
 		Dash: dashConf{
-			Show:     true,
-			Bars:     true,
-			Smooth:   true,
-			Accent:   "#d926ef",
-			Items:    []string{"realspeed", "rpm", "yaw", "cabin", "cond"},
-			RShow:    true,
-			RItems:   []string{"tires", "wfl", "wfr", "wrl", "wrr", "pitch", "roll", "alt", "heading"},
-			X:        5,
-			Y:        200,
-			Alpha:    200,
-			TankL:    90,
-			LatFlip:  0,
-			CarUp:    35,
-			AccUp:    55,
-			AmapTurn: 3,
-			NavBox:   2,
-			NavSide:  "right",
-			NavTz:    8,
+			Show:       true,
+			Bars:       true,
+			Smooth:     true,
+			Accent:     "#d926ef",
+			Items:      []string{"realspeed", "rpm", "yaw", "cabin", "cond"},
+			RShow:      true,
+			RItems:     []string{"tires", "wfl", "wfr", "wrl", "wrr", "pitch", "roll", "alt", "heading"},
+			X:          5,
+			Y:          200,
+			Alpha:      200,
+			TankL:      90,
+			LatFlip:    0,
+			CarUp:      35,
+			AccUp:      55,
+			AmapTurn:   3,
+			NavBox:     2,
+			NavSide:    "right",
+			NavTz:      8,
 			AutoSSOff:  false,
 			Turn360On:  false,
 			Radar360On: false,

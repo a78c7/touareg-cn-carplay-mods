@@ -19,23 +19,23 @@ import (
 )
 
 type verifyReport struct {
-	OK        bool              `json:"ok"`
-	Root      string            `json:"root"`
-	UsbMode   string            `json:"usbMode"`
-	Vol       volInfo           `json:"vol"`
-	States    map[string]string `json:"states"`
-	V23       v23State          `json:"v23"`
-	AutoSSOff  bool              `json:"autoSSOff"`
-	Turn360On  bool              `json:"turn360On"`
-	Radar360On  bool              `json:"radar360On"`
+	OK                bool              `json:"ok"`
+	Root              string            `json:"root"`
+	UsbMode           string            `json:"usbMode"`
+	Vol               volInfo           `json:"vol"`
+	States            map[string]string `json:"states"`
+	V23               v23State          `json:"v23"`
+	AutoSSOff         bool              `json:"autoSSOff"`
+	Turn360On         bool              `json:"turn360On"`
+	Radar360On        bool              `json:"radar360On"`
 	DashOverlay       bool              `json:"dashOverlay"`
 	DashOverlayNative bool              `json:"dashOverlayNative"`
 	OffroadAuto       bool              `json:"offroadAuto"`
-	MacJunk     int               `json:"macJunk"`
-	Logs      []string          `json:"logs,omitempty"`
-	Errors    []string          `json:"errors,omitempty"`
-	Warnings  []string          `json:"warnings,omitempty"`
-	Ejected   string            `json:"ejected,omitempty"`
+	MacJunk           int               `json:"macJunk"`
+	Logs              []string          `json:"logs,omitempty"`
+	Errors            []string          `json:"errors,omitempty"`
+	Warnings          []string          `json:"warnings,omitempty"`
+	Ejected           string            `json:"ejected,omitempty"`
 }
 
 func hasCLIFlags(args []string) bool {
@@ -147,27 +147,35 @@ func (p pkg) setFeatureStates(want map[string]string) ([]string, error) {
 }
 
 func (p pkg) verify() verifyReport {
+	rep := p.verifyContents()
+	if rep.UsbMode == "pending" {
+		rep.Errors = append(rep.Errors, "待配置，请先保存有效模块再插车")
+		rep.OK = false
+	}
+	return rep
+}
+
+func (p pkg) verifyContents() verifyReport {
 	dash, _ := p.readDash()
 	rep := verifyReport{
-		OK:        true,
-		Root:      p.Root,
-		UsbMode:   p.usbMode(),
-		Vol:       volumeInfo(p.Root),
-		States:    map[string]string{},
-		V23:       p.readV23(),
-		AutoSSOff:  dash.AutoSSOff,
-		Turn360On:  dash.Turn360On,
-		Radar360On:  dash.Radar360On,
+		OK:                true,
+		Root:              p.Root,
+		UsbMode:           p.usbMode(),
+		Vol:               volumeInfo(p.Root),
+		States:            map[string]string{},
+		V23:               p.readV23(),
+		AutoSSOff:         dash.AutoSSOff,
+		Turn360On:         dash.Turn360On,
+		Radar360On:        dash.Radar360On,
 		DashOverlay:       dash.DashOverlay,
 		DashOverlayNative: dash.DashOverlayNative,
 		OffroadAuto:       dash.OffroadAuto,
-		MacJunk:     len(p.macJunk()),
+		MacJunk:           len(p.macJunk()),
 	}
 
-	if rep.UsbMode != "flash" {
-		rep.Errors = append(rep.Errors, "U 盘当前处于「行车记录模式」（_Data/_Meta），插车不会刷机；请先切回刷机模式")
+	if err := p.checkPlan(nil); err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
 	}
-
 	activeCount := 0
 	for _, f := range features {
 		st, err := p.featureState(f)
@@ -187,17 +195,6 @@ func (p pkg) verify() verifyReport {
 
 	if activeCount == 0 {
 		rep.Errors = append(rep.Errors, "Mods/ 中没有任何待刷模块（全部在「未选模块」中），插车会空刷")
-	}
-
-	// 依赖一致性检查（与网页版 validate 规则完全对齐）
-	if rep.States["cluster"] == "install" && rep.States["hud"] != "install" {
-		rep.Errors = append(rep.Errors, "依赖缺失：安装「仪表地图 + 大字运动信息框」时，「导航上 HUD」（VW_HUD_1_RouteGuidance + VW_HUD_2_ClusterNav）也必须在 Mods/ 中")
-	}
-	if rep.States["siri"] == "install" && rep.States["hud"] != "install" {
-		rep.Errors = append(rep.Errors, "依赖缺失：安装「语音键短按唤 Siri」时，「导航上 HUD」也必须在 Mods/ 中")
-	}
-	if rep.States["hud"] == "uninstall" && (rep.States["cluster"] == "install" || rep.States["siri"] == "install") {
-		rep.Errors = append(rep.Errors, "卸载冲突：卸载「导航上 HUD」时，依赖它的模块不能同时为安装状态")
 	}
 
 	// v23 皮肤完整性检查
@@ -230,8 +227,8 @@ func (p pkg) verify() verifyReport {
 	// Wi-Fi 模块完整性检查（v24.2+ 零干扰无线控制台默认不写 wpa.conf，仅强制校验 web.pin；仅当启用 auto_bcm2 时才需 wpa.conf）
 	if rep.States["wifi"] == "install" {
 		wdir := p.wifiUpdateDir()
-		if !isFile(filepath.Join(wdir, "web.pin")) {
-			rep.Errors = append(rep.Errors, "已选装「手机无线控制台（VW_WiFi_Dev）」，但缺少 web.pin 网页管理口令，请运行「改装设置」保存口令")
+		if pin, e := os.ReadFile(filepath.Join(wdir, "web.pin")); e != nil || validateWifi(wifiReq{Pin: string(pin)}) != nil {
+			rep.Errors = append(rep.Errors, "已选装「手机无线控制台（VW_WiFi_Dev）」，但缺少或未正确设置 web.pin 网页管理口令，请运行「改装设置」保存口令")
 		}
 		if isFile(filepath.Join(wdir, "auto_bcm2")) && !isFile(filepath.Join(wdir, "wpa.conf")) {
 			rep.Errors = append(rep.Errors, "已开启「开机自动连手机热点（auto_bcm2）」，但缺少 wpa.conf 热点配置，请至少填写 1 个手机热点或关闭 auto_bcm2")
@@ -297,31 +294,31 @@ func runCLI(args []string) int {
 	fs := flag.NewFlagSet("touareg-configurator", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	var (
-		rootFlag      string
-		presetFlag    string
-		installFlag   string
-		uninstallFlag string
-		skipFlag      string
-		okModeFlag    string
-		autoSSFlag    string
-		turn360Flag   string
-		radar360Flag  string
-		udThemeFlag     string
+		rootFlag              string
+		presetFlag            string
+		installFlag           string
+		uninstallFlag         string
+		skipFlag              string
+		okModeFlag            string
+		autoSSFlag            string
+		turn360Flag           string
+		radar360Flag          string
+		udThemeFlag           string
 		dashOverlayFlag       string
 		dashOverlayNativeFlag string
 		offroadAutoFlag       string
-		vinylSkinFlag   string
-		ultraSkinFlag string
-		deployTheme   string
-		v23Flag       string
-		v23IdleFlag   string
-		clearTheme    bool
-		cleanFlag     bool
-		verifyFlag    bool
-		statusFlag    bool
-		ejectFlag     bool
-		jsonFlag      bool
-		helpFlag      bool
+		vinylSkinFlag         string
+		ultraSkinFlag         string
+		deployTheme           string
+		v23Flag               string
+		v23IdleFlag           string
+		clearTheme            bool
+		cleanFlag             bool
+		verifyFlag            bool
+		statusFlag            bool
+		ejectFlag             bool
+		jsonFlag              bool
+		helpFlag              bool
 	)
 	fs.StringVar(&rootFlag, "root", "", "改装包 / U 盘根目录")
 	fs.StringVar(&presetFlag, "preset", "", "快捷预设：base | driver | full | max | ultra | none")
@@ -517,6 +514,7 @@ func runCLI(args []string) int {
 		ultraVal = true
 	}
 
+	explicit := map[string]string{}
 	applyIDs := func(raw, state string) error {
 		for _, id := range splitIDs(raw) {
 			if id == "mapswitch" {
@@ -526,6 +524,10 @@ func runCLI(args []string) int {
 			if _, ok := featureByID(id); !ok {
 				return fmt.Errorf("未知功能 ID：%s", id)
 			}
+			if prev, ok := explicit[id]; ok && prev != state {
+				return fmt.Errorf("功能 %s 同时指定了不同操作，请只选一种", id)
+			}
+			explicit[id] = state
 			want[id] = state
 		}
 		return nil
@@ -543,24 +545,39 @@ func runCLI(args []string) int {
 		return 1
 	}
 
-	// 部署自定义皮肤或选装内置双主题皮肤时，自动确保 hud + cluster 在 Mods/ 中
-	if deployTheme != "" || (hasVinyl && vinylVal) || (hasUltra && ultraVal) {
-		want["hud"] = "install"
+	themeInstall := deployTheme != "" || vinylVal || ultraVal
+	v23on, hasV23, e := parseOnOff("--v23", v23Flag)
+	if e != nil {
+		emitCLIError(jsonFlag, e.Error())
+		return 1
+	}
+	if themeInstall && (clearTheme || hasV23 && !v23on) {
+		emitCLIError(jsonFlag, "选装皮肤不能同时清空或关闭皮肤")
+		return 1
+	}
+	if themeInstall {
 		want["cluster"] = "install"
 	}
-
-	// 自动补齐前置依赖（避免 AI 漏选依赖）
-	if (want["cluster"] == "install" || want["siri"] == "install") && want["hud"] != "install" {
+	if want["cluster"] == "install" || want["siri"] == "install" {
+		if want["hud"] != "install" {
+			logs = append(logs, "自动补齐前置依赖：hud（导航上 HUD）")
+		}
 		want["hud"] = "install"
-		logs = append(logs, "自动补齐前置依赖：hud（导航上 HUD）")
 	}
-
-	if len(want) > 0 {
-		// 确保处于刷机模式（若在 record 模式且准备部署，则报错提醒，不静默破坏行车记录盘）
-		if p.usbMode() != "flash" {
-			emitCLIError(jsonFlag, "当前 U 盘处于行车记录模式（_Data/_Meta），请先切回刷机模式再部署模块")
+	for id, requested := range explicit {
+		if want[id] != requested {
+			emitCLIError(jsonFlag, "所选功能与 "+id+" 的显式操作冲突，请检查前置依赖")
 			return 1
 		}
+	}
+	editing := len(want) > 0 || hasV23 || hasV23Idle || clearTheme || hasVinyl || hasUltra || okModeFlag != "" || hasUdTheme || hasAutoSS || hasTurn360 || hasRadar360 || hasDashOverlay || hasDashOverlayNative || hasOffroadAuto
+	if editing {
+		if err := p.beginUpdate(want); err != nil {
+			emitCLIError(jsonFlag, err.Error())
+			return 1
+		}
+	}
+	if len(want) > 0 {
 		mlogs, merr := p.setFeatureStates(want)
 		if merr != nil {
 			emitCLIError(jsonFlag, merr.Error())
@@ -571,7 +588,7 @@ func runCLI(args []string) int {
 		if want["wifi"] == "install" {
 			if loc, _ := p.location("VW_WiFi_Dev"); loc != "" {
 				wdir := p.wifiUpdateDir()
-				if !isFile(filepath.Join(wdir, "web.pin")) {
+				if _, e := os.Lstat(filepath.Join(wdir, "web.pin")); os.IsNotExist(e) {
 					wlogs, _, werr := p.writeWifi(wifiReq{Pin: randomPin6()})
 					if werr != nil {
 						emitCLIError(jsonFlag, "初始化无线控制台默认口令失败："+werr.Error())
@@ -834,13 +851,13 @@ func runCLI(args []string) int {
 	}
 
 	// 5. 自检（写操作后默认也附带自检，或显式 --verify / --status）
-	doVerify := verifyFlag || statusFlag || mutated || (!ejectFlag && !cleanFlag)
-	var rep verifyReport
-	if doVerify {
-		rep = p.verify()
-	} else {
-		rep = verifyReport{OK: true, Root: p.Root, UsbMode: p.usbMode(), Vol: volumeInfo(p.Root), V23: p.readV23()}
+	if editing {
+		if err := p.finishUpdate(); err != nil {
+			emitCLIError(jsonFlag, err.Error())
+			return 1
+		}
 	}
+	rep := p.verify()
 	rep.Logs = logs
 
 	// 6. 仅在无阻塞错误时才执行安全弹出
@@ -950,6 +967,10 @@ func printVerifyText(rep verifyReport) {
 			fmt.Println("  ✗", e)
 		}
 	} else {
-		fmt.Println("【结果】✅ 全部自检通过，可安全弹出 U 盘后上车刷机。")
+		if rep.Vol.FAT && rep.Vol.IsRoot {
+			fmt.Println("【结果】配置已通过自检，请安全弹出后再拔盘。")
+		} else {
+			fmt.Println("【结果】模块已通过自检。请确保文件位于 FAT32 U 盘根目录并再次自检。")
+		}
 	}
 }

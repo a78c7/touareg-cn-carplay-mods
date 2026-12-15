@@ -36,6 +36,13 @@ done
 mount -uw /mnt/app
 
 . $MOD_PATH/common.sh
+# Scope the edit to the exact object and reject unknown layouts before changing installed files.
+if [ ! -s "$MEDIA_PATH/smartphone_env.awk" ] ||
+   ! awk -v mod=life -v op=add -f "$MEDIA_PATH/smartphone_env.awk" "$SI" > /tmp/si_life.json ||
+   ! same_lines /tmp/si_life.json "$SI"; then
+    echo "ERROR: life shared configuration preflight failed; check full USB package and envs"
+    exit 1
+fi
 vh_setup || { echo "abort: vhpatch_carlife cannot run on this unit, nothing touched"; exit 0; }
 
 mkdir -p $MOD_PATH/backup $D
@@ -44,6 +51,9 @@ BK_INFO=$MOD_PATH/backup/info_${RELEASE_VERSION}.txt
 BK_SI=$MOD_PATH/backup/smartphone_integrator_${RELEASE_VERSION}.json
 
 # ---- 1. viewhandler.zip（仅改 CarLife Cm_429C.jxe 19B，绝不碰 CarPlay/AA/MirrorLink）----
+if [ ! -e "$BK_SI" ]; then
+    cp -v "$SI" "$BK_SI" || { echo "ERROR: cannot back up shared configuration"; vh_cleanup; exit 1; }
+fi
 ST=$(vh_state $VH)
 echo "skin3 viewhandler.zip CarLife: $ST"
 $VP probe $VH $P 2>&1 || true
@@ -100,7 +110,7 @@ else
 fi
 
 # ---- 3. 安装 carlife_probe.so 与默认 res.conf（1664 736 20）----
-cp -v $MOD_PATH/carlife_probe.so $D/carlife_probe.so.new && chmod 755 $D/carlife_probe.so.new && mv -f $D/carlife_probe.so.new $PR
+cp -v $MOD_PATH/carlife_probe.so $D/carlife_probe.so.new && chmod 755 $D/carlife_probe.so.new && mv -f $D/carlife_probe.so.new $PR || { echo "ERROR: failed to install CarLife library"; exit 1; }
 
 if [[ ! -f $D/res.conf ]]; then
     echo "1664 736 20" > $D/res.conf && chmod 644 $D/res.conf
@@ -112,37 +122,13 @@ fi
 # 清理残留禁用/临时调频标记（默认不启用 bt_audio_lock，保留用户既有选择）
 rm -f $D/disable /tmp/carlife_probe_off /tmp/carlife_fps_req
 
-# ---- 4. smartphone_integrator.json 仅给 "carlife" 块注入 LD_PRELOAD（绝不碰 carplay / androidauto / alibox）----
-[[ ! -e $BK_SI ]] && cp -v $SI $BK_SI
-if grep -q "$PR" $SI; then
-    echo "smartphone_integrator.json already includes carlife_probe.so"
-else
-    awk -v pr="$PR" '
-    /"carlife":\{/ { in_cl=1 }
-    in_cl && /"envs":\[\]/ && !done {
-        sub(/"envs":\[\]/, "\"envs\":[\"LD_PRELOAD=" pr "\"]")
-        done=1
-        in_cl=0
-    }
-    in_cl && /"envs":\[/ && !done {
-        sub(/"envs":\[/, "\"envs\":[\"LD_PRELOAD=" pr "\", ")
-        done=1
-        in_cl=0
-    }
-    { print }
-    ' $SI > /tmp/si_cl_new.json
-    if [ "$(grep -c "LD_PRELOAD=$PR" /tmp/si_cl_new.json)" = "1" ] && same_lines /tmp/si_cl_new.json $SI; then
-        mount -uw /mnt/system
-        cp -v /tmp/si_cl_new.json $SI.new && mv -f $SI.new $SI
-        sync
-        echo "smartphone_integrator.json patched:"
-        grep "carlife_probe.so" $SI
-    else
-        echo "abort: smartphone_integrator.json patch verification failed, not touched"
-    fi
-    rm -f /tmp/si_cl_new.json
-fi
-
+mount -uw /mnt/system || { echo "ERROR: cannot mount system writable"; exit 1; }
+cp -v /tmp/si_life.json "$SI.new" && chmod 644 "$SI.new" && mv -f "$SI.new" "$SI" || {
+    echo "ERROR: life configuration write failed; keeping installed libraries"
+    exit 1
+}
+rm -f /tmp/si_life.json
+sync
 if [[ -f /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar ]]; then
     echo "detected VWClusterNav_v6.jar: CarLife HUD & cluster turn card enabled"
 else

@@ -32,6 +32,7 @@ func makeFakeUSB(t *testing.T) string {
 	if err := os.WriteFile(dashPath, []byte("items=rpm,oil\nshow=1\ncar_up=55\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	seedPayload(t, root)
 	return root
 }
 

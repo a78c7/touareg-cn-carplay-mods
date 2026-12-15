@@ -25,7 +25,19 @@ if [[ ! -e $MOD_PATH/test.txt ]]; then echo "abort: USB is write protected"; exi
 rm -f $MOD_PATH/test.txt
 [[ ! -f $MOD_PATH/$JAR ]] && { echo "abort: $JAR missing on USB"; exit 0; }
 
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 [[ ! -e "/mnt/system/etc" ]] && mount -o noatime,nosuid,noexec /dev/fs0p1 /mnt/system
 
 [[ ! -f $SO ]] && { echo "abort: $SO not found - install VW_HUD_1_RouteGuidance first"; exit 0; }
@@ -151,17 +163,17 @@ if [ "$ACT_CNT" != "1" ]; then echo "abort: edit check 2 failed"; rm -f /tmp/bp_
 if [ "$NAME_CNT" != "1" ]; then echo "abort: edit check 3 failed"; rm -f /tmp/bp_new; exit 0; fi
 if [ "$NEW_CNT" != "$(( OTHER_CNT + 2 ))" ]; then echo "abort: edit check 4 failed"; rm -f /tmp/bp_new; exit 0; fi
 
-mount -uw /mnt/app
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
 
 # 1) jar
 mkdir -p $JD
-for old in $JD/VWClusterNav_*.jar; do [[ -f $old && "${old##*/}" != "$JAR" ]] && rm -fv $old; done
-cp -v $MOD_PATH/$JAR $JD/$JAR.new && chmod 644 $JD/$JAR.new && mv -f $JD/$JAR.new $JD/$JAR
+cp -v $MOD_PATH/$JAR $JD/$JAR.new && chmod 644 $JD/$JAR.new && mv -f $JD/$JAR.new $JD/$JAR || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 ls -l $JD
 
 # 2) install updated bundles.properties atomically BEFORE deleting retired legacy bundle 98 jar
-cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B
+cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 rm -f /tmp/bp_new
+for old in $JD/VWClusterNav_*.jar; do [[ -f $old && "${old##*/}" != "$JAR" ]] && rm -fv $old; done
 FDIR=/mnt/app/eso/hmi/lsd/config/popup_filter
 mkdir -p "$FDIR"
 chmod 755 "$FDIR"

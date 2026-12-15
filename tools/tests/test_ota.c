@@ -535,6 +535,84 @@ static void test_ota_batch_rollback_and_tx_safety(void) {
     assert(strstr(buf, "cl_render\n") != NULL);
     assert(strstr(buf, "touareg_netd\n") != NULL);
 
+    /* Inject failure after the first component, then after both (version commit). */
+    char obstruction[512];
+    snprintf(obstruction,sizeof(obstruction),"%s.new",live_netd);
+    assert(mkdir(obstruction,0755)==0);
+    assert(ota_rollback_backup(root,msg,sizeof(msg))!=0 && !ota_pending(root));
+    assert(rmdir(obstruction)==0);
+    read_file_str(live_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V2"));
+    read_file_str(live_netd,buf,sizeof(buf)); assert(!strcmp(buf,"NETD_V2"));
+    snprintf(obstruction,sizeof(obstruction),"%s.new",ver_path);
+    assert(mkdir(obstruction,0755)==0);
+    assert(ota_rollback_backup(root,msg,sizeof(msg))!=0 && !ota_pending(root));
+    assert(rmdir(obstruction)==0);
+    read_file_str(live_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V2"));
+    read_file_str(live_netd,buf,sizeof(buf)); assert(!strcmp(buf,"NETD_V2"));
+    read_file_str(ver_path,buf,sizeof(buf)); assert(!strcmp(buf,"v24.3.2"));
+
+    /* A damaged backup must not touch any live component. */
+    write_file_str(bak_netd,"BROKEN",6);
+    assert(ota_rollback_backup(root,msg,sizeof(msg))<0);
+    read_file_str(live_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V2"));
+    write_file_str(bak_netd,"NETD_V1",7);
+
+    /* Model a restart after replacing only one target. Recovery must be retryable. */
+    assert(ota_journal(root,"backup")==0);
+    snprintf(obstruction,sizeof(obstruction),"%s.new",live_cl);
+    assert(mkdir(obstruction,0755)==0);
+    assert(ota_rollback_backup(root,msg,sizeof(msg))<0 && ota_pending(root));
+    assert(rmdir(obstruction)==0);
+    assert(ota_rollback_backup(root,msg,sizeof(msg))==0 && !ota_pending(root));
+    read_file_str(live_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V1"));
+    read_file_str(live_netd,buf,sizeof(buf)); assert(!strcmp(buf,"NETD_V1"));
+    read_file_str(ver_path,buf,sizeof(buf)); assert(!strcmp(buf,"v24.3.1"));
+
+    /* The version file is part of the update transaction too. */
+    snprintf(obstruction,sizeof(obstruction),"%s.new",ver_path);
+    assert(mkdir(obstruction,0755)==0);
+    for (int attempt=0; attempt<2; ++attempt) {
+        tfd = open(tar_path, O_WRONLY|O_CREAT|O_TRUNC,0600);
+        assert(tfd>=0);
+        tar_append_entry(tfd,"cl_render",'0',"CL_RENDER_V2",12);
+        tar_append_entry(tfd,"touareg_netd",'0',"NETD_V2",7);
+        tar_append_entry(tfd,"version.txt",'0',"v24.3.2\n",8);
+        tar_append_entry(tfd,"manifest.sha256",'0',man_full_v2,strlen(man_full_v2));
+        tar_append_entry(tfd,"manifest.sha256.sig",'0',sig_full_v2,strlen(sig_full_v2));
+        tar_finish(tfd); close(tfd);
+        int result=ota_apply_tar_with_key(root,tar_path,pk0,msg,sizeof(msg));
+        if (!attempt) {
+            assert(result==-20 && !ota_pending(root));
+            read_file_str(live_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V1"));
+            read_file_str(live_netd,buf,sizeof(buf)); assert(!strcmp(buf,"NETD_V1"));
+            read_file_str(ver_path,buf,sizeof(buf)); assert(!strcmp(buf,"v24.3.1"));
+            assert(rmdir(obstruction)==0);
+        } else assert(result==0);
+    }
+
+    /* Simulate a failed journal write and a zero-byte preimage. Neither may
+     * consume the previous rollback, even after the staging directory swap. */
+    snprintf(obstruction,sizeof(obstruction),"%s/eso/bin/apps/.ota_pending.new",root);
+    assert(mkdir(obstruction,0755)==0);
+    for (int k=0;k<2;k++) {
+        if (k) {
+            assert(rmdir(obstruction)==0);
+            write_file_str(live_netd,"",0);
+        }
+        tfd = open(tar_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+        assert(tfd>=0);
+        tar_append_entry(tfd,"touareg_netd",'0',"NETD_V3",7);
+        tar_append_entry(tfd,"version.txt",'0',"v24.3.3\n",8);
+        tar_append_entry(tfd,"manifest.sha256",'0',man_targeted_v3,strlen(man_targeted_v3));
+        tar_append_entry(tfd,"manifest.sha256.sig",'0',sig_targeted_v3,strlen(sig_targeted_v3));
+        tar_finish(tfd); close(tfd);
+        assert(ota_apply_tar_with_key(root,tar_path,pk0,msg,sizeof(msg))==-19);
+        read_file_str(bak_netd,buf,sizeof(buf)); assert(!strcmp(buf,"NETD_V1"));
+        read_file_str(bak_cl,buf,sizeof(buf)); assert(!strcmp(buf,"CL_RENDER_V1"));
+        assert(!ota_pending(root));
+    }
+    write_file_str(live_netd,"NETD_V2",7);
+
     /* 2) Targeted OTA (v24.3.2 -> v24.3.3, touareg_netd ONLY):
      *    MUST wipe stale cl_render backup, write batch-only backup.manifest, and rollback MUST NOT
      *    downgrade cl_render back to V1 (no cross-generation Frankenstein mix). */

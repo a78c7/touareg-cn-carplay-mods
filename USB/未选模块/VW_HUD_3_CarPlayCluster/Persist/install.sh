@@ -6,6 +6,34 @@ export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr
 export LD_LIBRARY_PATH=/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/mnt/app/armle/graphics:/eso/lib:/lib:/usr/lib
 export CL_ZOOM=0
 
+# Upstream copies Persist even after an aborted Update. Never claim the display without its runtime.
+SI=/mnt/system/etc/eso/production/smartphone_integrator.json
+JAR=/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar
+B=/mnt/app/eso/hmi/lsd/config/bundles.properties
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ] || [ -e "$D/.usb_install_pending" ] ||
+   [ ! -s "$D/cl_render" ] || [ ! -x "$D/cl_render" ] || [ ! -s "$D/clusterd" ] || [ ! -x "$D/clusterd" ] ||
+   [ ! -s "$D/cl_probe.so" ] || [ ! -s "$D/dio_cluster.so" ] || [ ! -s "$JAR" ] ||
+   ! awk '
+    { gsub(/[ \t\r]/, "") }
+    /^Bundle\.Name\.97=/ { if ($0 != "Bundle.Name.97=VWClusterNav") exit 1; names++ }
+    /^Bundle\.Activator\.97=/ { if ($0 != "Bundle.Activator.97=vwcn.Activator") exit 1; acts++ }
+    /^Bundle\.Startup\.Lateload=/ {
+        lists++
+        sub(/^[^=]*=/, "")
+        n=split($0, ids, ",")
+        for (i=1; i<=n; i++) if (ids[i]=="97") hits++
+    }
+    END { if (names!=1 || acts!=1 || lists!=1 || hits!=1) exit 1 }
+' "$B" ||
+   ! awk -v preload="\"LD_PRELOAD=$D/dio_cluster.so:$D/cl_probe.so\"" '
+    index($0, preload) { found++ }
+    END { if (found!=1) exit 1 }
+' "$SI"; then
+    rm -f /tmp/cl_alt_on /tmp/vwcn_noRG
+    echo "ERROR: incomplete cluster installation; leaving stock display active"
+    exit 1
+fi
+
 # v22.0 zero-wear 3-crash safe-mode fuse (checked BEFORE creating /tmp/cl_alt_on to eliminate boot race)
 SAFE_CL=0
 if [ -e $D/safe_mode ]; then

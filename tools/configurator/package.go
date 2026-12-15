@@ -133,9 +133,9 @@ type dashConf struct {
 	NavSide string `json:"nav_side"` // "right" (default) or "left"
 	NavTz   int    `json:"nav_tz"`
 	// v25.0+: 原车便利增强（默认关闭，落盘于 VW_HUD_3_CarPlayCluster/Update/ 显式 on/off 标志文件）
-	AutoSSOff   bool `json:"auto_ss_off"`  // 每次点火自动关闭自动启停（auto_ss_off / auto_ss_on）
-	Turn360On   bool `json:"turn_360_on"`  // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
-	Radar360On  bool `json:"radar_360_on"` // 雷达近距联动原厂 360 全景（radar_360_on / radar_360_off）
+	AutoSSOff         bool `json:"auto_ss_off"`         // 每次点火自动关闭自动启停（auto_ss_off / auto_ss_on）
+	Turn360On         bool `json:"turn_360_on"`         // 低速转向联动原厂 360 全景（turn_360_on / turn_360_off）
+	Radar360On        bool `json:"radar_360_on"`        // 雷达近距联动原厂 360 全景（radar_360_on / radar_360_off）
 	DashOverlay       bool `json:"dash_overlay"`        // 未连 CarPlay 时在原车地图上透明叠加左右信息框（dash_overlay / dash_overlay_off）
 	DashOverlayNative bool `json:"dash_overlay_native"` // 连 CarPlay 双击 OK 切原车地图也叠加信息框（dash_overlay_native / dash_overlay_native_off，约 1.5~2s 切换延迟）
 	OffroadAuto       bool `json:"offroad_auto"`        // 越野模式自动展开全屏越野仪表（offroad_auto / offroad_auto_off，默认开启）
@@ -160,19 +160,19 @@ func normAccent(s string) string {
 
 func defaultDash() dashConf {
 	return dashConf{
-		Show:     true,
-		Bars:     true,
-		Smooth:   true,
-		Accent:   "#22d3ee",
-		Items:    []string{"power", "torque", "g", "rpm", "oil", "gearbox"},
-		X:        5,
-		Y:        200,
-		Alpha:    200,
-		TankL:    90,
-		RItems:   []string{},
-		CarUp:    35,
-		AccUp:    55,
-		AmapTurn: 3,
+		Show:        true,
+		Bars:        true,
+		Smooth:      true,
+		Accent:      "#22d3ee",
+		Items:       []string{"power", "torque", "g", "rpm", "oil", "gearbox"},
+		X:           5,
+		Y:           200,
+		Alpha:       200,
+		TankL:       90,
+		RItems:      []string{},
+		CarUp:       35,
+		AccUp:       55,
+		AmapTurn:    3,
 		NavBox:      1,
 		NavSide:     "right",
 		NavTz:       8,
@@ -786,65 +786,13 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 	if err := validate(r); err != nil {
 		return nil, wout, err
 	}
-	var log []string
-	// check everything first, change nothing on an error
-	for _, f := range features {
-		for _, d := range f.Dirs {
-			loc, err := p.location(d)
-			if err != nil {
-				return nil, wout, err
-			}
-			if loc == "" && r.Features[f.ID] != "skip" {
-				return nil, wout, fmt.Errorf("U 盘里找不到「%s」文件夹（%s），请重新复制完整的改装包", f.Name, d)
-			}
-		}
+	if err := p.beginUpdate(r.Features); err != nil {
+		return nil, wout, err
 	}
-	for _, f := range features {
-		want := r.Features[f.ID]
-		for _, d := range f.Dirs {
-			loc, _ := p.location(d)
-			if loc == "" {
-				continue
-			}
-			if want == "skip" && loc == "mods" {
-				if err := os.MkdirAll(p.path(parkDir), 0o755); err != nil {
-					return log, wout, err
-				}
-				if err := os.Rename(p.path("Mods", d), p.path(parkDir, d)); err != nil {
-					return log, wout, fmt.Errorf("移动 %s 失败：%v", d, err)
-				}
-				log = append(log, fmt.Sprintf("%s：移到「%s」（这次不刷）", d, parkDir))
-			} else if want != "skip" && loc == "park" {
-				if err := os.MkdirAll(p.path("Mods"), 0o755); err != nil {
-					return log, wout, err
-				}
-				if err := os.Rename(p.path(parkDir, d), p.path("Mods", d)); err != nil {
-					return log, wout, fmt.Errorf("移动 %s 失败：%v", d, err)
-				}
-				log = append(log, fmt.Sprintf("%s：移回 Mods", d))
-			}
-			u := filepath.Join(p.modPath(d), "uninstall.txt")
-			if want == "uninstall" {
-				if !isFile(u) {
-					if err := writeFileSync(u, nil, 0o644); err != nil {
-						return log, wout, err
-					}
-				}
-				log = append(log, fmt.Sprintf("%s：卸载（已放 uninstall.txt）", d))
-			} else {
-				if isFile(u) {
-					if err := os.Remove(u); err != nil {
-						return log, wout, err
-					}
-					log = append(log, fmt.Sprintf("%s：删掉 uninstall.txt", d))
-				}
-				if want == "install" {
-					log = append(log, fmt.Sprintf("%s：安装", d))
-				}
-			}
-		}
+	log, err := p.setFeatureStates(r.Features)
+	if err != nil {
+		return log, wout, err
 	}
-	os.Remove(p.path(parkDir)) // only succeeds when empty
 	if r.Features["wifi"] == "install" {
 		if loc, _ := p.location("VW_WiFi_Dev"); loc != "" {
 			wlog, wo, err := p.writeWifi(r.Wifi)
@@ -943,6 +891,11 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 		log = append(log, fmt.Sprintf("清理了 %d 个 Mac 隐藏文件（._* / .DS_Store）", n))
 	}
 	syncFS()
+	for _, action := range r.Features {
+		if action == "install" || action == "uninstall" {
+			return log, wout, p.finishUpdate()
+		}
+	}
 	return log, wout, nil
 }
 
@@ -1012,52 +965,3 @@ coolant_c 正常行驶时一直是 90：这是仪表显示用的平滑值，不�
 【不包含】
 增压压力、点火角、爆震、空燃比、进气温度等发动机内部数据（要用 OBD 诊断工具读）；原厂 65 号胎压模块固件默认屏蔽了轮内温度上报，因此不含胎温列。
 `
-
-func (p pkg) usbMode() string {
-	if isDir(p.path("_Data")) && isDir(p.path("_Meta")) && !isDir(p.path("Data")) {
-		return "record"
-	}
-	return "flash"
-}
-
-func (p pkg) setUsbMode(mode string) ([]string, error) {
-	var log []string
-	swap := func(from, to string) error {
-		if isDir(p.path(from)) && !isDir(p.path(to)) {
-			if err := os.Rename(p.path(from), p.path(to)); err != nil {
-				return fmt.Errorf("把 %s 改名为 %s 失败：%v", from, to, err)
-			}
-			log = append(log, from+" → "+to)
-		}
-		return nil
-	}
-	switch mode {
-	case "record":
-		for _, n := range []string{"Data", "Meta"} {
-			if err := swap(n, "_"+n); err != nil {
-				return log, err
-			}
-		}
-		if !isDir(p.path(logDir)) {
-			if err := os.Mkdir(p.path(logDir), 0o755); err != nil {
-				return log, err
-			}
-			log = append(log, "新建 "+logDir+" 文件夹")
-		}
-		if err := writeFileSync(filepath.Join(p.path(logDir), aiGuideName), []byte(aiGuide), 0o644); err == nil {
-			log = append(log, "写入 "+logDir+"/"+aiGuideName+"（把行车记录交给 AI 分析时用）")
-		}
-		log = append(log, "现在是行车记录 U 盘：插在车上不会刷机，行车数据记到 "+logDir)
-	case "flash":
-		for _, n := range []string{"Data", "Meta"} {
-			if err := swap("_"+n, n); err != nil {
-				return log, err
-			}
-		}
-		log = append(log, "现在是刷机 U 盘：插到车上会开始刷机（"+logDir+" 里的记录保留）")
-	default:
-		return nil, errors.New("unknown mode")
-	}
-	syncFS()
-	return log, nil
-}

@@ -6,11 +6,40 @@ BID=97
 BNAME=VWClusterNav
 BACT=vwcn.Activator
 
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 [[ ! -f "$B" ]] && { echo "abort: $B not found"; exit 0; }
 
 if [ "$(grep -c '^Bundle\.Startup\.Lateload[ 	]*=' "$B")" != "1" ]; then
     echo "abort: expected 1 Bundle.Startup.Lateload line in $B"; exit 0
+fi
+
+# Never remove a third party's 97 from Lateload. Leave ambiguous/orphan slots for manual inspection.
+OWN_97=$(awk -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" '
+{
+    line = $0; sub(/\r$/, "", line)
+    if (line ~ /^[ \t]*Bundle\.(Name|Activator)\.97[ \t]*=/) {
+        if (line == ("Bundle.Name." bid " = " bname)) n++
+        else if (line == ("Bundle.Activator." bid " = " bact)) a++
+        else bad++
+    }
+}
+END { print (n == 1 && a == 1 && !bad) ? 1 : 0 }
+' "$B")
+if [ "$OWN_97" != "1" ]; then
+    echo "SKIP: bundle 97 absent, incomplete or owned by another module; no registration or files removed"
+    exit 0
 fi
 
 OTHER_CNT=$(awk -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" '
@@ -88,8 +117,8 @@ if [ "$LATE_OK" != "1" ] || [ "$NEW_CNT" != "$OTHER_CNT" ]; then
     exit 0
 fi
 
-mount -uw /mnt/app
-cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
+cp -v /tmp/bp_new $B.new && chmod 644 $B.new && mv -f $B.new $B || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 rm -f /tmp/bp_new
 echo "bundles.properties updated:"; grep -n 'Startup.Lateload' $B
 rm -fv /mnt/app/eso/hmi/lsd/jars/VWClusterNav_*.jar /mnt/app/eso/hmi/lsd/config/popup_filter/b97_has_popup

@@ -11,7 +11,19 @@ echo "=== VW_WiFi_Dev install ($RELEASE_VERSION) ==="
 echo "=== Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods (DO NOT SELL) ==="
 
 # 1) 先确保 /mnt/app 已挂载，再执行只读体检与基础组件校验（不锁死单一小版本）
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 
 # 只读体检：在 ModKit 覆写 servicemgrmibhigh 与写入密钥前检查改装店遗留锁死脚本及陌生 SSH 公钥（不写闪存、不阻断安装）
 preflight_readonly_check() {
@@ -214,18 +226,18 @@ fi
 if [ ! -f "$MOD_PATH/wpa.conf" ] && [ ! -f "$D/wpa.conf" ]; then
     echo "info: no wpa.conf on USB (CarPlay bcm0 10.174.189.1:8080 console works out of the box; hotspot can be added later in 8080 web UI)"
 fi
-mount -uw /mnt/app
+mount -uw /mnt/app || { echo "ERROR: WiFi update write failed"; exit 1; }
 
-mkdir -p "$D"
-chmod 700 "$D"
+mkdir -p "$D" || { echo "ERROR: WiFi update write failed"; exit 1; }
+chmod 700 "$D" || { echo "ERROR: WiFi update write failed"; exit 1; }
 
 # 2) 安装 touareg_netd（同分区 .new -> mv 原子替换）
-cp -v "$MOD_PATH/touareg_netd" "$D/touareg_netd.new" && chmod 755 "$D/touareg_netd.new" && mv -f "$D/touareg_netd.new" "$D/touareg_netd"
+cp -v "$MOD_PATH/touareg_netd" "$D/touareg_netd.new" && chmod 755 "$D/touareg_netd.new" && mv -f "$D/touareg_netd.new" "$D/touareg_netd" || { echo "ERROR: WiFi update write failed"; exit 1; }
 
 # 3) 安装管理口令 web.pin（兼容旧版平滑升级：U 盘提供则覆盖，否则保留车机既有口令；
 #    若旧版未配置过 web.pin，由 touareg_netd 首次启动自动生成 6 位随机口令并在仪表屏显示）
 if [ -s "$MOD_PATH/web.pin" ]; then
-    cp -v "$MOD_PATH/web.pin" "$D/web.pin.new" && chmod 600 "$D/web.pin.new" && mv -f "$D/web.pin.new" "$D/web.pin"
+    cp -v "$MOD_PATH/web.pin" "$D/web.pin.new" && chmod 600 "$D/web.pin.new" && mv -f "$D/web.pin.new" "$D/web.pin" || { echo "ERROR: WiFi update write failed"; exit 1; }
     rm -f "$D/web.pin.unconfirmed"
 elif [ -s "$D/web.pin" ]; then
     echo "info: keeping existing web.pin on head unit"
@@ -236,7 +248,7 @@ fi
 # 4) 安装 Wi-Fi 热点配置（如 U 盘有配置则覆盖并备份旧版）
 if [ -f "$MOD_PATH/wpa.conf" ]; then
     [ -f "$D/wpa.conf" ] && cp -f "$D/wpa.conf" "$D/wpa.conf.bak"
-    cp -v "$MOD_PATH/wpa.conf" "$D/wpa.conf.new" && chmod 600 "$D/wpa.conf.new" && mv -f "$D/wpa.conf.new" "$D/wpa.conf"
+    cp -v "$MOD_PATH/wpa.conf" "$D/wpa.conf.new" && chmod 600 "$D/wpa.conf.new" && mv -f "$D/wpa.conf.new" "$D/wpa.conf" || { echo "ERROR: WiFi update write failed"; exit 1; }
 else
     echo "warn: wpa.conf missing on USB (keeping existing)"
 fi
@@ -254,7 +266,7 @@ fi
 if [ "$SSH_MODE" -eq 1 ]; then
     rm -f "$D/no_ssh"
     if [ ! -s "$D/ssh_host_ed25519_key" ]; then
-        cp -v "$MOD_PATH/ssh_host_ed25519_key" "$D/ssh_host_ed25519_key.new" && chmod 600 "$D/ssh_host_ed25519_key.new" && mv -f "$D/ssh_host_ed25519_key.new" "$D/ssh_host_ed25519_key"
+        cp -v "$MOD_PATH/ssh_host_ed25519_key" "$D/ssh_host_ed25519_key.new" && chmod 600 "$D/ssh_host_ed25519_key.new" && mv -f "$D/ssh_host_ed25519_key.new" "$D/ssh_host_ed25519_key" || { echo "ERROR: WiFi update write failed"; exit 1; }
         [ -f "$MOD_PATH/ssh_host_ed25519_key.pub" ] && cp -v "$MOD_PATH/ssh_host_ed25519_key.pub" "$D/ssh_host_ed25519_key.pub" && chmod 644 "$D/ssh_host_ed25519_key.pub"
     else
         echo "keep existing host key"
@@ -265,9 +277,9 @@ if [ "$SSH_MODE" -eq 1 ]; then
         if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) next
         if ($0 ~ /VW_WiFi_Dev_Managed/) print $0
         else print $0 " VW_WiFi_Dev_Managed"
-    }' "$MOD_PATH/authorized_keys" > "$D/authorized_keys.new"
-    chmod 600 "$D/authorized_keys.new"
-    mv -f "$D/authorized_keys.new" "$D/authorized_keys"
+    }' "$MOD_PATH/authorized_keys" > "$D/authorized_keys.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    chmod 600 "$D/authorized_keys.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    mv -f "$D/authorized_keys.new" "$D/authorized_keys" || { echo "ERROR: WiFi update write failed"; exit 1; }
     # 兼容保留 /mnt/app/root/.ssh/authorized_keys 同步（确保既有有线/回滚链路零中断）
     mkdir -p "$SSH_DIR"
     chmod 700 "$SSH_DIR"
@@ -276,28 +288,28 @@ if [ "$SSH_MODE" -eq 1 ]; then
         cp -f "$AK" "$MOD_PATH/Backup/authorized_keys.orig"
     fi
     if [ -f "$AK" ]; then
-        grep -v "VW_WiFi_Dev_Managed" "$AK" > "$AK.new" 2>/dev/null || : > "$AK.new"
+        awk '!/VW_WiFi_Dev_Managed/' "$AK" > "$AK.new" || { echo "ERROR: existing keys unreadable"; exit 1; }
     else
         : > "$AK.new"
     fi
-    cat "$D/authorized_keys" >> "$AK.new"
-    chmod 600 "$AK.new"
-    mv -f "$AK.new" "$AK"
+    cat "$D/authorized_keys" >> "$AK.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    chmod 600 "$AK.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    mv -f "$AK.new" "$AK" || { echo "ERROR: WiFi update write failed"; exit 1; }
     ak_n=$(awk 'END{print NR+0}' "$D/authorized_keys")
     echo "ssh authorized_keys installed (isolated lines=$ak_n)"
 else
     : > "$D/no_ssh"
     rm -f "$D/authorized_keys"
     if [ -f "$AK" ]; then
-        grep -v "VW_WiFi_Dev_Managed" "$AK" > "$AK.new" 2>/dev/null || : > "$AK.new"
-        chmod 600 "$AK.new"
-        mv -f "$AK.new" "$AK"
+        awk '!/VW_WiFi_Dev_Managed/' "$AK" > "$AK.new" || { echo "ERROR: existing keys unreadable"; exit 1; }
+        chmod 600 "$AK.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+        mv -f "$AK.new" "$AK" || { echo "ERROR: WiFi update write failed"; exit 1; }
     fi
     echo "console-only mode (8080)"
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v25.3" > "$D/ota_version"
+echo "v25.3" > "$D/ota_version" || { echo "ERROR: WiFi update write failed"; exit 1; }
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh

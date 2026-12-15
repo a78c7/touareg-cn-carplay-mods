@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -76,16 +77,10 @@ func findRoot() (string, error) {
 }
 
 func checkRoot(root string) error {
-	if isDir(filepath.Join(root, "Data")) && isDir(filepath.Join(root, "Meta")) {
-		return nil
+	if (pkg{Root: root}).usbMode() == "invalid" {
+		return errLayout
 	}
-	if isDir(filepath.Join(root, "_Data")) && isDir(filepath.Join(root, "_Meta")) { // drive-log mode
-		return nil
-	}
-	if isDir(filepath.Join(root, "USB", "Data")) {
-		return fmt.Errorf("这里是下载解压出来的整个文件夹。请把其中「USB」文件夹里面的全部内容复制到 U 盘根目录，再运行 U 盘里的这个程序")
-	}
-	return fmt.Errorf("这个程序旁边没有 Data、Meta、Mods 文件夹。请把改装包「USB」文件夹里面的全部内容一起复制到 U 盘根目录，再运行 U 盘里的这个程序")
+	return nil
 }
 
 func (p pkg) state() stateResp {
@@ -187,6 +182,7 @@ func main() {
 		w.Header().Set("Content-Disposition", `attachment; filename="my_theme.js"`)
 		w.Write(b)
 	})
+	var diskMu sync.Mutex
 	api := func(path string, h func(w http.ResponseWriter, r *http.Request)) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Token") != token {
@@ -196,6 +192,8 @@ func main() {
 			lastPing.Store(time.Now().Unix())
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
+			diskMu.Lock()
+			defer diskMu.Unlock()
 			h(w, r)
 		})
 	}
@@ -246,6 +244,10 @@ func main() {
 	api("/api/eject", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if rep := p.verify(); !rep.OK {
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": strings.Join(rep.Errors, "；")})
 			return
 		}
 		mnt, err := scheduleEject(root)

@@ -2625,7 +2625,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
     advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,"
+        "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,\"ota_pending\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
@@ -2638,7 +2638,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
         "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
-        esc_ov, has_ota_backup_files(),
+        esc_ov, has_ota_backup_files(), ota_pending(get_app_root()),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
@@ -3839,6 +3839,10 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
             } else if (strcmp(act, "reboot_hu") == 0) {
+                if (ota_pending(get_app_root())) {
+                    send_json(cfd, 403, 0, "上次更新未完成，请先在停车后回滚恢复");
+                    return g_conn_keepalive;
+                }
                 if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
                     send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零后再软重启车机");
                     return g_conn_keepalive;
@@ -4609,7 +4613,9 @@ int main(void) {
         nlog("WARNING: web.pin missing and could not be created; HTTP /api/ remains fail-closed (503)");
     }
 
-    if (!g_dry_test) {
+    if (ota_pending(get_app_root())) {
+        nlog("OTA recovery pending. Keep parked and use rollback before reboot.");
+    } else if (!g_dry_test) {
         (void)migrate_retired_flags_on_boot();
     }
 

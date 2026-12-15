@@ -15,26 +15,20 @@ mount -uw /mnt/app
 
 . $MOD_PATH/common.sh
 
-# ---- 1. smartphone_integrator.json（精确移除 carlife_probe.so，兼容空/非空 envs 与多库冒号拼接）----
-if grep -q "$PR" $SI; then
-    sed -e "s#:$PR##g" \
-        -e "s#$PR:##g" \
-        -e "s#\"LD_PRELOAD=$PR\", ##" \
-        -e "s#, \"LD_PRELOAD=$PR\"##" \
-        -e "s#\"LD_PRELOAD=$PR\"##" $SI > /tmp/si_cl_un.json
-    if [ "$(grep -c "$PR" /tmp/si_cl_un.json)" = "0" ] && same_lines /tmp/si_cl_un.json $SI; then
-        mount -uw /mnt/system
-        cp -v /tmp/si_cl_un.json $SI.new && mv -f $SI.new $SI
-        sync
-        echo "smartphone_integrator.json restored"
-    else
-        echo "warn: smartphone_integrator.json restore check failed, not touched"
-    fi
-    rm -f /tmp/si_cl_un.json
-else
-    echo "smartphone_integrator.json does not reference carlife_probe.so, skipped"
+# Scope the edit to the exact object and reject unknown layouts before changing installed files.
+if [ ! -s "$MEDIA_PATH/smartphone_env.awk" ] ||
+   ! awk -v mod=life -v op=remove -f "$MEDIA_PATH/smartphone_env.awk" "$SI" > /tmp/si_life.json ||
+   ! same_lines /tmp/si_life.json "$SI"; then
+    echo "ERROR: life shared configuration preflight failed; check full USB package and envs"
+    exit 1
 fi
-
+mount -uw /mnt/system || { echo "ERROR: cannot mount system writable"; exit 1; }
+cp -v /tmp/si_life.json "$SI.new" && chmod 644 "$SI.new" && mv -f "$SI.new" "$SI" || {
+    echo "ERROR: life configuration write failed; keeping installed libraries"
+    exit 1
+}
+rm -f /tmp/si_life.json
+sync
 # ---- 2. skin3/viewhandler.zip（原地逆向还原 Cm_429C.jxe，保留 CarPlay/AA 状态）----
 if [[ -f $MOD_PATH/vhpatch_carlife && -f $P ]]; then
     vh_setup || { echo "warn: vhpatch_carlife cannot run on this unit, viewhandler.zip not touched"; VP=; }

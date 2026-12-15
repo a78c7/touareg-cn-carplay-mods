@@ -417,16 +417,13 @@ func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
 		if err := writeFileSync(filepath.Join(dir, "wpa.conf"), []byte(buildWpaConf(nets)), 0o600); err != nil {
 			return nil, out, err
 		}
-		var names []string
-		for _, n := range nets {
-			names = append(names, n.SSID)
-		}
-		logs = append(logs, fmt.Sprintf("手机无线控制台：已写入 %d 个备用热点（%s），CarPlay 直连 10.174.189.1:8080，网页管理口令 %s", len(nets), strings.Join(names, "、"), pin))
+		logs = append(logs, fmt.Sprintf("已写入 %d 个备用热点，管理口令请在无线控制台设置中查看", len(nets)))
 	} else {
-		_ = os.Remove(filepath.Join(dir, "wpa.conf"))
-		logs = append(logs, fmt.Sprintf("手机无线控制台：CarPlay 零干扰直连模式（10.174.189.1:8080，未预填热点，后续可在网页按需添加），网页管理口令 %s", pin))
+		if err := os.Remove(filepath.Join(dir, "wpa.conf")); err != nil && !os.IsNotExist(err) {
+			return nil, out, err
+		}
+		logs = append(logs, "已设置 CarPlay 直连模式，管理口令请在无线控制台设置中查看")
 	}
-
 	autoBcm2Path := filepath.Join(dir, "auto_bcm2")
 	noAutoBcm2Path := filepath.Join(dir, "no_auto_bcm2")
 	if w.AutoBcm2 && len(nets) > 0 {

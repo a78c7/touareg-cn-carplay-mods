@@ -9,6 +9,8 @@ echo "=== Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods (
 B=/mnt/app/eso/hmi/lsd/config/bundles.properties
 JD=/mnt/app/eso/hmi/lsd/jars
 JAR=VWVoiceClimate.jar
+J="$JD/$JAR"
+H=/mnt/app/eso/bin/vw_homekit
 BID=99
 BNAME=VWVoiceClimate
 BACT=vwvc.Activator
@@ -16,21 +18,23 @@ BCMT="# VWVoiceClimate: offline Siri & HomeKit vehicle bridge (USB mod VW_VoiceC
 
 echo "=== VW_VoiceClimate install ($RELEASE_VERSION) ==="
 if [ "$OEM" != "VW" ]; then
-    echo "abort: built for VW MH2p units, this unit is $RELEASE_VERSION"
-    exit 0
+    echo "ERROR: built for VW MH2p units, this unit is $RELEASE_VERSION"
+    exit 1
 fi
 
-touch "$MOD_PATH/test.txt"
-if [ ! -e "$MOD_PATH/test.txt" ]; then echo "abort: USB is write protected"; exit 0; fi
-rm -f "$MOD_PATH/test.txt"
-[ ! -f "$MOD_PATH/$JAR" ] && { echo "abort: $JAR missing on USB"; exit 0; }
+if [ -z "$MOD_PATH" ] || [ ! -s "$MOD_PATH/$JAR" ] || [ ! -s "$MOD_PATH/vw_homekit" ]; then
+    echo "ERROR: missing or empty voice package"
+    exit 1
+fi
 
-[ ! -e "/mnt/app/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
-[ ! -f "$B" ] && { echo "abort: $B not found"; exit 0; }
+if [ ! -e /mnt/app/eso ]; then
+    mount -t qnx6 /dev/mnanda0t177.1 /mnt/app || { echo "ERROR: cannot mount app"; exit 1; }
+fi
+[ ! -f "$B" ] && { echo "ERROR: $B not found"; exit 1; }
 
 if [ "$(grep -c '^Bundle\.Startup\.Lateload[ 	]*=' "$B")" != "1" ]; then
-    echo "abort: expected 1 Bundle.Startup.Lateload line in $B"
-    exit 0
+    echo "ERROR: expected 1 Bundle.Startup.Lateload line in $B"
+    exit 1
 fi
 
 # 槽位 99 冲突检查：仅允许空槽或幂等替换 VWVoiceClimate / VWVoiceClimate.jar
@@ -47,14 +51,20 @@ CONFLICT=$(awk -v bid="$BID" -v bname="$BNAME" -v jar="$JAR" -v bact="$BACT" '
     }
 }
 END { print c+0 }
-' "$B")
+' "$B") || { echo "ERROR: cannot read bundle registry"; exit 1; }
 if [ "$CONFLICT" != "0" ]; then
-    echo "abort: bundle id $BID is already used by another unknown bundle in $B"
-    exit 0
+    echo "ERROR: bundle id $BID is already used by another unknown bundle in $B"
+    exit 1
 fi
 
-mkdir -p "$MOD_PATH/backup"
-[ ! -e "$MOD_PATH/backup/bundles.properties" ] && cp -v "$B" "$MOD_PATH/backup/bundles.properties"
+# 先完成首份备份，不能把上次失败的临时副本当作备份。
+BACKUP="$MOD_PATH/backup/bundles.properties"
+if [ ! -s "$BACKUP" ]; then
+    mkdir -p "$MOD_PATH/backup" && cp -v "$B" "$BACKUP.new" && mv -f "$BACKUP.new" "$BACKUP" || {
+        echo "ERROR: cannot save USB backup"
+        exit 1
+    }
+fi
 
 OTHER_CNT=$(awk -v bid="$BID" '
 /^Bundle\./ {
@@ -62,7 +72,7 @@ OTHER_CNT=$(awk -v bid="$BID" '
     c++
 }
 END { print c+0 }
-' "$B")
+' "$B") || { echo "ERROR: cannot read bundle registry"; exit 1; }
 
 awk -v bid="$BID" -v bname="$BNAME" -v bact="$BACT" -v bcmt="$BCMT" '
 BEGIN { blanks = 0; skipped = 0 }
@@ -110,7 +120,7 @@ END {
     print "Bundle.Name." bid " = " bname
     print "Bundle.Activator." bid " = " bact
 }
-' "$B" > /tmp/bp_vc_new
+' "$B" > /tmp/bp_vc_new || { echo "ERROR: cannot stage registry"; exit 1; }
 
 LATE_OK=$(awk -v bid="$BID" '
 /^Bundle\.Startup\.Lateload[ \t]*=/ {
@@ -133,45 +143,79 @@ ACT_CNT=$(awk -v bid="$BID" -v bact="$BACT" '$0 == ("Bundle.Activator." bid " = 
 NEW_CNT=$(awk '/^Bundle\./ {c++} END {print c+0}' /tmp/bp_vc_new)
 
 if [ "$LATE_OK" != "1" ] || [ "$NAME_CNT" != "1" ] || [ "$ACT_CNT" != "1" ] || [ "$NEW_CNT" != "$(( OTHER_CNT + 2 ))" ]; then
-    echo "abort: edit verification failed (late=$LATE_OK name=$NAME_CNT act=$ACT_CNT cnt=$NEW_CNT want=$(( OTHER_CNT + 2 )))"
+    echo "ERROR: edit verification failed (late=$LATE_OK name=$NAME_CNT act=$ACT_CNT cnt=$NEW_CNT want=$(( OTHER_CNT + 2 )))"
     rm -f /tmp/bp_vc_new
-    exit 0
+    exit 1
 fi
 
-mount -uw /mnt/app
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
 
-mkdir -p "$JD"
-cp -v "$MOD_PATH/$JAR" "$JD/$JAR.new" && chmod 644 "$JD/$JAR.new" && mv -f "$JD/$JAR.new" "$JD/$JAR" || {
-    echo "abort: copy $JAR failed"
-    rm -f "$JD/$JAR.new" /tmp/bp_vc_new
-    exit 0
-}
-if [ -f "$MOD_PATH/vw_homekit" ]; then
-    mkdir -p /mnt/app/eso/bin
-    cp -v "$MOD_PATH/vw_homekit" /mnt/app/eso/bin/vw_homekit.new && chmod 755 /mnt/app/eso/bin/vw_homekit.new && mv -f /mnt/app/eso/bin/vw_homekit.new /mnt/app/eso/bin/vw_homekit || {
-        echo "abort: copy vw_homekit failed"
-        rm -f /mnt/app/eso/bin/vw_homekit.new /tmp/bp_vc_new
-        exit 0
-    }
-
-    # 确保 /mnt/persist_new 已挂载且可写，再建 HomeKit 配对持久化目录并赋 777（供 uid=1021 java 写盘）
-    # 严禁删除或覆盖既有的 /mnt/persist_new/vw_homekit/state.dat，保证老用户升级零重配
-    if [ ! -d /mnt/persist_new/fec ] && [ ! -d /mnt/persist_new/persistence ]; then
-        [ -e /dev/mnanda0t177.5 ] && mount -t qnx6 /dev/mnanda0t177.5 /mnt/persist_new 2>/dev/null || true
+# 同分区文件才可重命名。上次若中途断电，保留现场，避免把旧程序备份覆盖掉。
+for dst in "$J" "$H" "$B"; do
+    if [ -d "$dst" ] || [ -e "$dst.vc-prev" ] || [ -e "$dst.vc-new" ]; then
+        echo "ERROR: check existing $dst and .vc-prev/.vc-new files before retrying"
+        exit 1
     fi
-    mount -uw /mnt/persist_new 2>/dev/null || true
-    mkdir -p /mnt/persist_new/vw_homekit && chmod 777 /mnt/persist_new/vw_homekit
-    ls -ld /mnt/persist_new/vw_homekit
+done
+mkdir -p "$JD" /mnt/app/eso/bin || { echo "ERROR: cannot prepare application directories"; exit 1; }
+# 保留所有已有配对。不可在尚未挂载的空目录里创建伪持久化状态。
+if [ ! -d /mnt/persist_new/fec ] && [ ! -d /mnt/persist_new/persistence ] && [ ! -f /mnt/persist_new/modkit_install.sh ]; then
+    mount -t qnx6 /dev/mnanda0t177.5 /mnt/persist_new || { echo "ERROR: cannot mount pairing storage"; exit 1; }
+fi
+mount -uw /mnt/persist_new && mkdir -p /mnt/persist_new/vw_homekit && chmod 777 /mnt/persist_new/vw_homekit || {
+    echo "ERROR: cannot prepare pairing storage"
+    exit 1
+}
+
+# 三份新文件全部落盘后再切换，最后提交注册表。备份留在各自目录，不动正在运行的二进制内容。
+stage_voice_file() {
+    cp -v "$1" "$2.vc-new" && chmod "$3" "$2.vc-new" && [ -s "$2.vc-new" ]
+}
+save_voice_file() {
+    [ ! -e "$1" ] || { cp -v "$1" "$1.vc-prev" && chmod "$2" "$1.vc-prev"; }
+}
+restore_voice_file() {
+    if [ -f "$1.vc-prev" ]; then
+        mv -f "$1.vc-prev" "$1"
+    else
+        rm -f "$1"
+    fi
+}
+if ! stage_voice_file "$MOD_PATH/$JAR" "$J" 644 ||
+   ! stage_voice_file "$MOD_PATH/vw_homekit" "$H" 755 ||
+   ! stage_voice_file /tmp/bp_vc_new "$B" 644 ||
+   ! save_voice_file "$J" 644 || ! save_voice_file "$H" 755 || ! sync; then
+    echo "ERROR: staging failed; original installation unchanged"
+    rm -f "$B.vc-new" "$J.vc-new" "$H.vc-new" "$J.vc-prev" "$H.vc-prev" /tmp/bp_vc_new
+    exit 1
 fi
 
-cp -v /tmp/bp_vc_new "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B"
-rm -f /tmp/bp_vc_new
-sync
-# 注意：绝不能在 ModKit Update/*.sh 子脚本内执行 mount -ur /mnt/app 或 /mnt/system
-
-echo "now:"
-grep -n 'Startup.Lateload' "$B"
-grep -n "Name\.$BID" "$B"
-grep -n "Activator\.$BID" "$B"
-ls -la "$JD/$JAR" /mnt/app/eso/bin/vw_homekit 2>&1 || true
+jar_changed=0
+home_changed=0
+rollback_voice_install() {
+    echo "ERROR: commit failed at $1; restoring original installation"
+    if [ "$home_changed" = 1 ]; then
+        restore_voice_file "$H" || echo "ERROR: cannot restore $H; manual recovery required"
+    else
+        rm -f "$H.vc-prev"
+    fi
+    if [ "$jar_changed" = 1 ]; then
+        restore_voice_file "$J" || echo "ERROR: cannot restore $J; manual recovery required"
+    else
+        rm -f "$J.vc-prev"
+    fi
+    rm -f "$B.vc-new" "$J.vc-new" "$H.vc-new" /tmp/bp_vc_new
+    sync
+    exit 1
+}
+mv -f "$J.vc-new" "$J" || rollback_voice_install "$J"
+jar_changed=1
+mv -f "$H.vc-new" "$H" || rollback_voice_install "$H"
+home_changed=1
+mv -f "$B.vc-new" "$B" || rollback_voice_install "$B"
+# 上层 ModKit 仍需写入，保留当前挂载状态。提交后的清理失败须明确报告。
+sync && rm -f "$J.vc-prev" "$H.vc-prev" /tmp/bp_vc_new && sync || {
+    echo "ERROR: registry committed; check disk sync and .vc-prev cleanup"
+    exit 1
+}
 echo "=== VW_VoiceClimate install done ==="

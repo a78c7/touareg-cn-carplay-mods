@@ -6,13 +6,13 @@ echo "=== Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods (
 #   to /mnt/app/eso/bin/apps/cluster/
 # - adds LD_PRELOAD + DIO_CLUSTER_LOG=1 to the "carplay" child envs in smartphone_integrator.json
 #   (the dio_manager binary itself is NOT modified)
-# Original json is backed up to the USB drive first; uninstall.sh restores it.
+# Save the current JSON for diagnostics only. Never restore another module’s old settings.
 # same line count, non-empty (awk: the ModKit USB install environment has no wc)
 same_lines() { a=$(awk 'END{print NR}' "$1" 2>/dev/null); b=$(awk 'END{print NR}' "$2" 2>/dev/null); [ -n "$a" ] && [ "$a" = "$b" ]; }
 J=/mnt/system/etc/eso/production/smartphone_integrator.json
 SO_DIR=/mnt/app/eso/bin/apps/cluster
 SO=$SO_DIR/dio_cluster.so
-MARK="LD_PRELOAD=$SO"
+
 
 case "$RELEASE_VERSION" in
     MH2p_CN_VWG36_P*) ;;
@@ -23,7 +23,19 @@ if [[ ! -e $MOD_PATH/test.txt ]]; then echo "abort: USB is write protected"; exi
 rm -f $MOD_PATH/test.txt
 [[ ! -f $MOD_PATH/dio_cluster.so ]] && { echo "abort: dio_cluster.so missing on USB"; exit 0; }
 
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 [[ ! -e "/mnt/system/etc" ]] && mount -o noatime,nosuid,noexec /dev/fs0p1 /mnt/system
 
 # 只读体检：在 ModKit 覆写 servicemgrmibhigh 前检查改装店遗留锁死脚本与陌生 SSH 公钥（不写闪存、不阻断安装）
@@ -200,55 +212,30 @@ preflight_readonly_check() {
     echo "--- end preflight ---"
 }
 preflight_readonly_check || true
-
-mkdir -p $MOD_PATH/backup
-if [[ ! -e $MOD_PATH/backup/smartphone_integrator.json ]]; then
-    if grep -q "$MARK" $J; then
-        # already patched by an earlier install from another drive: rebuild the stock file for the backup
-        echo "json already patched by an earlier install - rebuilding the stock version as backup"
-        sed -e "s#\"LD_PRELOAD=$SO[^\"]*\", \"DIO_CLUSTER_LOG=1\", ##" $J > /tmp/si_stock.json
-        if grep -q "dio_cluster" /tmp/si_stock.json || ! same_lines /tmp/si_stock.json $J; then
-            echo "abort: could not rebuild the stock json"; exit 0
-        fi
-        cp -v /tmp/si_stock.json $MOD_PATH/backup/smartphone_integrator.json
-        rm -f /tmp/si_stock.json
-    else
-        cp -v $J $MOD_PATH/backup/smartphone_integrator.json
-    fi
-fi
-if ! grep -q '"carplay"' $MOD_PATH/backup/smartphone_integrator.json; then
-    echo "abort: json backup failed"; exit 0
+SI=$J
+# Scope the edit to the exact object and reject unknown layouts before changing installed files.
+if [ ! -s "$MEDIA_PATH/smartphone_env.awk" ] ||
+   ! awk -v mod=hud -v op=add -f "$MEDIA_PATH/smartphone_env.awk" "$SI" > /tmp/si_hud.json ||
+   ! same_lines /tmp/si_hud.json "$SI"; then
+    echo "ERROR: hud shared configuration preflight failed; check full USB package and envs"
+    exit 1
 fi
 
-# 1) .so
-mount -uw /mnt/app
-mkdir -p $SO_DIR
-cp -v $MOD_PATH/dio_cluster.so $SO.new && chmod 755 $SO.new && mv -f $SO.new $SO
-ls -l $SO
-
-# 2) json: edit only the first "envs" line after the "carplay" key
-if grep -q "$MARK" $J; then
-    echo "json already patched"
-else
-    CL=$(grep -n '"carplay":{' $J | head -1 | cut -d: -f1)
-    [[ -z "$CL" ]] && { echo "abort: carplay block not found"; exit 0; }
-    EL=$(awk -v s=$CL 'NR>s && /"envs":\[/ {print NR; exit}' $J)
-    [[ -z "$EL" ]] && { echo "abort: carplay envs line not found"; exit 0; }
-    echo "carplay block line $CL, envs line $EL"
-    awk -v e=$EL -v m="$MARK" 'NR==e {
-        if ($0 ~ /"envs":\[\]/) {
-            sub(/"envs":\[\]/, "\"envs\":[\"" m "\", \"DIO_CLUSTER_LOG=1\"]")
-        } else {
-            sub(/"envs":\[/, "\"envs\":[\"" m "\", \"DIO_CLUSTER_LOG=1\", ")
-        }
-    } {print}' $J > /tmp/si_new.json
-    if [ "$(grep -c "$MARK" /tmp/si_new.json)" != "1" ]; then echo "abort: edit check failed"; rm -f /tmp/si_new.json; exit 0; fi
-    if ! same_lines /tmp/si_new.json $J; then echo "abort: line count changed"; rm -f /tmp/si_new.json; exit 0; fi
-    mount -uw /mnt/system
-    cp -v /tmp/si_new.json $J.new && chmod 644 $J.new && mv -f $J.new $J
-    rm -f /tmp/si_new.json
-    sync
-    echo "patched line:"; sed -n "${EL}p" $J
+mkdir -p "$MOD_PATH/backup" || exit 1
+if [ ! -e "$MOD_PATH/backup/smartphone_integrator.json" ]; then
+    cp -v "$SI" "$MOD_PATH/backup/smartphone_integrator.json" || { echo "ERROR: cannot save current configuration"; exit 1; }
 fi
+mount -uw /mnt/app || exit 1
+mkdir -p "$SO_DIR" || exit 1
+cp -v "$MOD_PATH/dio_cluster.so" "$SO.new" && chmod 755 "$SO.new" && mv -f "$SO.new" "$SO" || {
+    echo "ERROR: cannot install dio_cluster.so"
+    exit 1
+}
+mount -uw /mnt/system || { echo "ERROR: cannot mount system writable"; exit 1; }
+cp -v /tmp/si_hud.json "$SI.new" && chmod 644 "$SI.new" && mv -f "$SI.new" "$SI" || {
+    echo "ERROR: hud configuration write failed; keeping installed libraries"
+    exit 1
+}
+rm -f /tmp/si_hud.json
 sync
 echo "done"

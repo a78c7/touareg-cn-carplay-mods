@@ -10,10 +10,22 @@ BNAME=VWPopupFilter
 BACT=vwpopup.Activator
 
 echo "=== VW_NoBtAuthPopup uninstall ($RELEASE_VERSION) ==="
-[[ ! -e "/mnt/app/eso" ]] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
+# The OTA journal covers binaries, not USB registrations or settings.
+if [ ! -d /mnt/app/eso ] && ! mount -t qnx6 /dev/mnanda0t177.1 /mnt/app; then
+    echo "ERROR: cannot mount app; skipping USB changes"
+    exit 1
+fi
+if [ ! -d /mnt/app/eso/bin ] || [ ! -x /mnt/app/eso/bin ]; then
+    echo "ERROR: app unavailable; skipping USB changes"
+    exit 1
+fi
+if [ -e /mnt/app/eso/bin/apps/.ota_pending ]; then
+    echo "ERROR: unfinished OTA transaction. 请先停车并在手机控制台回滚恢复，再重试 U 盘安装或卸载。"
+    exit 1
+fi
 [[ ! -f "$B" ]] && { echo "abort: $B not found"; exit 0; }
 
-mount -uw /mnt/app
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
 rm -fv "$FDIR/$FLAG_NAME"
 
 if [ -f "$FDIR/no_sim_dataonly" ] || [ -f "$FDIR/no_bt_auth" ] || [ -f "$FDIR/no_online_main_user" ] || [ -f "$JD/VWNoSimPopup.jar" ]; then
@@ -125,7 +137,7 @@ if [ "$LATE_OK" != "1" ] || [ "$NEW_CNT" != "$OTHER_CNT" ]; then
     exit 0
 fi
 
-cp -v /tmp/bp_pf_un "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B"
+cp -v /tmp/bp_pf_un "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B" || { echo "ERROR: update write failed; module stopped, check installed state"; exit 1; }
 rm -f /tmp/bp_pf_un
 rm -fv "$JD/VWPopupFilter.jar" "$JD/VWNoSimPopup.jar" "$JD/VWNoSimPopup_"*.jar
 sync

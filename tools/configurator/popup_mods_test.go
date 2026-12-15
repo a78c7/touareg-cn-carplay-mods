@@ -34,6 +34,7 @@ func TestOptionalPopupModsLifecycle(t *testing.T) {
 		}
 	}
 
+	seedPayload(t, tmp)
 	p := pkg{Root: tmp}
 	st := p.state()
 	for _, f := range features {

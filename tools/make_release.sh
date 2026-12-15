@@ -123,17 +123,14 @@ quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与�
 如果您是花钱买到的，请立即申请退款。
 官方免费仓库：https://github.com/a78c7/touareg-cn-carplay-mods
 
-【遇到问题怎么办？（最快 10 秒解决）】
-装车、调设置、配 Siri 或改皮肤有任何疑问，不用翻文档也不用干等回复——直接把下面这句话发给豆包、DeepSeek、ChatGPT 等任意 AI 就能解答（装车报错顺手把 U 盘 Logs 里的日志也发给它）：
-
-「请先看这个项目：https://github.com/a78c7/touareg-cn-carplay-mods ，直接帮我解决：[这里写你的问题]」
-
-（如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再来 GitHub 提 Issue 并附上 U 盘 Logs 日志。）
+【求助前请保护隐私】
+先提供年款、系统号、套件版本、连接方式、出现时间和操作过程。车机已装新版中控时，从「设置」首行下载诊断包。
+分享前逐项检查，遮去道路、地点、设备名称和个人信息。请勿把私钥、密码、原始日志、整包或备份发给任何人或 AI。
 
 【四大核心能力一览】
 1. 大屏与仪表：15 寸全屏 CarPlay / 无线 CarPlay / 导航上风挡 HUD / 12 寸仪表大地图与 52 项真车数据，
    内置纯黑原厂风格全屏越野仪表（方向盘上下键直接切皮肤、双击 OK 秒切原车地图），支持原车地图透明叠加左右信息框，
-   可选装 Ultra 双主题大字皮肤（≥24px 高对比度）与 0 闪烁旋转黑胶音乐皮肤（包内「v23皮肤模板/」）。
+   可选装 Ultra 双主题大字皮肤（≥24px 高对比度）与 旋转黑胶音乐皮肤（包内「v23皮肤模板/」）。
 2. Siri / 苹果「家庭」35 配件控车与忘关提醒（可选装，独占 99 槽位）：
    三区空调与独立 A/C 制冷/座椅加热通风按摩/方向盘加热/30 色氛围灯/驾驶模式/空气悬挂/启停/HUD/车内温度与油量，
    叠加车窗/天窗/车门/后备箱纯只读忘关检测与 2 条免 App 中文快捷指令（包内「iPhone快捷指令/」）。
@@ -146,30 +143,30 @@ quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与�
 
 【能不能装】
 - 能装：2019–2023 款中规改款前途锐（15 寸中控大屏 + 12 寸全液晶仪表）。
-  原车任何 P 版系统免升级直刷，切勿网购刷入来路不明的 2878 整机系统包。
+  请先核实机型与改装历史，部分固件仅有个案反馈，切勿网购刷入来路不明的 2878 整机系统包。
 - 不能装：9.2 寸小屏机械表盘领航版、2025–2026 款改款新途锐、欧版 2024+ 改款、老二代途锐（7P）。
 - 投屏门槛：高德上仪表需 iPhone 12 及以上 + iOS 17.4+（苹果地图 iOS 15.4+ 即可）；
   请拔掉第三方无线 CarPlay 转换盒，直接用本包原车无线或插数据线。
 
 【4 步安装（第 3 步必做！）】
-1. 准备 32 GB 以内、FAT32 格式 U 盘（Mac：磁盘工具 -> 抹掉 -> MS-DOS (FAT)）。
-2. 把压缩包内的全部文件和文件夹直接解压到 U 盘第一层（Data、Meta、Mods 直接在根目录）。
+1. 准备 32 GB 以内、FAT32 格式的空白 U 盘，先备份旧盘资料，不要覆盖解压。
+2. 把压缩包内的全部文件和文件夹直接解压到 U 盘第一层（根目录包含 __PendingData、__PendingMeta、Mods 等，请勿手动改名）。
 3. 【必做】双击 U 盘里的「改装设置（Windows）.exe」或「改装设置（Mac）.command」：
-   - 所有模块默认关闭，不运行直接插车不会安装任何功能。
+   - 尚未配置时禁止插车。选择模块并保存后，确认根目录有 Data、Meta，配置器自检通过再插车。
    - 顶部提供两档一键预设：
      * 「一键选：驾驶推荐全套」：稳妥经典（全屏/无线 CarPlay + HUD + 仪表地图 + 8080 控制台，不自动勾选 HomeKit，不开启停/360）；
      * 「一键选：满血全功能」：推荐全套 + Siri / 家庭控车（99 槽位）+ Ultra 双主题大字皮肤（启停/360 仍默认关闭按需勾）。
    - 「原车便利增强」（每次打火自动关启停 / 低速转向与雷达联动原厂 360）位于界面显眼独立卡片中，默认关闭，可按需勾选；
      上车后也可随时在手机 http://touareg.local:8080 -> 「设置」实时热开关。
    - 在「③ 无线控制台」确认 6～16 位网页管理口令，点「保存到 U 盘」。
-   - 若系统提示未签名：Windows 点「更多信息 -> 仍要运行」；Mac 在「隐私与安全性」点「仍要打开」。
+   - 若系统提示来源不明，请先核对官方发布页和下载文件的 SHA-256。
 4. 安全弹出 U 盘 -> 发动车辆 -> 插进前排数据 USB 口（扶手箱或中控台下方；勿插后排充电口或集线器）。
    等约 10 秒车机自动重启刷机（首次刷「全屏 CarPlay」时，黑底白字 DO NOT PAY FOR THIS SOFTWARE 页面会静止停留 1～3 分钟，属正常读写校验，切勿拔盘或熄火），提示移除介质后拔出即完成。
 
 【上车第一眼 & 日常使用】
 - 仪表大地图：方向盘右键切到仪表「导航」页即可显示大地图与数据框；如需隐藏两侧半透明圆表盘，在 15 寸中控车机「设置 -> 组合仪表」中关闭。
 - 手机「途锐中控」统一入口与升级：连无线 CarPlay 直接打开 http://touareg.local:8080（或 http://10.174.189.1:8080，免开热点；
-  建议在 Safari 点「分享 -> 添加到主屏幕」生成桌面图标），即可在一个页面完成控车、调表、切皮肤与离线签名升级（touareg-ota-版本.tar，无需再插 U 盘）。
+  建议在 Safari 点「分享 -> 添加到主屏幕」生成桌面图标），即可在一个页面完成控车、调表、切皮肤与离线签名升级（touareg-ota-版本.tar 只更新已装的仪表、导航、控制台等组件。首次安装、增删功能、升级 Siri 或家庭控车请使用完整 ZIP）。
 - 可选「Siri / 家庭控车」配对与避坑提示（必看！）：
   1) 【重要避坑】强烈建议不要直接添加进平时用的「我的家」！刷入并连上无线或有线 CarPlay 后，
      先打开 iPhone「家庭」App -> 右上角「+」->「添加家庭」，专门新建一个名为「途锐」的独立家庭。
@@ -214,17 +211,25 @@ FORBIDDEN_USB_FILES = {
     'wpa.conf', 'web.pin', 'authorized_keys', 'uninstall.txt', 'state.dat',
     'ssh_host_ed25519_key', 'ssh_host_ed25519_key.pub', 'touareg_ed25519', 'touareg_ed25519.pub',
 }
+# Package only known project inputs plus the two freshly built configurators.
+tracked = {os.fsdecode(p) for p in subprocess.check_output(
+    ['git','ls-files','-z','--','USB']).split(b'\0') if p}
+if 'USB/smartphone_env.awk' not in tracked:
+    sys.exit('ERROR: incomplete module helpers')
+if any(not os.path.isfile(p) or os.path.islink(p) for p in tracked):
+    sys.exit('ERROR: missing or linked USB payload')
+allowed = tracked | set(req_bins)
 dirty_hits = []
 for d, dirs, fs in os.walk('USB'):
     rel_d = os.path.relpath(d, 'USB').replace('\\', '/')
     for dn in list(dirs):
-        if dn.lower() == 'backup':
+        if dn.lower() in ('backup', 'shopbackup', 'drive_logs') or os.path.islink(os.path.join(d,dn)):
             dirty_hits.append(os.path.join(rel_d, dn))
     for f in fs:
         if f.startswith('._') or f == '.DS_Store':
             continue
         rel_f = os.path.normpath(os.path.join(rel_d, f)).replace('\\', '/')
-        if f in FORBIDDEN_USB_FILES or f.endswith('.log'):
+        if os.path.join(d,f) not in allowed or os.path.islink(os.path.join(d,f)) or f in FORBIDDEN_USB_FILES or f.lower().endswith(('.log','.csv')):
             dirty_hits.append(rel_f)
         elif rel_f.startswith('Mods/') and rel_f != 'Mods/README.md':
             dirty_hits.append(rel_f)
@@ -232,13 +237,11 @@ if dirty_hits:
     sys.exit('ERROR: refusing to pack dirty/private files inside USB/:\n  - ' + '\n  - '.join(sorted(dirty_hits)))
 
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-    for d, _, fs in os.walk('USB'):
-        for f in sorted(fs):
-            if f.startswith('._') or f == '.DS_Store':
-                continue
-            p = os.path.join(d, f)
-            arc = os.path.relpath(p, 'USB')
-            add_file(z, p, arc)
+    for p in sorted(allowed):
+        arc = os.path.relpath(p, 'USB').replace(os.sep, '/')
+        if arc.startswith(('Data/', 'Meta/')):
+            arc = '__Pending' + arc
+        add_file(z, p, arc)
     for src_lic, arc_lic in (
         ('LICENSE', 'LICENSE'),
         ('docs/licenses/LICENSE.ADDITIONAL-TERMS.md', 'LICENSE.ADDITIONAL-TERMS.md'),
@@ -272,6 +275,20 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             sys.exit(f'ERROR: missing signed iPhone shortcut: {sc_path}')
         add_file(z, sc_path, os.path.join('iPhone快捷指令', sc_name), 0o644)
     add_bytes(z, '必看-使用说明与免费声明.txt', quick_guide.encode('utf-8'), 0o644)
+
+# No stock updater trigger is allowed before a successful configurator save.
+with zipfile.ZipFile(out) as package:
+    names = package.namelist()
+    if (len(names) != len(set(names)) or package.testzip() or
+            any(name.startswith(('Data/', 'Meta/', '_Data/', '_Meta/')) for name in names) or
+            not all(any(name.startswith(prefix) for name in names)
+                    for prefix in ('__PendingData/', '__PendingMeta/', '未选模块/'))):
+        sys.exit('ERROR: invalid or active USB layout in ZIP')
+    for path in sorted(tracked):
+        if path.startswith(('USB/Data/', 'USB/Meta/')):
+            with open(path, 'rb') as f:
+                if package.read('__Pending' + path[4:]) != f.read():
+                    sys.exit('ERROR: signed ModKit content changed')
 
 # Build allowlisted POSIX ustar offline OTA .tar (matches src/touareg_netd/ota_util.h)
 def find_mod_file(mod, rel):

@@ -528,7 +528,8 @@ body.live-fs main{max-width:1200px;padding:10px}
 
     <div class="card">
       <h2>无线升级 (OTA)<span id="otaVerBadge" class="sub-tag">__TOUAREG_VERSION__</span></h2>
-      <div class="sub" style="margin-bottom:8px">上传官方 <code>touareg-ota-*.tar</code>（最大 6 MB），先在内存校验 Ed25519 数字签名与 SHA-256 并自动备份旧版，通过后落盘。</div>
+      <div class="sub" style="margin-bottom:8px">停车后上传官方 <code>touareg-ota-*.tar</code>（最大 6 MB）。只更新已安装的仪表、导航和控制台等组件。新增功能或更新 Siri 和家庭控车，请用完整 ZIP 和 U 盘。</div>
+      <div id="otaRecovery" role="alert" hidden>上次操作未完成。请保持停车，勿重启，展开「高级与排障」选择恢复。</div>
       <input type="file" id="otaFile" accept=".tar">
       <div class="actions">
         <button class="btn pri write-act" type="button" id="btnOtaUpload">验签并安装升级包</button>
@@ -1027,7 +1028,10 @@ function updateHeaderStatus(j){
   else if(j.speed>=0){b.textContent='停车就绪';b.className='badge ok';}
   else{b.textContent='已连接';b.className='badge warn';}
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
-  $('btnOtaRollback').disabled=driving||busy||!j.has_ota_backup;
+  $('otaRecovery').hidden=!j.ota_pending;
+  $('btnOtaUpload').disabled=busy||!!j.ota_pending||j.speed>0||driving;
+  $('btnOtaRollback').textContent=j.ota_pending?'恢复未完成的操作':'回滚上一版 OTA 备份';
+  $('btnOtaRollback').disabled=driving||j.speed>0||busy||(!j.has_ota_backup&&!j.ota_pending);
   $('tg_auto_ss_off').disabled=driving||busy||(j.ssok===0&&!$('tg_auto_ss_off').checked);
   $('tg_turn_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_turn_360_on').checked);
   $('tg_radar_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_radar_360_on').checked);
@@ -1274,16 +1278,16 @@ $('btnOtaUpload').onclick=async()=>{
     $('otaMsg').textContent='✓ '+(j.msg||'升级成功，请点「软重启车机」生效');
     toast(j.msg||'升级成功，请软重启生效');
     $('otaFile').value='';loadStatus();
-  }catch(e){$('otaMsg').textContent='✗ 升级失败：'+e.message;toast('升级失败: '+e.message);}
+  }catch(e){$('otaMsg').textContent='✗ 升级失败：'+e.message;toast('升级失败: '+e.message);loadStatus();}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
 $('btnOtaRollback').onclick=async()=>{
   if(busy)return;
-  if(!confirm('确认回滚上一版 OTA 备份？回滚后请点软重启生效。'))return;
+  if(!confirm(S&&S.ota_pending?'已停车挂 P 挡，确认撤销上次未完成的操作？':'已停车挂 P 挡，确认回滚上一版 OTA 备份？'))return;
   busy=true;if(S)updateHeaderStatus(S);
   $('otaMsg').textContent='正在恢复备份...';
   try{const j=await postForm('/api/ota/rollback',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});$('otaMsg').textContent='✓ '+(j.msg||'已回滚，请软重启');toast(j.msg||'已回滚');loadStatus();}
-  catch(e){$('otaMsg').textContent='✗ 回滚失败：'+e.message;toast('回滚失败: '+e.message);}
+  catch(e){$('otaMsg').textContent='✗ 回滚失败：'+e.message;toast('回滚失败: '+e.message);loadStatus();}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
 

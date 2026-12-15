@@ -228,8 +228,7 @@ static int ota_copy_atomic(const char *src, const char *dst, mode_t mode) {
     }
     if (r < 0) ok = 0;
     if (ok) {
-        fchmod(dfd, mode);
-        fsync(dfd);
+        if (fchmod(dfd, mode) != 0 || fsync(dfd) != 0) ok = 0;
     }
     close(sfd);
     if (close(dfd) != 0) ok = 0;
@@ -257,8 +256,7 @@ static int ota_write_atomic(const char *dst, const void *data, size_t len, mode_
         off += (size_t)w;
     }
     if (ok) {
-        fchmod(dfd, mode);
-        fsync(dfd);
+        if (fchmod(dfd, mode) != 0 || fsync(dfd) != 0) ok = 0;
     }
     if (close(dfd) != 0) ok = 0;
     if (!ok) { unlink(tmp); return -1; }
@@ -671,6 +669,179 @@ static void ota_cleanup_dir(const char *dir) {
     rmdir(dir);
 }
 
+/* The journal names one immutable preimage (backup for update, undo for rollback).
+ * Never write the live set until every member of the preimage has been verified. */
+typedef struct {
+    int selected[OTA_MAX_SLOTS];
+    char digest[OTA_MAX_SLOTS][65];
+    char version[64];
+    int set_version;
+} ota_set_t;
+
+static int ota_pending(const char *root) {
+    char p[512];
+    snprintf(p, sizeof(p), "%s/eso/bin/apps/.ota_pending", root);
+    return access(p, F_OK) == 0 || errno != ENOENT;
+}
+
+static int ota_load_set(const char *dir, ota_set_t *set, int recovery);
+
+static int ota_save_set(const char *root, const char *dir, const int *selected) {
+    char path[512], dest[512], manifest[1024], version[64] = "";
+    snprintf(path, sizeof(path), "%s/eso/bin/apps/wifi_dev/ota_version", root);
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+        int ok = fgets(version, sizeof(version), fp) != NULL && !ferror(fp);
+        fclose(fp);
+        if (!ok || strlen(version) == sizeof(version)-1) return -1;
+        version[strcspn(version, "\r\n")] = 0;
+    } else if (errno != ENOENT) return -1;
+    ota_cleanup_dir(dir);
+    if (mkdir(dir, 0755) != 0) return -1;
+    int len = snprintf(manifest, sizeof(manifest), "prev_version=%s\nformat=2\n", version);
+    int count = 0;
+    for (int i = 0; OTA_ALLOWLIST[i].name; ++i) {
+        if (!selected[i]) continue;
+        const ota_slot_t *slot = &OTA_ALLOWLIST[i];
+        char before[65], after[65];
+        snprintf(path, sizeof(path), "%s/%s", root, slot->rel_dst);
+        snprintf(dest, sizeof(dest), "%s/%s", dir, slot->name);
+        if (t_sha256_file(path, before) || ota_copy_atomic(path, dest, slot->mode) ||
+            t_sha256_file(dest, after) || strcmp(before, after)) return -1;
+        int n = snprintf(manifest + len, sizeof(manifest)-len, "%s\nsha256=%s\n", slot->name, after);
+        if (n <= 0 || (size_t)n >= sizeof(manifest)-len) return -1;
+        len += n;
+        count++;
+    }
+    if (!count) return -1;
+    int n = snprintf(manifest + len, sizeof(manifest)-len, "count=%d\n", count);
+    if (n <= 0 || (size_t)n >= sizeof(manifest)-len) return -1;
+    snprintf(dest, sizeof(dest), "%s/backup.manifest", dir);
+    if (ota_write_atomic(dest, manifest, (size_t)(len+n), 0644)) return -1;
+    ota_set_t check;
+    return ota_load_set(dir, &check, 1) == count ? 0 : -1;
+}
+
+static int ota_load_set(const char *dir, ota_set_t *set, int recovery) {
+    char path[512], line[128];
+    memset(set, 0, sizeof(*set));
+    snprintf(path, sizeof(path), "%s/backup.manifest", dir);
+    FILE *fp = fopen(path, "r");
+    if (!fp && (recovery || errno != ENOENT)) return -1;
+    int hashed = 0, count = 0, expected = -1, last = -1, bad = 0;
+    if (fp) {
+        while (fgets(line, sizeof(line), fp)) {
+            if (!strchr(line, '\n') || expected >= 0) { bad = 1; break; }
+            line[strcspn(line, "\r\n")] = 0;
+            if (!strncmp(line, "prev_version=", 13) && !set->set_version && !count && strlen(line+13)<sizeof(set->version)) {
+                strcpy(set->version, line+13);
+                set->set_version = 1;
+            } else if (!strcmp(line,"format=2") && !hashed && !count) {
+                hashed = 1;
+            } else if (hashed && !strncmp(line,"sha256=",7) && last >= 0 && strlen(line+7)==64) {
+                memcpy(set->digest[last], line+7, 65);
+                last = -1;
+            } else if (hashed && !strncmp(line,"count=",6) && line[6]>='1' && line[6]<='9' && !line[7]) {
+                expected = line[6]-'0';
+            } else {
+                int i = 0;
+                while (OTA_ALLOWLIST[i].name && strcmp(line, OTA_ALLOWLIST[i].name)) i++;
+                if (!OTA_ALLOWLIST[i].name || set->selected[i] || (hashed && last >= 0)) { bad=1; break; }
+                set->selected[i] = 1;
+                last = i;
+                count++;
+            }
+        }
+        if (ferror(fp)) bad = 1;
+        fclose(fp);
+        if (bad || !count || !set->set_version || (recovery && !hashed) ||
+            (hashed && (last >= 0 || count != expected))) return -1;
+    }
+    /* Pre-manifest installations only have allowlisted regular files. */
+    for (int i = 0; OTA_ALLOWLIST[i].name; ++i) {
+        struct stat st;
+        snprintf(path, sizeof(path), "%s/%s", dir, OTA_ALLOWLIST[i].name);
+        if (!set->set_version && stat(path,&st)==0 && S_ISREG(st.st_mode)) {
+            set->selected[i]=1;
+            count++;
+        }
+        if (!set->selected[i]) continue;
+        char digest[65];
+        if (stat(path,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 ||
+            t_sha256_file(path, digest) || (hashed && strcmp(digest,set->digest[i]))) return -1;
+        memcpy(set->digest[i], digest, 65);
+    }
+    return count ? count : -1;
+}
+
+static int ota_restore_set(const char *root, const char *dir, const ota_set_t *set) {
+    char src[512], dst[512], hash[65];
+    for (int i=0; OTA_ALLOWLIST[i].name; ++i) {
+        if (!set->selected[i]) continue;
+        snprintf(src,sizeof(src),"%s/%s",dir,OTA_ALLOWLIST[i].name);
+        snprintf(dst,sizeof(dst),"%s/%s",root,OTA_ALLOWLIST[i].rel_dst);
+        if (t_sha256_file(dst,hash)==0 && !strcmp(hash,set->digest[i])) continue;
+        if (ota_copy_atomic(src,dst,OTA_ALLOWLIST[i].mode) || t_sha256_file(dst,hash) ||
+            strcmp(hash,set->digest[i])) return -1;
+    }
+    if (!set->set_version) return 0;
+    snprintf(dst,sizeof(dst),"%s/eso/bin/apps/wifi_dev/ota_version",root);
+    if (!set->version[0]) return unlink(dst)==0 || errno==ENOENT ? 0 : -1;
+    FILE *fp=fopen(dst,"r");
+    if (fp) {
+        char current[66];
+        int same=fgets(current,sizeof(current),fp) && !strcmp(set->version,current);
+        fclose(fp);
+        if (same) return 0;
+    }
+    return ota_write_atomic(dst,set->version,strlen(set->version),0644);
+}
+
+static int ota_journal(const char *root, const char *kind) {
+    char p[512];
+    snprintf(p,sizeof(p),"%s/eso/bin/apps/.ota_pending",root);
+    sync();
+    int rc = kind ? ota_write_atomic(p,kind,strlen(kind),0600) : unlink(p);
+    sync();
+    return rc;
+}
+
+/* Failed attempts must not consume the last usable rollback. No component is
+ * changed here. A stranded previous directory can be selected on the next retry. */
+static int ota_reinstate_backup(const char *root) {
+    char active[384], prev[400], discarded[400];
+    snprintf(active,sizeof(active),"%s/eso/bin/apps/.ota_backup",root);
+    snprintf(prev,sizeof(prev),"%s.prev",active);
+    snprintf(discarded,sizeof(discarded),"%s.new",active);
+    if (access(prev,F_OK)!=0) return errno==ENOENT ? 0 : -1;
+    ota_cleanup_dir(discarded);
+    int moved=rename(active,discarded)==0;
+    if (!moved && errno!=ENOENT) return -1;
+    if (rename(prev,active)) {
+        if (moved) (void)rename(discarded,active);
+        return -1;
+    }
+    if (moved) ota_cleanup_dir(discarded);
+    return 0;
+}
+
+/* Recovery is idempotent. If storage still fails, retain the journal and block new updates. */
+static int ota_recover(const char *root) {
+    char p[512], kind[16];
+    snprintf(p,sizeof(p),"%s/eso/bin/apps/.ota_pending",root);
+    FILE *fp=fopen(p,"r");
+    if (!fp) return -1;
+    int ok=fgets(kind,sizeof(kind),fp)!=NULL;
+    fclose(fp);
+    if (!ok || (strcmp(kind,"backup") && strcmp(kind,"undo"))) return -1;
+    snprintf(p,sizeof(p),"%s/eso/bin/apps/.ota_%s",root,kind);
+    ota_set_t old;
+    if (ota_load_set(p,&old,1)<0 || ota_restore_set(root,p,&old) || ota_journal(root,NULL)) return -1;
+    if (!strcmp(kind,"undo")) ota_cleanup_dir(p);
+    else if (ota_reinstate_backup(root)) return -1;
+    return 0;
+}
+
 /* 验签并原子安装多槽公钥签名保护的离线 OTA .tar 升级包：
  *   Pass 1/1.5/1.6：纯内存验签与逐文件 SHA-256 校验（失败 0 字节写 eMMC）；
  *   目标预检：至少匹配 1 个车机已安装组件，否则拒绝返回 -24（绝不清空旧备份或误写 ota_version）；
@@ -695,6 +866,12 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         return err;
     }
 
+    if (ota_pending(app_root)) {
+        snprintf(msg, msz, "检测到未完成的更新，请先在停车后点回滚恢复");
+        free(meta);
+        unlink(tar_path);
+        return -25;
+    }
     /* 目标存在性预检：若包内全部组件在车机均未安装（或仅含需受保护跳过的过渡空壳），立即拒绝返回 -24 */
     int match_count = 0;
     for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
@@ -801,127 +978,64 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         }
     }
 
-    /* Phase 3: 清空旧 .ota_backup/ -> 仅备份本批目标 + 原子写 backup.manifest -> 事务化原子替换 */
-    char ver_path[512];
-    snprintf(ver_path, sizeof(ver_path), "%s/eso/bin/apps/wifi_dev/ota_version", app_root);
-    char prev_ver[64];
-    prev_ver[0] = '\0';
-    if (!err) {
-        FILE *vfp = fopen(ver_path, "r");
-        if (vfp) {
-            if (fgets(prev_ver, sizeof(prev_ver), vfp)) {
-                char *nl = strpbrk(prev_ver, "\r\n");
-                if (nl) *nl = '\0';
-            }
-            fclose(vfp);
-        }
-    }
-
-    int backed_up[OTA_MAX_SLOTS];
-    memset(backed_up, 0, sizeof(backed_up));
+    /* Pass 3. Publish a complete, verified snapshot before touching the live files. */
+    int selected[OTA_MAX_SLOTS] = {0};
     int installed = 0;
     if (!err) {
-        /* 使用临时目录 .ota_backup.new 完成全部拷贝与清单写入，再原子切换，绝不先毁旧备份 */
-        char bak_new_dir[448], bak_prev_dir[448];
-        snprintf(bak_new_dir, sizeof(bak_new_dir), "%s.new", bak_dir);
-        snprintf(bak_prev_dir, sizeof(bak_prev_dir), "%s.prev", bak_dir);
-        ota_cleanup_dir(bak_new_dir);
-        ota_cleanup_dir(bak_prev_dir);
-        if (mkdir(bak_new_dir, 0755) != 0 && errno != EEXIST) {
-            snprintf(msg, msz, "无法创建临时备份目录，未改动任何文件");
+        char next[352], prev[352];
+        snprintf(next,sizeof(next),"%s.new",bak_dir);
+        snprintf(prev,sizeof(prev),"%s.prev",bak_dir);
+        for (int i=0; OTA_ALLOWLIST[i].name; i++) {
+            selected[i]=ota_slot_eligible(app_root,meta,i);
+            installed += selected[i];
+        }
+        if (installed != match_count || ota_save_set(app_root,next,selected)) {
             err = -19;
-        }
-
-        for (int i = 0; !err && OTA_ALLOWLIST[i].name; i++) {
-            if (!ota_slot_eligible(app_root, meta, i)) continue;
-            char dst[512], bak[512];
-            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-            snprintf(bak, sizeof(bak), "%s/%s", bak_new_dir, OTA_ALLOWLIST[i].name);
-            if (ota_copy_atomic(dst, bak, OTA_ALLOWLIST[i].mode) != 0) {
-                snprintf(msg, msz, "备份旧版 %s 失败，未改动任何文件（原有回滚备份已保留）", OTA_ALLOWLIST[i].name);
-                err = -19; break;
-            }
-            backed_up[i] = 1;
-        }
-
-        if (!err) {
-            char bak_man[512];
-            snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_new_dir);
-            char man_buf[1024];
-            size_t ml = 0;
-            int wn = snprintf(man_buf, sizeof(man_buf), "prev_version=%s\n", prev_ver);
-            if (wn > 0 && (size_t)wn < sizeof(man_buf)) ml = (size_t)wn;
-            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-                if (!backed_up[i]) continue;
-                int an = snprintf(man_buf + ml, sizeof(man_buf) - ml, "%s\n", OTA_ALLOWLIST[i].name);
-                if (an > 0 && ml + (size_t)an < sizeof(man_buf)) ml += (size_t)an;
-            }
-            if (ota_write_atomic(bak_man, man_buf, ml, 0644) != 0) {
-                snprintf(msg, msz, "写入备份清单 backup.manifest 失败，未改动任何文件（原有回滚备份已保留）");
-                err = -19;
-            }
-        }
-
-        if (!err) {
-            int had_old_bak = (rename(bak_dir, bak_prev_dir) == 0);
-            if (rename(bak_new_dir, bak_dir) != 0) {
-                if (had_old_bak) (void)rename(bak_prev_dir, bak_dir);
-                snprintf(msg, msz, "切换备份目录失败，未改动任何文件（原有回滚备份已保留）");
-                err = -19;
-            } else if (had_old_bak) {
-                ota_cleanup_dir(bak_prev_dir);
-            }
-        }
-
-        if (err == -19) {
-            /* 备份阶段中途失败：仅清理本次半成品 .ota_backup.new，绝不破坏已有合法 .ota_backup */
-            ota_cleanup_dir(bak_new_dir);
-        }
-    }
-
-    if (!err) {
-        int replaced[OTA_MAX_SLOTS];
-        memset(replaced, 0, sizeof(replaced));
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!meta->present[i] || !backed_up[i]) continue;
-            char src[512], dst[512];
-            snprintf(src, sizeof(src), "%s/%s", stage_dir, OTA_ALLOWLIST[i].name);
-            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-            struct stat dst_st;
-            if (stat(dst, &dst_st) != 0 || !S_ISREG(dst_st.st_mode)) continue;
-            if (ota_copy_atomic(src, dst, OTA_ALLOWLIST[i].mode) != 0) {
-                int rb_ok = 1;
-                for (int j = 0; j < i; j++) {
-                    if (!replaced[j]) continue;
-                    char rbak[512], rdst[512];
-                    snprintf(rbak, sizeof(rbak), "%s/%s", bak_dir, OTA_ALLOWLIST[j].name);
-                    snprintf(rdst, sizeof(rdst), "%s/%s", app_root, OTA_ALLOWLIST[j].rel_dst);
-                    if (ota_copy_atomic(rbak, rdst, OTA_ALLOWLIST[j].mode) != 0) {
-                        rb_ok = 0;
-                    }
+        } else {
+            /* Rescue a previous interrupted directory swap before retiring it. */
+            if (access(bak_dir,F_OK)!=0 && access(prev,F_OK)==0 && rename(prev,bak_dir)) err=-19;
+            if (!err) {
+                ota_cleanup_dir(prev);
+                int had = rename(bak_dir,prev)==0;
+                if ((!had && errno!=ENOENT) || rename(next,bak_dir)) {
+                    if (had) (void)rename(prev,bak_dir);
+                    err=-19;
                 }
-                if (rb_ok) {
-                    snprintf(msg, msz, "替换 %s 失败，已自动回滚本次已替换组件", OTA_ALLOWLIST[i].name);
-                } else {
-                    snprintf(msg, msz, "替换 %s 失败且部分自动回滚异常（请立即点一键回滚）", OTA_ALLOWLIST[i].name);
-                }
-                err = -20; break;
             }
-            replaced[i] = 1;
-            installed++;
         }
-    }
-
-    if (!err && installed == 0) {
-        snprintf(msg, msz, "升级包未匹配到车机已安装组件，未执行更新");
-        err = -24;
-    }
-
-    if (!err && meta->ver_txt[0]) {
-        char *nl = strpbrk(meta->ver_txt, "\r\n");
-        if (nl) *nl = '\0';
-        if (meta->ver_txt[0]) {
-            (void)ota_write_atomic(ver_path, meta->ver_txt, strlen(meta->ver_txt), 0644);
+        if (err || ota_journal(app_root,"backup")) {
+            if (!err) (void)ota_reinstate_backup(app_root);
+            ota_cleanup_dir(next);
+            snprintf(msg,msz,"无法准备完整备份或恢复记录，未替换车机组件");
+            err=-19;
+        } else {
+            for (int i=0; OTA_ALLOWLIST[i].name; i++) {
+                if (!selected[i]) continue;
+                char src[512], dst[512], want[65], got[65];
+                snprintf(src,sizeof(src),"%s/%s",stage_dir,OTA_ALLOWLIST[i].name);
+                snprintf(dst,sizeof(dst),"%s/%s",app_root,OTA_ALLOWLIST[i].rel_dst);
+                if (ota_copy_atomic(src,dst,OTA_ALLOWLIST[i].mode) ||
+                    !ota_manifest_lookup(meta->manifest,OTA_ALLOWLIST[i].name,want) ||
+                    t_sha256_file(dst,got) || strcmp(want,got)) {
+                    err=-20;
+                    break;
+                }
+            }
+            if (!err && meta->ver_txt[0]) {
+                char vp[512];
+                snprintf(vp,sizeof(vp),"%s/eso/bin/apps/wifi_dev/ota_version",app_root);
+                meta->ver_txt[strcspn(meta->ver_txt,"\r\n")]=0;
+                if (!meta->ver_txt[0] || ota_write_atomic(vp,meta->ver_txt,strlen(meta->ver_txt),0644))
+                    err=-20;
+            }
+            if (!err && ota_journal(app_root,NULL)) err=-20;
+            if (err) {
+                int recovered = ota_recover(app_root)==0;
+                snprintf(msg,msz,"%s",recovered ? "组件或版本写入失败，已自动回滚" :
+                         "写入失败，恢复尚未完成。请保持停车并重试回滚，勿重启");
+            } else {
+                ota_cleanup_dir(prev);
+            }
         }
     }
 
@@ -969,104 +1083,37 @@ OTA_MAYBE_UNUSED static int ota_apply_tar(const char *app_root, const char *tar_
 }
 
 static int ota_rollback_backup(const char *app_root, char *msg, size_t msz) {
-    char bak_dir[320], man_path[384];
-    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", app_root);
-    snprintf(man_path, sizeof(man_path), "%s/backup.manifest", bak_dir);
-
-    int want_restore[OTA_MAX_SLOTS];
-    memset(want_restore, 0, sizeof(want_restore));
-    int use_manifest = 0;
-    int has_prev_ver = 0;
-    char prev_ver[64];
-    prev_ver[0] = '\0';
-
-    FILE *mfp = fopen(man_path, "r");
-    if (mfp) {
-        use_manifest = 1;
-        char line[128];
-        while (fgets(line, sizeof(line), mfp)) {
-            size_t ll = strlen(line);
-            while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == '\n' ||
-                              line[ll - 1] == ' ' || line[ll - 1] == '\t')) {
-                line[--ll] = '\0';
-            }
-            if (ll == 0) continue;
-            if (strncmp(line, "prev_version=", 13) == 0) {
-                snprintf(prev_ver, sizeof(prev_ver), "%.*s", (int)(sizeof(prev_ver) - 1), line + 13);
-                has_prev_ver = 1;
-                continue;
-            }
-            for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-                if (strcmp(OTA_ALLOWLIST[i].name, line) == 0) {
-                    want_restore[i] = 1;
-                    break;
-                }
-            }
+    if (ota_pending(app_root)) {
+        if (ota_recover(app_root)) {
+            snprintf(msg,msz,"上次操作恢复失败，保留现场。请勿重启，检查存储和备份");
+            return -1;
         }
-        fclose(mfp);
+        snprintf(msg,msz,"已撤销上次未完成的操作，请确认组件版本后再继续");
+        return 0;
     }
-
-    int restored = 0;
-    if (use_manifest) {
-        int listed = 0;
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!want_restore[i]) continue;
-            listed++;
-            char bak[512];
-            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-            struct stat st;
-            if (stat(bak, &st) != 0 || !S_ISREG(st.st_mode)) {
-                snprintf(msg, msz, "备份文件缺失（%s），无法安全回滚", OTA_ALLOWLIST[i].name);
-                return -3;
-            }
-        }
-        if (listed == 0) {
-            snprintf(msg, msz, "未找到可回滚的 OTA 备份");
-            return -2;
-        }
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!want_restore[i]) continue;
-            char bak[512], dst[512];
-            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-            if (ota_copy_atomic(bak, dst, OTA_ALLOWLIST[i].mode) != 0) {
-                snprintf(msg, msz, "回滚 %s 失败", OTA_ALLOWLIST[i].name);
-                return -1;
-            }
-            restored++;
-        }
-        if (has_prev_ver) {
-            char vp[512];
-            snprintf(vp, sizeof(vp), "%s/eso/bin/apps/wifi_dev/ota_version", app_root);
-            if (prev_ver[0]) {
-                (void)ota_write_atomic(vp, prev_ver, strlen(prev_ver), 0644);
-            } else {
-                unlink(vp);
-            }
-        }
-    } else {
-        /* 兼容旧版车机（无 backup.manifest）：回退扫描全部白名单备份文件 */
-        for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            char bak[512], dst[512];
-            snprintf(bak, sizeof(bak), "%s/%s", bak_dir, OTA_ALLOWLIST[i].name);
-            snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[i].rel_dst);
-            struct stat st;
-            if (stat(bak, &st) == 0 && S_ISREG(st.st_mode)) {
-                if (ota_copy_atomic(bak, dst, OTA_ALLOWLIST[i].mode) != 0) {
-                    snprintf(msg, msz, "回滚 %s 失败", OTA_ALLOWLIST[i].name);
-                    return -1;
-                }
-                restored++;
-            }
-        }
+    char backup[384], undo[384];
+    snprintf(backup,sizeof(backup),"%s/eso/bin/apps/.ota_backup",app_root);
+    snprintf(undo,sizeof(undo),"%s/eso/bin/apps/.ota_undo",app_root);
+    if (access(backup,F_OK)!=0 && errno==ENOENT) (void)ota_reinstate_backup(app_root);
+    ota_set_t target;
+    int n = ota_load_set(backup,&target,0);
+    if (n < 0) {
+        snprintf(msg,msz,"备份缺失、清单不完整或校验失败，未执行回滚");
+        return -3;
     }
-
-    if (restored == 0) {
-        snprintf(msg, msz, "未找到可回滚的 OTA 备份");
-        return -2;
+    if (ota_save_set(app_root,undo,target.selected) || ota_journal(app_root,"undo")) {
+        snprintf(msg,msz,"无法保存当前组件，已取消回滚");
+        return -1;
     }
-    snprintf(msg, msz, "已回滚 %d 个核心组件%s%s，请点「软重启车机」生效",
-             restored, prev_ver[0] ? " · 恢复版本 " : "", prev_ver);
+    if (ota_restore_set(app_root,backup,&target) || ota_journal(app_root,NULL)) {
+        int ok=ota_recover(app_root)==0;
+        snprintf(msg,msz,"%s",ok ? "回滚失败，已恢复操作前的组件和版本" :
+                 "回滚未完成，请保持停车并重试回滚，勿重启");
+        return -1;
+    }
+    ota_cleanup_dir(undo);
+    snprintf(msg,msz,"已回滚 %d 个核心组件%s%s，请点「软重启车机」生效",
+             n,target.version[0] ? " · 恢复版本 " : "",target.version);
     return 0;
 }
 

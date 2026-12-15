@@ -4,17 +4,21 @@
 B=/mnt/app/eso/hmi/lsd/config/bundles.properties
 JD=/mnt/app/eso/hmi/lsd/jars
 JAR=VWVoiceClimate.jar
+J="$JD/$JAR"
+H=/mnt/app/eso/bin/vw_homekit
 BID=99
 BNAME=VWVoiceClimate
 BACT=vwvc.Activator
 
 echo "=== VW_VoiceClimate uninstall ($RELEASE_VERSION) ==="
-[ ! -e "/mnt/app/eso" ] && mount -t qnx6 /dev/mnanda0t177.1 /mnt/app
-[ ! -f "$B" ] && { echo "abort: $B not found"; exit 0; }
+if [ ! -e /mnt/app/eso ]; then
+    mount -t qnx6 /dev/mnanda0t177.1 /mnt/app || { echo "ERROR: cannot mount app"; exit 1; }
+fi
+[ ! -f "$B" ] && { echo "ERROR: $B not found"; exit 1; }
 
 if [ "$(grep -c '^Bundle\.Startup\.Lateload[ 	]*=' "$B")" != "1" ]; then
-    echo "abort: expected 1 Bundle.Startup.Lateload line in $B"
-    exit 0
+    echo "ERROR: expected 1 Bundle.Startup.Lateload line in $B"
+    exit 1
 fi
 
 # 仅卸载本模块（若槽位 99 已被其他未知插件占用则跳过修改 bundles.properties）
@@ -31,10 +35,10 @@ CONFLICT=$(awk -v bid="$BID" -v bname="$BNAME" -v jar="$JAR" -v bact="$BACT" '
     }
 }
 END { print c+0 }
-' "$B")
+' "$B") || { echo "ERROR: cannot read bundle registry"; exit 1; }
 if [ "$CONFLICT" != "0" ]; then
-    echo "abort: bundle id $BID belongs to another bundle; refusing to remove"
-    exit 0
+    echo "ERROR: bundle id $BID belongs to another bundle; refusing to remove"
+    exit 1
 fi
 
 OTHER_CNT=$(awk -v bid="$BID" '
@@ -43,7 +47,7 @@ OTHER_CNT=$(awk -v bid="$BID" '
     c++
 }
 END { print c+0 }
-' "$B")
+' "$B") || { echo "ERROR: cannot read bundle registry"; exit 1; }
 
 awk -v bid="$BID" -v bname="$BNAME" '
 BEGIN { blanks = 0; skipped = 0 }
@@ -86,7 +90,7 @@ END {
         for (k = 0; k < blanks; k++) print ""
     }
 }
-' "$B" > /tmp/bp_vc_un
+' "$B" > /tmp/bp_vc_un || { echo "ERROR: cannot stage registry"; exit 1; }
 
 LATE_OK=$(awk -v bid="$BID" '
 /^Bundle\.Startup\.Lateload[ \t]*=/ {
@@ -107,23 +111,44 @@ END { print (lc == 1 && ok == 1) ? 1 : 0 }
 NEW_CNT=$(awk '/^Bundle\./ {c++} END {print c+0}' /tmp/bp_vc_un)
 
 if [ "$LATE_OK" != "1" ] || [ "$NEW_CNT" != "$OTHER_CNT" ]; then
-    echo "abort: restore verification failed (late=$LATE_OK cnt=$NEW_CNT want=$OTHER_CNT)"
+    echo "ERROR: restore verification failed (late=$LATE_OK cnt=$NEW_CNT want=$OTHER_CNT)"
     rm -f /tmp/bp_vc_un
-    exit 0
+    exit 1
 fi
 
-mount -uw /mnt/app
-cp -v /tmp/bp_vc_un "$B.new" && chmod 644 "$B.new" && mv -f "$B.new" "$B"
-rm -f /tmp/bp_vc_un
-rm -fv "$JD/$JAR" /mnt/app/eso/bin/vw_homekit
-# 确保 /mnt/persist_new 已按需挂载且可写，彻底清除持久化配对状态目录
-if [ ! -d /mnt/persist_new/fec ] && [ ! -d /mnt/persist_new/persistence ]; then
-    [ -e /dev/mnanda0t177.5 ] && mount -t qnx6 /dev/mnanda0t177.5 /mnt/persist_new 2>/dev/null || true
-fi
-mount -uw /mnt/persist_new 2>/dev/null || true
-rm -rf /mnt/persist_new/vw_homekit
-sync
-# 注意：绝不能在 ModKit Update/*.sh 子脚本内执行 mount -ur /mnt/app 或 /mnt/persist_new，
-# 上游 modkit_install.sh 与 modkit.sh 后续仍需写入 servicemgrmibhigh 并清理临时文件。
-grep -n 'Startup.Lateload' "$B"
+mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
+
+# 同分区文件才可重命名。上次若中途断电，保留现场，避免把旧程序备份覆盖掉。
+for dst in "$J" "$H" "$B"; do
+    if [ -d "$dst" ] || [ -e "$dst.vc-prev" ] || [ -e "$dst.vc-new" ]; then
+        echo "ERROR: check existing $dst and .vc-prev/.vc-new files before retrying"
+        exit 1
+    fi
+done
+# 暂存注册表，移开旧文件。若注册表未提交，按原名恢复旧程序。
+rollback_voice_uninstall() {
+    echo "ERROR: removal failed at $1; restoring original installation"
+    for dst in "$H" "$J"; do
+        if [ -f "$dst.vc-prev" ]; then
+            mv -f "$dst.vc-prev" "$dst" || echo "ERROR: cannot restore $dst; manual recovery required"
+        fi
+    done
+    rm -f "$B.vc-new" /tmp/bp_vc_un
+    sync
+    exit 1
+}
+
+cp -v /tmp/bp_vc_un "$B.vc-new" && chmod 644 "$B.vc-new" && [ -s "$B.vc-new" ] || rollback_voice_uninstall "$B"
+for dst in "$J" "$H"; do
+    if [ -e "$dst" ]; then
+        mv -f "$dst" "$dst.vc-prev" || rollback_voice_uninstall "$dst"
+    fi
+done
+mv -f "$B.vc-new" "$B" || rollback_voice_uninstall "$B"
+# 卸载仅移除注册和程序，保留 /mnt/persist_new/vw_homekit/state.dat 以便日后重装。
+# 上层 ModKit 仍需写入，保留当前挂载状态。提交后的清理失败须明确报告。
+sync && rm -f "$J.vc-prev" "$H.vc-prev" /tmp/bp_vc_un && sync || {
+    echo "ERROR: registry committed; check disk sync and .vc-prev cleanup"
+    exit 1
+}
 echo "=== VW_VoiceClimate uninstall done ==="

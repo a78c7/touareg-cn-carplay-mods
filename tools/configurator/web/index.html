@@ -684,7 +684,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
       <div class="msg info" id="usbnow" style="margin-bottom:10px"></div>
       <div class="row">
         <button class="btn acc" id="torecord" type="button">改成行车记录 U 盘（不再触发刷机）</button>
-        <button class="btn acc" id="toflash" type="button">改回刷机 U 盘</button>
+        <button class="btn acc" id="toflash" type="button">退出行车记录模式（需重新保存）</button>
       </div>
       <div class="result" id="usbresult"></div>
     </section>
@@ -798,6 +798,7 @@ function renderStatus(){
   if (S.macJunk) st.push(`<span class="pill warn">Mac 隐藏文件 ${S.macJunk} 个（保存自动清）</span>`);
   $('status').innerHTML = st.join('');
   const al = [];
+  if (S.usbMode === 'record') al.push('<div class="msg warn">当前是行车记录盘。请先在 U 盘用途页面退出记录模式，再保存模块。</div>');
   (S.errors || []).forEach(e => al.push(`<div class="msg bad">${esc(e)}</div>`));
   if (!v.isRoot) al.push(`<div class="msg warn">当前目录不在 U 盘根目录。可以先调好配置，再把全部内容复制到 FAT32 U 盘第一层（确保 <code>Data</code>、<code>Meta</code>、<code>Mods</code> 在第一层）${S.os === 'darwin' ? '，复制后在 U 盘里再保存一次清掉隐藏文件' : ''}。</div>`);
   if (v.fs && !v.fat) al.push(`<div class="msg bad">当前 U 盘是 ${esc(v.fs)} 格式，车机只认 FAT32，请先格式化为 FAT32 再使用。</div>`);
@@ -868,12 +869,17 @@ function applyFeatPreset(kind){
 function featNotes(id){
   const out = [];
   if (notes[id]) out.push(notes[id]);
-  if (id === 'fullscreen' && sel.fullscreen === 'uninstall') out.push(['info', '卸载时按原厂补丁表无损还原，无需当初的备份。']);
+  if (id === 'fullscreen' && sel.fullscreen === 'uninstall') out.push(['info', '卸载会核对补丁状态，无法识别时请查看安装日志。']);
   if (id === 'carlife' && sel.carlife === 'install') out.push(['info', '与 CarPlay 100% 独立共存；如需风挡 HUD 转向箭头可同时安装「导航上 HUD」。']);
   if (id === 'voice' && sel.voice === 'install') out.push(['info', '独占 99 槽位（与 97 HUD / 98 弹窗零冲突），仅无线/有线 CarPlay 私有链路可达，老用户配对状态无损保留。配对步骤：连 CarPlay 后打开 iPhone「家庭」App → 强烈建议先新建独立家庭「途锐」（避免下车后 35 个配件显示「未响应」污染「我的家」，Siri 原生支持跨家庭控车）→「+」→「添加配件」→「更多选项...」→ 选「TouaregAC」→「仍然添加」→ 输入配对码 202-61-129。网页控车面板与 2 条免 App 快捷指令一键下载见 http://touareg.local:6001/。']);
   if (id === 'voice' && sel.voice === 'uninstall') out.push(['info', '将干净移除 99 槽位、vw_homekit 与持久化配对状态，绝不影响 97 HUD 与 98 弹窗模块。']);
   if (id === 'carplay' && sel.carplay === 'uninstall' && sel.aa !== 'uninstall') out.push(['warn', '无线 CarPlay 与 Android Auto 共用部分授权，只卸载 CarPlay 可能影响 AA。']);
   if (id === 'aa' && sel.aa === 'uninstall' && sel.carplay === 'skip') out.push(['warn', '只卸载 Android Auto 可能影响 CarPlay，建议同时将无线 CarPlay 设为安装以重写入授权。']);
+  if (sel[id] === 'uninstall') {
+    const effects = {wifi:'将同时清除手机控制台设置和上一批离线升级备份。',cluster:'将删除自定义皮肤，并清除自动启停与 360 联动设置。',hud:'若要保留蓝牙或 SIM 弹窗过滤，请将相应项目设为安装。'};
+    if (effects[id]) out.push(['warn',effects[id]]);
+  }
+  if (S.states[id] === 'mixed') out.push(['warn','子模块状态不一致，请重新核对并明确选择。']);
   if (S.states[id] === 'missing') out.push(['warn', 'U 盘缺少该模块文件夹，仅可保持「不处理」。']);
   return out;
 }
@@ -1103,10 +1109,11 @@ function renderWifi(){
 }
 
 function renderSummary(){
-  const by = {install: [], uninstall: [], skip: []};
+  const by = {install: [], uninstall: [], skip: [], mixed: []};
   S.features.forEach(f => by[sel[f.id]].push(f.name));
   const hasActive = by.install.length > 0 || by.uninstall.length > 0;
   const parts = [];
+  if (by.mixed.length) parts.push('请先明确选择：'+by.mixed.map(esc).join('、'));
   if (!hasActive) {
     parts.push(`<span style="color:var(--bad)"><b>请至少勾选 1 项要安装或卸载的功能</b>（可在 ① 选装功能点一键预设或逐项勾选）</span>`);
   } else {
@@ -1137,17 +1144,18 @@ function renderSummary(){
     if (werr) parts.push(`<span style="color:var(--bad)"><b>无线控制台：${esc(werr)}</b></span>`);
     else {
       const w = collectWifi();
-      parts.push(`8080 口令 <b>${esc(w.pin)}</b>${w.networks.length ? ` · ${w.networks.length}个备用热点` : ' · CarPlay 直连'}`);
+      parts.push(`8080 管理口令已设置${w.networks.length ? ` · ${w.networks.length}个备用热点` : ' · CarPlay 直连'}`);
     }
   }
   $('summary').innerHTML = parts.join(' &nbsp;|&nbsp; ');
-  $('save').disabled = !hasActive || !!(S.errors && S.errors.length) || !!werr || (sel.cluster === 'install' && ((dash.show && !dash.items.length) || (dash.r_show && !dash.r_items.length)));
+  $('save').disabled = S.usbMode === 'record' || S.usbMode === 'invalid' || by.mixed.length > 0 || !hasActive || !!(S.errors && S.errors.length) || !!werr || (sel.cluster === 'install' && ((dash.show && !dash.items.length) || (dash.r_show && !dash.r_items.length)));
 }
 
 function renderUsb(){
   const rec = S.usbMode === 'record';
-  $('usbnow').innerHTML = rec ? '当前状态：<b>行车记录 U 盘</b>（Data/Meta 已改名为 _Data/_Meta，插车不会触发刷机）'
-                              : '当前状态：<b>刷机 U 盘</b>（保存后插到车上自动刷机）';
+  $('usbnow').innerHTML = S.usbMode === 'pending' ? '当前状态：<b>待配置</b>（核对选项并保存成功后才会启用刷机）'
+    : S.usbMode === 'invalid' ? '目录不完整或重复，请勿插车。' : rec ? '当前状态：<b>行车记录 U 盘</b>（Data/Meta 已改名为 _Data/_Meta，插车不会触发刷机）'
+                              : '当前状态：<b>刷机目录已启用</b>（插车可能启动更新，请先保存并核对结果）';
   $('torecord').classList.toggle('hidden', rec);
   $('toflash').classList.toggle('hidden', !rec);
 }
@@ -1155,7 +1163,7 @@ async function usbMode(mode){
   const r = await api('/api/usbmode', {mode});
   $('usbresult').innerHTML = r.ok ? '<div class="msg ok">' + (r.log || []).map(esc).join('<br>') + '</div>'
                                   : '<div class="msg bad">' + esc(r.error || '失败') + '</div>';
-  S = await api('/api/state'); renderStatus(); renderUsb();
+  S = await api('/api/state'); renderStatus(); renderUsb(); renderSummary();
 }
 $('torecord').onclick = () => usbMode('record');
 $('toflash').onclick = () => usbMode('flash');
@@ -1428,12 +1436,13 @@ $('save').addEventListener('click', async () => {
     lastSSHKey = r.sshPrivKey || ''; lastSSHGuide = r.sshGuide || '';
     const sshBanner = lastSSHKey ? `<div class="msg info"><b>已生成本车专属 SSH 密钥对</b>${r.sshKeySavedDir ? `，私钥已自动存至：<code>${esc(r.sshKeySavedDir)}</code>` : ''}（U 盘不留私钥）。<div class="row" style="margin-top:8px"><button class="btn" type="button" id="dlpriv">下载私钥 touareg_ed25519</button><button class="btn" type="button" id="dlguide">下载连接说明.txt</button></div></div>` : '';
     const hasAction = S.features.some(f => sel[f.id] !== 'skip');
-    const canEject = !!(S.vol && S.vol.removable);
+    const onDrive = !!(S.vol && S.vol.isRoot && S.vol.fat);
+    const canEject = onDrive && S.vol.removable;
     const ejectBtn = canEject ? '<button class="primary" type="button" id="eject" style="padding:8px 16px;font-size:13.5px">⏏ 一键安全弹出 U 盘并退出</button>' : '';
-    $('resmodal-title').textContent = '已保存到 U 盘';
+    $('resmodal-title').textContent = onDrive ? '已保存到 U 盘' : '已保存到当前目录';
     $('result').innerHTML = `<div class="msg ok"><b>写入与刷盘完成</b><ul>${(r.log || []).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>
       ${sshBanner}
-      ${hasAction ? `<b>接下来上车刷入（3 步）：</b><ol class="steps">
+      ${!onDrive ? '<div class="msg warn">已保存配置。请将全部内容复制到 FAT32 U 盘根目录，在盘中重新打开并保存后再上车。</div>' : hasAction ? `<b>接下来上车刷入（3 步）：</b><ol class="steps">
         <li>${canEject ? '点击下方<b>「一键安全弹出 U 盘并退出」</b>待系统提示消失后拔盘。' : '在电脑上安全弹出 U 盘后再拔下。'}</li>
         <li>发动车辆，将 U 盘插入<b>前排带数据功能的 USB 口</b>（中控下储物格或扶手箱内；勿插后排纯充电口或转接线）。</li>
         <li>等待约 10 秒车机自动进入刷机并重启（全程数分钟请勿操作），提示移除介质后拔盘即生效。</li>
@@ -1478,10 +1487,7 @@ document.addEventListener('click', async e => {
     return;
   }
   $('ver').textContent = S.version;
-  S.features.forEach(f => { const s = S.states[f.id]; sel[f.id] = s === 'missing' ? 'skip' : (s === 'mixed' ? 'install' : s); });
-  if (sel.cluster === 'install' && sel.hud !== 'install') sel.hud = 'install';
-  if (sel.siri === 'install' && sel.hud !== 'install') sel.hud = 'install';
-  if (sel.hud === 'uninstall') { sel.cluster = 'uninstall'; sel.siri = 'uninstall'; }
+  S.features.forEach(f => { const s = S.states[f.id]; sel[f.id] = s === 'missing' ? 'skip' : (s || 'mixed'); });
   dash = JSON.parse(JSON.stringify(S.dash));
   if (S.v23) {
     v23Cfg = {enabled: !!S.v23.enabled, idle: !!S.v23.idle, vinylSkin: !!S.v23.vinylSkin, ultraSkin: !!S.v23.ultraSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
