@@ -5,11 +5,12 @@
 # usage:
 #   OTA_SIGNING_KEY_FILE=~/.config/touareg-ota-signing/ota_signing_key.pem sh tools/make_release.sh v23.4
 #   OTA_SIGNING_KEY_PEM="..." sh tools/make_release.sh v23.4
-#   sh tools/make_release.sh v23.4 --unsigned-dev   (local dev testing only; rejected on head unit unless allow_unsigned_ota exists)
+#   sh tools/make_release.sh v23.4 --unsigned-dev   (local dev testing only; never accepted by the protocol 2 mobile upload endpoint)
 #
 # outputs:
 #   -> touareg-cn-carplay-mods-<version>.zip
 #   -> touareg-ota-<version>.tar
+#   -> touareg-ota-plus-<version>.tar (protocol 2, includes the paired voice programs)
 #   -> SHA256SUMS.txt
 set -e
 cd "$(dirname "$0")/.."
@@ -137,9 +138,9 @@ quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与�
 3. 原车便利与减烦（均默认关闭，按需开启）：
    每次打火自动关闭自动启停（不抢手动重开）、低速转向联动原厂 360 全景（交由原厂自退）、
    雷达低速发声自动弹原厂 360、蓝牙认证与 SIM 数据弹窗屏蔽、方向盘语音键短按直唤 Siri（不弹原厂语音）。
-4. 「途锐中控」统一手机入口与离线 OTA：
+4. 「途锐中控」统一手机入口与软件更新：
    连无线 CarPlay 直达 http://touareg.local:8080（或 http://10.174.189.1:8080，免开热点），
-   一个入口整合控车/调表/热换皮肤/便利开关与离线签名升级，支持 Safari 添加到主屏幕全屏使用。
+   一个入口整合控车/调表/热换皮肤/便利开关与签名升级，支持 Safari 添加到主屏幕全屏使用。
 
 【能不能装】
 - 能装：2019–2023 款中规改款前途锐（15 寸中控大屏 + 12 寸全液晶仪表）。
@@ -166,7 +167,7 @@ quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与�
 【上车第一眼 & 日常使用】
 - 仪表大地图：方向盘右键切到仪表「导航」页即可显示大地图与数据框；如需隐藏两侧半透明圆表盘，在 15 寸中控车机「设置 -> 组合仪表」中关闭。
 - 手机「途锐中控」统一入口与升级：连无线 CarPlay 直接打开 http://touareg.local:8080（或 http://10.174.189.1:8080，免开热点；
-  建议在 Safari 点「分享 -> 添加到主屏幕」生成桌面图标），即可在一个页面完成控车、调表、切皮肤与离线签名升级（touareg-ota-版本.tar 只更新已装的仪表、导航、控制台等组件。首次安装、增删功能、升级 Siri 或家庭控车请使用完整 ZIP）。
+  建议在 Safari 点「分享 -> 添加到主屏幕」生成桌面图标），即可在一个页面完成控车、调表、切皮肤与签名升级。设置 → 软件更新可检查版本，停车确认后由手机传包，不会自动重启。旧版先上传兼容包 touareg-ota-版本.tar，重启后再检查。已装 Siri 和家庭控车且管理页支持时可使用 touareg-ota-plus-版本.tar。首次安装或增删模块请用完整 ZIP。
 - 可选「Siri / 家庭控车」配对与避坑提示（必看！）：
   1) 【重要避坑】强烈建议不要直接添加进平时用的「我的家」！刷入并连上无线或有线 CarPlay 后，
      先打开 iPhone「家庭」App -> 右上角「+」->「添加家庭」，专门新建一个名为「途锐」的独立家庭。
@@ -274,6 +275,22 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         if not os.path.isfile(sc_path):
             sys.exit(f'ERROR: missing signed iPhone shortcut: {sc_path}')
         add_file(z, sc_path, os.path.join('iPhone快捷指令', sc_name), 0o644)
+    # The optional online updater is distributed only after an authorized Apple signing step.
+    # Never pick up an older, locally signed shortcut left next to the generator.
+    sc_dir = 'tools/shortcuts/'
+    signed = sc_dir + '途锐一键在线升级.shortcut'
+    stamp = sc_dir + '途锐一键在线升级.sha256'
+    if os.path.isfile(stamp):
+        with open(signed, 'rb') as f:
+            product = f.read()
+        with open(stamp, encoding='ascii') as f:
+            recorded = f.read().split()
+        with open(sc_dir+'build_ota_shortcut.py','rb') as f:
+            generator = f.read()
+        if not product.startswith(b'AEA1') or recorded != [
+                hashlib.sha256(generator).hexdigest(), hashlib.sha256(product).hexdigest()]:
+            sys.exit('ERROR: outdated or mismatched OTA shortcut, sign the current generator')
+        add_bytes(z, 'iPhone快捷指令/途锐一键在线升级.shortcut', product)
     add_bytes(z, '必看-使用说明与免费声明.txt', quick_guide.encode('utf-8'), 0o644)
 
 # No stock updater trigger is allowed before a successful configurator save.
@@ -307,48 +324,72 @@ ota_specs = [
     ('VWPopupFilter.jar',   find_mod_file('VW_NoBtAuthPopup', 'Update/VWPopupFilter.jar'), 0o644),
 ]
 
-ver_bytes = (v + '\n').encode('utf-8')
-manifest_lines = []
-with tarfile.open(ota_out, 'w', format=tarfile.USTAR_FORMAT) as tf:
-    for arcname, srcpath, fmode in ota_specs:
-        with open(srcpath, 'rb') as fh:
-            data = fh.read()
-        h = hashlib.sha256(data).hexdigest()
-        manifest_lines.append(f'{h}  {arcname}\n')
-        ti = tarfile.TarInfo(name=arcname)
-        ti.size = len(data)
-        ti.mode = fmode
-        ti.uid = 0; ti.gid = 0; ti.uname = 'root'; ti.gname = 'root'
-        ti.mtime = 1700000000
-        tf.addfile(ti, io.BytesIO(data))
+plus_out = f'touareg-ota-plus-{v}.tar'
+plus_specs = ota_specs + [
+    ('VWVoiceClimate.jar', find_mod_file('VW_VoiceClimate', 'Update/VWVoiceClimate.jar'), 0o644),
+    ('vw_homekit', find_mod_file('VW_VoiceClimate', 'Update/vw_homekit'), 0o755),
+]
 
-    ver_hash = hashlib.sha256(ver_bytes).hexdigest()
-    manifest_lines.append(f'{ver_hash}  version.txt\n')
-    ti_v = tarfile.TarInfo(name='version.txt')
-    ti_v.size = len(ver_bytes); ti_v.mode = 0o644
-    ti_v.uid = 0; ti_v.gid = 0; ti_v.uname = 'root'; ti_v.gname = 'root'; ti_v.mtime = 1700000000
-    tf.addfile(ti_v, io.BytesIO(ver_bytes))
+def pack_update(path, specs):
+    ver_bytes = (v + '\n').encode('utf-8')
+    manifest_lines = []
+    with tarfile.open(path, 'w', format=tarfile.USTAR_FORMAT) as tf:
+        for arcname, srcpath, fmode in specs:
+            with open(srcpath, 'rb') as fh:
+                data = fh.read()
+            h = hashlib.sha256(data).hexdigest()
+            manifest_lines.append(f'{h}  {arcname}\n')
+            ti = tarfile.TarInfo(name=arcname)
+            ti.size = len(data)
+            ti.mode = fmode
+            ti.uid = 0; ti.gid = 0; ti.uname = 'root'; ti.gname = 'root'
+            ti.mtime = 1700000000
+            tf.addfile(ti, io.BytesIO(data))
 
-    man_bytes = ''.join(manifest_lines).encode('utf-8')
-    ti_m = tarfile.TarInfo(name='manifest.sha256')
-    ti_m.size = len(man_bytes); ti_m.mode = 0o644
-    ti_m.uid = 0; ti_m.gid = 0; ti_m.uname = 'root'; ti_m.gname = 'root'; ti_m.mtime = 1700000000
-    tf.addfile(ti_m, io.BytesIO(man_bytes))
+        ver_hash = hashlib.sha256(ver_bytes).hexdigest()
+        manifest_lines.append(f'{ver_hash}  version.txt\n')
+        ti_v = tarfile.TarInfo(name='version.txt')
+        ti_v.size = len(ver_bytes); ti_v.mode = 0o644
+        ti_v.uid = 0; ti_v.gid = 0; ti_v.uname = 'root'; ti_v.gname = 'root'; ti_v.mtime = 1700000000
+        tf.addfile(ti_v, io.BytesIO(ver_bytes))
 
-    if not allow_unsigned:
-        sig_bytes = sign_manifest_ed25519(man_bytes)
-        ti_s = tarfile.TarInfo(name='manifest.sha256.sig')
-        ti_s.size = len(sig_bytes); ti_s.mode = 0o644
-        ti_s.uid = 0; ti_s.gid = 0; ti_s.uname = 'root'; ti_s.gname = 'root'; ti_s.mtime = 1700000000
-        tf.addfile(ti_s, io.BytesIO(sig_bytes))
+        man_bytes = ''.join(manifest_lines).encode('utf-8')
+        ti_m = tarfile.TarInfo(name='manifest.sha256')
+        ti_m.size = len(man_bytes); ti_m.mode = 0o644
+        ti_m.uid = 0; ti_m.gid = 0; ti_m.uname = 'root'; ti_m.gname = 'root'; ti_m.mtime = 1700000000
+        tf.addfile(ti_m, io.BytesIO(man_bytes))
+
+        if not allow_unsigned:
+            sig_bytes = sign_manifest_ed25519(man_bytes)
+            ti_s = tarfile.TarInfo(name='manifest.sha256.sig')
+            ti_s.size = len(sig_bytes); ti_s.mode = 0o644
+            ti_s.uid = 0; ti_s.gid = 0; ti_s.uname = 'root'; ti_s.gname = 'root'; ti_s.mtime = 1700000000
+            tf.addfile(ti_s, io.BytesIO(sig_bytes))
+
+    if os.path.getsize(path) > 6 * 1024 * 1024:
+        sys.exit(f'ERROR: {path} exceeds the head-unit upload limit')
+    with tarfile.open(path, 'r:') as tf:
+        expected = [s[0] for s in specs] + ['version.txt', 'manifest.sha256']
+        if not allow_unsigned:
+            expected.append('manifest.sha256.sig')
+        if tf.getnames() != expected:
+            sys.exit('ERROR: incorrect OTA layout')
+        for name, src, _ in specs:
+            with open(src,'rb') as fh:
+                if tf.extractfile(name).read() != fh.read():
+                    sys.exit(f'ERROR: wrong OTA content for {name}')
+
+pack_update(ota_out, ota_specs)
+pack_update(plus_out, plus_specs)
 
 # Generate SHA256SUMS.txt for published Release artifacts
 with open(sums_out, 'w', encoding='utf-8') as sf:
-    for artifact in (out, ota_out):
+    for artifact in (out, ota_out, plus_out):
         digest = hashlib.sha256(open(artifact, 'rb').read()).hexdigest()
         sf.write(f'{digest}  {artifact}\n')
 
 print(out, os.path.getsize(out))
 print(ota_out, os.path.getsize(ota_out), '(Ed25519 signed)' if not allow_unsigned else '(UNSIGNED DEV)')
+print(plus_out, os.path.getsize(plus_out), '(Ed25519 signed)' if not allow_unsigned else '(UNSIGNED DEV)')
 print(sums_out, os.path.getsize(sums_out))
 PY

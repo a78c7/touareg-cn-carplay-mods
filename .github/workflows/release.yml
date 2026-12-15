@@ -13,7 +13,7 @@ on:
         description: 'version, e.g. v25.0'
         required: true
 permissions:
-  contents: write
+  contents: read
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -33,6 +33,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           V=$(tr -d ' \r\n' < tools/VERSION)
+          [[ "$TAG" =~ ^v[0-9]{1,6}(\.[0-9]{1,6}){1,2}(-(alpha|beta|rc)([.-]?[0-9]{1,6})?)?$ ]]
           case "$TAG" in
             "$V"|"$V"-*) echo "tag $TAG matches VERSION $V" ;;
             *) echo "ERROR: release tag '$TAG' does not match VERSION '$V'" >&2; exit 1 ;;
@@ -42,6 +43,8 @@ jobs:
 
   release:
     needs: verify
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,29 +64,52 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
           OTA_SIGNING_KEY_PEM: ${{ secrets.OTA_SIGNING_KEY }}
+      - name: Verify both OTA packages and the complete USB archive
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          unzip -tq "touareg-cn-carplay-mods-$TAG.zip"
+          python3 -B - <<'PY'
+          import hashlib, os, runpy
+          from pathlib import Path
+          m = runpy.run_path('.github/scripts/update_ota_channels.py')
+          tag = os.environ['TAG']
+          for prefix, files in [('', m['BASE']), ('plus-', m['BASE'] + m['VOICE'])]:
+              path = Path(f'touareg-ota-{prefix}{tag}.tar')
+              raw = path.read_bytes()
+              meta = dict(size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), files=files)
+              if not 0 < len(raw) <= m['MAX_SIZE']:
+                  raise SystemExit(f'invalid size for {path}')
+              m['verify_package'](meta, tag, raw)
+          PY
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-list -n1 "refs/tags/$TAG")" = "$(git rev-parse HEAD)"
+          fi
           awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' docs/RELEASE_NOTES.md > notes.md 2>/dev/null || true
           cat >> notes.md <<EOF
 
           ### 选哪个包
 
-          - **首次安装、增删功能、更新 Siri 或家庭控车、更新电脑工具**，下载 \`touareg-cn-carplay-mods-$TAG.zip\`。完整解压到空白 FAT32 U 盘根目录，先运行「改装设置」选择功能并保存。自检通过再插车，不要手动改目录名。
-          - **已装 v22.1 及以上无线控制台，仅更新已装的仪表、导航或控制台等组件**，可下载 \`touareg-ota-$TAG.tar\`。停车后在「设置 → 无线升级」上传原文件，旧版入口在「运维」。它不会更新 Siri 和家庭控车。
+          - **首次安装、增删功能、更新电脑工具**，下载 \`touareg-cn-carplay-mods-$TAG.zip\`。完整解压到空白 FAT32 U 盘根目录，用「改装设置」选功能并保存，自检通过后再插车。
+          - **已装新版控制台**，停车挂 P 挡，打开「设置 → 无线升级」，让车机选择适用的升级包。只更新已装功能，更新后请按提示手动重启。
+          - **旧版控制台（v22.1 起）**，先手动上传 \`touareg-ota-$TAG.tar\` 兼容包，重启后再检查更新。含控车的 \`touareg-ota-plus-$TAG.tar\` 只适用于新版控制台且已完整安装 Siri 和家庭控车的车辆。
           - 优先用本页附件，不要选 Source code。也可查看 [备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)。请核对版本和 SHA256SUMS.txt。
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "SHA256SUMS.txt" --clobber
+            gh release upload "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "touareg-ota-plus-$TAG.tar" "SHA256SUMS.txt" --clobber
           else
             case "$TAG" in
               *-*)
-                gh release create "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "SHA256SUMS.txt" --target "$GITHUB_SHA" --title "$TAG (Pre-release)" --notes-file notes.md --prerelease
+                gh release create "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "touareg-ota-plus-$TAG.tar" "SHA256SUMS.txt" --target "$GITHUB_SHA" --title "$TAG (Pre-release)" --notes-file notes.md --prerelease
                 ;;
               *)
-                gh release create "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "SHA256SUMS.txt" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest
+                gh release create "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "touareg-ota-plus-$TAG.tar" "SHA256SUMS.txt" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md --latest
                 ;;
             esac
           fi
@@ -92,9 +118,29 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}" || git tag -f "${TAG}" "$GITHUB_SHA"
+          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          test "$(git rev-list -n1 "refs/tags/$TAG")" = "$(git rev-parse HEAD)"
           python3 .github/scripts/sync_cnb.py \
             --mode release \
             --tag "${TAG}" \
             --notes-file notes.md \
-            --assets "touareg-cn-carplay-mods-${TAG}.zip" "touareg-ota-${TAG}.tar" "SHA256SUMS.txt"
+            --assets "touareg-cn-carplay-mods-${TAG}.zip" "touareg-ota-${TAG}.tar" "touareg-ota-plus-${TAG}.tar" "SHA256SUMS.txt"
+
+  ota-channels:
+    needs: release
+    if: ${{ github.repository == 'a78c7/touareg-cn-carplay-mods' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ota-channels
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refresh verified OTA manifest and raw packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: python3 -B .github/scripts/update_ota_channels.py --push-branch ota-channels --sync-cnb

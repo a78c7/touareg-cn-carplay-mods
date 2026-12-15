@@ -1,6 +1,6 @@
 # 自动同步主干代码到 CNB 国内镜像（https://cnb.cool/a78c7/touareg-cn-carplay-mods）
 # 1. push main 时自动同步代码与 Tag
-# 2. 手动 Run workflow 输入 tag（如 v25.1）时，额外将 GitHub 对应 Release 说明与 3 个安装包补同步至 CNB
+# 2. 手动 Run workflow 输入 tag（如 v25.1）时，额外将 GitHub 对应 Release 说明与 安装包补同步至 CNB
 name: sync-cnb
 
 on:
@@ -13,6 +13,10 @@ on:
         description: '可选：填版本号（如 v25.1）则一并补同步该 Release 附件到 CNB；留空仅同步代码'
         required: false
         default: ''
+      refresh_ota_channels:
+        description: '同步完成后重新核验并刷新 GitHub 和 CNB 手机升级清单'
+        type: boolean
+        default: true
 
 concurrency:
   group: sync-cnb
@@ -24,7 +28,7 @@ permissions:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    if: ${{ github.repository == 'a78c7/touareg-cn-carplay-mods' }}
+    if: ${{ github.repository == 'a78c7/touareg-cn-carplay-mods' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +39,13 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
         run: python3 .github/scripts/sync_cnb.py --mode code
 
+      - name: Validate optional release tag
+        if: ${{ inputs.tag != '' }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]{1,6}(\.[0-9]{1,6}){1,2}(-(alpha|beta|rc)([.-]?[0-9]{1,6})?)?$ ]]
+
       - name: Backfill specific Release to CNB (optional)
         if: ${{ inputs.tag != '' }}
         env:
@@ -42,3 +53,22 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: python3 .github/scripts/sync_cnb.py --mode release --tag "$TAG" --from-github
+
+  ota-channels:
+    needs: sync
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_ota_channels }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: ota-channels
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refresh verified OTA manifest and raw packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: python3 -B .github/scripts/update_ota_channels.py --push-branch ota-channels --sync-cnb
