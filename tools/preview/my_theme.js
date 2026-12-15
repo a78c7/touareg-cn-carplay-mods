@@ -65,6 +65,7 @@
  *    - ctx.segBar(x, y, w, h, frac, { segs, redSegs, color, warnColor, redColor, pulse })
  *    - ctx.biBar(x, y, w, h, signedFrac, { posColor, negColor })
  *    - ctx.rangeBar(x, y, w, h, frac, { color, tickLo, tickHi })
+ *    - 文字、单位和标签均不小于 24 px，建议辅助标签 26–32 px，主读数 64–96 px。
  *    - ctx.text(str, x, y, { size, bold, color, align:"left"|"center"|"right", baseline:"alphabetic"|"middle"|"top", maxWidth })
  *    - ctx.drawDashBox(x, y, w, "left"|"right")        // 复用用户 dash.conf 信息框（无第 5 参数 opts）
  *    - ctx.drawNavCard(x, y, w, h)                     // 复用大字导航卡（无 alpha 覆盖参数，透明度由 dash.conf 控制）
@@ -102,8 +103,8 @@
  *    写完或修改完本 my_theme.js 后，请务必明确提示用户：
  *    「皮肤已写入 my_theme.js！请双击打开浏览器参考沙盒（发布包内为 v23皮肤模板/preview.html，仓库内为
  *    tools/preview/index.html），把本 my_theme.js 拖进页面（或点击“导入 .js”）即可按键盘 W/S 踩油门刹车、
- *    切换 ACC 巡航/冷车测试、按 O 键模拟方向盘 OK 切换风格（实车默认装有自定义皮肤时双击 OK 切皮肤、三击 OK 切原车地图；
- *    开启专注切皮肤模式后 0 延迟双击 OK 切皮肤），检验安全区布局、数据结构与安全体检（注：车机实车默认稳锁 30fps，
+ *    切换 ACC 巡航/冷车测试。上下键切皮肤，双击 O 模拟双击 OK 切换原车地图，回到原车地图后上下键缩放。
+ *    自动展开越野仪表时双击 OK 退出越野。请检验安全区布局和数据结构（注：车机实车默认稳锁 30fps，
  *    最终视觉效果以上车实测为准）！验证通过后用 U 盘「改装设置」导入保存并安全弹出，或连无线 CarPlay 打开
  *    http://10.174.189.1:8080 热上传即可上车生效。」
  * ============================================================================
@@ -139,8 +140,8 @@ const THEMES = [
       ctx.text("当前车速 " + Math.round(bus.speed) + " km/h · " + Math.round(bus.rpmRaw) + " rpm · " + bus.gear, 960, 326, {
         size: 24, bold: true, color: "#ffffff", align: "center"
       });
-      ctx.text("把 my_theme.js 发给 AI 写皮肤，写完拖回参考沙盒即可试驾验证", 960, 374, {
-        size: 19, color: "#94a3b8", align: "center"
+      ctx.text("写好 my_theme.js 后拖回预览器试驾", 960, 374, {
+        size: 24, color: "#94a3b8", align: "center"
       });
     }
   }

@@ -1,249 +1,167 @@
-<div align="center">
+# 途锐 MH2p 增强套件
 
-# 途锐 MH2p 开源全车增强套件
+[能不能装](#能不能装) · [选包下载](#download) · [安装](#4-步安装) · [排障](#help) · [English](docs/README.en.md) · [Deutsch](docs/README.de.md)
 
-<p><img align="right" src="docs/img/wechat_reward_card.jpg" alt="谢谢老板的香烟" width="126">适用于 2019–2023 款中规途锐（15 寸中控大屏 + 12 寸全液晶仪表）<br><b>Siri 语音控全车</b> · 15 寸满屏无线 CarPlay · 12 寸越野/大字黑胶仪表 · 手机统一「途锐中控」· 一根 U 盘免拆直刷，全套免费开源。</p>
+适用于 **2019–2023 款中规改款前途锐 CR**，需要 MH2p、15 寸中控和 12 寸全液晶仪表。支持全屏无线 CarPlay、仪表地图和风挡导航，可选 Siri 控车。源码公开，个人非商业使用免费。
 
-<p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版</b></a> ·
-  <a href="#能不能装">能不能装</a> ·
-  <a href="#4-步安装">4 步安装</a> ·
-  <a href="#常见问题与进阶说明">常见问题</a> ·
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/discussions">车友讨论</a> ·
-  <a href="docs/README.en.md">English</a> / <a href="docs/README.de.md">Deutsch</a>
-</p>
-
-<p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="累计下载"></a>&nbsp;&nbsp;<a href="https://github.com/a78c7/touareg-cn-carplay-mods/stargazers"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="累计标星"></a>&nbsp;&nbsp;<a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="点个赞（免登录）"></a></p>
-
-</div>
-
-<br clear="right">
-
-<div align="center">
-  <img src="docs/img/cluster.png" alt="途锐 12 寸全液晶仪表 CarPlay 大地图、行车数据与路口导航卡布局效果预览" width="94%">
-  <br>
-  <sub>12 寸全液晶仪表布局效果预览：CarPlay 地图自动居中，左右对称显示实时行车数据与路口导航卡。</sub>
-</div>
-
----
-
-## 【最新主打】Siri / Apple「家庭」35 配件语音控车
-
-- **开口即控全车（按需选装 · 独占 99 槽）**：连 CarPlay 直接喊 *「嘿 Siri，主驾空调 22 度 / 关闭空调制冷 / 打开主驾按摩 / 氛围灯换冰蓝色 / 切运动模式」*，按原车硬件自动过滤最多 35 个原生 HomeKit 配件（三区空调/独立 A/C 制冷/风速/除雾/空气净化、座椅加热/通风/按摩、方向盘加热、30 色氛围灯、7 种驾驶模式、空悬最高/最低、启停、HUD 与雪地模式）。
-- **下车忘关窗/天窗/门提醒（100% 纯只读）**：车窗、天窗、车门、后备箱仅做纯只读忘关检测（零解锁/升降窗能力），断开 CarPlay 自动存停车快照并在忘关时响铃强提醒。
-- **「途锐中控」统一面板与 2 条快捷指令**：装了 `8080` 无线控制台后，车内 Safari 直接打开 **`http://touareg.local:8080`**（→「控车」，同时静默保留 `:6001` 兼容未装 `8080` 的车主与快捷指令），可触控全车并一键导入 2 条匿名签名中文快捷指令（一句多控 + 5 种按摩模式 × 3 档力度 + 下车查车快照，详见 [`docs/09`](docs/09-Siri与家庭控车.md) 速查对照表）。
-
-<div align="center">
-  <img src="docs/img/voice_console.png" alt="途锐 :6001 浅色全车控车面板与 2 条免 App 快捷指令下载区" width="620">
-  <br>
-  <sub>原生 <code>http://touareg.local:6001/</code> 浅色遥控面板（后台静默保留，兼容未装 8080 的车友与快捷指令）；已装 8080 的车友直接用下方统一 <code>http://touareg.local:8080</code> → 「控车」即可。</sub>
-</div>
-
----
-
-## 15 寸满屏无线 CarPlay · 12 寸纯黑越野 / 大字黑胶仪表 · 抬头 HUD
-
-- **中控满屏 + 原车无线 + 风挡 HUD**：去掉 15 寸中控两侧原厂黑边并解锁原车无线 CarPlay 自动连接，高德/苹果/百度转向箭头与路口距离直接投上原厂抬头显示。
-- **12 寸全液晶大地图、纯黑原厂风格越野仪表与双主题大字皮肤**：内置 52 项实车数据（含真航向越野罗盘、俯仰侧倾角、海拔与四轮胎压）与**纯黑原厂 HUD 风格全屏越野仪表**（切越野/雪地模式自动弹出，平时也能按**方向盘上下键直接切皮肤、双击 `OK` 键 0 延迟秒切原车地图**）；支持未连 CarPlay 或切回原车地图时透明叠加左右行车信息框，并可选装 **Ultra 双主题大字皮肤**（全屏大字导航 + 苹果大封面旋转黑胶 56px 歌词，歌词受 iAP2 协议限制约 0.5 秒延迟）。
-- **安卓双方案独立共存**：安卓车主可选装有线 15 寸满屏 **百度 CarLife+ 增强**（带防崩护盾与 HUD 转向箭头，详见 [`docs/08`](docs/08-全屏百度CarLife增强.md)）或 **Android Auto** 解锁。
-
-<div align="center">
-  <img src="docs/img/offroad_hud_demo.jpg" alt="途锐 12 寸全液晶仪表纯黑原厂 HUD 风格全屏越野仪表实车截屏" width="880">
-  <br>
-  <sub><b>纯黑原厂风格全屏越野仪表（实车截屏）</b>：波箱/机油温、海拔、实时俯仰与侧倾、四轮胎压与前轮转角、空气悬挂 5 档高度与目标线；切越野/雪地自动展开，平时按方向盘上下键随时切入。</sub>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/img/ultra_skin_demo.jpg" alt="Ultra 双主题大字仪表皮肤预览：全屏大字导航版与苹果大封面黑胶音乐版" width="880">
-  <br>
-  <sub>可选 <code>ultra_dual_theme.js</code> 双主题演示：上为全屏大字导航 + 左右信息框，下为苹果大封面旋转黑胶 + 56px 歌词。</sub>
-</div>
-
----
-
-## 「途锐中控」统一入口 · 每次打火自动关启停 · 低速转向/雷达 360
-
-- **一个入口搞定控车 / 调表 / 升级（支持添加到手机主屏幕）**：连着无线 CarPlay 在手机 Safari 打开 `http://touareg.local:8080`（或 `http://10.174.189.1:8080`），点「分享 → 添加到主屏幕」即可像原生 App 一样全屏打开；顶层精简为 **「控车」「仪表」「设置」** 3 个标签，统一控车、调 52 项仪表数据、看涡轮增压/功率扭矩/胎压实时副屏、热切皮肤与一键导脱敏日志（系统/仪表/OTA 车速 > 3 km/h 严格只读锁；经口令鉴权后的车内空调/座椅控车支持行车中副驾正常调节）。
-- **原车便利与减烦（默认关闭 · 按需勾选）**：每次打火自动关闭一次自动启停（等红灯启停不误触、不抢手动重开）、低速前进挡打转向灯或前雷达报警自动拉起原厂 360 全景并交由原厂自退（无硬件自动跳过），并可屏蔽蓝牙/SIM/众行家 3 类原厂烦人弹窗及短按语音键直唤 Siri。
-- **官方数字签名离线升级（OTA）**：装好 `8080` 后，后续更新直接在手机网页 **「设置」→「离线无线升级」** 上传签名升级包即可，支持一键回滚，告别反复插拔 U 盘。
-
-<div align="center">
-  <img src="docs/img/wireless_console.png" alt="途锐中控 8080 统一入口：左为全车遥控与忘关快照，右为皮肤快切与 52 项仪表配置" width="620">
-  <br>
-  <sub><code>http://touareg.local:8080</code>「途锐中控」统一入口（3 标签：控车 / 仪表 / 设置）：支持 Safari「添加到主屏幕」像 App 一样全屏使用，直走 CarPlay 局域网，不扫热点、不改防火墙、不常驻 SSH。</sub>
-</div>
-
----
+![CarPlay 仪表地图布局预览，左侧为车辆数据，右侧为路口提示](docs/img/cluster.png)
 
 <a id="notice"></a>
 
 ## 能不能装
 
-- ✅ **能装**：**2019–2023 款中规改款前途锐**（必须同时带 **15 寸中控大屏 + 12 寸全液晶仪表**）。原车任意 P 版系统免升级直刷，不匹配项自动跳过。
-- ❌ **不能装**：9.2 寸小屏 + 机械指针的领航（特别）版、2025–2026 款中规改款新途锐、欧版 2024+ 改款、老款二代途锐（7P）。
+- **先核对年款、屏幕和系统版本。** 不适用于 9.2 寸小屏配机械仪表的领航版、二代 7P、中规 2025–2026 款改款车和欧规 2024 年起的改款车。
+- **二手车、店里刷过或改装史不明**，先看[已有改装冲突排查](docs/07-无线控制台与SSH开发.md)和 [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)。别覆盖旧盘，也别为了装套件先买非官方 P2878 整机系统包。
+- **不同 P 版和地图应用表现有差异。** [P9832 车友](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)反馈苹果和谷歌地图能上仪表，高德、百度未显示。[欧规 P2869](https://www.touareg-freunde.de/forum/thread/30309-geschafft-apple-carplay-im-digitalen-kombiinstrument-des-touareg-cr-mh2p-p2869/) 有成功案例，其他 MH2p 车型先看[移植说明](docs/06-给其他车型的建议.md)。个案不代表整车系都适配。
 
-**装前 4 条注意：**
+<a id="download"></a>
 
-1. **别去买网传的 2878 整机系统包**：本包支持原车系统直刷；非官方整机系统包有黑屏变砖和暗桩亏电风险（真要升系统只去 4S 店）。
-2. **高德上仪表需 iPhone 12 及以上 + iOS 17.4+**：这是高德官方硬件限制，旧机型仅中控显示（苹果自带地图 iOS 15.4+ 即可上仪表；看车道线可用百度或苹果地图）。
-3. **先拔掉外接无线 CarPlay 盒子**：第三方转换盒大多不转发仪表画面，直接用本包解锁的原车无线或插数据线即可。
-4. **改装店刷过车或二手车先看日志**：部分商业改装包留有开机自动还原暗桩，会导致装完仪表不出图或停放亏电（装完打开 U 盘 `Logs/` 即可自动识别，详见下方排障折叠区）。
+## 选包下载
 
----
+**第一次装、增删功能、更新 Siri / 家庭控车或电脑工具**，下载 **完整 ZIP**，文件名以 `touareg-cn-carplay-mods-` 开头。不要选 GitHub 自动生成的 `Source code`。
+
+**已经装了 v22.1 或更新的无线控制台**，只更新发布说明列出的已装仪表、导航或控制台组件，可选 **OTA TAR**。把 `touareg-ota-*.tar` 原文件上传到「途锐中控 → 设置 → 无线升级 (OTA)」，旧版入口在「运维」。TAR 不包含 Siri / 家庭控车更新。
+
+[**打开发布页，展开 Assets 下载**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [版本说明](docs/RELEASE_NOTES.md)
+
+> **先看手里是哪一版。** [v25.3 完整包](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) 解压就有 `Data` 和 `Meta`，**未配置也可能触发安装**。开发中的新版先显示 `__PendingData` 和 `__PendingMeta`，选好安装或卸载项并保存后才生成 `Data` 和 `Meta`。请勿手动改名。开发分支的修复不包含在已发布的 v25.3 里。
 
 ## 4 步安装
 
-<div align="center">
-  <img src="docs/img/configurator.png" alt="途锐改装设置电脑端界面（两档预设、Siri/家庭控车选装与原车便利增强卡片）" width="880">
-  <br>
-  <sub>双击 U 盘里的「改装设置」，顶栏可选「一键选：驾驶推荐全套」或「一键选：满血全功能」，原车便利增强（启停/360）默认关闭按需勾选，无需手改任何文件。</sub>
-</div>
+1. **准备新盘。** 用一只全新、空白、容量不超过 32 GB 的 FAT32 U 盘。不要往旧安装盘或记录盘上覆盖解压。
+2. **解压到第一层。** 打开 U 盘就能看到 `Mods`、`未选模块` 和「改装设置」。若还需先打开一层版本文件夹，请把**全部内容**移到盘根目录。
+3. **在盘内配置并保存。** 运行 `改装设置（Windows）.exe` 或 `改装设置（Mac）.command`。新包初始未选模块。选下方预设或逐项勾选，使用手机控制台时设好 6–16 位数字或字母口令，点右下角 **「保存到 U 盘」**。确认保存成功、模块正确，且根目录有成对的 `Data`、`Meta`。如果保存失败或新旧目录混在一起，先别插车。
+4. **停车安装。** 安全弹出 U 盘，在通风处停稳车辆并保持供电。插入前排扶手箱或中控下方的 USB 数据口，避开充电口和转接线。通常约 10 秒后车机会重启。**等提示移除介质后再拔盘**，重启后逐项确认选装功能。
 
-<br>
+> **安装已经开始？** 首次装全屏 CarPlay 时，黑底白字 `DO NOT PAY FOR THIS SOFTWARE` 可能停留 1–3 分钟。校验期间不要拔盘、晃动插头或断电。仅显示发现更新、没有重启，见[下方排障](#help)。
 
-1. **准备 U 盘**：准备一个 **32 GB 以内、FAT32 格式** 的 U 盘（新盘通常默认即是，程序顶部会自动核查）。
-2. **下载并解压到根目录**：在 **[Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest)** 下载 `touareg-cn-carplay-mods-版本.zip`（别点最底下的 `Source code`），把解压出的 `Data`、`Meta`、`Mods`、`未选模块` 和 `改装设置` **直接放在 U 盘第一层**，不要多套文件夹。
-3. **运行「改装设置」并保存（必做）**：双击 U 盘里的 `改装设置（Windows）.exe` 或 `改装设置（Mac）.command`，刚打开时全部模块默认未选，在顶栏按需二选一：
-   - **「一键选：驾驶推荐全套」**（稳妥经典）：全屏/无线 CarPlay + 导航上 HUD + 仪表地图 + `8080` 无线控制台（不含 HomeKit 控车，不改动启停/360）；
-   - **「一键选：满血全功能」**：在推荐全套基础上叠加 **「Siri / 家庭控车（99 槽）」** 并预置 **Ultra 双主题大字皮肤**（启停/360 仍默认关闭，可在页面顶部高亮的 **「原车便利增强」** 按需勾选，或上车后在 `http://touareg.local:8080` → **「设置」** 随时热开关）。
-   - 设好 6～16 位 `8080` 管理口令后点 **「保存到 U 盘」**（首次打开如遇拦截：Windows 点「更多信息 → 仍要运行」；Mac 在「系统设置 → 隐私与安全性」点「仍要打开」）。
-4. **上车插盘自动完成**：安全弹出 U 盘 → 发动车辆 → 插进**前排扶手箱或中控下方的数据 USB 口**（后排仅充电不可用，勿接转接头或延长线）。等约 10 秒车机自动重启安装，提示移除介质后拔出 U 盘即生效。
+### 两个预设怎么选
 
-> [!IMPORTANT]
-> 首次刷「全屏 CarPlay」时，车机黑底白字 `DO NOT PAY FOR THIS SOFTWARE` 画面会因校验 14 MB 原厂皮肤包而**静止停留 1～3 分钟**，属正常现象，期间**千万不要晃动、拔出 U 盘或熄火**。
+- **一键选：驾驶推荐全套** 包含全屏和无线 CarPlay、导航上 HUD、仪表地图及手机控制台，不含 Siri 控车。
+- **一键选：满血全功能** 另加 Siri / 家庭控车和 Ultra 大字双主题。
+- 两种预设新装时，**自动关闭启停、转向联动 360 和雷达联动 360 默认都不开启**。越野仪表自动展开默认开启。保存前以页面勾选项为准。
 
-连上 CarPlay 后，按方向盘右键切到仪表「导航」页即可看到大地图与数据框；想隐藏两侧原厂半透明圆表盘获得全宽视野，在 15 寸中控车机 **「设置 → 组合仪表」** 里关闭即可。如首次刷完中控仍有黑边，在 iPhone CarPlay 设置里「忽略此车」重连一次即可。
+<details>
+<summary>查看「改装设置」电脑界面与按钮位置</summary>
 
-> [!TIP]
-> **遇到问题怎么办？（最快 10 秒解决）**  
-> 装车、调设置、配 Siri 或改皮肤有任何疑问，不用翻文档也不用干等回复——直接把下面这句话发给豆包、DeepSeek、ChatGPT 等任意 AI 就能解答（装车报错顺手把 U 盘 `Logs` 里的日志也发给它）：
->
-> `请先看这个项目：https://github.com/a78c7/touareg-cn-carplay-mods ，直接帮我解决：[这里写你的问题]`
->
-> （如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再来 GitHub 提 Issue 并附上 U 盘 `Logs` 日志。）
+顶部选预设，① 选装功能里核对安装项，② 仪表盘与皮肤里选显示内容，底部点「保存到 U 盘」。[查看原尺寸截图](docs/img/configurator.png)
 
----
+![电脑配置器，顶部预设与底部保存按钮](docs/img/configurator.png)
 
+</details>
+
+## 装好后怎么用
+
+连接 CarPlay，按方向盘右键切到仪表「导航」页，先用苹果地图启动一条路线。**仪表地图、风挡 HUD 箭头和车道提示**可能分别出现，取决于车辆配置和地图应用。
+
+- **▲ / ▼** 在 CarPlay 仪表启用皮肤引擎时切皮肤，回到原车地图后恢复缩放。
+- **双击 OK** 在 CarPlay 仪表和原车地图之间切换。自动展开的越野页或预览页会退出。原车地图也叠信息框时，切回画面可能要等约 1.5–2 秒。
+- **手机入口** 连上车内 CarPlay 网络后，在 Safari 打开 `http://touareg.local:8080`，无线连接也可试 `http://10.174.189.1:8080`。可用「分享 → 添加到主屏幕」。开车时请勿操作，车速和告警以原车仪表为准。
+
+<p align="center"><img src="docs/img/wireless_console.png" width="580" alt="途锐中控，控车和仪表两页，示例车辆已安装控车模块"></p>
+
+<a id="help"></a>
 <a id="常见问题与进阶说明"></a>
 
+## 装不上、没画面或要反馈
+
+- **只提示有更新，没重启，日志为空**，先查 USB 数据口、FAT32、根目录和保存结果。类似反馈见 [#33](https://github.com/a78c7/touareg-cn-carplay-mods/issues/33)、[#40](https://github.com/a78c7/touareg-cn-carplay-mods/issues/40)。
+- **已安装但仪表没地图**，先拔掉外接无线盒，改用原车有线或无线直连。用苹果地图对比，连接后再开始导航。高德有机型和系统限制，早期项目记录为 iPhone 12、iOS 17.4 起，实际要求请查当前应用说明。仪表遮挡或箭头异常可参看 [#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)。
+- **中控仍有黑边或 P2878 无线连接失败**，尝试在手机和车机两端删除配对再连。升级 P2878 后有线正常、无线失败，可查看配置器「升 P2878 无线 5GHz 修复」。想隐藏两侧圆表，查看中控「设置 → 组合仪表」。
+- **安装中断、只有部分功能生效或怀疑有旧改装残留**，保留原盘和本车备份，别反复覆盖。先在[已有问题](https://github.com/a78c7/touareg-cn-carplay-mods/issues)里查同版本反馈，补充年款、系统版本、套件版本、有线或无线、出现时间和现象。[新建问题](https://github.com/a78c7/touareg-cn-carplay-mods/issues/new/choose) · [车友讨论](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)
+
+**发资料前先检查。** 新版在「设置」页首行下载诊断包。v25.3 在「设置 → 高级与排障」，更早版本查看「日志」。未装控制台可用另一只空 FAT32 盘，根目录只建 `cluster_logs`，插车约 2 分钟采集到本地。
+
+即使文件名含 `sanitized`，也请删去姓名、位置、路名、车架号和语音原文，只分享相关片段。**不要向社区、聊天工具或 AI 上传私钥、口令、备份、原始日志或整个 U 盘。** v25.3 的语音查询可能被当成控制命令，停车确认实际状态，别仅凭网页判断门窗是否已关。
+
+## 功能与设置
+
+![越野仪表实车截屏，中央显示车轮与倾角，两侧显示温度、海拔和空悬高度](docs/img/offroad_hud_demo.jpg)
+
+**越野仪表** 显示在驾驶员前方的液晶仪表上。启用「设置 → 越野模式自动展开越野仪表」后，切到越野、雪地或沙地模式可自动显示。手选越野皮肤可用上下键换回其他皮肤。
+
 <details>
-<summary><b>功能与开关入口速查表</b></summary>
+<summary>仪表与皮肤 · 信息框、Ultra 大字导航、黑胶音乐</summary>
 
-<br>
+- 在「仪表」挑选数据、切换或上传皮肤。可选 52 项数据，实车可读项取决于硬件。俯仰和侧倾需要对应空悬信号，挡位估算按 3.0T 标定。油箱默认 90 L，插混和欧规车型可按实车调整为 76 L 或 75 L。
+- 在「设置」启用原车地图透明信息框，可另选切回原车地图也叠加。未连 CarPlay 时，启用待机皮肤会优先于信息框。
+- 电脑端打开包内 `v23皮肤模板`，参考[预览工具](tools/preview/index.html)和[皮肤规范](tools/preview/THEME_API_SPEC.md)。旧预览器按键提示以本页说明为准。只加载可信脚本。[分享皮肤](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/categories/%E8%87%AA%E5%88%B6%E5%8C%85%E4%B8%8E%E7%9A%AE%E8%82%A4%E5%88%86%E4%BA%AB)
 
-| 功能 | 默认状态 | 电脑端「改装设置」精确入口 | 手机 `8080` / `:6001` 精确入口 |
-| :--- | :---: | :--- | :--- |
-| **Siri / 家庭 35 配件控车** | 默认关闭 | `① 选装功能` → **Siri / 家庭控车**（或顶栏点 **「一键选：满血全功能」**） | 装/卸走 U 盘配置器；刷完在 iPhone「家庭」新建 **「途锐」** 配对 `TouaregAC`（`202-61-129`），Safari 开 **`http://touareg.local:8080`** → **「控车」**（未装 8080 时开 `:6001`）遥控并下快捷指令 |
-| **越野仪表 / Ultra 大字 / 黑胶皮肤** | 越野内置常驻<br>皮肤引擎按需开 | `② 仪表盘与皮肤` → **仪表皮肤预设 & 自定义皮肤** 下拉选择、越野自动弹出 & 无流待机皮肤（点「满血全功能」自动预置 Ultra 皮肤） | `http://touareg.local:8080` → **仪表** 切换皮肤或上传 `.js` 热试跑/固化；**设置** 开关 `越野仪表自动弹出` / `无地图流待机皮肤` |
-| **原车地图透明叠加信息框** | 默认关闭 | `② 仪表盘与皮肤` → 勾选 `原车地图叠加信息框`（可选叠加 `切回原车地图时继续保留信息框`） | `http://touareg.local:8080` → **设置** → 勾选 `原车地图叠加信息框` / `切回原车地图继续叠加` |
-| **每次打火自动关闭自动启停** | 默认关闭 | `① 选装功能`（或 `② 仪表盘与皮肤`）→ **原车便利增强** → `开机/打火自动关闭自动启停` | `http://touareg.local:8080` → **设置** → `自动关闭自动启停` |
-| **低速转向 & 雷达联动原厂 360** | 默认关闭 | `① 选装功能`（或 `② 仪表盘与皮肤`）→ **原车便利增强** → `低速转向联动原厂 360` / `雷达近距自动弹 360` | `http://touareg.local:8080` → **设置** → `低速转向联动 360` / `雷达近距自动弹 360` |
-| **方向盘按键手势（已统一）** | 默认开启<br>（零开关） | 方向盘**上下键（▲/▼）= 直接切皮肤**，**双击 `OK` = 0 延迟切原车地图**（自动越野下退出越野） | 切回原车地图后方向盘上下键自动恢复原车地图缩放 |
-| **蓝牙 / SIM / 众行家弹窗屏蔽** | 默认关闭 | `① 选装功能` → 勾选蓝牙/SIM 弹窗屏蔽模块 | 众行家主用户提示框：`http://touareg.local:8080` → **设置** → `屏蔽众行家主用户弹窗` |
-| **离线无线升级（OTA）** | 装 `8080` 即用 | `① 选装功能` → 勾选「手机无线控制台」（两档预设均已自动包含） | `http://touareg.local:8080` → **设置** → **离线无线升级 (OTA)**（旧版在「运维」；回滚与诊断包在底部折叠区「高级与排障」） |
+![Ultra 大字导航与黑胶音乐双主题，歌词显示取决于音乐应用，可能稍有延迟](docs/img/ultra_skin_demo.jpg)
 
 </details>
 
 <details>
-<summary><b>日常操作、Siri 独立家庭配对避坑、高频排障与一键卸载</b></summary>
+<summary>Siri 和苹果「家庭」配对 · 可选控车模块</summary>
 
-- **Siri / Apple「家庭」配对置顶避坑（强烈建议 · 详见 [`docs/09`](docs/09-Siri与家庭控车.md)）**：
-  - 请先在 iPhone「家庭」App 右上角 `+` → **「添加家庭」**，**专门新建一个名为「途锐」的独立家庭**，再切到「途锐」家庭里点 `+` →「添加配件」→「更多选项...」→ 选中 `TouaregAC` →「仍然添加」→ 输入配对码 **`202-61-129`**，**不要直接加进平时的「我的家」**。这样离车后「我的家」不会被 35 个灰色「未响应」配件刷屏；同时 Apple Siri 原生支持**跨家庭语音识别**，上车连 CarPlay 直接喊 Siri 无需切换家庭即可控车。
-  - **统一网页遥控与安全边界**：连 CarPlay 后在 Safari 打开 **`http://touareg.local:8080`**（→「控车」，未装 `8080` 时仍可直连 **`http://touareg.local:6001/`**）可触控全车并一键下载 **`途锐全车AI控车`** 与 **`途锐下车查车快照`**（亦可在发布包 `iPhone快捷指令/` AirDrop 导入）。车窗/天窗/车门/后备箱 100% **纯只读忘关检测**（零解锁/升降窗能力）；仅车机私有 CarPlay 链路可达，非 Apple MFi 官方认证配件；空悬/驾驶模式行车限速由代码护栏与原车 ECU 双重负责，行车切勿分心操作。
-- **方向盘按键与内置越野 / 自定义皮肤**：在 CarPlay 仪表在位时，**方向盘上下键（▲/▼）直接切皮肤**（含内置纯黑原厂风格越野仪表、Ultra 大字皮肤与黑胶皮肤），**双击 `OK` 键 0 延迟秒切原车地图**（自动越野页下双击退出越野；切回原车地图后上下键自动恢复原车缩放）。支持通过 `v23皮肤模板/` 与 [`tools/preview/index.html`](tools/preview/index.html) 自制 30fps 皮肤并分享到 **[讨论区「自制包与皮肤分享」](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/categories/%E8%87%AA%E5%88%B6%E5%8C%85%E4%B8%8E%E7%9A%AE%E8%82%A4%E5%88%86%E4%BA%AB)**（第三方包风险自负）；10Hz 传感器 CSV 录制可在「改装设置 → ④ U 盘工具」一键切换。
-- **老用户免插盘无线升级（OTA）与一键无损卸载**：
-  - 已装 v22.1+ 无线控制台的车主，在 [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) 下载 `touareg-ota-版本.tar` 于 `8080 → 设置`（旧版在「运维」）离线升级（Ed25519 签名校验 + 一键回滚）；更早版本、需升级 Siri 控车模块或首次选装「Siri / 家庭控车」请下载 `.zip` 走 U 盘配置器刷一次（既有配置与 HomeKit 配对自动保留）。
-  - 打开「改装设置」把要移除的功能点为「卸载」，保存后插车刷一次即可原样还原（卸载「导航上 HUD」会同步卸载依赖它的仪表地图与短按 Siri；卸载 99 槽位「Siri / 家庭控车」不影响 97/98 槽位）。
-- **车型差异、安卓投屏与欧版同平台**：
-  - 俯仰/侧倾角需原车带空气悬架（无空悬自动隐藏）；自动关启停与转向 360 自动识别硬件，无对应配置自动跳过；油箱容积默认 90 L（插混可改 76 L、欧规 75 L）；挡位齿比按 3.0T 标定。连续异常自动安全切回原车状态，`8080` 车速 > 3 km/h 自动只读；**行车期间严禁操作车机或手机控制台，车速与告警灯以原车仪表为准**。
-  - 安卓有线满屏百度 CarLife+ 增强（`1664×736@20fps` + 防崩护盾 + 蓝牙防抢焦点 + 可选 HUD，仪表保持原厂，详见 [`docs/08`](docs/08-全屏百度CarLife增强.md)）与 Android Auto 解锁均与 CarPlay 独立共存；欧版途锐（如 P2869，见 [Touareg-Freunde 实测帖](https://www.touareg-freunde.de/forum/thread/30309-geschafft-apple-carplay-im-digitalen-kombiinstrument-des-touareg-cr-mh2p-p2869/)）及奥迪、保时捷 PCM 5、宾利、兰博基尼同平台 MH2p 车机自动跳过国行专属补丁。
-- **高频排障与反馈日志**：
-  - 插 U 盘没反应：核对 U 盘 ≤ 32 GB、FAT32 格式，且 `Data`、`Meta` 在根目录第一层（日志里的 `Filename too long` 可忽略）；
-  - 升 P2878 后有线正常、无线连不上：勾选「升 P2878 无线 5GHz 修复」并手机车机双端忽略重连（[#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)）；
-  - 偶发开机停在原车地图：断开重连一次 CarPlay 即可；改装店刷过车/二手车冲突见 [#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)、[#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16) 与 [`docs/07` 冲突排查](docs/07-无线控制台与SSH开发.md#12-已改装车与二手车冲突排查改装店锁死入口与残留公钥)；
-  - 反馈请导 `8080 → 设置 → 高级与排障` 里的脱敏诊断包（`touareg_diag_sanitized.txt`，旧版在 `8080 → 日志`），未装控制台则在空 U 盘根目录建 `cluster_logs` 文件夹插车 2 分钟提取。**严禁公开上传本车 `backup/` 原厂备份或未脱敏原始日志。**
+1. 连上 CarPlay，在 iPhone「家庭」点「+ → 添加家庭」，新建「途锐」，避免离车后日常家庭里出现许多离线配件。
+2. 在「途锐」里点「+ → 添加配件 → 更多选项」，选择 `TouaregAC`。确认是本车设备后，按提示添加，配对码 `202-61-129`。
+3. 先试「嘿 Siri，主驾空调 22 度」。按配置可用座椅通风、按摩、方向盘加热、氛围灯等。「35 项」含桥接器本身和至多 34 个配件，也包含只读传感器。
+
+手机「控车」、苹果「家庭」和中文快捷指令可用功能不同，详见[控车对照](docs/09-Siri与家庭控车.md)。包内 `iPhone快捷指令` 提供「途锐全车AI控车」和「途锐下车查车快照」。门窗、天窗、后备箱只提供状态提醒，数据可能不全，不能解锁或升降车窗。
+
+仅安装控车模块、没有手机控制台时，可用 `http://touareg.local:6001/`。[查看独立控车页](docs/img/voice_console.png)
 
 </details>
 
 <details>
-<summary><b>8080 设置与 OTA 页、系统原理图、无线 SSH、开发者文档与社区致谢</b></summary>
+<summary>启停、转向和雷达 360、语音键、弹窗、安卓手机</summary>
 
-<br>
+- 手机「设置」可单独启用每次点火关闭一次启停、低速前进挡打转向灯调出原厂全景、前方或前侧雷达发声调出全景。需要相应原车配置，退出由原厂控制。角度和障碍物请自行观察。
+- 短按语音键唤 Siri 和屏蔽众行家主用户弹窗可在「设置」调整。蓝牙和 SIM 弹窗在电脑「① 选装功能」中选择。[查看 v25.3 设置页](docs/img/wireless_console_ops.png) · [新版设置页预览（模拟数据）](docs/img/console_settings_preview.png)
+- 安卓可选[有线百度 CarLife+ 全屏增强](docs/08-全屏百度CarLife增强.md)，支持中控画面和可选 HUD 箭头，仪表保留原厂地图。也可选 Android Auto。商改主机请先确认现有模块。
 
-<div align="center">
-  <img src="docs/img/wireless_console_ops.png" alt="途锐中控 8080 设置页：原车便利增强、越野仪表、原车地图叠加与签名离线 OTA" width="620">
-  <br>
-  <sub><code>8080 → 设置</code> 页：实时热开关启停 / 转向与雷达 360 / 越野仪表 / 原车地图叠加，一键签名离线 OTA 升级，工程项整齐折叠在底部「高级与排障」。</sub>
-</div>
+</details>
 
-<br>
+<details>
+<summary>升级、回滚与卸载会影响什么</summary>
 
-<div align="center">
+- 只用本项目发布的对应版本签名 TAR。升级后逐项确认，回滚依赖车上仍有上一批备份，只覆盖这次更新范围。
+- 卸载用完整 ZIP，在「改装设置」里把对应项目设为「卸载」，核对联动项并保存，再走插盘流程。移除 HUD 还会影响仪表地图、语音键和部分弹窗过滤。v25.3 卸载控车会清除家庭配对，开发版保留配对。[转让车辆前先解除配对](docs/09-Siri与家庭控车.md)。移除控制台会丢失升级备份。请先保留自己的配置。
+- 记录行程可在电脑「④ U 盘工具」选择记录模式。确认根目录没有可启动安装的 `Data`、`Meta`，使用专用记录盘。详见[行车记录](docs/04-仪表信息框.md)。
+
+</details>
+
+<details>
+<summary>技术资料、架构图与致谢</summary>
+
+工程笔记与参考资料主要为中文。开发用 SSH 需另行启用，临时入口在「设置 → 高级与排障」。私钥只留在本机。
+
+[01 · 调试](docs/01-调试环境与工具.md) · [02 · HUD](docs/02-CarPlay导航上HUD.md) · [03 · 仪表地图](docs/03-CarPlay地图上仪表.md) · [04 · 信息框](docs/04-仪表信息框.md) · [05 · USB](docs/05-全屏CarPlay与U盘包.md) · [06 · 其他车型](docs/06-给其他车型的建议.md) · [07 · SSH](docs/07-无线控制台与SSH开发.md) · [08 · CarLife](docs/08-全屏百度CarLife增强.md) · [09 · Siri](docs/09-Siri与家庭控车.md)
+
+[平台参考](docs/reference/README.md) · [R1](docs/reference/R1-系统结构与文件位置.md) · [R2](docs/reference/R2-HMI-J9-Java.md) · [R3](docs/reference/R3-车辆数据接口.md) · [R4](docs/reference/R4-显示系统.md) · [R5](docs/reference/R5-CarPlay与iAP2.md) · [仪表布局](docs/reference/CLUSTER_LAYOUT_SPEC.md)
+
+[hud-java](src/hud-java) · [popup-filter-java](src/popup-filter-java) · [voice-climate](src/voice-climate) · [cluster-probe](src/cluster-probe) · [clusterd](src/clusterd) · [cl_render](src/cl_render) · [vhpatch](src/vhpatch) · [carlife](src/carlife) · [touareg_netd](src/touareg_netd) · [configurator](tools/configurator)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/arch_dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/img/arch_light.svg">
-  <img src="docs/img/arch_light.svg" alt="途锐 MH2p 开源全车增强套件系统原理图（含 97/98/99 三槽位与 HomeKit 控车链路）" width="92%">
+  <img src="docs/img/arch_light.svg" alt="系统架构图" width="880">
 </picture>
-</div>
-
-- **完整更新日志**：详见 [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md)。
-- **按需无线 SSH（`:2012`）**：仅电脑或 AI 助手连车调试时使用——在「改装设置」勾选开启 SSH（本车专属 Ed25519 私钥自动保存至电脑桌面，不留 U 盘），调试时在 `8080 → 设置 → 高级与排障` 点「临时开启热点 / SSH（30 分钟）」，到期或重启自动关闭（硬件护栏见 [`docs/07` 第 11 节](docs/07-无线控制台与SSH开发.md#11-ai-无线开发边界与车机硬件护栏开发者与-ai-必读)）。
-
-| 开发实战记录（[`docs/01~09`](docs/README.md)） | MH2p 平台参考（[`docs/reference/`](docs/reference/README.md)） | 核心源码目录（[`src/` & `tools/`](src)） |
-| :--- | :--- | :--- |
-| • [01 调试环境与工具](docs/01-调试环境与工具.md)<br>• [02 CarPlay 导航上 HUD](docs/02-CarPlay导航上HUD.md)<br>• [03 CarPlay 地图上仪表](docs/03-CarPlay地图上仪表.md)<br>• [04 仪表信息框与行车记录](docs/04-仪表信息框.md)<br>• [05 全屏补丁与 U 盘包](docs/05-全屏CarPlay与U盘包.md)<br>• [06 给其他车型的建议](docs/06-给其他车型的建议.md)<br>• [07 无线控制台与 SSH 开发](docs/07-无线控制台与SSH开发.md)<br>• [08 全屏百度 CarLife 增强](docs/08-全屏百度CarLife增强.md)<br>• [09 Siri 与家庭控车](docs/09-Siri与家庭控车.md) | • [R1 系统结构与防火墙](docs/reference/R1-系统结构与文件位置.md)<br>• [R2 HMI（J9 Java 与 BAP）](docs/reference/R2-HMI-J9-Java.md)<br>• [R3 车辆数据接口实测表](docs/reference/R3-车辆数据接口.md)<br>• [R4 显示屏编号与 dmdt](docs/reference/R4-显示系统.md)<br>• [R5 CarPlay / iAP2 双栈](docs/reference/R5-CarPlay与iAP2.md)<br>• [仪表 1920×639 几何规范](docs/reference/CLUSTER_LAYOUT_SPEC.md) | • [`src/hud-java`](src/hud-java)：HMI 插件、52 项遥测、弹窗屏蔽与便利增强<br>• [`src/popup-filter-java`](src/popup-filter-java)：独立装机弹窗过滤过渡壳<br>• [`src/voice-climate`](src/voice-climate)：99 槽位 Siri/HomeKit 34 配件控车与忘关检测<br>• [`src/cluster-probe`](src/cluster-probe)：双屏解密与有线钩子<br>• [`src/clusterd`](src/clusterd)：仪表切屏守护与 Seqlock 状态总线<br>• [`src/cl_render`](src/cl_render)：硬解、信息框与 30fps GLES2/QuickJS<br>• [`src/vhpatch`](src/vhpatch)：全屏 CarPlay / CarLife 统一补丁器<br>• [`src/carlife`](src/carlife)：百度 CarLife 探针与补丁构建<br>• [`src/touareg_netd`](src/touareg_netd)：8080 控制台与签名 OTA<br>• [`tools/configurator`](tools/configurator)：本地「改装设置」 |
 
 - **社区致谢**：感谢 [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot)（[#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)）、[massif-01](https://github.com/massif-01)（[#10](https://github.com/a78c7/touareg-cn-carplay-mods/issues/10)）、[sy6904](https://github.com/sy6904)（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）、[Lovingwatchcat](https://github.com/Lovingwatchcat)（[#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)）实车排障协作，以及上游 [LawPaul/MH2p_SD_ModKit](https://github.com/LawPaul/MH2p_SD_ModKit)、[fifthBro/mh2p-cluster](https://github.com/fifthBro/mh2p-cluster) & [mh2p-ssh-access](https://github.com/fifthBro/mh2p-ssh-access)、[davecozens/touareg-carplay](https://github.com/davecozens/touareg-carplay)、[luka-dev](https://github.com/luka-dev) 工具链。
-
 </details>
-
----
 
 <a id="sister-project"></a>
 
-## 姊妹项目：OBD BLE Blackbox（零耗电行车体检黑匣子）
+## 相关项目与支持
 
-如果你手里有闲置安卓机和蓝牙 OBD 盒子（如 Vgate vLinker MC+），想在不刷车机、**100% 纯只读不写 ECU** 的前提下，补齐车机仪表读不到的发动机与变速箱底层数据（涡轮增压、高负荷点火退角、中冷进气温/三元排温、高压油轨、故障码与 12V 电瓶长期衰减趋势），可以搭配同作者独立开源的 **[a78c7/obd-ble-blackbox](https://github.com/a78c7/obd-ble-blackbox)**（通用不限车型，上车 3～5 秒蓝牙芯片硬件级自动唤醒开录，离车彻底退出零耗电，支持纯本地 CSV 导出、Python 自动体检绘图或对接私有云看板）。
+用闲置安卓手机和蓝牙 OBD 适配器记录发动机和变速箱数据，见 [OBD BLE Blackbox](https://github.com/a78c7/obd-ble-blackbox)。支持本地 CSV 和 Python 图表，独立使用，不要求安装本套件。
+
+<p align="center"><a href="https://github.com/a78c7/obd-ble-blackbox"><img src="docs/img/obd_blackbox_overview.jpg" width="460" alt="OBD 行程总览的模拟数据示例"></a></p>
+
+<p><a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases"><img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/downloads.svg" alt="累计下载"></a> <img src="https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/refs/heads/badges/stars.svg" alt="累计标星"> <a href="https://touareg-likes.pages.dev/like"><img src="https://touareg-likes.pages.dev/badge.svg" alt="点个赞（免登录）"></a></p>
 
 <details>
-<summary><b>展开查看行车体检与驾驶舱效果图（3 张 · 脱敏模拟数据演示）</b></summary>
+<summary>微信自愿打赏</summary>
 
-<br>
-
-<div align="center">
-  <img src="docs/img/obd_blackbox_overview.jpg" alt="OBD 行车体检总览看板：健康分圆环、动力峰值与跨行程健康趋势（脱敏模拟演示）" width="780">
-  <br>
-  <sub><b>总览体检与长期趋势</b>：健康分与大白话点评、动力峰值卡片、长期燃油修正（±5% 黄金区）及纯只读 ECU/TCU 状态。</sub>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/img/obd_blackbox_dyno.jpg" alt="OBD 行程档案与虚拟马力机 Virtual Dyno 曲线及高光加速段（脱敏模拟演示）" width="780">
-  <br>
-  <sub><b>行程档案 & 虚拟马力机（Virtual Dyno）</b>：按转速自动绘制净马力/扭矩/增压曲线，并自动抠出大油门高光加速段。</sub>
-</div>
-
-<br>
-
-<div align="center">
-  <img src="docs/img/obd_blackbox_deep.jpg" alt="OBD 4 组时间轴联动深潜诊断波形：动力增压、点火空燃比、进排温散热、油轨燃油修正（脱敏模拟演示）" width="780">
-  <br>
-  <sub><b>4 组时间轴同步深潜诊断</b>：动力/增压、点火提前角/宽域空燃比（λ）、中冷进气温/真实水温/三元排温、高压油轨与长短期燃油修正联动缩放。</sub>
-</div>
-
-<br>
-
-> *说明：以上 3 张为搭配 `obd-ble-blackbox` 采集数据构建的浅色 Web 驾驶舱脱敏模拟效果图（不含任何实车隐私与真实时间信息）；开源仓库本身开箱即带 Android 零耗电录数 App、免服务器纯本地模式、零依赖 Python 体检绘图工具（`analyze_obd.py` / `trend_obd.py`）与私有云接收端，详见 [a78c7/obd-ble-blackbox](https://github.com/a78c7/obd-ble-blackbox)。*
+<img src="docs/img/wechat_reward_card.jpg" alt="微信自愿打赏" width="160">
 
 </details>
 
----
+<a id="免费开源与许可声明"></a>
 
-## 免费开源与许可声明
+## 使用许可
 
-本项目完全免费开源，**严禁商用、转售、付费代刷或商业捆绑**；如花钱购得请立即退款。仓库不含任何原厂受版权保护文件，与大众汽车（Volkswagen）、奥迪、保时捷、宾利、兰博基尼、Apple、Google、高德、百度无官方关联，刷机风险与质保影响由使用者自负（Volkswagen、Touareg 为 Volkswagen AG 注册商标；CarPlay、HomeKit、Siri 为 Apple Inc. 注册商标，HomeKit 桥接模块 `vw_homekit` 为独立非商业 HAP-IP 实现，非 Apple MFi 官方认证配件）。
+本项目与大众汽车集团、Apple、Google、高德和百度无官方关联。HomeKit 桥接未经 Apple MFi 认证。改装可能影响质保，使用者自行评估风险。禁止商业转售、付费代刷和商业捆绑。
 
-独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](docs/licenses/LICENSE.ADDITIONAL-TERMS.md)**；`src/cl_render/` 及其编译产物 `cl_render`（含编译编入的 `src/common/*.h` 双许可部分）与上游模块遵循 **[CC BY-NC-SA 4.0](docs/licenses/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）；`docs/` 文档文字遵循 **CC BY-SA 4.0**；完整第三方声明见 **[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)**。
+独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](docs/licenses/LICENSE.ADDITIONAL-TERMS.md)**。`src/cl_render/` 及其编译产物 `cl_render`（含编译编入的 `src/common/*.h` 双许可部分）与上游模块遵循 **[CC BY-NC-SA 4.0](docs/licenses/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）。`docs/` 文档文字遵循 **CC BY-SA 4.0**。完整第三方声明见 **[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)**。

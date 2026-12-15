@@ -88,9 +88,9 @@ function render(ctx, bus, state) {
 - `bus.media.posMs` (播放进度 ms，车机端已做平滑插值), `bus.media.durMs` (曲目总时长 ms，电台直播流为 `0`)
 - `bus.media.source` (`"carplay"` / `"carlife"` / `""`), `bus.media.app` (播放器名，如 `"汽水音乐"` / `"QQ音乐"` / `"音乐"`), `bus.media.title` (歌名或实时歌词), `bus.media.artist` (歌手或 `"歌名 · 歌手"`), `bus.media.album` (专辑名)
 
-> **多皮肤包与统一方向盘按键（零开关）**：单个 `.js` 文件既支持单皮肤（`const THEME = {...}; function render(ctx, bus, state) {...}`），也支持多皮肤包（`const THEMES = [ { id, name, shader, render(ctx, bus, state) {...} }, ... ]`，最多 8 套，见 [`my_theme.js`](./my_theme.js)）。实车方向盘按键已统一为唯一默认（取消无用的 CarPlay 地图缩放及 `switch_off`/`ud_theme`/`zoom_flip` 冗余开关）：
-> - **方向盘上下键（▲/▼）**：自定义皮肤在位时直接切上/下一套皮肤（300ms 防抖；切回原车地图后自动透传缩放原车地图）；
-> - **方向盘双击 `OK` 键**：**0 延迟**直接在 CarPlay 仪表 ↔ 原车仪表地图间切换（越野仪表下双击 `OK` 退出越野仪表；亦可在手机 `http://10.174.189.1:8080` 一键点选皮肤）。
+> **多皮肤包与统一方向盘按键（零开关）**：单个 `.js` 文件既支持单皮肤（`const THEME = {...}; function render(ctx, bus, state) {...}`），也支持多皮肤包（`const THEMES = [ { id, name, shader, render(ctx, bus, state) {...} }, ... ]`，最多 8 套，见 [`my_theme.js`](./my_theme.js)）。预览器用键盘 ↑/↓ 模拟方向盘 ▲/▼，用 O 模拟 OK。W/S 控制油门和刹车：
+> - **方向盘上下键（▲/▼）**：自定义皮肤在位时直接切换皮肤（▲ 下一套，▼ 上一套，300ms 防抖；切回原车地图后自动透传缩放原车地图）；
+> - **方向盘双击 `OK` 键**：**0 延迟**直接在 CarPlay 仪表 ↔ 原车仪表地图间切换（自动展开的越野仪表优先退出，手选越野皮肤仍切换地图。预览器以「自动 · 山路越野」模拟自动展开，双击 O 返回手动试驾）。
 
 ---
 

@@ -4,11 +4,11 @@
 
 ### 车主速览
 
-- **新增纯黑原厂风格全屏越野仪表 + 方向盘按键统一（已实车验通）**：切到越野/雪地模式自动弹出纯黑全屏越野仪表（带俯仰/侧倾、空气悬挂目标高度、前轮转角与超温告警），同时常驻内置皮肤槽位；现在车上直接按**方向盘上下键切皮肤、双击 `OK` 键秒切原车地图**，告别繁琐组合键。
-- **「途锐中控」手机入口合一，支持添加桌面图标（本地全套仿真门禁已过）**：连 CarPlay 后只需打开 `http://touareg.local:8080` 一个网址，全新浅色/夜间双主题把「控车」「仪表」「设置」装进同一页，点 Safari「分享 → 添加到主屏幕」即可像 App 一样全屏用（原 `6001` 后台继续静默保留，老快捷指令完全不受影响）。
-- **新增原车地图透明叠加信息框 + 找回无流待机皮肤（本地全套仿真门禁已过）**：未连 CarPlay 时可在原车仪表地图上透明叠加左右行车信息框，也可选装切回原车地图时继续保留（带约 1.5～2 秒切换提示）；同步补齐无 CarPlay 地图流时的待机皮肤开关，老版升级自动衔接。
-- **修好 Siri 控车 3 大高频痛点，升级至 35 个原生家庭配件（本地全套仿真门禁已过）**：修复短按方向盘语音键唤 Siri 后一直倾听不执行（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）、方向盘加热关不掉和相对调档失效（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14) / [#16](https://github.com/a78c7/touareg-cn-carplay-mods/issues/16)），并新增独立「空调制冷」配件支持单关 A/C 不误关整套空调；文档同步补齐原生 Siri 与快捷指令语音速查表（含 5 种座椅按摩模式 × 3 档力度）。
-- **启停升级每次打火自动关、360 响应更干脆 & 怎么升级**：自动启停改为每次熄火再打火都自动关一次（等红灯不误触，[#47](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/47)），低速转向/雷达 360 触发更干脆并交由原厂自退（[#47](https://github.com/a78c7/touareg-cn-carplay-mods/discussions/47) / [#49](https://github.com/a78c7/touareg-cn-carplay-mods/issues/49)）；需要更新 Siri 控车模块或新版电脑工具请下载 **`touareg-cn-carplay-mods-v25.3.zip`** 用 U 盘刷一次（老配置与家庭配对自动保留），只升仪表/越野/统一中控页的老车主直接上传 **`touareg-ota-v25.3.tar`** 手机在线升级即可。
+- 首次安装、增删功能或更新 Siri / 家庭控车，请下载 **touareg-cn-carplay-mods-v25.3.zip**，解压到空白 U 盘，运行「改装设置」保存后再插车。已装 v22.1 及以上无线控制台，只更新已有仪表和中控页，可选 **touareg-ota-v25.3.tar**。
+- 新增纯黑越野仪表，上下键换皮肤，双击 OK 切原车地图。新装默认开启越野自动显示，可在设置中调整。原车地图信息框可单独开启。
+- 手机上可以在「途锐中控」里切换控车、仪表和设置，支持日间和夜间模式。
+- 新增独立空调制冷开关，调整语音按键、方向盘加热、自动启停和低速 360。启停及 360 联动需自行开启。
+- **已知限制** 本版离线中文控车可能把问句当作操作，门窗提示也可能不完整。请自行检查车况，分享诊断片段前请删除个人信息。
 
 <details>
 <summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
@@ -20,7 +20,7 @@
 - **纯黑原厂 HUD 全屏越野仪表与方向盘按键统一（`src/cl_render/{v23_offroad.h,v23_gles.c,cluster.c,dash.c}` + `src/clusterd/clusterd.c` + `src/hud-java/vwcn/{ExtraDSI.java,Dash.java,NavZoom.java}` + `docs/reference/CLUSTER_LAYOUT_SPEC.md`）**：
   - `ExtraDSI.java` 接入 `DSICarDrivingCharacteristics` 驾驶模式、空气悬架 5 档高度/目标档/升降态/四角行程、原车侧倾软硬告警阈值及 `DSIGeneralVehicleStates` 昼夜态，经 `Dash.java` 扩展写入 Seqlock SHM 与 `/tmp/dash.state`；
   - `v23_offroad.h` 实现 1:1 纯黑径向暗角原厂 HUD 全屏越野仪表（≥24px 车规大字硬红线）：修正右侧倾读数、琥珀色呼吸空气悬架目标线、动态 EDS/ESP/HDC + `前轮回正`/`左转/右转 X°` 前轮转角徽标、顶部超温实红告警横幅；
-  - `v23_gles.c` 永久将 `builtin_offroad`（「越野仪表」）追加至皮肤循环列表并 100 ms 轮询 `/tmp/v23_theme_select`（手动上下键切入不写 `/tmp/v23_offroad_shown`，自动越野或 `8080` 试看预览才写）；`offroad_auto` 默认关闭，切越野/雪地模式自动弹出，双击 `OK` 退出；
+  - `v23_gles.c` 永久将 `builtin_offroad`（「越野仪表」）追加至皮肤循环列表并 100 ms 轮询 `/tmp/v23_theme_select`（手动上下键切入不写 `/tmp/v23_offroad_shown`，自动越野或 `8080` 试看预览才写）；`offroad_auto` 新装默认开启，切越野/雪地模式自动弹出，双击 `OK` 退出；
   - `NavZoom.java` 统一方向盘唯一默认交互并清理退役标志 `switch_off`/`ud_theme`/`zoom_flip`：CarPlay 仪表在位时上下键（▲/▼）直接切皮肤、双击 `OK` 0 延迟切原车地图（自动越野下退出越野），切回原车地图后上下键自动透传原车缩放。
 - **「途锐中控」统一车主入口收敛（`:8080` 反代 `:6001` + 类 PWA，`src/touareg_netd/{touareg_netd.c,web_ui.html,web_ui_data.h}` + `tools/tests/test_netd.c`）**：
   - `touareg_netd.c` 新增本机环回反向代理 `handle_car_proxy()`，严格白名单转发 `/api/car/{caps,snapshot,status,ac,ext,voice,shortcut/ai,shortcut/snapshot}` 至 `127.0.0.1:6001`（非阻塞 `connect()` ≤400 ms + 总超时默认 1200 ms 防拖死主循环；`:6001` 未装/离线优雅返回 `{"ok":false,"installed":false}`，超时返回 `504`；保留二进制快捷指令 `Content-Disposition` 下载；原生 `:6001` 后台完整静默保留兼容既有快捷指令）；

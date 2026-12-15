@@ -332,7 +332,7 @@ func runCLI(args []string) int {
 	fs.StringVar(&udThemeFlag, "ud-theme", "", "方向盘上下键直接切换自定义皮肤：on | off")
 	fs.StringVar(&dashOverlayFlag, "dash-overlay", "", "未连 CarPlay 时原车地图透明叠加左右信息框：on | off")
 	fs.StringVar(&dashOverlayNativeFlag, "dash-overlay-native", "", "连 CarPlay 双击切原车地图也叠加信息框（约 1.5～2 秒切换延迟）：on | off")
-	fs.StringVar(&offroadAutoFlag, "offroad-auto", "", "越野模式自动展开 5 区全屏越野仪表：on | off")
+	fs.StringVar(&offroadAutoFlag, "offroad-auto", "", "越野模式自动展开全屏越野仪表：on | off")
 	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
 	fs.StringVar(&ultraSkinFlag, "ultra-skin", "", "选装 Ultra 双主题大字皮肤（≥24px 高对比度大字）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
@@ -749,7 +749,7 @@ func runCLI(args []string) int {
 				emitCLIError(jsonFlag, "写入 offroad_auto 失败："+err.Error())
 				return 1
 			}
-			logs = append(logs, "越野模式自动全屏越野仪表（offroad_auto）：开启（旋钮切越野/雪地/沙地/砾石模式自动展开 5 区全屏越野仪表）")
+			logs = append(logs, "越野模式自动全屏越野仪表（offroad_auto）：开启（旋钮切越野/雪地/沙地/砾石模式自动展开全屏越野仪表）")
 		} else {
 			_ = os.Remove(p.offroadAutoPath())
 			if err := writeFileSync(p.offroadAutoOffPath(), []byte("1\n"), 0o644); err != nil {
@@ -948,7 +948,7 @@ func printVerifyText(rep verifyReport) {
 		fmt.Println("  连 CarPlay 双击切原车地图叠框（dash_overlay_native）：已开启（开启后双击切换会有约 1.5～2 秒延迟）")
 	}
 	if rep.OffroadAuto {
-		fmt.Println("  越野模式全屏越野仪表（offroad_auto）：已开启（切越野/雪地/沙地/砾石模式自动展开 5 区全屏越野仪表）")
+		fmt.Println("  越野模式全屏越野仪表（offroad_auto）：已开启（切越野/雪地/沙地/砾石模式自动展开全屏越野仪表）")
 	} else {
 		fmt.Println("  越野模式全屏越野仪表（offroad_auto）：已关闭")
 	}

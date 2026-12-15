@@ -40,11 +40,11 @@ const MUSIC_STYLES = {
   barFillPause: { fill: "rgba(255,255,255,0.62)", radius: 5.5 },
   thumb:        { fill: "#ffffff", radius: 7.5, glow: 6, glowColor: "rgba(255,255,255,0.34)" },
   thumbPause:   { fill: "rgba(255,255,255,0.82)", radius: 7.5 },
-  timeLeft:     { size: 22, bold: false, color: "rgba(255,255,255,0.82)",  align: "right",  baseline: "middle" },
-  timeRight:    { size: 22, bold: false, color: "rgba(255,255,255,0.82)",  align: "left",   baseline: "middle" },
+  timeLeft:     { size: 24, bold: false, color: "rgba(255,255,255,0.82)",  align: "right",  baseline: "middle" },
+  timeRight:    { size: 24, bold: false, color: "rgba(255,255,255,0.82)",  align: "left",   baseline: "middle" },
   livePill:     { fill: "rgba(255,255,255,0.14)", stroke: "rgba(255,255,255,0.24)", lineWidth: 1.0, radius: 14 },
   liveDot:      { fill: "#ff3b30" },
-  liveText:     { size: 18, bold: true,  color: "rgba(255,255,255,0.88)",  align: "left",   baseline: "middle" }
+  liveText:     { size: 24, bold: true,  color: "rgba(255,255,255,0.88)",  align: "left",   baseline: "middle" }
 };
 
 /* 过滤汽水/QQ/网易云歌曲前奏常见无效歌词占位行（如「作词：/」「作曲：/」「/」「-」） */
