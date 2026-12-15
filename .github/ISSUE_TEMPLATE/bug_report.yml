@@ -1,22 +1,14 @@
 name: 安装排障与 Bug 反馈
-description: 安装失败、仪表不出图、闪屏或车机异常排查（附日志可最快定位）
+description: 安装失败、仪表不出图、闪屏或车机异常排查（请先说明版本和现象）
 title: "[排障] "
 body:
   - type: markdown
     attributes:
       value: |
-        ### 遇到问题怎么办？（最快 10 秒解决）
-        装车、调设置、配 Siri 或改皮肤有任何疑问，不用翻文档也不用干等回复——直接把下面这句话发给**豆包、DeepSeek、ChatGPT** 等任意 AI 就能解答（装车报错顺手把 U 盘 `Logs/` 里的日志也发给它）：
+        ### 先说明现象，附件可选
+        请写明系统号、安装包版本、U 盘或无线升级、手机和连接方式，以及问题发生时间。升级过 Siri 控车时，请说明上次用完整 U 盘包更新的版本。
 
-        > 「请先看这个项目：https://github.com/a78c7/touareg-cn-carplay-mods ，直接帮我解决：[这里写你的问题]」
-
-        （如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再填下面表单提交 Issue。）
-
-        > 📢 **更新同步**：后续发版日志和图文说明也会同步发在微信公众号搜索 **`a78c7`**（不建微信群，排障和提 Issue 还是统一在 GitHub）。项目完全免费开源，觉得好用欢迎把公众号文章转给身边不上 GitHub 的途锐车友。
-
-        ---
-        提交前请先核对主页 4 条门槛（是否 2019–2023 15 寸+12 寸车、高德是否 iPhone 12+ & iOS 17.4+、是否拔掉第三方无线转换盒）。
-        **隐私与附件提醒：请只上传自动脱敏日志或 U 盘 `Logs/`（多文件请打包成单个 `.zip` 直接拖入下方框，支持 ≤ 25 MB），严禁上传本车 `backup/` 原厂备份目录或含车架号 VIN 的原始探针文件。**
+        **这是公开页面。** 不要上传私钥、密码、原始日志、备份、整包或完整 U 盘，也不要把这些资料发送给 AI。诊断包仍需自行检查，请只提供已去掉姓名、位置、道路、语音原话和车辆识别码的必要片段。
 
   - type: input
     id: car_model
@@ -47,8 +39,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: 4. 脱敏诊断包或 U 盘 Logs（拖入上传，切勿传 backup/）
-      description: 已装 8080 控制台可在 http://10.174.189.1:8080 → 日志 下载 touareg_diag_sanitized.txt；未装请直接拖入 U 盘 Logs/ 目录下的日志文本
-      placeholder: "把 touareg_diag_sanitized.txt 或 Logs/ 里的 .log 文件直接拖到这里"
+      label: 4. 检查过的诊断片段（选填）
+      description: 新版在途锐中控「设置」首行下载，v25.3 在「设置 → 高级与排障」，更早版本在「日志」。未装控制台可在本地查看 U 盘 Logs。
+      placeholder: 只粘贴与问题时间相符、已检查隐私的几行文字。
     validations:
       required: false

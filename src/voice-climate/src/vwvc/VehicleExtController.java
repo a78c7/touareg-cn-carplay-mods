@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 package vwvc;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileReader;
@@ -30,6 +29,8 @@ final class VehicleExtController {
 
     // 可被离线单测覆盖的文件路径（实车默认路径）
     static String dashStatePath = "/tmp/dash.state";
+    static String clusterJarPath = "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
+    private volatile boolean dashSourceSeen;
     static String autoSsOffFlagPath = "/mnt/persist_new/vw_homekit/auto_ss_off";
     static String clusterTogglePath = "/tmp/vwcn_toggle";
 
@@ -140,6 +141,7 @@ final class VehicleExtController {
     private boolean vpsTrunkOpen = false;
     private boolean pdcTrunkValid = false;
     private boolean pdcTrunkOpen = false;
+    private long vpsTrunkTimestamp, pdcTrunkTimestamp;
 
     // 硬件选装自适应探测（基于原厂各模块 ViewOptions / 预设列表掩码；未收到 ViewOptions 前对已绑定服务暂保持兼容，收到后严格按硬件真实选装过滤）
     private boolean lightVoSeen = false;
@@ -152,9 +154,7 @@ final class VehicleExtController {
     private boolean soundListSeen = false;
     private volatile boolean initialBindPassDone = false;
 
-    // /tmp/dash.state 有效快照缓存（抵御 Dash.java 10Hz 原地覆写截断空文件瞬间及切原车地图暂停写入）
-    private DashSnapshot lastValidDash = null;
-    private String lastValidDashPath = null;
+
 
     private boolean hasAmbient = true;
     private boolean hasLightContour = false;
@@ -695,15 +695,15 @@ final class VehicleExtController {
                 int cid = asInt(args[0]);
                 if (cid >= 0) soundConnId = cid;
                 soundPosition = asInt(args[1]);
-            } else if ("updateVPSVideoInfo".equals(name) && args[0] != null) {
-                if (args.length < 2 || asInt(args[1]) == 1) {
-                    vpsTrunkOpen = readBoolField(args[0], "trunkOpen", false);
-                    vpsTrunkValid = true;
-                }
-            } else if ("updatePDCInfo".equals(name) && args[0] != null) {
-                if (args.length < 2 || asInt(args[1]) == 1) {
-                    pdcTrunkOpen = readBoolField(args[0], "trunkOpen", false);
-                    pdcTrunkValid = true;
+            } else if ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name)) {
+                Object open = readObjField(args[0], "trunkOpen");
+                boolean valid = args.length >= 2 && asInt(args[1]) == 1 && open instanceof Boolean;
+                if ("updateVPSVideoInfo".equals(name)) {
+                    vpsTrunkValid = valid;
+                    if (valid) { vpsTrunkOpen = asBool(open); vpsTrunkTimestamp = System.currentTimeMillis(); }
+                } else {
+                    pdcTrunkValid = valid;
+                    if (valid) { pdcTrunkOpen = asBool(open); pdcTrunkTimestamp = System.currentTimeMillis(); }
                 }
             }
         }
@@ -1317,40 +1317,30 @@ final class VehicleExtController {
     // 空气悬挂代码侧精准车速护栏阈值与实时遥测有效期
     private static final double SUSP_LIFT_MAX_KMH = 30.0;
     private static final double SUSP_LOADING_MAX_KMH = 5.0;
-    private static final long DASH_GUARD_MAX_AGE_MS = 5000L;
+    private static final long DASH_MAX_AGE_MS = 5000L;
 
-    /**
-     * 供底盘安全护栏使用的实时遥测读取：
-     * 仅当 /tmp/dash.state 存在且在最近 5 秒内有刷新时才采信其车速/挡位，绝不复用过期的 lastValidDash 缓存
-     * （避免切原车地图暂停写文件后拿历史驻车记录误判当前行驶态）；
-     * 若未装 97 槽位仪表遥测（无 dash.state）或文件超时未更新，则不误伤，交由大众原车 ECU 互锁兜底。
-     */
-    private DashSnapshot readFreshDashSnapshotForGuard() {
-        String path = dashStatePath;
-        if (path == null || path.length() == 0) return new DashSnapshot();
-        File f = new File(path);
-        if (!f.exists()) return new DashSnapshot();
-        long mtime = f.lastModified();
-        long now = System.currentTimeMillis();
-        long age = now - mtime;
-        if (mtime <= 0L || age > DASH_GUARD_MAX_AGE_MS || age < -60000L) {
-            return new DashSnapshot();
+    // 单装 99 且从未有仪表来源时保留原车互锁。其余情况断流不能当作停车。
+    private String suspensionGuard(double limit) {
+        DashSnapshot ds = readDashSnapshot();
+        if (!ds.hasSpeed) {
+            if (!dashSourceSeen && !new File(clusterJarPath).exists()) return null;
+            return "安全拦截：未获取到实时车速，请等待仪表数据恢复";
         }
-        return readDashSnapshot(false);
+        if (ds.speedKmh > limit) {
+            return "安全拦截：当前车速" + formatOneDecimal(ds.speedKmh) + "km/h，超过" + (int)limit + "km/h禁止开启空气悬挂"
+                + (limit == SUSP_LIFT_MAX_KMH ? "最高（举升模式）" : "最低（装载模式）");
+        }
+        return null;
     }
 
     String setSuspensionLift(boolean on) {
         if (driveSvc == null) return "空气悬架服务尚未就绪";
         if (!isAirSuspensionSupported()) return "本车未配备空气悬架";
-        if (on) {
-            /* 举升模式保留 D 挡低速越野刚需（不锁死 P 挡），精准限制车速 <= 30 km/h 放行、> 30 km/h 代码侧拦截 */
-            DashSnapshot ds = readFreshDashSnapshotForGuard();
-            if (ds.valid && ds.hasSpeed && ds.speedKmh > SUSP_LIFT_MAX_KMH + 0.05) {
-                VoiceLog.log("EXT setSuspensionLift blocked: speed=" + formatOneDecimal(ds.speedKmh) + " gear=" + ds.gearLabel);
-                return "安全拦截：当前车速" + formatOneDecimal(ds.speedKmh) + "km/h，超过30km/h禁止开启空气悬挂最高（举升模式）";
-            }
-        }
         synchronized (writeLock) {
+            if (on) {
+                String reason = suspensionGuard(SUSP_LIFT_MAX_KMH);
+                if (reason != null) return reason;
+            }
             try {
                 VoiceLog.log("EXT setSuspensionLift: on=" + on);
                 callOn(driveSvc, driveCls, "setSuspensionControlLiftMode",
@@ -1367,25 +1357,11 @@ final class VehicleExtController {
     String setSuspensionLoading(boolean on) {
         if (driveSvc == null) return "空气悬架服务尚未就绪";
         if (!isAirSuspensionSupported()) return "本车未配备空气悬架";
-        if (on) {
-            /* 装卸降低模式仅允许挂 P 挡驻车或车速 <= 5 km/h 放行（关闭装载模式随时放行） */
-            DashSnapshot ds = readFreshDashSnapshotForGuard();
-            if (ds.valid) {
-                boolean speedOk = ds.hasSpeed && ds.speedKmh <= SUSP_LOADING_MAX_KMH + 0.05;
-                boolean parkedOk = ds.hasGear && ds.gearMode == 1 && (!ds.hasSpeed || ds.speedKmh <= SUSP_LOADING_MAX_KMH + 0.05);
-                if (!parkedOk && !speedOk) {
-                    if (ds.hasSpeed) {
-                        VoiceLog.log("EXT setSuspensionLoading blocked: speed=" + formatOneDecimal(ds.speedKmh) + " gear=" + ds.gearLabel);
-                        return "安全拦截：当前车速" + formatOneDecimal(ds.speedKmh) + "km/h，空气悬挂最低（装载模式）仅支持P挡驻车或5km/h以下开启";
-                    }
-                    if (ds.hasGear) {
-                        VoiceLog.log("EXT setSuspensionLoading blocked: non-P gear=" + ds.gearLabel + " without speed");
-                        return "安全拦截：当前为" + ds.gearLabel + "挡且未获取到实时车速，空气悬挂最低（装载模式）仅支持P挡驻车或5km/h以下开启";
-                    }
-                }
-            }
-        }
         synchronized (writeLock) {
+            if (on) {
+                String reason = suspensionGuard(SUSP_LOADING_MAX_KMH);
+                if (reason != null) return reason;
+            }
             try {
                 VoiceLog.log("EXT setSuspensionLoading: on=" + on);
                 callOn(driveSvc, driveCls, "setSuspensionControlLoadingMode",
@@ -1568,6 +1544,21 @@ final class VehicleExtController {
 
     /* ======================== 7. 只读车窗/天窗/车门/后备箱忘关提醒 ======================== */
 
+    // DSI 为事件回调，不能把早期的关闭状态沿用到整次行程。时钟回拨同样视为失效。
+    static boolean openingsFresh(long stamp) {
+        long elapsed = System.currentTimeMillis() - stamp;
+        return stamp > 0L && elapsed >= 0L && elapsed <= 60000L;
+    }
+
+    // 在 stateLock 内读取。两路各自失效，任一近期未关信号优先于另一条关闭信号。
+    private boolean trunkKnown() {
+        return (vpsTrunkValid && openingsFresh(vpsTrunkTimestamp)) || (pdcTrunkValid && openingsFresh(pdcTrunkTimestamp));
+    }
+
+    private boolean trunkOpen() {
+        return (vpsTrunkOpen && openingsFresh(vpsTrunkTimestamp)) || (pdcTrunkOpen && openingsFresh(pdcTrunkTimestamp));
+    }
+
     static String buildForgetAlert(boolean winOpen, boolean rfOpen, boolean drOpen, boolean trkOpen) {
         StringBuffer sb = new StringBuffer(48);
         if (winOpen) sb.append("车窗");
@@ -1581,20 +1572,20 @@ final class VehicleExtController {
     String formatOpeningsReport(ClimateController climate) {
         boolean[] op = (climate != null) ? climate.getOpeningsSnapshot() : null;
         boolean airValid = (op != null && op.length >= 4 && op[0]);
-        boolean winOpen = airValid && op[1];
-        boolean drOpen = airValid && op[2];
-        boolean rfOpen = airValid && op[3];
+        boolean winOpen = op != null && op[1];
+        boolean drOpen = op != null && op[2];
+        boolean rfOpen = op != null && op[3];
         boolean trkValid;
         boolean trkOpen;
         synchronized (stateLock) {
-            trkValid = vpsTrunkValid || pdcTrunkValid;
-            trkOpen = (vpsTrunkValid && vpsTrunkOpen) || (pdcTrunkValid && pdcTrunkOpen);
-        }
-        if (!airValid && !trkValid) {
-            return "暂未收到车窗、天窗和后备箱闭锁状态";
+            trkValid = trunkKnown();
+            trkOpen = trunkOpen();
         }
         String alert = buildForgetAlert(winOpen, rfOpen, drOpen, trkOpen);
         if (alert.length() > 0) return alert;
+        if (!airValid && !trkValid) {
+            return "暂未收到车窗、天窗和后备箱闭锁状态";
+        }
         if (airValid && trkValid) return "当前车窗、天窗、车门和后备箱均已关闭";
         if (airValid) return "当前车窗、天窗和车门均已关闭（后备箱状态暂未就绪）";
         return "当前后备箱已关闭（车窗天窗状态暂未就绪）";
@@ -1735,44 +1726,37 @@ final class VehicleExtController {
     }
 
     DashSnapshot readDashSnapshot() {
-        return readDashSnapshot(true);
-    }
-
-    DashSnapshot readDashSnapshot(boolean allowCachedFallback) {
         DashSnapshot ds = new DashSnapshot();
         String path = dashStatePath;
         if (path == null) return ds;
         File f = new File(path);
         String line = null;
-        if (f.exists()) {
-            /* Dash.java 10Hz 原地覆写 /tmp/dash.state（O_TRUNC + write），若恰好撞到空文件瞬间，短等重试最多 3 次 */
-            for (int tries = 0; tries < 3; tries++) {
-                BufferedReader br = null;
-                try {
-                    br = new BufferedReader(new FileReader(f));
-                    line = br.readLine();
-                } catch (Throwable ignored) {
-                    line = null;
-                } finally {
-                    if (br != null) { try { br.close(); } catch (Throwable ignored) {} }
+        if (!f.exists()) return ds;
+        dashSourceSeen = true;
+
+        // /tmp 只能原地截断覆写。只接收完整换行帧，避免把截断的车速读成低速。
+        char[] frame = new char[2048];
+        for (int tries = 0; tries < 3; tries++) {
+            long mtime = f.lastModified();
+            long age = System.currentTimeMillis() - mtime;
+            if (mtime <= 0L || age < 0L || age > DASH_MAX_AGE_MS) return ds;
+            FileReader reader = null;
+            try {
+                reader = new FileReader(f);
+                int n = reader.read(frame, 0, frame.length);
+                if (n > 1 && frame[n - 1] == '\n') {
+                    line = new String(frame, 0, n - 1);
+                    break;
                 }
-                if (line != null && line.trim().length() > 0) break;
-                if (tries < 2) {
-                    try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
-                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (reader != null) { try { reader.close(); } catch (Throwable ignored) {} }
+            }
+            if (tries < 2) {
+                try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
             }
         }
-        if (line == null || line.trim().length() == 0) {
-            if (allowCachedFallback) {
-                synchronized (stateLock) {
-                    if (lastValidDash != null && path.equals(lastValidDashPath)) {
-                        return lastValidDash;
-                    }
-                }
-            }
-            return ds;
-        }
-        ds.valid = true;
+        if (line == null) return ds;
 
         int pos = 0;
         int len = line.length();
@@ -1790,7 +1774,7 @@ final class VehicleExtController {
 
             if ("spd".equals(k)) {
                 double sp = parseDoubleSafe(v, -1.0);
-                if (sp >= 0.0) {
+                if (sp >= 0.0 && sp <= 400.0) {
                     ds.speedKmh = sp;
                     ds.hasSpeed = true;
                 }
@@ -1800,36 +1784,49 @@ final class VehicleExtController {
                     ds.hasGear = true;
                 } else {
                     ds.gearMode = parseIntSafe(v, -1);
-                    ds.hasGear = (ds.gearMode >= 0);
+                    ds.hasGear = (ds.gearMode >= 1 && ds.gearMode <= 8);
                 }
             } else if ("gc".equals(k)) {
                 ds.gearNum = parseIntSafe(v, 0);
             } else if ("rpm".equals(k)) {
-                ds.rpm = parseIntSafe(v, 0); ds.hasRpm = true;
+                ds.rpm = parseIntSafe(v, -999);
+                ds.hasRpm = ds.rpm >= 0 && ds.rpm <= 20000;
             } else if ("cab".equals(k)) {
-                ds.cabinTempC = parseDoubleSafe(v, 22.0); ds.hasCabin = true;
+                ds.cabinTempC = parseDoubleSafe(v, -999);
+                ds.hasCabin = ds.cabinTempC >= -40 && ds.cabinTempC <= 90;
             } else if ("out".equals(k)) {
-                ds.outsideTempC = parseDoubleSafe(v, 20.0); ds.hasOutside = true;
+                ds.outsideTempC = parseDoubleSafe(v, -999);
+                ds.hasOutside = ds.outsideTempC >= -40 && ds.outsideTempC <= 90;
             } else if ("oil".equals(k)) {
-                ds.oilTempC = parseIntSafe(v, 0); ds.hasOil = true;
+                ds.oilTempC = parseIntSafe(v, -999);
+                ds.hasOil = ds.oilTempC >= -40 && ds.oilTempC <= 200;
             } else if ("cool".equals(k)) {
-                ds.coolantTempC = parseIntSafe(v, 0); ds.hasCoolant = true;
+                ds.coolantTempC = parseIntSafe(v, -999);
+                ds.hasCoolant = ds.coolantTempC >= -40 && ds.coolantTempC <= 200;
             } else if ("gbt".equals(k)) {
-                ds.gearboxTempC = parseIntSafe(v, 0); ds.hasGearbox = true;
+                ds.gearboxTempC = parseIntSafe(v, -999);
+                ds.hasGearbox = ds.gearboxTempC >= -40 && ds.gearboxTempC <= 200;
             } else if ("tank".equals(k)) {
-                ds.tankPct = parseIntSafe(v, 0); ds.hasTank = true;
+                ds.tankPct = parseIntSafe(v, -999);
+                ds.hasTank = ds.tankPct >= 0 && ds.tankPct <= 100;
             } else if ("rng".equals(k)) {
-                ds.rangeKm = parseIntSafe(v, 0); ds.hasRange = true;
+                ds.rangeKm = parseIntSafe(v, -999);
+                ds.hasRange = ds.rangeKm >= 0 && ds.rangeKm <= 10000;
             } else if ("odo".equals(k)) {
-                ds.odoKm = parseDoubleSafe(v, 0.0); ds.hasOdo = true;
+                ds.odoKm = parseDoubleSafe(v, -999);
+                ds.hasOdo = ds.odoKm >= 0 && ds.odoKm <= 10000000;
             } else if ("tpfl".equals(k)) {
-                ds.tpFL = parseDoubleSafe(v, 0.0); ds.hasTpFL = true;
+                ds.tpFL = parseDoubleSafe(v, -999);
+                ds.hasTpFL = ds.tpFL >= 0.1 && ds.tpFL <= 10;
             } else if ("tpfr".equals(k)) {
-                ds.tpFR = parseDoubleSafe(v, 0.0); ds.hasTpFR = true;
+                ds.tpFR = parseDoubleSafe(v, -999);
+                ds.hasTpFR = ds.tpFR >= 0.1 && ds.tpFR <= 10;
             } else if ("tprl".equals(k)) {
-                ds.tpRL = parseDoubleSafe(v, 0.0); ds.hasTpRL = true;
+                ds.tpRL = parseDoubleSafe(v, -999);
+                ds.hasTpRL = ds.tpRL >= 0.1 && ds.tpRL <= 10;
             } else if ("tprr".equals(k)) {
-                ds.tpRR = parseDoubleSafe(v, 0.0); ds.hasTpRR = true;
+                ds.tpRR = parseDoubleSafe(v, -999);
+                ds.hasTpRR = ds.tpRR >= 0.1 && ds.tpRR <= 10;
             } else if ("tpst".equals(k)) {
                 ds.tpWarn = parseIntSafe(v, 0);
             } else if ("t1b".equals(k)) {
@@ -1839,10 +1836,9 @@ final class VehicleExtController {
 
         ds.gearLabel = formatGearLabel(ds.gearMode, ds.gearNum);
         ds.parked = ds.hasSpeed && ds.hasGear && (Math.abs(ds.speedKmh) < 0.05) && (ds.gearMode == 1);
-        synchronized (stateLock) {
-            lastValidDash = ds;
-            lastValidDashPath = path;
-        }
+        ds.valid = ds.hasSpeed || ds.hasGear || ds.hasRpm || ds.hasCabin || ds.hasOutside || ds.hasTank
+            || ds.hasRange || ds.hasOil || ds.hasGearbox || ds.hasCoolant || ds.hasOdo
+            || ds.hasTpFL || ds.hasTpFR || ds.hasTpRL || ds.hasTpRR;
         return ds;
     }
 
@@ -1911,17 +1907,16 @@ final class VehicleExtController {
         // 在持有 stateLock 之前先读取 ClimateController 快照，彻底杜绝双向锁序冲突
         boolean[] op = (climate != null) ? climate.getOpeningsSnapshot() : null;
         boolean airOpeningsValid = (op != null && op.length >= 4 && op[0]);
-        boolean winOpen = airOpeningsValid && op[1];
-        boolean drOpen = airOpeningsValid && op[2];
-        boolean rfOpen = airOpeningsValid && op[3];
-        String drvTempStr = (climate != null) ? climate.getDrvTempString() : "22.0";
+        boolean winOpen = op != null && op[1];
+        boolean drOpen = op != null && op[2];
+        boolean rfOpen = op != null && op[3];
         String climateJson = (climate != null) ? climate.formatCapabilitiesJson(ifDesc) : null;
 
         StringBuffer sb = new StringBuffer(1024);
         synchronized (stateLock) {
-            boolean trkValid = vpsTrunkValid || pdcTrunkValid;
-            boolean trkOpen = (vpsTrunkValid && vpsTrunkOpen) || (pdcTrunkValid && pdcTrunkOpen);
-            boolean openingsKnown = airOpeningsValid || trkValid;
+            boolean trkValid = trunkKnown();
+            boolean trkOpen = trunkOpen();
+            boolean openingsKnown = airOpeningsValid && trkValid;
             String forgetAlert = buildForgetAlert(winOpen, rfOpen, drOpen, trkOpen);
 
             sb.append("{");
@@ -1929,15 +1924,17 @@ final class VehicleExtController {
             sb.append(",\"ready\":").append(climate != null && climate.isReady());
             sb.append(",\"extBoundCount\":").append(countBoundServices());
             sb.append(",\"dashValid\":").append(ds.valid);
+            sb.append(",\"hasCabinSensor\":").append(ds.hasCabin);
+            sb.append(",\"hasOutsideSensor\":").append(ds.hasOutside);
             sb.append(",\"parked\":").append(ds.parked);
-            sb.append(",\"speedKmh\":").append(formatOneDecimal(ds.speedKmh));
+            sb.append(",\"speedKmh\":").append(ds.hasSpeed ? formatOneDecimal(ds.speedKmh) : "null");
             sb.append(",\"gear\":\"").append(escapeJson(ds.gearLabel)).append("\"");
-            sb.append(",\"rpm\":").append(ds.rpm);
-            sb.append(",\"odoKm\":").append(formatOneDecimal(ds.odoKm));
+            sb.append(",\"rpm\":").append(ds.hasRpm ? ds.rpm : 0);
+            sb.append(",\"odoKm\":").append(ds.hasOdo ? formatOneDecimal(ds.odoKm) : "null");
             sb.append(",\"fuelPct\":").append(ds.hasTank ? ds.tankPct : -1);
             sb.append(",\"rangeKm\":").append(ds.hasRange ? ds.rangeKm : -1);
-            sb.append(",\"cabinTempC\":").append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) : drvTempStr);
-            sb.append(",\"outsideTempC\":").append(ds.hasOutside ? formatOneDecimal(ds.outsideTempC) : "20.0");
+            sb.append(",\"cabinTempC\":").append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) : "null");
+            sb.append(",\"outsideTempC\":").append(ds.hasOutside ? formatOneDecimal(ds.outsideTempC) : "null");
             sb.append(",\"oilTempC\":").append(ds.hasOil ? ds.oilTempC : -999);
             sb.append(",\"coolantTempC\":").append(ds.hasCoolant ? ds.coolantTempC : -999);
             sb.append(",\"gearboxTempC\":").append(ds.hasGearbox ? ds.gearboxTempC : -999);
@@ -1978,6 +1975,8 @@ final class VehicleExtController {
             sb.append(",\"roofOpen\":").append(rfOpen);
             sb.append(",\"doorsOpen\":").append(drOpen);
             sb.append(",\"trunkOpen\":").append(trkOpen);
+            sb.append(",\"airOpeningsKnown\":").append(airOpeningsValid);
+            sb.append(",\"trunkKnown\":").append(trkValid);
             sb.append(",\"openingsKnown\":").append(openingsKnown);
             sb.append(",\"forgetAlert\":\"").append(escapeJson(forgetAlert)).append("\"");
 
@@ -2021,7 +2020,7 @@ final class VehicleExtController {
             }
             sum.append("油量：").append(ds.hasTank ? (ds.tankPct + "%") : "未知");
             if (ds.hasRange) sum.append(" · 续航 ").append(ds.rangeKm).append(" km");
-            if (ds.odoKm > 0.1) sum.append(" · 总里程 ").append(formatOneDecimal(ds.odoKm)).append(" km");
+            if (ds.hasOdo && ds.odoKm > 0.1) sum.append(" · 总里程 ").append(formatOneDecimal(ds.odoKm)).append(" km");
             if (ds.hasTpFL || ds.hasTpFR || ds.hasTpRL || ds.hasTpRR) {
                 sum.append("\n胎压：左前 ").append(ds.hasTpFL ? formatOneDecimal(ds.tpFL) : "-")
                    .append(" / 右前 ").append(ds.hasTpFR ? formatOneDecimal(ds.tpFR) : "-")
@@ -2038,16 +2037,18 @@ final class VehicleExtController {
                 if (ds.hasGearbox) { if (!firstT) sum.append(" · "); sum.append("波箱 ").append(ds.gearboxTempC).append("°C"); }
             }
             sum.append("\n车内外：车内 ")
-               .append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) : drvTempStr)
-               .append("°C / 车外 ")
+               .append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) + "°C" : "未知")
+               .append(" / 车外 ")
                .append(ds.hasOutside ? formatOneDecimal(ds.outsideTempC) : "未知")
                .append(ds.hasOutside ? "°C" : "");
             sum.append("\n状态：").append(ds.parked ? "已挂P挡驻车" : ("挡位 " + ds.gearLabel))
                .append(" · 模式 ").append(driveModeLabel(driveMode));
-            if (openingsKnown && forgetAlert.length() == 0) {
-                if (airOpeningsValid && trkValid) sum.append("\n闭锁检查：车窗/天窗/车门/后备箱已关闭");
-                else if (airOpeningsValid) sum.append("\n闭锁检查：车窗/天窗/车门已关闭");
-                else sum.append("\n闭锁检查：后备箱已关闭");
+            if (!openingsKnown) {
+                sum.append("\n闭锁检查不完整，请手动确认");
+                if (!airOpeningsValid) sum.append("车窗/天窗/车门");
+                if (!trkValid) sum.append(airOpeningsValid ? "后备箱" : "/后备箱");
+            } else if (forgetAlert.length() == 0) {
+                sum.append("\n闭锁检查：车窗/天窗/车门/后备箱已关闭");
             }
             sb.append(",\"summary\":\"").append(escapeJson(sum.toString())).append("\"");
 
@@ -2087,12 +2088,12 @@ final class VehicleExtController {
             sb.append(",\"hasFuelSensor\":").append(ds.hasTank);
             sb.append(",\"hasParkedSensor\":").append(ds.valid && ds.hasSpeed && ds.hasGear);
             sb.append(",\"parked\":").append(ds.parked);
-            sb.append(",\"speedKmh\":").append(formatOneDecimal(ds.speedKmh));
+            sb.append(",\"speedKmh\":").append(ds.hasSpeed ? formatOneDecimal(ds.speedKmh) : "null");
             sb.append(",\"gear\":\"").append(escapeJson(ds.gearLabel)).append("\"");
             sb.append(",\"fuelPct\":").append(ds.hasTank ? ds.tankPct : -1);
             sb.append(",\"rangeKm\":").append(ds.hasRange ? ds.rangeKm : -1);
-            sb.append(",\"cabinTempC\":").append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) : "22.0");
-            sb.append(",\"outsideTempC\":").append(ds.hasOutside ? formatOneDecimal(ds.outsideTempC) : "20.0");
+            sb.append(",\"cabinTempC\":").append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) : "null");
+            sb.append(",\"outsideTempC\":").append(ds.hasOutside ? formatOneDecimal(ds.outsideTempC) : "null");
             sb.append(",\"oilTempC\":").append(ds.hasOil ? ds.oilTempC : -999);
             sb.append(",\"ambientOn\":").append(ambientOn);
             sb.append(",\"ambientBrightness\":").append(ambientBrightness);

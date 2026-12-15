@@ -663,10 +663,10 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
         <div class="subcard">
           <h3>③ 进阶：按需无线 SSH 开发终端（端口 2012）</h3>
           <label class="switch"><input type="checkbox" id="wssh"> <span>预置本车专属 Ed25519 SSH 密钥（日常默认关闭，仅在 8080 网页手动点「临时开启」时启动 30 分钟）</span></label>
-          <p class="hint" style="margin-top:6px">普通车主无需勾选。勾选后，保存时在本机生成专属密钥对，私钥自动存至桌面「途锐无线SSH密钥」文件夹（绝不留在 U 盘）。</p>
+          <p class="hint" style="margin-top:6px">日常使用无需勾选。新建登录私钥时会尝试保存到电脑「途锐无线SSH密钥」文件夹，请留意桌面云同步。U 盘另含车机主机密钥。请勿向他人或 AI 发送私钥、密钥目录或整盘内容。</p>
           <div id="wsshkeybox" class="hidden" style="margin-top:8px;font-size:12.5px;color:var(--sub)">
             <span id="wkeyfp"></span>
-            <label style="margin-left:10px;cursor:pointer"><input type="checkbox" id="wregen"> 重新生成一套新密钥（旧私钥失效）</label>
+            <label style="margin-left:10px;cursor:pointer"><input type="checkbox" id="wregen"> 重新生成登录密钥（需重新安装并核实旧密钥已撤销）</label>
           </div>
         </div>
       </div>
@@ -680,7 +680,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
         <h2>U 盘用途切换：刷机盘 / 10Hz 行车记录盘</h2>
         <span class="hint">绝大多数车主刷完拔盘即可，无需操作此页</span>
       </div>
-      <p class="hint" style="margin-bottom:12px">仅当你想常插 U 盘录制 34 项真实物理传感器 CSV（配合预览器回放或给 AI 分析）时，才需切换为「行车记录 U 盘」（每小时约 5 MB，请用品牌正品 U 盘）。</p>
+      <p class="hint" style="margin-bottom:12px">仅当你想常插 U 盘录制 34 项真实物理传感器 CSV（可在本机回放，勿上传原始行车记录）时，才需切换为「行车记录 U 盘」（每小时约 5 MB，请用品牌正品 U 盘）。</p>
       <div class="msg info" id="usbnow" style="margin-bottom:10px"></div>
       <div class="row">
         <button class="btn acc" id="torecord" type="button">改成行车记录 U 盘（不再触发刷机）</button>
@@ -694,7 +694,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
       <footer style="margin-top:0;border-top:0;padding-top:0">
         <b>开源免费与非官方关联声明</b>：本项目为独立开源社区技术研究，与大众汽车（Volkswagen）、Apple、Google、高德（AMap）、百度（Baidu）无任何官方关联或背书；遵循 PolyForm Noncommercial 1.0.0 + 附加条款免费开源于 <code>github.com/a78c7/touareg-cn-carplay-mods</code>，严禁售卖、付费代刷或商业捆绑。<br><br>
         <b>适用车型</b>：第三代途锐改款前（CR7，2019–2023 款中规进口版）配备 <b>15 英寸 Discover Premium（MH2p）+ 12 英寸全液晶数字驾驶舱</b> 的 P 版车机（免升系统直刷）；<b>不适用</b> 9.2 英寸领航（特别）版、欧版 2024+ MIB3 及中规 2025–2026 改款新途锐。无线 CarPlay、Android Auto 与手机无线控制台通用同平台 MH2p。<br><br>
-        <b>本地隐私保障</b>：本程序仅运行在 <code>127.0.0.1</code>，绝不联网、绝不上传任何数据，仅读写当前 U 盘目录并自动清理 Mac 隐藏垃圾文件（<code>._*</code> / <code>.DS_Store</code>）。
+        <b>请保护好本车资料</b>。配置页面运行在本机 <code>127.0.0.1</code>。程序会写入当前目录，生成 SSH 登录私钥时还会尝试保存到电脑。请勿上传私钥、口令、原始日志、车辆备份或整个 U 盘。即使诊断包标为脱敏，也要先检查，只分享已去除个人信息的相关片段。
       </footer>
     </section>
   </div>
@@ -1434,7 +1434,7 @@ $('save').addEventListener('click', async () => {
       return;
     }
     lastSSHKey = r.sshPrivKey || ''; lastSSHGuide = r.sshGuide || '';
-    const sshBanner = lastSSHKey ? `<div class="msg info"><b>已生成本车专属 SSH 密钥对</b>${r.sshKeySavedDir ? `，私钥已自动存至：<code>${esc(r.sshKeySavedDir)}</code>` : ''}（U 盘不留私钥）。<div class="row" style="margin-top:8px"><button class="btn" type="button" id="dlpriv">下载私钥 touareg_ed25519</button><button class="btn" type="button" id="dlguide">下载连接说明.txt</button></div></div>` : '';
+    const sshBanner = lastSSHKey ? `<div class="msg info"><b>已生成本车专属 SSH 密钥对</b>${r.sshKeySavedDir ? `，私钥已自动存至：<code>${esc(r.sshKeySavedDir)}</code>` : ''}。请保管好登录私钥，U 盘另含车机主机密钥，均不可外传。<div class="row" style="margin-top:8px"><button class="btn" type="button" id="dlpriv">下载私钥 touareg_ed25519</button><button class="btn" type="button" id="dlguide">下载连接说明.txt</button></div></div>` : '';
     const hasAction = S.features.some(f => sel[f.id] !== 'skip');
     const onDrive = !!(S.vol && S.vol.isRoot && S.vol.fat);
     const canEject = onDrive && S.vol.removable;

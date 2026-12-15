@@ -49,6 +49,8 @@ cppcheck --enable=warning,performance,portability \
   src/voice-climate/vw_homekit/hap_mdns.c \
   src/voice-climate/vw_homekit/car_bridge.c
 
+node tools/tests/test_portal.cjs
+
 echo "=== [4/7] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'
 import hashlib, json, os, re, subprocess, sys, tempfile, zipfile
@@ -616,6 +618,12 @@ if [ -n "$JDK8_FOUND" ]; then
       JAVAC_BIN="$JDK8_FOUND/bin/javac"
       JAVA_BIN="$JDK8_FOUND/bin/java"
     fi
+    # Test the exact HUD JAR distributed on USB. Only replace I/O with the test double.
+    HUD_JAR="USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar"
+    mkdir -p "$VC_TMPDIR/hud-stubs" "$VC_TMPDIR/hud-test"
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -d "$VC_TMPDIR/hud-stubs" $(find src/hud-java/stubs -name '*.java' ! -name '._*' | sort)
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -cp "$HUD_JAR:$VC_TMPDIR/hud-stubs" -d "$VC_TMPDIR/hud-test" src/hud-java/test/HudReliabilityTest.java
+    "$JAVA_BIN" -cp "$VC_TMPDIR/hud-test:$HUD_JAR:$VC_TMPDIR/hud-stubs" vwcn.HudReliabilityTest
     mkdir -p "$VC_TMPDIR/stubs" "$VC_TMPDIR/classes/shortcuts" "$VC_TMPDIR/test"
     STUB_SRCS=$(find src/voice-climate/stubs -name '*.java' ! -name '._*' | sort)
     PROD_SRCS=$(find src/voice-climate/src -name '*.java' ! -name '._*' | sort)

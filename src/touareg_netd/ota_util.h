@@ -1192,7 +1192,7 @@ static int diag_sanitize_json_kv_line(const char *line, const char *p, char *dst
 
 /* Redact sensitive lines (Wi-Fi PSK/SSID, PIN, SSH keys, nav destination/road names,
  * AirPlay device name/deviceID, MAC addresses, VIN/phone)
- * into dst so exported diagnostic bundles are safe to post on GitHub Issues. */
+ * into dst. Owners must still inspect exports before sharing. */
 static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
     if (!cap) return;
     static const char *redact_prefixes[] = {
@@ -1209,10 +1209,31 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
             return;
         }
     }
+    /* Routing text can be present in any maneuver slot and in historical logs.
+     * Preserve the key only, never a free-form description or hex-encoded payload. */
+    if (diag_starts_ci(p, "slot_")) {
+        const char *q = p+5;
+        while (isdigit((unsigned char)*q)) q++;
+        const char *sep = strchr(q, ':');
+        if (q>p+5 && *q=='_' && sep && sep-p<48 && diag_starts_ci(sep,":s:")) {
+            snprintf(dst,cap,"%.*s[REDACTED]\n",(int)(sep-p)+3,p);
+            return;
+        }
+    }
+    if (diag_contains_ci(line, "in_payload (RG)")) {
+        const char *seq = strstr(line, "seq=");
+        size_t n = seq ? strspn(seq+4, "0123456789") : 0;
+        if (n && n<=8) snprintf(dst,cap,"in_payload (RG) [REDACTED] seq=%.*s\n",(int)n,seq+4);
+        else snprintf(dst,cap,"in_payload (RG) [REDACTED]\n");
+        return;
+    }
     if (diag_sanitize_json_kv_line(line, p, dst, cap)) return;
     /* Redact inline sensitive markers (case-insensitive) */
     static const char *sensitive_ci[] = {
-        "psk=", "pin=", "x-pin:", "password=", "token=", "private key", "ssh-ed25519", "chacha", "vin=", NULL
+        "psk=", "pin=", "x-pin:", "password=", "token=", "private key", "ssh-ed25519", "chacha", "vin=",
+        "street=", "road=", "road:s:", "description:s:", "destination:s:", "exit_info:s:",
+        "position \"", "destination=", "position=", "turnto ", "voice [", "voice reply=",
+        "song='", "artist='", "latitude=", "longitude=", "passphrase=", "authorization:", NULL
     };
     for (int i = 0; sensitive_ci[i]; i++) {
         if (diag_contains_ci(line, sensitive_ci[i])) {

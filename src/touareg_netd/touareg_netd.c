@@ -1989,6 +1989,12 @@ static void diag_append_log_file(FILE *fp, const char *log_name, char *buf, size
 
     if (!fp || !log_name || !buf || !l || *l + 512u >= cap) return;
 
+    /* Older voice builds include arbitrary dictation, names and replies across
+     * line breaks. The authenticated raw-log view is deliberately separate. */
+    if (strcmp(log_name, "vw_voice_climate.log")==0) {
+        (void)diag_buf_append_str(buf,l,cap,"--- voice log omitted for privacy ---\n");
+        return;
+    }
     long fsz = -1;
     if (fseek(fp, 0, SEEK_END) == 0) {
         fsz = ftell(fp);
@@ -2542,7 +2548,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "\n"));
     }
 
-    /* Include crashlog directory listing (names & sizes only) */
+    /* File names can contain user-provided strings. Export counts only. */
     const char *cdirs[] = { "/mnt/crashlogs/java", "/mnt/crashlogs/core", NULL };
     for (int i = 0; cdirs[i] && l + 1024 < CAP; i++) {
         DIR *d = opendir(cdirs[i]);
@@ -2550,11 +2556,11 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "--- ls %s ---\n", cdirs[i]));
         struct dirent *de;
         int n = 0;
-        while ((de = readdir(d)) != NULL && n < 40 && l + 256 < CAP) {
+        while ((de = readdir(d)) != NULL) {
             if (de->d_name[0] == '.') continue;
-            diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "  %s\n", de->d_name));
             n++;
         }
+        diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "  count=%d\n", n));
         closedir(d);
     }
 
@@ -2625,7 +2631,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
     advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l,
-        "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,\"ota_pending\":%d,"
+        "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,\"ota_pending\":%d,\"telemetry_expected\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
@@ -2638,7 +2644,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
         "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
-        esc_ov, has_ota_backup_files(), ota_pending(get_app_root()),
+        esc_ov, has_ota_backup_files(), ota_pending(get_app_root()), telemetry_expected(),
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,

@@ -316,10 +316,10 @@ final class VoiceHttpServer implements Runnable {
                             "{\"ok\":false,\"reply\":\"缺少参数 k\"}", keepAlive);
                     } else {
                         String reply = ctrl.getExtController().executeExtKey(key, val != null ? val : "", ctrl);
-                        VoiceLog.log("EXT [" + sock.getInetAddress().getHostAddress() + "] k=" + key + " v=" + (val != null ? val : "") + " -> " + reply);
                         boolean blocked = (reply != null && reply.indexOf("拦截") >= 0);
                         boolean unsupported = (reply != null && (reply.indexOf("未配备") >= 0 || reply.indexOf("不支持") >= 0));
                         boolean failed = blocked || unsupported || (reply != null && (reply.indexOf("失败") >= 0 || reply.indexOf("无效") >= 0 || reply.indexOf("尚未就绪") >= 0));
+                        VoiceLog.log(failed ? "EXT rejected" : "EXT accepted");
                         String jsonOut = "{\"ok\":" + (!failed) + ",\"key\":\"" + VehicleExtController.escapeJson(key)
                             + "\",\"unsupported\":" + unsupported
                             + ",\"reply\":\"" + VehicleExtController.escapeJson(reply) + "\"}";
@@ -333,9 +333,8 @@ final class VoiceHttpServer implements Runnable {
                         String bodyStr = new String(bodyBytes, "UTF-8").trim();
                         text = extractVoiceTextFromBody(bodyStr, contentType);
                     }
-                    VoiceLog.log("VOICE [" + sock.getInetAddress().getHostAddress() + "] q=" + text);
+                    VoiceLog.log("VOICE request");
                     String reply = VoiceParser.parseAndExecute(text, ctrl);
-                    VoiceLog.log("VOICE reply=" + reply);
                     sendResponse(out, "200 OK", "text/plain; charset=utf-8", reply, keepAlive);
                 } else if ("/ac".equals(path)) {
                     String key = (String) params.get("k");
@@ -726,7 +725,7 @@ final class VoiceHttpServer implements Runnable {
         h.append("<div class='sc-list'>");
         h.append("<a class='sc-btn' id='dl_ai' href='/shortcut/ai'><b>1. 安装：途锐全车 AI 控车</b><span>一句话同时调温、按摩、氛围灯、空悬、报胎压</span></a>");
         h.append("<a class='sc-btn' id='dl_snap' href='/shortcut/snapshot'><b>2. 安装：途锐下车查车快照</b><span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压/车窗天窗后备箱忘关提醒</span></a>");
-        h.append("</div><div class='sc-tip'>用法：点上方按钮选「下载」→ 点 Safari 地址栏蓝箭头里的文件名 → 点「添加快捷指令」。<br>装完后去快捷指令「自动化」里给第 2 条绑上「CarPlay 车载 · 断开（立即运行）」即可下车自动记录车况并在忘关窗/天窗/后备箱时强提醒。</div></details>");
+        h.append("</div><div class='sc-tip'>用法：点上方按钮选「下载」→ 点 Safari 地址栏蓝箭头里的文件名 → 点「添加快捷指令」。<br>装完后去快捷指令「自动化」里给第 2 条绑上「CarPlay 车载 · 断开（立即运行）」。断连可能导致读取失败，请在停车后断开前主动核实。</div></details>");
 
         h.append("</div><script>");
         h.append("var tok=new URLSearchParams(location.search).get('t'),C={};");

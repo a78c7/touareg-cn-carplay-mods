@@ -24,7 +24,8 @@ final class VoiceParser {
         String norm = normalize(rawInput);
         // 先看完整口述。若在 dispatchClause 中才识别末尾的问号或否定词，前半句可能已经写车。
         String intent = replaceAll(replaceAll(replaceAll(norm, " ", ""), "　", ""), "\n", "");
-        if (containsAny(intent, QUERY_MARKERS)) {
+        if (containsAny(intent, QUERY_MARKERS)
+            || (containsAny(intent, OPENING_NOUNS) && containsAny(intent, new String[] { "不", "未", "没" }))) {
             return answerReadOnly(intent, ctrl);
         }
         if (containsAny(intent, NEGATION_MARKERS)) return NO_ACTION;

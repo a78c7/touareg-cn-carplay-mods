@@ -187,7 +187,9 @@ static double json_get_double(const char *json, const char *key, double defval) 
     const char *p = strstr(json, pat);
     if (!p) return defval;
     p += strlen(pat);
-    return strtod(p, NULL);
+    char *end = NULL;
+    double v = strtod(p, &end);
+    return end == p ? defval : v;
 }
 
 static void json_get_str(const char *json, const char *key, char *out, size_t cap) {
@@ -205,6 +207,9 @@ static void json_get_str(const char *json, const char *key, char *out, size_t ca
 
 int car_bridge_refresh(car_state_t *st) {
     if (st->mock_mode) return 0;
+    /* 单次采样有效性不可从上次继承。已配对的配件目录由 HAP 掩码独立保留。 */
+    st->has_cabin_sensor = st->has_outside_sensor = st->has_oil_sensor = 0;
+    st->has_fuel_sensor = st->has_parked_sensor = 0;
     char body[6144];
     if (http_req_local(st->backend_port, "GET", "/caps", NULL, body, sizeof(body)) != 0) {
         return -1;
@@ -240,11 +245,7 @@ int car_bridge_refresh(car_state_t *st) {
     st->has_hud_snow = json_get_bool(body, "hasHudSnow", st->has_hud ? st->has_hud_snow : 0);
     st->has_dynaudio = json_get_bool(body, "hasDynaudio", st->has_dynaudio);
     st->has_boot = json_get_bool(body, "hasBoot", st->has_boot);
-    st->has_cabin_sensor = json_get_bool(body, "hasCabinSensor", st->has_cabin_sensor);
-    st->has_outside_sensor = json_get_bool(body, "hasOutsideSensor", st->has_outside_sensor);
-    st->has_oil_sensor = json_get_bool(body, "hasOilSensor", st->has_oil_sensor);
-    st->has_fuel_sensor = json_get_bool(body, "hasFuelSensor", st->has_fuel_sensor);
-    st->has_parked_sensor = json_get_bool(body, "hasParkedSensor", st->has_parked_sensor);
+
 
     st->hvac_on = json_get_bool(body, "hvacOn", st->hvac_on);
     st->row2_on = json_get_bool(body, "row2On", st->row2_on);
@@ -282,15 +283,21 @@ int car_bridge_refresh(car_state_t *st) {
     st->hud_on = json_get_bool(body, "hudOn", st->hud_on);
     st->hud_snow_mode = json_get_bool(body, "hudSnowMode", st->hud_snow_mode);
 
-    double ct = json_get_double(body, "cabinTempC", st->cabin_temp_c);
-    if (ct >= -40.0 && ct <= 90.0) st->cabin_temp_c = ct;
-    double ot = json_get_double(body, "outsideTempC", st->outside_temp_c);
-    if (ot >= -40.0 && ot <= 90.0) st->outside_temp_c = ot;
-    int oil = json_get_int(body, "oilTempC", -999);
-    if (oil >= -40 && oil <= 200) st->oil_temp_c = (double)oil;
-    int fp = json_get_int(body, "fuelPct", -1);
-    if (fp >= 0 && fp <= 100) st->fuel_pct = fp;
-    st->parked = json_get_bool(body, "parked", st->parked);
+    double ct = json_get_double(body, "cabinTempC", -999.0);
+    double ot = json_get_double(body, "outsideTempC", -999.0);
+    double oil = json_get_double(body, "oilTempC", -999.0);
+    double fp = json_get_double(body, "fuelPct", -1.0);
+    int parked = json_get_bool(body, "parked", -1);
+    st->has_cabin_sensor = json_get_bool(body, "hasCabinSensor", 0) && ct >= -40.0 && ct <= 90.0;
+    st->has_outside_sensor = json_get_bool(body, "hasOutsideSensor", 0) && ot >= -40.0 && ot <= 90.0;
+    st->has_oil_sensor = json_get_bool(body, "hasOilSensor", 0) && oil >= -40.0 && oil <= 200.0;
+    st->has_fuel_sensor = json_get_bool(body, "hasFuelSensor", 0) && fp >= 0 && fp <= 100;
+    st->has_parked_sensor = json_get_bool(body, "hasParkedSensor", 0) && parked >= 0;
+    if (st->has_cabin_sensor) st->cabin_temp_c = ct;
+    if (st->has_outside_sensor) st->outside_temp_c = ot;
+    if (st->has_oil_sensor) st->oil_temp_c = oil;
+    if (st->has_fuel_sensor) st->fuel_pct = (int)fp;
+    if (st->has_parked_sensor) st->parked = parked;
     return 0;
 }
 

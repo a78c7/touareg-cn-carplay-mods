@@ -180,7 +180,19 @@ static void test_diag_sanitize(void) {
 
     const char *hex_line = "    in_payload (RG) (144 bytes): 40 40 00 90 52 01 00 06 00 00\n";
     diag_sanitize_line(hex_line, san, sizeof(san));
-    assert(strcmp(san, hex_line) == 0);
+    assert(strstr(san, "in_payload (RG) [REDACTED]") && !strstr(san, "40 40"));
+    const char *sensitive[] = {"position \"Alice\"", "turnTo street=\"Alice\"", "NaviNextTurn road='Alice'",
+                               "VOICE reply=Alice", "VOICE [local] q=Alice", "slot_12_exit_info:s:Alice"};
+    for (size_t i=0;i<sizeof(sensitive)/sizeof(*sensitive);++i) {
+        diag_sanitize_line(sensitive[i],san,sizeof(san));
+        assert(!strstr(san,"Alice"));
+    }
+    for (int slot=0;slot<6;slot++) {
+        char line[100];
+        snprintf(line,sizeof(line),"slot_%d_road:s:测试街\n",slot);
+        diag_sanitize_line(line,san,sizeof(san));
+        assert(!strstr(san,"测试街") && strstr(san,"[REDACTED]"));
+    }
 
     /* 7 段冒号序列及超长首尾段不得误判为 6 段 MAC */
     const char *non_mac = "ext=aa:bb:cc:dd:ee:ff:00 bad1=012:34:56:78:9a:bc bad2=11:22:33:44:55:667\n";

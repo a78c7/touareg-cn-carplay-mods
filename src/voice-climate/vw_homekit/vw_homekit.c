@@ -1330,6 +1330,15 @@ static void db_append_acc_info(dynbuf_t *db, const acc_def_t *d) {
         d->aid, d->model, d->name, d->serial);
 }
 
+/* 目录保留离线传感器，值只能来自本次有效采样。 */
+static const char *sensor_value(int aid, char *buf, size_t cap) {
+    if (!acc_is_enabled_live(aid)) return "null";
+    if (aid == 27) snprintf(buf, cap, "%d", g_car.fuel_pct);
+    else if (aid == 28) snprintf(buf, cap, "%d", g_car.parked ? 1 : 0);
+    else snprintf(buf, cap, "%.1f", get_temp_sensor_val(aid));
+    return buf;
+}
+
 static void handle_get_accessories(hap_conn_t *c) {
     if (!c->encrypted) {
         conn_send_http(c, "401 Unauthorized", "application/hap+json", NULL, 0);
@@ -1353,6 +1362,7 @@ static void handle_get_accessories(hap_conn_t *c) {
         first = 0;
 
         db_append_acc_info(&db, d);
+        char reading[48];
 
         if (d->kind == ACC_BRIDGE) {
             db_printf(&db,
@@ -1414,23 +1424,23 @@ static void handle_get_accessories(hap_conn_t *c) {
             db_printf(&db,
                 "{\"iid\":8,\"type\":\"8A\",\"primary\":true,\"characteristics\":["
                   "{\"iid\":9,\"type\":\"23\",\"perms\":[\"pr\"],\"format\":\"string\",\"value\":\"%s\"},"
-                  "{\"iid\":10,\"type\":\"11\",\"perms\":[\"pr\",\"ev\"],\"format\":\"float\",\"unit\":\"celsius\",\"minValue\":-40,\"maxValue\":%.0f,\"minStep\":0.1,\"value\":%.1f}"
+                  "{\"iid\":10,\"type\":\"11\",\"perms\":[\"pr\",\"ev\"],\"format\":\"float\",\"unit\":\"celsius\",\"minValue\":-40,\"maxValue\":%.0f,\"minStep\":0.1,\"value\":%s}"
                 "]}",
-                d->name, maxv, get_temp_sensor_val(d->aid));
+                d->name, maxv, sensor_value(d->aid, reading, sizeof(reading)));
         } else if (d->kind == ACC_HUMIDSENSOR) {
             db_printf(&db,
                 "{\"iid\":8,\"type\":\"82\",\"primary\":true,\"characteristics\":["
                   "{\"iid\":9,\"type\":\"23\",\"perms\":[\"pr\"],\"format\":\"string\",\"value\":\"%s\"},"
-                  "{\"iid\":10,\"type\":\"10\",\"perms\":[\"pr\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":1,\"value\":%d}"
+                  "{\"iid\":10,\"type\":\"10\",\"perms\":[\"pr\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":1,\"value\":%s}"
                 "]}",
-                d->name, g_car.fuel_pct);
+                d->name, sensor_value(d->aid, reading, sizeof(reading)));
         } else if (d->kind == ACC_OCCUPANCY) {
             db_printf(&db,
                 "{\"iid\":8,\"type\":\"86\",\"primary\":true,\"characteristics\":["
                   "{\"iid\":9,\"type\":\"23\",\"perms\":[\"pr\"],\"format\":\"string\",\"value\":\"%s\"},"
-                  "{\"iid\":10,\"type\":\"71\",\"perms\":[\"pr\",\"ev\"],\"format\":\"uint8\",\"minValue\":0,\"maxValue\":1,\"minStep\":1,\"value\":%d}"
+                  "{\"iid\":10,\"type\":\"71\",\"perms\":[\"pr\",\"ev\"],\"format\":\"uint8\",\"minValue\":0,\"maxValue\":1,\"minStep\":1,\"value\":%s}"
                 "]}",
-                d->name, g_car.parked ? 1 : 0);
+                d->name, sensor_value(d->aid, reading, sizeof(reading)));
         }
 
         db_printf(&db, "]}");
@@ -1490,17 +1500,10 @@ static int format_char_value(int aid, int iid, char *out, size_t cap) {
         if (iid == 13) { snprintf(out, cap, "%.1f", g_car.ambient_sat); return 0; }
         return -1;
     }
-    if (d->kind == ACC_TEMPSENSOR) {
-        if (iid == 10) { snprintf(out, cap, "%.1f", get_temp_sensor_val(aid)); return 0; }
-        return -1;
-    }
-    if (d->kind == ACC_HUMIDSENSOR) {
-        if (iid == 10) { snprintf(out, cap, "%d", g_car.fuel_pct); return 0; }
-        return -1;
-    }
-    if (d->kind == ACC_OCCUPANCY) {
-        if (iid == 10) { snprintf(out, cap, "%d", g_car.parked ? 1 : 0); return 0; }
-        return -1;
+    if (d->kind == ACC_TEMPSENSOR || d->kind == ACC_HUMIDSENSOR || d->kind == ACC_OCCUPANCY) {
+        if (iid != 10) return -1;
+        if (sensor_value(aid, out, cap) != out) return -2;
+        return 0;
     }
     return -1;
 }
@@ -1596,11 +1599,11 @@ static void emit_state_diff_events(const hap_conn_t *exclude, const car_state_t 
     if (a->start_stop_off != b->start_stop_off) add_changed(chg, &n, cap, 21, 10);
     if (a->hud_on != b->hud_on) add_changed(chg, &n, cap, 22, 10);
     if (a->hud_snow_mode != b->hud_snow_mode) add_changed(chg, &n, cap, 23, 10);
-    if (abs_d(a->cabin_temp_c - b->cabin_temp_c) >= 0.1) add_changed(chg, &n, cap, 24, 10);
-    if (abs_d(a->outside_temp_c - b->outside_temp_c) >= 0.1) add_changed(chg, &n, cap, 25, 10);
-    if (abs_d(a->oil_temp_c - b->oil_temp_c) >= 0.5) add_changed(chg, &n, cap, 26, 10);
-    if (a->fuel_pct != b->fuel_pct) add_changed(chg, &n, cap, 27, 10);
-    if (a->parked != b->parked) add_changed(chg, &n, cap, 28, 10);
+    if (a->has_cabin_sensor != b->has_cabin_sensor || abs_d(a->cabin_temp_c - b->cabin_temp_c) >= 0.1) add_changed(chg, &n, cap, 24, 10);
+    if (a->has_outside_sensor != b->has_outside_sensor || abs_d(a->outside_temp_c - b->outside_temp_c) >= 0.1) add_changed(chg, &n, cap, 25, 10);
+    if (a->has_oil_sensor != b->has_oil_sensor || abs_d(a->oil_temp_c - b->oil_temp_c) >= 0.5) add_changed(chg, &n, cap, 26, 10);
+    if (a->has_fuel_sensor != b->has_fuel_sensor || a->fuel_pct != b->fuel_pct) add_changed(chg, &n, cap, 27, 10);
+    if (a->has_parked_sensor != b->has_parked_sensor || a->parked != b->parked) add_changed(chg, &n, cap, 28, 10);
 
     if (n > 0) {
         hap_broadcast_events(exclude, chg, n);
@@ -1637,14 +1640,15 @@ static void handle_get_characteristics(hap_conn_t *c, const char *query) {
         int iid = atoi(dot + 1);
 
         char valbuf[96];
-        int ok = (format_char_value(aid, iid, valbuf, sizeof(valbuf)) == 0);
+        int rc = format_char_value(aid, iid, valbuf, sizeof(valbuf));
+        int ok = (rc == 0);
         if (!ok) any_err = 1;
 
         if (count > 0) db_printf(&db, ",");
         if (ok) {
             db_printf(&db, "{\"aid\":%d,\"iid\":%d,\"value\":%s}", aid, iid, valbuf);
         } else {
-            db_printf(&db, "{\"aid\":%d,\"iid\":%d,\"status\":-70409}", aid, iid);
+            db_printf(&db, "{\"aid\":%d,\"iid\":%d,\"status\":%d}", aid, iid, rc == -2 ? -70402 : -70409);
         }
         count++;
 
@@ -1693,8 +1697,8 @@ static int apply_single_nonfan_write(int aid, int iid, const char *val_str) {
         else if (aid == 9)  rc = car_bridge_set(&g_car, "rear_defrost", on);
         else if (aid == 10) rc = car_bridge_set(&g_car, "recirc", on);
         else if (aid == 11) rc = car_bridge_set(&g_car, "aircare", on);
-        else if (aid == 16) rc = car_bridge_set_ext(&g_car, "drv_massage", on);
-        else if (aid == 17) rc = car_bridge_set_ext(&g_car, "psg_massage", on);
+        else if (aid == 16) rc = car_bridge_set_ext(&g_car, "drv_massage", bval ? "1,2" : "0");
+        else if (aid == 17) rc = car_bridge_set_ext(&g_car, "psg_massage", bval ? "1,2" : "0");
         else if (aid == 18) rc = car_bridge_set_ext(&g_car, "drive_mode", bval ? "sport" : "normal");
         else if (aid == 19) rc = car_bridge_set_ext(&g_car, "drive_mode", bval ? "offroad" : "normal");
         else if (aid == 20) rc = car_bridge_set_ext(&g_car, "suspension_lift", on);

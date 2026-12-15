@@ -1038,6 +1038,9 @@ def run_low_trim_backend_tests(binary: str, pin: str):
 
         def do_GET(self):
             if self.path.startswith("/caps"):
+                if caps_state.get("test_failure"):
+                    self.send_error(503)
+                    return
                 body = json.dumps(caps_state).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -1311,7 +1314,21 @@ def run_low_trim_backend_tests(binary: str, pin: str):
         aids3 = {a["aid"] for a in json.loads(body3.decode("utf-8"))["accessories"]}
         for must_keep in (22, 24, 25, 26, 27, 28):
             assert must_keep in aids3, f"BUG: latched/debounced AID {must_keep} dropped: {sorted(aids3)}"
+        # 目录保留不等于可以读取旧值。断连、缺值和数值恢复分别核验。
+        for accessory in json.loads(body3)["accessories"]:
+            if 24 <= accessory["aid"] <= 28:
+                vals = [ch["value"] for svc in accessory["services"] for ch in svc["characteristics"] if ch["iid"] == 10]
+                assert vals == [None], accessory
+        st, body = c2.request("GET", "/characteristics?id=24.10,25.10,26.10,27.10,28.10")
+        assert st == 207 and [ch["status"] for ch in json.loads(body)["characteristics"]] == [-70402] * 5
+        caps_state["hasCabinSensor"] = True
         caps_state["hasHud"] = True
+        for failed, temp, expected in [(False, None, 207), (False, 22.5, 200), (True, 22.5, 207), (False, 23.0, 200)]:
+            caps_state.update(test_failure=failed, cabinTempC=temp)
+            st, body = c2.request("GET", "/characteristics?id=24.10")
+            assert st == expected, body
+            if expected == 200:
+                assert json.loads(body)["characteristics"][0]["value"] == temp
         c2.close()
     finally:
         proc.terminate()

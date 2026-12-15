@@ -142,6 +142,7 @@ final class ClimateController implements Runnable {
 
     // 实车 updateAirconPureAirExtended 第 3 参 AirconPureAirMessages 提供的车窗/车门/天窗只读状态（忘关提醒用）
     private boolean pureAirOpeningsValid = false;
+    private long openingsTimestamp;
     private boolean windowsOpen = false;
     private boolean doorsOpen = false;
     private boolean roofOpen = false;
@@ -357,7 +358,9 @@ final class ClimateController implements Runnable {
      */
     boolean[] getOpeningsSnapshot() {
         synchronized (stateLock) {
-            return new boolean[] { pureAirOpeningsValid, windowsOpen, doorsOpen, roofOpen };
+            boolean fresh = VehicleExtController.openingsFresh(openingsTimestamp);
+            // 失效帧不证明已经关好，保留短期未关提示，直至有效新帧或超时。
+            return new boolean[] { fresh && pureAirOpeningsValid, fresh && windowsOpen, fresh && doorsOpen, fresh && roofOpen };
         }
     }
 
@@ -559,13 +562,18 @@ final class ClimateController implements Runnable {
                     }
                 }
                 // 实车 4 参签名：updateAirconPureAirExtended(AirconPureAirSetup, int, AirconPureAirMessages, int validFlag)
-                if ("updateAirconPureAirExtended".equals(name) && args.length >= 3 && args[2] != null) {
-                    boolean valid = (args.length < 4) || (asInt(args[args.length - 1]) == 1);
-                    if (valid) {
-                        windowsOpen = readBoolField(args[2], "windowsOpen", false);
-                        doorsOpen = readBoolField(args[2], "doorsOpen", false);
-                        roofOpen = readBoolField(args[2], "roofOpen", false);
-                        pureAirOpeningsValid = true;
+                if ("updateAirconPureAirExtended".equals(name)) {
+                    Object msg = args.length >= 3 ? args[2] : null;
+                    Object win = readObjField(msg, "windowsOpen");
+                    Object door = readObjField(msg, "doorsOpen");
+                    Object roof = readObjField(msg, "roofOpen");
+                    pureAirOpeningsValid = args.length >= 4 && asInt(args[3]) == 1
+                        && win instanceof Boolean && door instanceof Boolean && roof instanceof Boolean;
+                    if (pureAirOpeningsValid) {
+                        windowsOpen = asBool(win);
+                        doorsOpen = asBool(door);
+                        roofOpen = asBool(roof);
+                        openingsTimestamp = System.currentTimeMillis();
                     }
                 }
             } else if ("updateAirconClimateStyleZone1".equals(name)) {

@@ -1680,6 +1680,14 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         fclose(fp);
     }
 
+    {
+        char voice[512];
+        snprintf(voice,sizeof(voice),"%s/vw_voice_climate.log",get_sys_log_dir());
+        write_pin_file(voice,"VOICE [local] q=PrivateText\nUnlabelledPrivateContinuation\n");
+        const char *anon="GET /api/diag HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
+        run_http_req(anon,strlen(anon),ip_owner,resp,rcap);
+        assert(strstr(resp,"HTTP/1.1 401") && !strstr(resp,"Diagnostic Bundle"));
+    }
     const char *req_diag = "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n\r\n";
     run_http_req(req_diag, strlen(req_diag), ip_owner, resp, rcap);
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
@@ -1688,6 +1696,8 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     body += 4;
     assert(is_valid_utf8(body, strlen(body)) == 1);
 
+    assert(!strstr(body,"PrivateText") && !strstr(body,"UnlabelledPrivateContinuation"));
+    assert(strstr(body,"voice log omitted") && !strstr(body,"40 40 00 90 52 01"));
     /* 核验 cl_probe.log：头尾保留 + omitted 分隔 + 隐私脱敏零泄露 */
     const char *sec_probe = strstr(body, "--- /tmp/cl_probe.log (sanitized head+tail,");
     assert(sec_probe != NULL);

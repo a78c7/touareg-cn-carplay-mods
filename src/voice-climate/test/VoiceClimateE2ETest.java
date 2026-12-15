@@ -268,6 +268,18 @@ public final class VoiceClimateE2ETest {
             MockDsiEnv.parkingListener = savedParkingLsn;
             MockDsiEnv.parkingSetCount = savedParkingSet;
 
+            // 临时模拟冷启动的单装 99 与已装 97 尚无首帧。主实例已绑定原厂服务。
+            String jarPath = VehicleExtController.clusterJarPath;
+            try {
+                tmpDash.delete();
+                VehicleExtController.clusterJarPath = tmpSsFlag.getAbsolutePath();
+                assertReply("已安装仪表首帧前拒绝举升", ctrl, "打开空气悬挂最高", "安全拦截", 0);
+                VehicleExtController.clusterJarPath += ".missing";
+                assertReply("单装99无来源仍由原车互锁", ctrl, "打开空气悬挂最高", "举升模式已打开", 1);
+                assertReply("单装99退出举升", ctrl, "关闭空气悬挂最高", "恢复标准", 1);
+            } finally {
+                VehicleExtController.clusterJarPath = jarPath;
+            }
             // 15.2 写入模拟行驶态 dash.state（D4 挡 48.5 km/h，含胎压/油量/三温）
             writeTextFile(tmpDash,
                 "n=10 spd=48.5 gm=4 gc=4 rpm=1650 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
@@ -482,16 +494,28 @@ public final class VoiceClimateE2ETest {
             assertReply("空气悬挂最高打开(P挡放行)", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
             assertReply("空气悬挂最高关闭(P挡)", ctrl, "关闭空气悬挂最高", "空气悬挂已恢复标准高度", 1);
 
-            // 6) 单装 99 槽位（无 dash.state）与过期 dash.state（15s 前旧高速记录）：不误伤、交由原车 ECU 互锁兜底
-            writeTextFile(tmpDash, "n=106 spd=80.0 gm=4 gc=5 rpm=2100\n");
+            // 6) 装有仪表时，过期、缺失、P 挡缺速、无效温度均不得冒充实时数据。
             tmpDash.setLastModified(System.currentTimeMillis() - 15000L);
-            assertReply("过期dash.state不误伤空悬举升", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
-            assertReply("过期dash.state不误伤空悬装载", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
-            String savedDashPath = VehicleExtController.dashStatePath;
-            VehicleExtController.dashStatePath = tmpDash.getAbsolutePath() + ".missing";
-            assertReply("无dash.state(单装99槽位)不误伤空悬举升", ctrl, "打开空气悬挂最高", "空气悬挂举升模式已打开", 1);
-            assertReply("无dash.state(单装99槽位)不误伤空悬装载", ctrl, "打开空气悬挂最低", "空气悬挂装卸降低模式已打开", 1);
-            VehicleExtController.dashStatePath = savedDashPath;
+            assertReply("旧驻车数据拒绝举升", ctrl, "打开空气悬挂最高", "安全拦截", 0);
+            assertReply("旧驻车数据拒绝装载", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            assertReply("失联时允许退出", ctrl, "关闭空气悬挂最高", "恢复标准", 1);
+            String stale = ext.formatFullSnapshotJson(ctrl, "mock");
+            check("过期遥测不得回退成实测", stale.indexOf("\"dashValid\":false") >= 0
+                && stale.indexOf("\"cabinTempC\":null") >= 0 && stale.indexOf("\"outsideTempC\":null") >= 0
+                && stale.indexOf("车内 未知 / 车外 未知") >= 0 && stale.indexOf("68%") < 0, stale);
+            writeTextFile(tmpDash, "n=106 gm=1 cab=NaN out=-3276.5 tank=256 oil=none\n");
+            assertReply("P 挡但缺速度拒绝装载", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            String malformed = ext.formatFullSnapshotJson(ctrl, "mock");
+            check("无效采样不输出默认值", malformed.indexOf("\"hasCabinSensor\":false") >= 0
+                && malformed.indexOf("\"hasOutsideSensor\":false") >= 0 && malformed.indexOf("\"fuelPct\":-1") >= 0
+                && malformed.indexOf("NaN") < 0, malformed);
+            writeTextFile(tmpDash, "n=107 spd=3");
+            assertReply("截断车速不可用", ctrl, "打开空气悬挂最高", "安全拦截", 0);
+            writeTextFile(tmpDash, "n=107 spd=0.0 gm=1 tank=68\n");
+            assertReply("正常采样可查油量", ctrl, "还剩多少油", "68%", 0);
+            tmpDash.delete();
+            assertReply("遥测中断不得再报旧数", ctrl, "还剩多少油", "暂未", 0);
+            assertReply("失去来源拒绝举升", ctrl, "打开空气悬挂最高", "安全拦截", 0);
 
             // 恢复 48.5 km/h 遥测继续后续三温/油量与 HUD 回归
             writeTextFile(tmpDash,
@@ -530,6 +554,9 @@ public final class VoiceClimateE2ETest {
                 bootHonest.indexOf("未配备") >= 0 && bootHonest.indexOf("已关闭") >= 0 && MockDsiEnv.callCount() == 0,
                 "reply=" + bootHonest + " calls=" + MockDsiEnv.callCount());
 
+            assertReply("门窗未关查询", ctrl, "车窗未关吗", "均已关闭", 0);
+            assertReply("门窗反问查询", ctrl, "车窗关了没", "均已关闭", 0);
+            assertReply("门窗正反问句", ctrl, "车门关不关得好", "均已关闭", 0);
             String closedQuery = VoiceParser.parseAndExecute("车窗和天窗关了吗", ctrl);
             check("Voice query openings all closed",
                 closedQuery.indexOf("均已关闭") >= 0 && closedQuery.indexOf("未配备") < 0 && MockDsiEnv.callCount() == 0, closedQuery);
@@ -556,6 +583,13 @@ public final class VoiceClimateE2ETest {
             check("整句问句即使混入无标点调温也不写车",
                 noPunctMix.indexOf("均已关闭") >= 0 && MockDsiEnv.callCount() == 0, noPunctMix);
 
+            MockDsiEnv.listener.updateAirconPureAirExtended(null, 0, null, 2);
+            String partial = ext.formatFullSnapshotJson(ctrl, "mock");
+            check("仅有后备箱回调不能判全车关好", partial.indexOf("\"airOpeningsKnown\":false") >= 0
+                && partial.indexOf("\"trunkKnown\":true") >= 0 && partial.indexOf("\"openingsKnown\":false") >= 0
+                && partial.indexOf("检查不完整") >= 0 && partial.indexOf("后备箱已关闭") < 0, partial);
+            check("回调过期和时钟回拨", !VehicleExtController.openingsFresh(System.currentTimeMillis() - 61000L)
+                && !VehicleExtController.openingsFresh(System.currentTimeMillis() + 15000L), "timestamp");
             // 模拟车窗未关 + 天窗未关（4 参 updateAirconPureAirExtended）& 后备箱未关（updateVPSVideoInfo）
             org.dsi.ifc.caraircondition.AirconPureAirSetup paSetup = new org.dsi.ifc.caraircondition.AirconPureAirSetup();
             MockDsiEnv.listener.updateAirconPureAirExtended(
@@ -585,7 +619,7 @@ public final class VoiceClimateE2ETest {
                     && snapOpen.indexOf("\"roofOpen\":true") >= 0
                     && snapOpen.indexOf("\"doorsOpen\":false") >= 0
                     && snapOpen.indexOf("\"trunkOpen\":true") >= 0
-                    && snapOpen.indexOf("\"openingsKnown\":true") >= 0
+                    && snapOpen.indexOf("\"openingsKnown\":false") >= 0
                     && snapOpen.indexOf("\"forgetAlert\":\"未关闭提醒：车窗、天窗、后备箱未关！\"") >= 0
                     && snapOpen.indexOf("\"summary\":\"⚠️ 未关闭提醒：车窗、天窗、后备箱未关！") >= 0, snapOpen);
 
@@ -606,6 +640,7 @@ public final class VoiceClimateE2ETest {
                     && snap.indexOf("\"fuelPct\":68") >= 0 && snap.indexOf("\"rangeKm\":540") >= 0
                     && snap.indexOf("\"oilTempC\":90") >= 0 && snap.indexOf("\"tires\":{\"fl\":2.5") >= 0
                     && snap.indexOf("\"windowsOpen\":false") >= 0 && snap.indexOf("\"trunkOpen\":false") >= 0
+                    && snap.indexOf("\"openingsKnown\":true") >= 0
                     && snap.indexOf("\"forgetAlert\":\"\"") >= 0
                     && snap.indexOf("闭锁检查：车窗/天窗/车门/后备箱已关闭") >= 0
                     && snap.indexOf("\"ambient\":{") >= 0 && snap.indexOf("\"drive\":{") >= 0

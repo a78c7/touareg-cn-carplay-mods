@@ -315,7 +315,7 @@ func pubKeyFingerprint(pubLine string) string {
 	return "SHA256:" + strings.TrimRight(base64.StdEncoding.EncodeToString(sum[:]), "=")
 }
 
-func saveKeyToDesktop(privPEM, pubLine, pin string) string {
+func saveKeyToDesktop(privPEM, pubLine string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return ""
@@ -345,59 +345,36 @@ func saveKeyToDesktop(privPEM, pubLine, pin string) string {
 	if err := os.WriteFile(pubPath, []byte(pubLine), 0o644); err != nil {
 		return ""
 	}
-	if err := os.WriteFile(guidePath, []byte(buildWifiGuide(outDir, pin)), 0o644); err != nil {
+	if err := os.WriteFile(guidePath, []byte(buildWifiGuide(outDir)), 0o644); err != nil {
 		return ""
 	}
 	return outDir
 }
 
-func buildWifiGuide(keyDir, pin string) string {
+func buildWifiGuide(keyDir string) string {
 	keyFile := "touareg_ed25519"
 	if keyDir != "" {
 		keyFile = filepath.Join(keyDir, "touareg_ed25519")
 	}
-	return fmt.Sprintf(`【途锐 MH2p 手机无线控制台（CarPlay 零干扰版）& 按需临时热点 / SSH 说明】
+	return fmt.Sprintf(`【途锐 MH2p 手机无线控制台与临时 SSH 连接】
 
-本文件夹内的 touareg_ed25519（不带 .pub 后缀）是你这台车专属的唯一登录私钥，请妥善保管，不要发给他人。
+停车后连接无线 CarPlay，用 Safari 打开 http://touareg.local:8080 或 http://10.174.189.1:8080。
+请输入保存 U 盘时设置的管理口令。忘记时可在电脑上打开本车 U 盘的「改装设置」，进入「手机无线控制台」查看。
 
-==================================================
-一、日常使用：连无线 CarPlay 直接进 8080（无需开热点、零干扰）
-==================================================
-- 保持 iPhone 连接车机无线 CarPlay（关掉个人热点），Safari 直接访问：
-  http://10.174.189.1:8080 （或 http://touareg.local:8080）
-- 首次打开输入你的网页管理口令：%s（输入一次后自动记住；仅停车时允许修改设置）
-- 开机默认不扫热点、不改防火墙、不开 SSH，完全不干扰无线 CarPlay 重连。
+【仅供本车车主使用】
+登录私钥文件为 %s
+请只在自己信任的电脑上保管，留意桌面是否与云盘同步。U 盘还可能含有车机主机密钥、管理口令、热点密码和车辆备份。
+不要把私钥、密钥目录、口令或完整 U 盘发给任何人，也不要上传到 AI、群聊或公开仓库。
 
-==================================================
-二、需要电脑 SSH / AI 调试时：在 8080 网页按需开启 30 分钟
-==================================================
-1. 先在 8080 网页切到「网络」页，点一下「临时开启热点 / SSH（30 分钟）」（如刷机时未填热点，可先在此页添加热点并保存）。
-2. 再打开手机「个人热点」（iPhone 勾选「最大兼容性」，安卓选 WPA2），电脑连入同一热点，约 10～30 秒车机自动连上；到期、点「立即关闭」或车机重启后自动彻底关闭并回归零干扰模式。
+【需要电脑调试时】
+1. 在控制台「设置 → 高级与排障」配置备用热点，按需点「临时开热点 / SSH（30 分钟）」。
+2. 让电脑和车机连接同一受信任热点。用本机 SSH 客户端选择上述登录私钥，主机 touareg.local，端口 2012，用户名 root。
+3. 调试结束后在控制台关闭临时连接。日常使用控制台无需开启 SSH。
 
-==================================================
-三、无线 SSH + AI 自由开发（免查 IP、免填参数，把钥匙和这段话直接发给 AI）
-==================================================
-支持客户端：
-- 电脑端：DeepSeek Harness / Claude Code / Cursor（电脑 Wi-Fi 连同一个手机个人热点，私钥在 %s）
-- 手机端：DSH Go（DeepSeek Harness 安卓手机客户端 https://github.com/ccch1mneyyy/dsh-go ，iPhone 暂无公开包；把本文件夹里的 touareg_ed25519 发到安卓手机上即可）
-
-不需要你自己查车机 IP 或手填端口，打开客户端附上 touareg_ed25519 私钥文件，直接把下面整段话复制发给 AI：
-
---------------------------------------------------
-这是我车机的 SSH 私钥文件 touareg_ed25519（电脑默认在桌面「途锐无线SSH密钥」文件夹，安卓手机端请直接读取我上传或放在 Download 目录下的 touareg_ed25519）。
-请你自己读取这把私钥并配置保存好车机 SSH 连接（端口 2012，用户名 root）：
-- 先尝试连接 touareg.local:2012；如果当前系统（如安卓端）不解析 .local，请你自动读取本机热点路由/ARP 邻居表或扫描当前热点子网开放 2012 端口的设备找到车机 IP 并连上，无需让我手动查 IP 或填配置。
-
-车机环境与安全护栏（请严格遵守）：
-1. 系统是 QNX 6.6.0 (ARMv7 Tegra K1)，shell 是 ksh（无 bash / sed -i / wc / tr）。
-2. 严禁改动原厂只读分区（/ifs、/mnt/system），不要频繁重载 pfctl 避免冲击 io-pkt。
-3. 改装目录在 /mnt/app/eso/bin/apps/cluster/（仪表渲染 cl_render、配置 dash.conf / cl.conf）和 /mnt/app/eso/bin/apps/wifi_dev/；10Hz 实时车速、功率、扭矩、油温等数据在 /tmp/dash.state 与 /tmp/cluster_cp.state。
-4. /mnt/app 默认只读：改文件前先 mount -uw /mnt/app 并备份原文件，用 .new 写完原子 mv 替换后立刻 sync && mount -ur /mnt/app 恢复只读；改完仪表配置执行 slay -f cl_render 即可秒级刷新仪表画面（无需重启车机）。
-5. 完整接口表与自定义编译说明见公开仓库：https://github.com/a78c7/touareg-cn-carplay-mods/tree/main/docs
-
-现在请自动连上车机，只读查看一下当前车速/油温状态和已安装的模块，向我汇报连接成功，然后听我用大白话吩咐修改。
---------------------------------------------------
-`, pin, keyFile)
+【反馈故障时】
+新版「设置」首行可下载诊断包，v25.3 在「设置 → 高级与排障」。先在本机检查，只分享与故障有关、已删除个人信息的几行。
+请去掉车架号、姓名、路名、位置、网络名称、语音内容和凭据。不要上传原始日志或备份。
+`, keyFile)
 }
 
 func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
@@ -477,12 +454,12 @@ func (p pkg) writeWifi(w wifiReq) ([]string, wifiApplyOut, error) {
 		if err := writeFileSync(akPath, []byte(uPub), 0o600); err != nil {
 			return logs, out, err
 		}
-		savedDir := saveKeyToDesktop(uPriv, uPub, pin)
+		savedDir := saveKeyToDesktop(uPriv, uPub)
 		out.KeySavedDir = savedDir
 		out.PrivKeyText = uPriv
-		out.GuideText = buildWifiGuide(savedDir, pin)
+		out.GuideText = buildWifiGuide(savedDir)
 		if savedDir != "" {
-			logs = append(logs, "无线开发终端（端口 2012）：开启，专属私钥已存到电脑「"+savedDir+"」（U 盘内不留私钥）")
+			logs = append(logs, "无线开发终端（端口 2012）：开启，专属私钥已存到电脑「"+savedDir+"」（U 盘含车机主机密钥，请勿外传）")
 		} else {
 			logs = append(logs, "无线开发终端（端口 2012）：开启，请点击下方按钮下载专属私钥文件")
 		}
