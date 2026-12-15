@@ -509,6 +509,12 @@ public final class VoiceClimateE2ETest {
             check("无效采样不输出默认值", malformed.indexOf("\"hasCabinSensor\":false") >= 0
                 && malformed.indexOf("\"hasOutsideSensor\":false") >= 0 && malformed.indexOf("\"fuelPct\":-1") >= 0
                 && malformed.indexOf("NaN") < 0, malformed);
+            writeTextFile(tmpDash, "n=106 spd=0 rspd=1.2 gm=1\n");
+            check("表显为零但车轮有速度不报停车", !ext.readDashSnapshot().parked, "wheel motion");
+            writeTextFile(tmpDash, "n=106 rspd=5.2 spd=5 gm=4\n");
+            assertReply("轮速越界拒绝装载", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            writeTextFile(tmpDash, "n=106 spd=9 spd=0 gm=1\n");
+            check("重复车速不能作为停车依据", !ext.readDashSnapshot().hasSpeed, "duplicate speed");
             writeTextFile(tmpDash, "n=107 spd=3");
             assertReply("截断车速不可用", ctrl, "打开空气悬挂最高", "安全拦截", 0);
             writeTextFile(tmpDash, "n=107 spd=0.0 gm=1 tank=68\n");
@@ -594,6 +600,10 @@ public final class VoiceClimateE2ETest {
             org.dsi.ifc.caraircondition.AirconPureAirSetup paSetup = new org.dsi.ifc.caraircondition.AirconPureAirSetup();
             MockDsiEnv.listener.updateAirconPureAirExtended(
                 paSetup, 0, new org.dsi.ifc.caraircondition.AirconPureAirMessages(true, false, true), 1);
+            MockDsiEnv.clearCalls();
+            String specific = VoiceParser.parseAndExecute("后备箱关了吗", ctrl);
+            check("车窗打开也应回答后备箱", specific.indexOf("后备箱已关闭") >= 0 &&
+                specific.indexOf("车窗") >= 0 && MockDsiEnv.callCount() == 0, specific);
             MockDsiEnv.parkingListener.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(true), 1);
             // P1-4 红队回归：VPS 已报后备箱未关时，PDC 发回一条 false 绝不能误消警覆盖 true！
             MockDsiEnv.parkingListener.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), 1);

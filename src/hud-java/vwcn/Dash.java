@@ -88,7 +88,9 @@ public final class Dash {
 
     static float currentSpeed() {
         SpeedSample v = INSTANCE.freshSpeed();
-        return v == null ? Float.NaN : v.displayed;
+        // TurnAssist360 consumes this limit check. Keep raw readings separate on the wire.
+        if (v == null || Float.isNaN(v.displayed)) return Float.NaN;
+        return v.real > v.displayed ? v.real : v.displayed;
     }
 
     // 中频 DynamicVehicleInfoMidFrequent 首帧缓存 Field

@@ -149,7 +149,7 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         check((Integer)get("pendingReq") == 1, "turn queued");
     }
     private static void cancelTurn() throws Throwable {
-        for (String event : new String[] {"R","P","N","unknown","PLA","speed","invalid","disabled","late"}) {
+        for (String event : new String[] {"R","P","N","unknown","PLA","speed","wheel","invalid","disabled","late"}) {
             queueTurn();
             if (event.equals("R")) lever(2, 0);
             if (event.equals("P")) lever(1, 0);
@@ -160,6 +160,12 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
                 ((TurnAssist360)get("INSTANCE")).invoke(null, m, new Object[] { new Parking(), 1 });
             }
             if (event.equals("speed")) speed(30);
+            if (event.equals("wheel")) {
+                high.realVehicleSpeed.speedValue = 15.5f;
+                speed(15);
+                high.realVehicleSpeed.speedValue = 0f;
+                check(Dash.currentSpeed() > 15f, "wheel speed vetoes turn");
+            }
             if (event.equals("invalid")) signal("onHf", null, 0);
             if (event.equals("disabled")) set("cfgEnabled", false);
             if (event.equals("late")) MonoTick.ticks += 21;

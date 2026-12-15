@@ -182,7 +182,15 @@ static void test_diag_sanitize(void) {
     diag_sanitize_line(hex_line, san, sizeof(san));
     assert(strstr(san, "in_payload (RG) [REDACTED]") && !strstr(san, "40 40"));
     const char *sensitive[] = {"position \"Alice\"", "turnTo street=\"Alice\"", "NaviNextTurn road='Alice'",
-                               "VOICE reply=Alice", "VOICE [local] q=Alice", "slot_12_exit_info:s:Alice"};
+                               "VOICE reply=Alice", "VOICE [local] q=Alice", "slot_12_exit_info:s:Alice",
+                               "777 mediabridge: track [carplay] title=Alice in Wonderland artist=Alice dur=123",
+                               "mediabridge: track [usb] Alice", "title=Alice", "ARTIST=Alice", "album=Alice", "song='Alice'",
+                               "mediabridge: cover [carplay] path=/ramdisks/Alice.jpg cseq=2",
+                               "mediabridge: flushed (udp, active=1 cover=/ramdisks/Alice.jpg)",
+                               "mediabridge: wired carplay session token changed (Alice) -> cleared cache"};
+    const char *media_event="mediabridge: track changed [carplay] count=3\n";
+    diag_sanitize_line(media_event,san,sizeof(san));
+    assert(!strcmp(san,media_event));
     for (size_t i=0;i<sizeof(sensitive)/sizeof(*sensitive);++i) {
         diag_sanitize_line(sensitive[i],san,sizeof(san));
         assert(!strstr(san,"Alice"));

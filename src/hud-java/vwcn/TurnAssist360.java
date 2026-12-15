@@ -135,6 +135,8 @@ final class TurnAssist360 implements InvocationHandler {
     // 车辆与转向灯状态（受 LOCK 保护）
     private static int ownerGeneration;
     private static volatile boolean plaUnknown;
+    // 尚未收到首帧与明确失效不同。后者必须等同一路有效回调恢复。
+    private static boolean vpsUnknown, popupUnknown; // LOCK
     private static int curLever = Integer.MIN_VALUE;
     private static boolean curHwyBlink;
     private static int curBlinkVal;
@@ -269,7 +271,7 @@ final class TurnAssist360 implements InvocationHandler {
     }
 
     private static boolean mustYieldLocked() {
-        return !isForwardGear(curLever) || plaActive || plaUnknown;
+        return !isForwardGear(curLever) || plaActive || plaUnknown || vpsUnknown || popupUnknown;
     }
 
     /** 由 Dash 中频回调喂入转向灯脉冲（1=左, 2=右, >=3=双闪）、轻拨变道标志与换挡杆位置。 */
@@ -1433,12 +1435,14 @@ final class TurnAssist360 implements InvocationHandler {
                 int valid = (args[args.length - 1] instanceof Number)
                     ? ((Number) args[args.length - 1]).intValue() : 0;
                 if (valid != 1) {
-                    if ("updateVPSSystemState".equals(name)) vpsActive = false;
-                    else if ("updateParkingPopupContent".equals(name)) {
-                        popupActive = false;
-                        popupVideoActive = false;
-                        popupOpsOnlyActive = false;
-                        lastPopupCode = POPUP_NONE;
+                    if ("updateVPSSystemState".equals(name) || "updateParkingPopupContent".equals(name)) {
+                        // 断更不能算用户关窗。保留最近已知画面保护仪表，撤销旧请求及关闭兜底。
+                        synchronized (LOCK) {
+                            if ("updateVPSSystemState".equals(name)) vpsUnknown = true;
+                            else popupUnknown = true;
+                            releaseLocked();
+                            radarHardSinceMs = radarCloseSinceMs = 0L;
+                        }
                     } else if ("updatePDCPLASystemState".equals(name)) {
                         synchronized (LOCK) {
                             plaUnknown = true;
@@ -1522,6 +1526,7 @@ final class TurnAssist360 implements InvocationHandler {
                         } else {
                             vpsActive = false;
                         }
+                        synchronized (LOCK) { vpsUnknown = false; }
                         if (!vpsStateLogged || (cfgEnabled && vpsActive != prevVps && stateChangeLogCnt < 20)) {
                             vpsStateLogged = true;
                             stateChangeLogCnt++;
@@ -1594,6 +1599,7 @@ final class TurnAssist360 implements InvocationHandler {
                                     + " -> popupActive=" + popupActive + " vid=" + popupVideoActive + " opsOnly=" + popupOpsOnlyActive);
                             }
                         }
+                        synchronized (LOCK) { popupUnknown = false; }
                         if (lastPopupCode != prevPop || lastPopupScreen != prevScr || lastPopupView != prevVw) {
                             logRadarDiag("popup", true);
                         }

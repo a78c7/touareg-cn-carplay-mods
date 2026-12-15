@@ -541,7 +541,7 @@ static int get_temp_dev_remain_sec(void) {
 }
 
 typedef struct {
-    double spd;    /* 表显车速 km/h，无遥测=-1.0 */
+    double spd;    /* 限速判断取两路有效车速较大值 km/h，无表显=-1.0 */
     double odo;    /* 总里程 km，无遥测=-1.0 */
     double hdg;    /* 真航向角 0..359°，无遥测=-1.0 */
     int    ssok;   /* 1=配备自动启停，0=未配备，-1=未上报 */
@@ -641,7 +641,15 @@ static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
         return 0;
     }
     size_t n = fread(out, 1, out_cap - 1u, fp);
+    int complete = !ferror(fp) && n > 0 && out[n-1] == '\n' &&
+                   !memchr(out, '\0', n) && !memchr(out, '\n', n-1);
     fclose(fp);
+    /* Only the file mirror is newline-framed. SHM already has a length and seqlock. */
+    if (!complete) {
+        out[0] = '\0';
+        reset_dash_mon_state();
+        return 0;
+    }
     out[n] = '\0';
     char *nl = strpbrk(out, "\r\n");
     if (nl) *nl = '\0';
@@ -787,7 +795,7 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
         while (*s && *s != ' ' && *s != '\n' && *s != '\r' && *s != '\t') s++;
     }
     /* A moving wheel-speed sample may veto zero, never invent a parked reading. */
-    if (real > 0.0 && t->spd == 0.0) t->spd = real;
+    if (t->spd >= 0.0 && real > t->spd) t->spd = real;
 }
 
 static void read_dash_state_ext(dash_tele_t *t) {
@@ -806,7 +814,7 @@ static void read_dash_state(double *out_spd, double *out_odo) {
     if (out_odo) *out_odo = t.odo;
 }
 
-/* 返回：1=确认行驶中(spd>3.0)，0=确认停稳(0<=spd<=3.0)，-1=无车速信号/遥测超时 */
+/* 返回：1=确认行驶中(spd>3.0)，0=未超过设置锁定阈值(0<=spd<=3.0)，-1=无车速信号/遥测超时 */
 static int driving_lock_state(void) {
     double spd = -1.0, odo = -1.0;
     read_dash_state(&spd, &odo);

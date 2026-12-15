@@ -427,7 +427,8 @@ public final class MediaBridge {
                                 if (!tkey.equals(lastLoggedTrackKey)) {
                                     lastLoggedTrackKey = tkey;
                                     trackLogCount++;
-                                    Log.log("mediabridge: track [" + tag + "] title=" + t + " artist=" + ar + " dur=" + d);
+                                    // Keep the media payload local. Even a short excerpt identifies a track.
+                                    Log.log("mediabridge: track changed [" + tag + "] count=" + trackLogCount);
                                 }
                             }
                         }
@@ -511,7 +512,7 @@ public final class MediaBridge {
                         dirty = true;
                         if (ok && !u.equals(prevCover) && coverLogCount < 5) {
                             coverLogCount++;
-                            Log.log("mediabridge: cover [" + tag + "] path=" + u + " cseq=" + coverSeq);
+                            Log.log("mediabridge: cover changed [" + tag + "] cseq=" + coverSeq);
                         }
                     }
                 }
@@ -686,7 +687,7 @@ public final class MediaBridge {
         if (ok && !firstWriteLogged) {
             firstWriteLogged = true;
             Log.log("mediabridge: flushed (" + (useUdp ? "udp" : STATE_PATH)
-                + ", active=" + (act ? 1 : 0) + " cover=" + cov + ")");
+                + ", active=" + (act ? 1 : 0) + " hasCover=" + (cov.length() > 0 ? 1 : 0) + ")");
         } else if (!ok && !writeErrLogged) {
             writeErrLogged = true;
             Log.log("mediabridge: flush failed");
@@ -741,7 +742,7 @@ public final class MediaBridge {
                     cpDeviceSwitched = false;
                 }
                 clearSource("carplay");
-                Log.log("mediabridge: wired carplay session token changed (" + wiredTok + ") -> cleared cache & refreshing");
+                Log.log("mediabridge: wired carplay session changed -> cleared cache & refreshing");
             } else if (cpJustConnected) {
                 cpDisconnectTicks = 0;
                 cpReconnectPending = true;

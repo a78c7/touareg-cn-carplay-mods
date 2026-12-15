@@ -1570,6 +1570,10 @@ final class VehicleExtController {
     }
 
     String formatOpeningsReport(ClimateController climate) {
+        return formatOpeningsReport(climate, "");
+    }
+
+    String formatOpeningsReport(ClimateController climate, String query) {
         boolean[] op = (climate != null) ? climate.getOpeningsSnapshot() : null;
         boolean airValid = (op != null && op.length >= 4 && op[0]);
         boolean winOpen = op != null && op[1];
@@ -1582,7 +1586,15 @@ final class VehicleExtController {
             trkOpen = trunkOpen();
         }
         String alert = buildForgetAlert(winOpen, rfOpen, drOpen, trkOpen);
-        if (alert.length() > 0) return alert;
+        if (alert.length() > 0) {
+            // Answer the named closures as well as reporting any other open item.
+            StringBuffer result = new StringBuffer();
+            if (!trkOpen && query.indexOf("后备箱") >= 0) result.append(trkValid ? "后备箱已关闭。" : "后备箱状态未知。");
+            if (!winOpen && query.indexOf("车窗") >= 0) result.append(airValid ? "车窗已关闭。" : "车窗状态未知。");
+            if (!rfOpen && query.indexOf("天窗") >= 0) result.append(airValid ? "天窗已关闭。" : "天窗状态未知。");
+            if (!drOpen && query.indexOf("车门") >= 0) result.append(airValid ? "车门已关闭。" : "车门状态未知。");
+            return result.append(alert).toString();
+        }
         if (!airValid && !trkValid) {
             return "暂未收到车窗、天窗和后备箱闭锁状态";
         }
@@ -1756,8 +1768,10 @@ final class VehicleExtController {
                 try { Thread.sleep(15L); } catch (InterruptedException ie) { break; }
             }
         }
-        if (line == null) return ds;
+        if (line == null || line.indexOf('\n') >= 0) return ds;
 
+        double wheelSpeed = -1.0;
+        boolean speedSeen = false;
         int pos = 0;
         int len = line.length();
         while (pos < len) {
@@ -1774,10 +1788,12 @@ final class VehicleExtController {
 
             if ("spd".equals(k)) {
                 double sp = parseDoubleSafe(v, -1.0);
-                if (sp >= 0.0 && sp <= 400.0) {
-                    ds.speedKmh = sp;
-                    ds.hasSpeed = true;
-                }
+                ds.hasSpeed = !speedSeen && sp >= 0.0 && sp <= 400.0;
+                if (ds.hasSpeed) ds.speedKmh = sp;
+                speedSeen = true;
+            } else if ("rspd".equals(k)) {
+                double sp = parseDoubleSafe(v, -1.0);
+                if (sp > wheelSpeed && sp <= 400.0) wheelSpeed = sp;
             } else if ("gm".equals(k)) {
                 if ("P".equalsIgnoreCase(v)) {
                     ds.gearMode = 1;
@@ -1835,6 +1851,8 @@ final class VehicleExtController {
         }
 
         ds.gearLabel = formatGearLabel(ds.gearMode, ds.gearNum);
+        // A wheel-speed reading can veto a stop, but cannot replace missing display speed.
+        if (ds.hasSpeed && wheelSpeed > ds.speedKmh) ds.speedKmh = wheelSpeed;
         ds.parked = ds.hasSpeed && ds.hasGear && (Math.abs(ds.speedKmh) < 0.05) && (ds.gearMode == 1);
         ds.valid = ds.hasSpeed || ds.hasGear || ds.hasRpm || ds.hasCabin || ds.hasOutside || ds.hasTank
             || ds.hasRange || ds.hasOil || ds.hasGearbox || ds.hasCoolant || ds.hasOdo

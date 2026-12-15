@@ -559,6 +559,14 @@ static void test_http_security_and_routing(void) {
         assert(settings_locked() && !maintenance_allowed(1));
         sf = fopen(st_path, "w"); assert(sf); fputs("n=304 spd=1\n", sf); fclose(sf);
         assert(!maintenance_allowed(1));
+        write_pin_file(st_path, "n=305 spd=3.0 rspd=3.5\n");
+        assert(settings_locked() && !maintenance_allowed(1));
+        write_pin_file(st_path, "n=306 spd=0");
+        assert(settings_locked() && !maintenance_allowed(1));
+        write_pin_file(st_path, "n=307 spd=0\nn=308 spd=5\n");
+        assert(settings_locked() && !maintenance_allowed(1));
+        write_pin_file(st_path, "n=309 spd=3.0 rspd=2.5\n");
+        assert(!settings_locked() && !maintenance_allowed(1));
         unsetenv("NETD_DASH_STATE_PATH");
     }
 

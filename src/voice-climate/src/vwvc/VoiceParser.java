@@ -85,7 +85,7 @@ final class VoiceParser {
     private static String answerReadOnly(String c, ClimateController ctrl) {
         VehicleExtController ext = ctrl.getExtController();
         if (ext != null && containsAny(c, OPENING_NOUNS)
-            && !containsAny(c, new String[] { "除雾", "加热", "吹" })) return ext.formatOpeningsReport(ctrl);
+            && !containsAny(c, new String[] { "除雾", "加热", "吹" })) return ext.formatOpeningsReport(ctrl, c);
         String report = telemetryReport(c, ext);
         if (report != null) return report;
         if (containsAny(c, new String[] { "空调", "风量", "风速", "座椅加热", "座椅通风", "除雾", "几度", "多少度" })) {
@@ -561,7 +561,7 @@ final class VoiceParser {
                     "关了吗", "有没有关", "没关", "忘关", "闭锁", "查", "检查", "状态",
                     "开了吗", "开着吗", "开着没", "有没有开", "开没开", "是不是开"
                 })) {
-                    return ext.formatOpeningsReport(ctrl);
+                    return ext.formatOpeningsReport(ctrl, c);
                 }
                 if (c.indexOf("后备箱") >= 0) {
                     return "本车未配备软件遥控开关后备箱，仅支持只读检测未关提醒（" + ext.formatOpeningsReport(ctrl) + "）";

@@ -1233,7 +1233,10 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
         "psk=", "pin=", "x-pin:", "password=", "token=", "private key", "ssh-ed25519", "chacha", "vin=",
         "street=", "road=", "road:s:", "description:s:", "destination:s:", "exit_info:s:",
         "position \"", "destination=", "position=", "turnto ", "voice [", "voice reply=",
-        "song='", "artist='", "latitude=", "longitude=", "passphrase=", "authorization:", NULL
+        /* Older MediaBridge logs have bare values, spaces, and arbitrary file paths. */
+        "mediabridge: track [", "mediabridge: cover [", "mediabridge: wired carplay session token changed",
+        "song=", "artist=", "title=", "album=", " cover=/",
+        "latitude=", "longitude=", "passphrase=", "authorization:", NULL
     };
     for (int i = 0; sensitive_ci[i]; i++) {
         if (diag_contains_ci(line, sensitive_ci[i])) {
