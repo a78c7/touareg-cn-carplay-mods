@@ -27,6 +27,10 @@ import org.osgi.framework.ServiceReference;
 final class VehicleExtController {
     private static final String FACTORY_NAME = "de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory";
 
+    static final int SERVICE_COUNT = 9;
+    private VehicleHealth health = new VehicleHealth();
+    private volatile DsiAllVoProbe.SharedBinding tires, oil;
+
     // 可被离线单测覆盖的文件路径（实车默认路径）
     static String dashStatePath = "/tmp/dash.state";
     static String clusterJarPath = "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar";
@@ -272,7 +276,29 @@ final class VehicleExtController {
         if (kombiSvc == null) bindKombi(proxy, attempt);
         if (soundSvc == null) bindSound(proxy, attempt);
         if (parkingSvc == null) bindParking(proxy, attempt);
+        // These two optional, read-only services do not affect HomeKit readiness.
+        if (tires == null) {
+            tires = bindReadOnly(proxy, "de.vw.mib.dsi.carcomfort.", "DSICarComfort", "ATTR_RDKTIREDISPLAY");
+            if (tires == null) tires = bindReadOnly(proxy, "org.dsi.ifc.carcomfort.", "DSICarComfort", "ATTR_RDKTIREDISPLAY");
+        }
+        if (oil == null) oil = bindReadOnly(proxy, "org.dsi.ifc.carvehiclestates.", "DSICarVehicleStates", "ATTR_OILLEVELDATA");
         initialBindPassDone = true;
+    }
+
+    private DsiAllVoProbe.SharedBinding bindReadOnly(Object proxy, String pkg, String key, String attr) {
+        try {
+            Class sc = Class.forName(pkg + key);
+            Class lc = Class.forName(pkg + key + "Listener");
+            int id = getStaticInt(sc, attr, -1);
+            Method set = findNotifMethod(sc, "setNotification");
+            if (id < 0 || set == null) return null;
+            Object svc = invokeGetService(proxy, sc);
+            if (svc == null) return null;
+            DSIListener listener = makeListener(lc, key);
+            int[] attrs = new int[] { id };
+            set.invoke(svc, new Object[] { attrs, listener });
+            return new DsiAllVoProbe.SharedBinding(key, svc, sc, listener, attrs);
+        } catch (Throwable ignored) { return null; }
     }
 
     int countBoundServices() {
@@ -284,6 +310,8 @@ final class VehicleExtController {
         if (kombiSvc != null) n++;
         if (soundSvc != null) n++;
         if (parkingSvc != null) n++;
+        if (tires != null) n++;
+        if (oil != null) n++;
         return n;
     }
 
@@ -295,7 +323,8 @@ final class VehicleExtController {
             new DsiAllVoProbe.SharedBinding("DSICarEco", ecoSvc, ecoCls, ecoLsn, ecoAttrs),
             new DsiAllVoProbe.SharedBinding("DSICarKombi", kombiSvc, kombiCls, kombiLsn, kombiAttrs),
             new DsiAllVoProbe.SharedBinding("DSISound", soundSvc, soundCls, soundLsn, soundAttrs),
-            new DsiAllVoProbe.SharedBinding("DSICarParkingSystem", parkingSvc, parkingCls, parkingLsn, parkingAttrs)
+            new DsiAllVoProbe.SharedBinding("DSICarParkingSystem", parkingSvc, parkingCls, parkingLsn, parkingAttrs),
+            tires, oil
         };
     }
 
@@ -319,6 +348,13 @@ final class VehicleExtController {
         clearSub(kombiSvc, kombiCls, kombiAttrs, kombiLsn); kombiSvc = null;
         clearSub(soundSvc, soundCls, soundAttrs, soundLsn); soundSvc = null;
         clearSub(parkingSvc, parkingCls, parkingAttrs, parkingLsn); parkingSvc = null;
+        clearReadOnly(tires); tires = null;
+        clearReadOnly(oil); oil = null;
+        synchronized (stateLock) { health = new VehicleHealth(); }
+    }
+
+    private static void clearReadOnly(DsiAllVoProbe.SharedBinding b) {
+        if (b != null) clearSub(b.svc, b.svcCls, b.coreAttrs, b.listener);
     }
 
     private void bindLight(Object proxy, int attempt) {
@@ -440,7 +476,8 @@ final class VehicleExtController {
             int[] attrs = collectAttrs(sc, new String[] {
                 "ATTR_HUDVIEWOPTIONS",
                 "ATTR_HUDSYSTEMONOFF", "ATTR_HUDBRIGHTNESS",
-                "ATTR_HUDHEIGHTADJUSTMENT", "ATTR_HUDCOLOUR"
+                "ATTR_HUDHEIGHTADJUSTMENT", "ATTR_HUDCOLOUR",
+                "ATTR_SIAOILINSPECTION", "ATTR_SIASERVICEDATA"
             });
             DSIListener lsn = makeListener(lc, "kombi");
             kombiCls = sc; kombiSvc = svc; kombiLsn = lsn; kombiAttrs = attrs;
@@ -526,7 +563,10 @@ final class VehicleExtController {
         int rgbReqCount = 0;
         int rgbReqTx = -1;
         synchronized (stateLock) {
-            if ("updateIntLightViewOptions".equals(name) && args[0] != null) {
+            if ("updateRDKTireDisplay".equals(name) || "updateOilLevelData".equals(name)
+                || "updateSIAOilInspection".equals(name) || "updateSIAServiceData".equals(name)) {
+                health.update(name, args, System.currentTimeMillis());
+            } else if ("updateIntLightViewOptions".equals(name) && args[0] != null) {
                 parseIntLightViewOptions(args[0]);
                 if (hasLightRgbList && !factoryRgbInFlight && factoryRgbTotal > 0 && factoryRgbCount < factoryRgbTotal) {
                     rgbReqStart = 0;
@@ -1877,13 +1917,27 @@ final class VehicleExtController {
 
     /* ======================== 语音播报：胎压/三温/油量 ======================== */
 
+    String formatOilLevel() {
+        synchronized (stateLock) { return health.oil(System.currentTimeMillis()); }
+    }
+
+    String formatService(boolean oilChange, boolean inspection) {
+        synchronized (stateLock) { return health.service(System.currentTimeMillis(), oilChange, inspection); }
+    }
+
     String formatTireReport() {
+        synchronized (stateLock) {
+            String report = health.tires(System.currentTimeMillis());
+            if (report != null) return report;
+        }
+        // No direct RDK callback yet. The existing dashboard has neither target
+        // pressures nor wheel sample timestamps. Never label its values live.
         DashSnapshot ds = readDashSnapshot();
         if (!ds.hasTpFL && !ds.hasTpFR && !ds.hasTpRL && !ds.hasTpRR) {
-            return "暂未收到四轮胎压数据";
+            return "四轮胎压和原车目标未知";
         }
         StringBuffer sb = new StringBuffer(80);
-        sb.append("当前胎压：左前").append(ds.hasTpFL ? formatOneDecimal(ds.tpFL) : "未知");
+        sb.append("实时胎压和原车目标未知，仪表记录：左前").append(ds.hasTpFL ? formatOneDecimal(ds.tpFL) : "未知");
         sb.append("，右前").append(ds.hasTpFR ? formatOneDecimal(ds.tpFR) : "未知");
         sb.append("，左后").append(ds.hasTpRL ? formatOneDecimal(ds.tpRL) : "未知");
         sb.append("，右后").append(ds.hasTpRR ? formatOneDecimal(ds.tpRR) : "未知");
@@ -2376,7 +2430,7 @@ final class VehicleExtController {
         findField(obj.getClass(), field).setBoolean(obj, val);
     }
 
-    private static Object readObjField(Object obj, String field) {
+    static Object readObjField(Object obj, String field) {
         if (obj == null) return null;
         try {
             return findField(obj.getClass(), field).get(obj);

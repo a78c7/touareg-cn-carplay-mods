@@ -215,7 +215,7 @@ final class ClimateController implements Runnable {
                     }
                 }
                 // 故障隔离绑定全车扩展 DSI 服务（每 5 秒检查一次未绑定项，失败绝不影响空调）
-                if (extCtrl.countBoundServices() < 7 && (extAttempt == 0 || extAttempt % 5 == 0)) {
+                if (extCtrl.countBoundServices() < VehicleExtController.SERVICE_COUNT && (extAttempt == 0 || extAttempt % 5 == 0)) {
                     try {
                         extCtrl.tryBindMissing(extAttempt + 1);
                     } catch (Throwable ignored) {}

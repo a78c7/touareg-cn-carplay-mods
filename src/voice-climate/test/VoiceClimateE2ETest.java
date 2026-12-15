@@ -8,6 +8,9 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URLEncoder;
 import java.util.Vector;
+import org.dsi.ifc.carcomfort.*;
+import org.dsi.ifc.carkombi.*;
+import org.dsi.ifc.carvehiclestates.*;
 
 /**
  * VWVoiceClimate v1.0 全链路自动化回归测试（在 JDK 8 环境下实跑）。
@@ -228,13 +231,120 @@ public final class VoiceClimateE2ETest {
         // 16. 全车只读 DSI 能力与状态全量体检探针 GET /probe_all_vo 全链路验证
         testProbeAllVo(ctrl, mdns);
 
+        testVehicleHealth(ctrl);
         System.out.println("=== VWVoiceClimate E2E: PASS=" + passCount + " FAIL=" + failCount + " ===");
         if (failCount > 0) System.exit(1);
     }
 
+    private static void testVehicleHealth(ClimateController ctrl) {
+        DsiAllVoProbe.SharedBinding[] bindings = ctrl.getExtController().getExtBindingSnapshots();
+        DSICarVehicleStatesListener oil = null;
+        DSICarComfortListener tires = null;
+        DSICarKombiListener kombi = null;
+        for (int i = 0; i < bindings.length; i++) {
+            DsiAllVoProbe.SharedBinding b = bindings[i];
+            if ("DSICarComfort".equals(b.key)) {
+                tires = (DSICarComfortListener)b.listener;
+                check("Only RDK stays subscribed", b.coreAttrs.length == 1 && b.coreAttrs[0] == 37, b.key);
+            } else if ("DSICarVehicleStates".equals(b.key)) {
+                oil = (DSICarVehicleStatesListener)b.listener;
+                check("Only oil level stays subscribed", b.coreAttrs.length == 1 && b.coreAttrs[0] == 2, b.key);
+            } else if ("DSICarKombi".equals(b.key)) {
+                kombi = (DSICarKombiListener)b.listener;
+                boolean change = false, inspection = false;
+                for (int n = 0; n < b.coreAttrs.length; n++) {
+                    if (b.coreAttrs[n] == 2) inspection = true;
+                    if (b.coreAttrs[n] == 3) change = true;
+                }
+                check("Both maintenance counters subscribed", change && inspection, b.key);
+            }
+        }
+
+        assertReply("No service frame", ctrl, "保养还有多久", "未知", 0);
+        SIAOilInspection o = new SIAOilInspection();
+        o.distanceStatus = o.timeStatus = 2; o.distance = 5700; o.time = 196;
+        kombi.updateSIAOilInspection(o, 1);
+        SIAServiceData i = new SIAServiceData();
+        i.distanceStatus = i.timeStatus = 2; i.distance = 47900; i.time = 879;
+        kombi.updateSIAServiceData(i, 1);
+        assertReply("Maintenance", ctrl, "打开按摩，保养还有多久", "机油保养还剩5700公里，还剩196天；整车检查还剩47900公里，还剩879天", 0);
+        assertReply("Oil service", ctrl, "什么时候换机油", "还剩196天", 0);
+        assertReply("Oil service phrasing", ctrl, "机油什么时候换", "还剩196天", 0);
+        i.timeStatus = 3; i.time = 5; i.distanceUnit = 1;
+        kombi.updateSIAServiceData(i, 1);
+        assertReply("Inspection overdue", ctrl, "整车检查", "47900英里，已超期5天", 0);
+        i.timeStatus = 1; i.distanceUnit = 15;
+        kombi.updateSIAServiceData(i, 1);
+        assertReply("Unsupported distance and time", ctrl, "整车检查", "里程未知，时间未知", 0);
+        kombi.updateSIAOilInspection(o, 2);
+        assertReply("Invalid maintenance", ctrl, "机油保养", "未知", 0);
+
+        OilLevelData level = new OilLevelData();
+        level.oilsystem = true; level.bargraph = true; level.warnings = 4; level.level = 8;
+        oil.updateOilLevelData(level, 1);
+        assertReply("Oil level not fuel", ctrl, "机油量还剩多少", "机油液位正常，原车刻度8", 0);
+        assertReply("No refill inference", ctrl, "机油还有多少升", "具体油量未知", 0);
+        assertReply("Do not switch modes", ctrl, "切换运动模式，机油尺", "机油液位正常", 0);
+        level.warnings = 3;
+        oil.updateOilLevelData(level, 1);
+        assertReply("Sensor error", ctrl, "机油正常吗", "传感器异常", 0);
+        level.warnings = 7;
+        oil.updateOilLevelData(level, 1);
+        assertReply("Cold oil", ctrl, "机油液位", "热车测量条件", 0);
+        level.warnings = 4;
+        oil.updateOilLevelData(level, 2);
+        assertReply("Invalid oil", ctrl, "机油量", "未知", 0);
+        level.level = 32768;
+        oil.updateOilLevelData(level, 1);
+        assertReply("Invalid scale", ctrl, "机油多不多", "刻度未知", 0);
+
+        RDKTireDisplayData r = new RDKTireDisplayData();
+        RDKWheelPressures v = new RDKWheelPressures(), t = new RDKWheelPressures();
+        RDKWheelStates st = new RDKWheelStates();
+        r.wheelPressures = v; r.requiredWheelPressures = t; r.wheelStates = st;
+        st.frontLeft = st.frontRight = st.rearLeft = st.rearRight = 23;
+        v.frontLeft = v.frontRight = v.rearLeft = v.rearRight = 26;
+        t.frontLeft = t.frontRight = 25; t.rearLeft = t.rearRight = 27;
+        tires.updateRDKTireDisplay(r, 1);
+        assertReply("Stored tire pressures", ctrl, "胎压正常吗", "存值，非实时", 0);
+        assertReply("Above front target", ctrl, "查车", "左前2.6，目标2.5，高0.1", 0);
+        assertReply("Below rear target", ctrl, "打开空调，哪个胎压低", "右后2.6，目标2.7，低0.1", 0);
+        st.frontLeft = 5; t.rearRight = 32768; v.frontRight = 255;
+        tires.updateRDKTireDisplay(r, 1);
+        assertReply("Unknown state", ctrl, "胎压", "左前未知", 0);
+        assertReply("Invalid pressure", ctrl, "胎压", "右前未知", 0);
+        assertReply("Unknown target", ctrl, "胎压", "右后存值2.6，目标未知", 0);
+        t.pressureUnit = 15; v.pressureUnit = 15;
+        tires.updateRDKTireDisplay(r, 1);
+        assertReply("Unknown pressure unit", ctrl, "胎压", "右后未知", 0);
+        tires.updateRDKTireDisplay(null, 2);
+        assertReply("Invalid tire frame", ctrl, "胎压", "暂未收到", 0);
+
+        VehicleHealth sample = new VehicleHealth();
+        sample.update("updateSIAOilInspection", new Object[] {o, new Integer(1)}, 100000);
+        sample.update("updateRDKTireDisplay", new Object[] {r, new Integer(1)}, 100000);
+        sample.update("updateOilLevelData", new Object[] {level, new Integer(1)}, 100000);
+        check("Expired readings and clock rollback", sample.tires(160001).indexOf("暂未收到") >= 0
+            && sample.oil(160001).indexOf("暂未收到") >= 0 && sample.service(3700001, true, false).indexOf("未知") >= 0
+            && sample.service(99999, true, false).indexOf("未知") >= 0, "timestamps");
+
+        de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory.preferMibCarComfort = true;
+        try {
+            ClimateController mib = new ClimateController();
+            check("MIB comfort binding", mib.bindForTest(), "MIB service");
+            v.pressureUnit = t.pressureUnit = 0;
+            de.vw.mib.dsi.carcomfort.MockMibCarComfortService.lastListener.updateRDKTireDisplay(r, 1);
+            assertReply("MIB service same payload", mib, "胎压", "左后存值2.6，目标2.7，低0.1", 0);
+            mib.getExtController().cleanup();
+            assertReply("Cleared samples", mib, "胎压", "未知", 0);
+        } finally {
+            de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory.preferMibCarComfort = false;
+        }
+    }
+
     private static void testFullCarV2Extensions(ClimateController ctrl, MdnsResponder mdns) throws Exception {
         VehicleExtController ext = ctrl.getExtController();
-        check("EXT 7 services bound", ext != null && ext.countBoundServices() == 7,
+        check("EXT 9 services bound", ext != null && ext.countBoundServices() == 9,
             "bound=" + (ext != null ? ext.countBoundServices() : -1));
 
         // 使用临时文件测试 dash.state 与 auto_ss_off（确认不再写 /tmp/hud_toast.json）
@@ -926,10 +1036,11 @@ public final class VoiceClimateE2ETest {
     }
 
     private static void testProbeAllVo(ClimateController ctrl, MdnsResponder mdns) throws Exception {
-        // 16.1 未显式请求 /probe_all_vo 前，DSICarParkingSystem 仅核心只读绑定 1 次，其余临时探针服务保持 0 订阅
+        // 16.1 未显式请求 /probe_all_vo 前，泊车、胎压和机油仅绑定核心属性，其余临时探针服务保持 0 订阅
+        int tireSets = MockDsiEnv.comfortSetCount, oilSets = MockDsiEnv.vsSetCount;
         check("Probe lazy-init zero temp bindings before request",
-            MockDsiEnv.parkingSetCount == 1 && MockDsiEnv.comfortSetCount == 0 && MockDsiEnv.daSetCount == 0
-                && MockDsiEnv.wlcSetCount == 0 && MockDsiEnv.vsSetCount == 0 && MockDsiEnv.pmSetCount == 0,
+            MockDsiEnv.parkingSetCount == 1 && tireSets == 3 && MockDsiEnv.daSetCount == 0
+                && MockDsiEnv.wlcSetCount == 0 && oilSets == 3 && MockDsiEnv.pmSetCount == 0,
             "counts=p:" + MockDsiEnv.parkingSetCount + ",c:" + MockDsiEnv.comfortSetCount + ",da:" + MockDsiEnv.daSetCount + ",vs:" + MockDsiEnv.vsSetCount);
 
         java.io.File tmpProbe = java.io.File.createTempFile("vwvc_all_vo_", ".json");
@@ -958,13 +1069,13 @@ public final class VoiceClimateE2ETest {
             check("Probe never subscribes high-freq telemetry",
                 !MockDsiEnv.vsSubscribedHighFreq, "vsSubscribedHighFreq=" + MockDsiEnv.vsSubscribedHighFreq);
 
-            // 16.3 临时服务采样后必须全部自动 clearNotification 释放（DSICarParkingSystem 为 shared_core 复用，DSICarComfort 为 probe_temp 自动释放）
+            // 16.3 临时服务采样后必须全部自动 clearNotification 释放（DSICarParkingSystem 为 shared_core 复用，胎压和机油为 shared_core，仅释放额外属性）
             check("Probe auto-clears temp services after capture",
                 MockDsiEnv.parkingSetCount == 2 && MockDsiEnv.parkingClearCount == 0
-                    && MockDsiEnv.comfortSetCount == 1 && MockDsiEnv.comfortClearCount == 1
+                    && MockDsiEnv.comfortSetCount == tireSets + 1 && MockDsiEnv.comfortClearCount == 1
                     && MockDsiEnv.daSetCount == 1 && MockDsiEnv.daClearCount == 1
                     && MockDsiEnv.wlcSetCount == 1 && MockDsiEnv.wlcClearCount == 1
-                    && MockDsiEnv.vsSetCount == 1 && MockDsiEnv.vsClearCount == 1
+                    && MockDsiEnv.vsSetCount == oilSets + 1 && MockDsiEnv.vsClearCount == 1
                     && MockDsiEnv.pmSetCount == 1 && MockDsiEnv.pmClearCount == 1,
                 "set/clr=p:" + MockDsiEnv.parkingSetCount + "/" + MockDsiEnv.parkingClearCount
                     + ",c:" + MockDsiEnv.comfortSetCount + "/" + MockDsiEnv.comfortClearCount
@@ -972,9 +1083,9 @@ public final class VoiceClimateE2ETest {
                     + ",vs:" + MockDsiEnv.vsSetCount + "/" + MockDsiEnv.vsClearCount);
 
             // 16.4 验证已有核心服务复用 & 扩展属性回调 & 多新服务全量读取
-            check("Probe DSICarComfort probe_temp + Mirror/Sunroof/Lock/Window/RDK",
+            check("Probe DSICarComfort shared_core + Mirror/Sunroof/Lock/Window/RDK",
                 body.indexOf("\"DSICarComfort\"") >= 0
-                    && body.indexOf("\"mode\": \"probe_temp\"") >= 0
+                    && body.indexOf("\"mode\": \"shared_core\"") >= 0
                     && body.indexOf("\"updateMirrorViewOptions\"") >= 0
                     && body.indexOf("\"mirrorControlFoldMirrorOut\": {\"state\":1,\"reason\":3}") >= 0
                     && body.indexOf("\"updateSunroofFrontViewOptions\"") >= 0
@@ -1039,7 +1150,7 @@ public final class VoiceClimateE2ETest {
             String cachedResp = httpReq(port3, "GET", "/probe_all_vo?cached=1", null, null);
             check("Probe ?cached=1 returns cached JSON without re-subscribing",
                 cachedResp.indexOf("200 OK") >= 0 && cachedResp.indexOf("\"DSICarComfort\"") >= 0
-                    && MockDsiEnv.parkingSetCount == 2 && MockDsiEnv.comfortSetCount == 1,
+                    && MockDsiEnv.parkingSetCount == 2 && MockDsiEnv.comfortSetCount == tireSets + 1,
                 "parkingSetCount=" + MockDsiEnv.parkingSetCount + " comfortSetCount=" + MockDsiEnv.comfortSetCount);
 
             // 16.10 验证体检之后，原有控车（空调、驾驶模式、只读闭锁查询）仍 100% 正常工作

@@ -658,7 +658,7 @@ final class DsiAllVoProbe {
         synchronized (PROBE_LOCK) {
             long startMs = System.currentTimeMillis();
 
-            // 1. 收集现有核心 8 服务绑定快照
+            // 1. 收集现有核心服务绑定快照
             Hashtable sharedMap = new Hashtable();
             if (ctrl != null) {
                 try {
@@ -688,7 +688,7 @@ final class DsiAllVoProbe {
                 try {
                     SharedBinding sb = (SharedBinding) sharedMap.get(spec.key);
                     if (sb != null && sb.svc != null && sb.svcCls != null && sb.listener != null) {
-                        bindSharedExtra(spec, sb);
+                        bindSharedExtra(spec, sb, tempHandles);
                     } else {
                         TempProbeHandle h = bindTempService(spec, dsiProxy);
                         if (h != null) tempHandles.addElement(h);
@@ -737,7 +737,7 @@ final class DsiAllVoProbe {
         }
     }
 
-    private static void bindSharedExtra(ServiceSpec spec, SharedBinding sb) {
+    private static void bindSharedExtra(ServiceSpec spec, SharedBinding sb, Vector tempHandles) {
         int[] allWant = collectProbeAttrs(sb.svcCls, spec);
         int[] extra = subtractAttrs(allWant, sb.coreAttrs);
         synchronized (DATA_LOCK) {
@@ -750,6 +750,11 @@ final class DsiAllVoProbe {
         }
         if (extra.length > 0) {
             subscribeAttrsSafe(sb.svc, sb.svcCls, extra, sb.listener);
+            // Only the tire display and oil level are permanent. In particular,
+            // VIN and unrelated comfort attributes must remain probe-only.
+            if ("DSICarComfort".equals(spec.key) || "DSICarVehicleStates".equals(spec.key)) {
+                tempHandles.addElement(new TempProbeHandle(spec.key, sb.svc, sb.svcCls, sb.listener, extra));
+            }
         }
     }
 

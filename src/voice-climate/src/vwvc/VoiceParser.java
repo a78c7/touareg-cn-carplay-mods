@@ -24,7 +24,11 @@ final class VoiceParser {
         String norm = normalize(rawInput);
         // 先看完整口述。若在 dispatchClause 中才识别末尾的问号或否定词，前半句可能已经写车。
         String intent = replaceAll(replaceAll(replaceAll(norm, " ", ""), "　", ""), "\n", "");
-        if (containsAny(intent, QUERY_MARKERS)
+        // Retain the existing explicitly appended tire report in a compound command.
+        // Any question, negation or new read-only health topic still guards the whole utterance.
+        boolean tireQuery = intent.indexOf("胎压") >= 0
+            && !containsAny(intent, new String[] { "顺便报", "顺带报", "同时播报" });
+        if (containsAny(intent, QUERY_MARKERS) || containsAny(intent, HEALTH_MARKERS) || tireQuery
             || (containsAny(intent, OPENING_NOUNS) && containsAny(intent, new String[] { "不", "未", "没" }))) {
             return answerReadOnly(intent, ctrl);
         }
@@ -71,6 +75,9 @@ final class VoiceParser {
     }
 
     private static final String NO_ACTION = "未执行操作，请明确说出要打开、关闭或切换的功能";
+    private static final String[] HEALTH_MARKERS = {
+        "保养", "换油", "更换机油", "换机油", "机油", "整车检查", "车辆检查", "车况", "查车", "车辆健康"
+    };
     private static final String[] NEGATION_MARKERS = {
         "不", "别", "勿", "禁止", "无需", "免得", "取消", "算了", "没", "未", "停止操作"
     };
@@ -96,7 +103,32 @@ final class VoiceParser {
 
     private static String telemetryReport(String c, VehicleExtController ext) {
         if (ext == null) return null;
-        if (c.indexOf("胎压") >= 0) return ext.formatTireReport();
+        if (containsAny(c, HEALTH_MARKERS) || c.indexOf("胎压") >= 0) {
+            boolean all = containsAny(c, new String[] { "车况", "车辆健康" })
+                || (c.indexOf("查车") >= 0 && !containsAny(c, new String[] { "胎压", "保养", "机油", "整车检查", "车辆检查" }));
+            boolean change = containsAny(c, new String[] { "机油保养", "换油", "换机油", "更换机油" })
+                || (c.indexOf("机油") >= 0 && containsAny(c, new String[] { "要换", "该换", "多久换", "时候换", "何时换", "换一次", "到期" }));
+            boolean inspection = containsAny(c, new String[] { "整车检查", "车辆检查" });
+            boolean service = c.indexOf("保养") >= 0 && !change;
+            boolean thermal = c.indexOf("机油温") >= 0;
+            StringBuffer answer = new StringBuffer(192);
+            if (all || c.indexOf("胎压") >= 0) answer.append(ext.formatTireReport());
+            if (all || service || change || inspection) {
+                if (answer.length() > 0) answer.append("。");
+                answer.append(ext.formatService(all || change || service, all || inspection || service));
+            }
+            if (all || (c.indexOf("机油") >= 0 && !change && !thermal)
+                || containsAny(c, new String[] { "机油量", "机油液位", "机油油位", "机油状态", "机油尺" })) {
+                if (answer.length() > 0) answer.append("。");
+                answer.append(ext.formatOilLevel());
+                if (containsAny(c, new String[] { "升", "补加", "加多少" })) answer.append("，具体油量未知");
+            }
+            if (thermal) {
+                if (answer.length() > 0) answer.append("。");
+                answer.append(ext.formatThermalReport());
+            }
+            if (answer.length() > 0) return answer.toString();
+        }
         if (containsAny(c, new String[] { "油量", "剩多少油", "还有多少油", "续航" })) return ext.formatFuelReport();
         if (containsAny(c, new String[] { "机油温", "冷却液", "水温", "波箱温", "变速箱温", "三温" })) return ext.formatThermalReport();
         return null;

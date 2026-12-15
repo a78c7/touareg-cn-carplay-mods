@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+package vwvc;
+
+/**
+ * Read-only DSI query cache. Copy primitives inside each callback, never hold
+ * vendor objects or compare a new reading with an earlier tire/load profile.
+ * All callers hold VehicleExtController.stateLock.
+ */
+final class VehicleHealth {
+    private static final String[] FIELDS = {"frontLeft", "frontRight", "rearLeft", "rearRight"};
+    private static final String[] WHEELS = {"左前", "右前", "左后", "右后"};
+    private static final long SAMPLE_MS = 60000L;
+    // SIA is an event-based service countdown in days and distance, not a live sensor.
+    private static final long SERVICE_MS = 3600000L;
+    private final int[] pressure = new int[4], target = new int[4], state = new int[4];
+    private long tireTime, oilTime;
+    private boolean tireSeen;
+    private int warning, level;
+    private boolean bargraph;
+    private final Service oilChange = new Service(), inspection = new Service();
+
+    private static boolean recent(long now, long stamp, long limit) {
+        return stamp > 0L && now >= stamp && now - stamp <= limit;
+    }
+
+    private static int value(Object obj, String key) {
+        Object v = VehicleExtController.readObjField(obj, key);
+        return v instanceof Integer ? ((Integer) v).intValue() : -1;
+    }
+
+    private static boolean flag(Object obj, String key) {
+        return Boolean.TRUE.equals(VehicleExtController.readObjField(obj, key));
+    }
+
+    private static final class Service {
+        private long stamp;
+        private int distance, distanceStatus, unit, days, timeStatus;
+
+        void update(Object data, long now) {
+            stamp = 0;
+            if (data == null) return;
+            distance = value(data, "distance");
+            distanceStatus = value(data, "distanceStatus");
+            unit = value(data, "distanceUnit");
+            days = value(data, "time");
+            timeStatus = value(data, "timeStatus");
+            stamp = now;
+        }
+
+        // DSICarKombi SIADISTANCESTATUS / SIATIMESTATUS: 2 SERVICE_IN, 3 SERVICE_AGO.
+        // Never interpret an uncalculated value as due or silently convert miles to km.
+        String report(long now) {
+            if (!recent(now, stamp, SERVICE_MS)) return "剩余里程和时间未知";
+            boolean dist = (distanceStatus == 2 || distanceStatus == 3) && (unit == 0 || unit == 1)
+                && distance >= 0 && distance < 100000 && distance != 32767 && distance != 32768 && distance != 65535;
+            boolean time = (timeStatus == 2 || timeStatus == 3) && days >= 0 && days <= 3650;
+            String d = dist ? (distanceStatus == 2 ? "还剩" : "已超出") + distance + (unit == 0 ? "公里" : "英里") : "里程未知";
+            String t = time ? (timeStatus == 2 ? "还剩" : "已超期") + days + "天" : "时间未知";
+            return d + "，" + t;
+        }
+    }
+
+    void update(String name, Object[] args, long now) {
+        Object data = args.length == 2 && args[1] instanceof Integer && ((Integer) args[1]).intValue() == 1 ? args[0] : null;
+        if ("updateRDKTireDisplay".equals(name)) {
+            tireSeen = true;
+            tireTime = 0;
+            if (data == null) return;
+            Object states = VehicleExtController.readObjField(data, "wheelStates");
+            Object actual = VehicleExtController.readObjField(data, "wheelPressures");
+            Object required = VehicleExtController.readObjField(data, "requiredWheelPressures");
+            for (int i = 0; i < 4; i++) {
+                state[i] = value(states, FIELDS[i]);
+                pressure[i] = tenths(actual, FIELDS[i]);
+                target[i] = tenths(required, FIELDS[i]);
+            }
+            tireTime = now;
+        } else if ("updateOilLevelData".equals(name)) {
+            oilTime = 0;
+            if (data == null || !flag(data, "oilsystem")) return;
+            warning = value(data, "warnings");
+            level = value(data, "level");
+            bargraph = flag(data, "bargraph");
+            oilTime = now;
+        } else if ("updateSIAOilInspection".equals(name)) {
+            oilChange.update(data, now);
+        } else if ("updateSIAServiceData".equals(name)) {
+            inspection.update(data, now);
+        }
+    }
+
+    // CN captures use PRESSUREUNIT_BAR = 0 and tenths. Do not guess scales
+    // from magnitude, including unsupported units, sentinel and spare-wheel values.
+    private static int tenths(Object data, String field) {
+        int raw = value(data, field);
+        return value(data, "pressureUnit") == 0 && raw >= 5 && raw <= 55 ? raw : -1;
+    }
+
+    private static String bar(int n) { return (n / 10) + "." + (n % 10); }
+
+    String tires(long now) {
+        if (!tireSeen) return null; // An older installation may only have dash.state.
+        if (!recent(now, tireTime, SAMPLE_MS)) return "胎压和原车目标未知，暂未收到有效新数据";
+        StringBuffer out = new StringBuffer(128);
+        boolean stored = true;
+        for (int i = 0; i < 4; i++) if (state[i] != 23) stored = false;
+        out.append(stored ? "胎压存值，非实时，单位巴。" : "原车胎压，单位巴。");
+        for (int i = 0; i < 4; i++) {
+            if (i > 0) out.append("；");
+            out.append(WHEELS[i]);
+            int s = state[i];
+            if (s == 2 || s == 3 || s == 4 || s == 22) out.append("原车警告，");
+            if (pressure[i] < 0 || !(s == 0 || s == 2 || s == 3 || s == 4 || s == 22 || s == 23)) {
+                out.append("未知");
+                continue;
+            }
+            if (!stored && s == 23) out.append("存值");
+            out.append(bar(pressure[i]));
+            if (target[i] < 0) out.append("，目标未知");
+            else {
+                int delta = pressure[i] - target[i];
+                out.append("，目标").append(bar(target[i]));
+                if (delta == 0) out.append("，相同");
+                else out.append(delta < 0 ? "，低" : "，高").append(bar(delta < 0 ? -delta : delta));
+            }
+        }
+        return out.toString();
+    }
+
+    String service(long now, boolean change, boolean check) {
+        return (change ? "机油保养" + oilChange.report(now) : "") + (change && check ? "；" : "")
+            + (check ? "整车检查" + inspection.report(now) : "");
+    }
+
+    String oil(long now) {
+        if (!recent(now, oilTime, SAMPLE_MS)) return "机油液位未知，暂未收到有效新数据";
+        // DSICarVehicleStates.OILLEVELWARNINGS_*. Only OILOK permits a
+        // normal scale reading. Never infer volume from temperature or refillVolume.
+        switch (warning) {
+        case 0: return "原车提示机油达到最低液位，请查看仪表";
+        case 1: return "原车提示机油不足，请查看仪表";
+        case 2: return "原车提示机油过多，请查看仪表";
+        case 3: return "机油液位未知，原车提示传感器异常";
+        case 4:
+            return "原车显示机油液位正常" + (bargraph && level >= 0 && level <= 8
+                ? "，原车刻度" + level + "，最高刻度8" : "，刻度未知");
+        case 5: return "原车提示检查机油，液位未知";
+        case 6: return "车辆倾斜，机油液位未知";
+        case 7: return "未达到热车测量条件，机油液位未知";
+        case 8: return "发动机运转中，机油液位未知";
+        case 11: return "机油液位未知，原车提示系统异常";
+        default: return "机油液位未知，请查看原车显示";
+        }
+    }
+}

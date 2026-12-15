@@ -6,6 +6,7 @@ import vwvc.MockDsiEnv;
 public final class MockCarVehicleStatesService implements DSICarVehicleStates {
     public void setNotification(int[] attrs, DSIListener l) {
         MockDsiEnv.vsSetCount++;
+        if (attrs != null && attrs.length == 1 && attrs[0] == ATTR_OILLEVELDATA) return;
         // 验证探针绝对不能订阅高频属性 ATTR_DYNAMICVEHICLEINFOHIGHFREQUENT(14)
         if (attrs != null) {
             for (int i = 0; i < attrs.length; i++) {
