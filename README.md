@@ -20,7 +20,9 @@
 
 **第一次装、增删功能、更新 Siri / 家庭控车或电脑工具**，下载 **完整 ZIP**，文件名以 `touareg-cn-carplay-mods-` 开头。不要选 GitHub 自动生成的 `Source code`。
 
-**已经装了 v22.1 或更新的无线控制台**，只更新发布说明列出的已装仪表、导航或控制台组件，可选 **OTA TAR**。把 `touareg-ota-*.tar` 原文件上传到「途锐中控 → 设置 → 无线升级 (OTA)」，旧版入口在「运维」。TAR 不包含 Siri / 家庭控车更新。
+**v22.1 起的无线控制台**可在「设置 → 无线升级 (OTA)」上传官方签名的 `touareg-ota-*.tar`，旧版入口在「运维」。v25.3 的 TAR 只更新已装的仪表、导航或控制台相关功能。
+
+**开发版预览，尚未发布。** 「设置 → 软件更新」由手机检查并下载，默认正式版。旧控制台先上传兼容包，停车手动重启后再检查。已装 Siri 和家庭控车的车可用扩展包一起更新。[查看步骤和恢复范围](docs/07-无线控制台与SSH开发.md)
 
 [**打开发布页，展开 Assets 下载**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [版本说明](docs/RELEASE_NOTES.md)
 

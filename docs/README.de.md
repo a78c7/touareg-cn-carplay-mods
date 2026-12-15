@@ -20,7 +20,9 @@ Konfigurator, Handyoberfläche, lokale Sprachbefehle und Kurzbefehle sind auf Ch
 
 **Vollständige ZIP-Datei** (`touareg-cn-carplay-mods-*.zip`) für die Erstinstallation, das Hinzufügen und Entfernen von Funktionen sowie Updates für Siri, Apple Home oder den Konfigurator. Die Archive unter `Source code` sind dafür ungeeignet.
 
-**OTA-Paket** (`touareg-ota-*.tar`) bei bereits installierter Handyoberfläche ab v22.1. Es aktualisiert nur die in den Versionshinweisen genannten, bereits installierten Komponenten für Instrumente, Navigation und Bedienoberfläche. Für Siri und Home brauchen Sie die ZIP-Datei. Laden Sie das TAR unverändert unter 设置 (Einstellungen) → 无线升级 (OTA) hoch. In älteren Versionen finden Sie die Funktion unter 运维.
+**Handyoberfläche ab v22.1** unterstützt signierte `touareg-ota-*.tar` unter 设置 (Einstellungen) → 无线升级 (OTA), bei älteren Versionen unter 运维. Die TAR-Datei für v25.3 aktualisiert nur installierte Komponenten für Instrumente, Navigation und Bedienoberfläche.
+
+**Vorschau, noch nicht veröffentlicht.** Unter 设置 → 软件更新 (Softwareupdate) sucht und lädt das Handy standardmäßig stabile Versionen. Bei älteren Versionen zuerst das Basispaket hochladen, im Stand manuell neu starten und erneut prüfen. Das erweiterte Paket aktualisiert auch bereits installierte Programme für Siri und Apple Home. [Update und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
 
 [**Zur Veröffentlichung und dort Assets öffnen**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Versionshinweise](RELEASE_NOTES.md)
 

@@ -20,7 +20,9 @@ The configurator, phone interface, local voice commands and shortcuts use Chines
 
 **Full ZIP** (`touareg-cn-carplay-mods-*.zip`) for first installation, adding or removing features, updating Siri or Apple Home, or getting the latest desktop tool. Skip GitHub’s `Source code` archives.
 
-**OTA TAR** (`touareg-ota-*.tar`) for an installed wireless console v22.1 or later. Updates only the installed cluster, navigation and console components listed in the release. Siri and Apple Home need the ZIP. Upload the intact TAR in 设置 (Settings) → 无线升级 (OTA), or 运维 on older versions.
+**Wireless console v22.1 or later** can upload a signed `touareg-ota-*.tar` under 设置 (Settings) → 无线升级 (OTA), or 运维 on older versions. The v25.3 TAR updates only installed cluster, navigation and console components.
+
+**Unreleased preview.** Under 设置 → 软件更新 (Software update), your phone checks and downloads stable updates by default. On older consoles, upload the base package first, restart manually while parked, then check again. The extended package can also update existing Siri and Apple Home programs. [Update and recovery guide in Chinese](07-无线控制台与SSH开发.md)
 
 [**Open Releases and expand Assets**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Release notes](RELEASE_NOTES.md)
 
