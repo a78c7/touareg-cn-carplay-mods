@@ -20,29 +20,13 @@ import org.dsi.ifc.base.DSIListener;
  *
  * 包含两项共享同一状态机的低速盲区联动（均在 safe_mode 下强制停用）：
  *   A. 低速转向联动（/mnt/app/eso/bin/apps/cluster/turn_360_on）：低速前进挡打转向灯自动拉起 360；
- *   B. 雷达近距红区联动（/mnt/app/eso/bin/apps/cluster/radar_360_on）：前进挡低速行进中（0.5..12 km/h）
- *      遇前/前侧 8 探头进入极近红区（PDCStatusLevel == 3 HARD 持续 >= 400ms）且蜂鸣器发声
- *      （DSIGeneralVehicleStates.AcousticParkingSystem == true）时自动拉起/升级原厂 360。
- *   C. 只读诊断探针（/tmp/radar360_probe）：即使 radar_360_on 关闭，也可临时开启全量雷达信号日志抓包。
+ *   B. 雷达联动：前进挡 0–12 km/h，前/前侧 8 探头有效告警且原车雷达发声；
+ *      HARD >= 100 ms 或任意有效告警 >= 150 ms，按 100 ms 节拍确认。
+ *   C. 只读诊断探针（/tmp/radar360_probe）按需订阅雷达信号。
  *
- * 安全设计要点：
- * 1. 基础订阅 DSICarParkingSystem（ATTR_PARKINGSYSTEMVIEWOPTIONS / ATTR_PARKINGPOPUPCONTENT /
- *    ATTR_VPSSYSTEMSTATE / ATTR_VPSVIDEOINFO / ATTR_PDCPLASYSTEMSTATE），仅当 vpsSystemState.state >= 1
- *    且支持 birdview 时上报 p360ok=1；雷达 16 探头属性与 DSIGeneralVehicleStates 仅在开启
- *    radar_360_on 或 /tmp/radar360_probe 时按需订阅，未开启时零额外总线回调开销；
- * 2. 转向灯 1.2s 去抖保持窗（全部基于 MonoTick）：跨越 400ms 灭灯间隔；需连续 >= 2 脉冲或持续 >= 600ms
- *    防轻触；忽略 highwayBlinkingState == true；双闪（blink >= 3 或 1s 内左右交替）锁定禁止 2s；
- * 3. 雷达近距红区 7 道防误触铁律：
- *    - 默认关闭，无 360 或无 PDC 车型自动跳过；
- *    - 必须在动才弹：仅前进挡（lever 4..13）且 0.5 <= speed <= 12 km/h（静止等红灯绝不弹，防电瓶车钻缝）；
- *    - 仅前 4 扇区 + 左右前侧 4 扇区共 8 探头精确匹配 level == 3 (HARD) 持续 >= 400ms（严格排除 11..15 故障/越界码）
- *      且 AcousticParkingSystem == true；
- *    - 拆分「影像已开」与「仅原厂 OPS 雷达条（popup 1/4/7）」：若原厂已弹 OPS 小条，调用原厂
- *      showParkingPopup(DisplayContent) 原地升级 360（800ms 内摄像头未亮自动补发 setPDCPLASystemState 兜底）；
- *    - 与转向 360 共享所有权（OWNER_TURN / OWNER_RADAR），R 挡或 PLA 自动泊车最高优先级立即放手绝不关闭；
- *    - 手关行程锁：用户手关雷达弹出的 360 后锁死，直到车速 >= 20 km/h 或满 60s 且红区脱离后才解锁；
- *    - 优雅退场：红区全消 >= 3s、车速 >= 15 km/h、静止 > 15s 或挂 P/N 挡退出；若原厂已自退则零写入，
- *      若从 OPS 小条升级且障碍仍在黄/橙区则退回 OPS 小条，绝不暴力掐死原厂雷达；
+ * 1. 仅设备能力确认、速度有效、前进挡、未折镜/开尾门且无 PLA 接管时允许开窗。
+ * 2. 转向灯 1.2s 保持窗，2 脉冲或亮灯 >= 200ms，忽略变道三闪与双闪。
+ * 3. 交给原厂自然退出；撤销过期的异步请求，绝不把 OPS 小条当作已看见雷达影像。
  * 4. 拉起与退出主通道（与实车 Dump5_lsd.jxe ASLPLATarget.activatePDC / StatePopupOnOps.activateVPS 一致，
  *    在 vwcn-svc 工作线程异步执行，绝不阻塞回调与 vwcn-io）：
  *    - 常规拉起：有 PDC+VPS 走 setPDCPLASystemState(new PDCPLASystemState(on, false, 0))，纯 VPS 走 setVPSSystemState(on)；
@@ -149,7 +133,8 @@ final class TurnAssist360 implements InvocationHandler {
     private static int stateChangeLogCnt;
 
     // 车辆与转向灯状态（受 LOCK 保护）
-    private static float curSpeed = Float.NaN;
+    private static int ownerGeneration;
+    private static volatile boolean plaUnknown;
     private static int curLever = Integer.MIN_VALUE;
     private static boolean curHwyBlink;
     private static int curBlinkVal;
@@ -246,7 +231,7 @@ final class TurnAssist360 implements InvocationHandler {
 
     /** 供 Rebind 判断是否应保护 Display 4 不强抢覆盖泊车界面（仅依据已实锤可靠信号，防未知 DTO 毒化）。 */
     static boolean isParkingActive() {
-        return ownedByUs || vpsActive || pdcActive || plaActive || apiParkingActive || disp0Has17;
+        return ownedByUs || vpsActive || popupVideoActive || pdcActive || plaActive || apiParkingActive || disp0Has17;
     }
 
     static boolean isForwardGear(int lever) {
@@ -270,35 +255,36 @@ final class TurnAssist360 implements InvocationHandler {
         probeEnabled = !safe && new File(RADAR_PROBE_TMP).exists();
     }
 
-    /** 由 Dash 高频回调喂入实时车速（km/h）。 */
-    static void onSpeed(float speedKmh) {
-        synchronized (LOCK) {
-            curSpeed = speedKmh;
-        }
+    /** 只撤销本模块的动作，不对原厂发送任何关闭命令。 */
+    private static void releaseLocked() {
+        ownerGeneration++;
+        ownedByUs = false;
+        ownerSource = OWNER_NONE;
+        pendingReq = REQ_NONE;
+        pendingReason = "";
+        openedViaSilentVps = false;
+        seenParkingActiveAfterOpen = false;
+        radarUpgradedFromOps = radarUpgradeFallbackSent = false;
+        closeGuardActive = closeFallbackTried = false;
+    }
+
+    private static boolean mustYieldLocked() {
+        return !isForwardGear(curLever) || plaActive || plaUnknown;
     }
 
     /** 由 Dash 中频回调喂入转向灯脉冲（1=左, 2=右, >=3=双闪）、轻拨变道标志与换挡杆位置。 */
     static void onMidFrequent(int blink, boolean hwyBlink, int lever) {
         long now = MonoTick.nowMs();
         synchronized (LOCK) {
-            if (lever != Integer.MIN_VALUE) {
-                curLever = lever;
-                // 切入 R 挡：立即释放所有权且绝不调用关闭，完全保护原厂倒车影像
-                if (lever == 2) {
-                    closeGuardActive = false;
-                    closeFallbackTried = false;
-                    if (pendingReq != REQ_NONE) {
-                        pendingReq = REQ_NONE;
-                    }
-                    if (ownedByUs) {
-                        ownedByUs = false;
-                        ownerSource = OWNER_NONE;
-                        openedViaSilentVps = false;
-                        radarUpgradedFromOps = false;
-                        radarUpgradeFallbackSent = false;
-                        Log.log("turn360: shifted to R -> released ownership (no close)");
-                    }
-                }
+            curLever = lever;
+            if (!isForwardGear(lever)) {
+                if (ownedByUs || pendingReq != REQ_NONE || closeGuardActive)
+                    Log.log("turn360: non-forward or unknown gear -> yield without close");
+                releaseLocked();
+                resetTurnLocked();
+                curBlinkVal = 0;
+                radarHardSinceMs = radarCloseSinceMs = 0L;
+                return;
             }
             curHwyBlink = hwyBlink;
             if (hwyBlink) {
@@ -406,6 +392,7 @@ final class TurnAssist360 implements InvocationHandler {
     static void tick100ms(long now) {
         boolean notifySvc = false;
         synchronized (LOCK) {
+            float curSpeed = Dash.currentSpeed();
             boolean nativeOn = isNativeParkingActiveLocked();
             boolean nativeVideoOn = isNativeVideoActiveLocked();
             boolean nativeOpsOnly = isNativeOpsOnlyLocked();
@@ -457,11 +444,19 @@ final class TurnAssist360 implements InvocationHandler {
 
             // 3. 关闭兜底守卫（仅在热关开关/safe_mode 清理发 REQ_CLOSE 后监控）：
             //    实车确认 MH2p 正常退出后 Display 0 常驻 [16]，仅依据 pdc/vps/d17 判定是否卡死
+            if (mustYieldLocked()) {
+                if (ownedByUs || pendingReq != REQ_NONE || closeGuardActive) releaseLocked();
+                radarHardSinceMs = radarCloseSinceMs = 0L;
+                return;
+            }
+            // 未实际发出的开启请求不能继承此刻刚出现的原厂画面，更不能在热关时关闭它。
+            if ((pendingReq == REQ_OPEN || pendingReq == REQ_RADAR_UPGRADE)
+                && !allowAction(ownerGeneration, pendingReq)) {
+                releaseLocked();
+                return;
+            }
             if (closeGuardActive) {
-                if (curLever == 2 || plaActive) {
-                    closeGuardActive = false;
-                    closeFallbackTried = false;
-                } else if (!pdcActive && !vpsActive && !disp0Has17) {
+                if (!pdcActive && !vpsActive && !disp0Has17) {
                     closeGuardActive = false;
                     closeFallbackTried = false;
                 } else if ((now - closedAtMs) >= CLOSE_GUARD_MS) {
@@ -495,15 +490,8 @@ final class TurnAssist360 implements InvocationHandler {
                     seenParkingActiveAfterOpen = true;
                 }
 
-                // 护栏 1：R 挡或原厂自动泊车(PLA)最高优先级保护：立即放手绝不关闭
-                if (curLever == 2 || plaActive) {
-                    ownedByUs = false;
-                    ownerSource = OWNER_NONE;
-                    openedViaSilentVps = false;
-                    radarUpgradedFromOps = false;
-                    radarUpgradeFallbackSent = false;
-                    Log.log("turn360: " + (curLever == 2 ? "R gear" : "PLA") + " active -> releasing ownership without close");
-                } else if (ownerSource == OWNER_RADAR && radarUpgradedFromOps && !radarUpgradeFallbackSent
+                // 护栏 1 已在关闭守卫前统一处理。
+                if (ownerSource == OWNER_RADAR && radarUpgradedFromOps && !radarUpgradeFallbackSent
                     && !nativeVideoOn && pendingReq == REQ_NONE
                     && (now - openedAtMs) >= RADAR_UPGRADE_VERIFY_MS) {
                     // 护栏 2：从 OPS 雷达条发 showParkingPopup 800ms 后摄像头未亮，补发 setPDCPLASystemState 兜底唤醒
@@ -569,16 +557,21 @@ final class TurnAssist360 implements InvocationHandler {
                 } else if (ownerSource == OWNER_TURN) {
                     // 转向灯已灭但前雷达正处于近距触发期：无缝交棒给雷达持有，确保手关锁语义精准衔接
                     if (activeDir == 0 && radarEnabled && radarHardConfirmed && !radarManualDismissLock
-                        && !Float.isNaN(curSpeed) && curSpeed < RADAR_EXIT_SPEED && isForwardGear(curLever)) {
-                        ownerSource = OWNER_RADAR;
-                        radarUpgradedFromOps = false;
-                        radarUpgradeFallbackSent = true;
-                        Log.log("radar360: handoff from turn360 (hard front obstacle active)");
+                        && pendingReq == REQ_NONE && !Float.isNaN(curSpeed) && curSpeed < RADAR_EXIT_SPEED) {
+                        if (nativeVideoOn) {
+                            ownerSource = OWNER_RADAR;
+                            radarUpgradedFromOps = false;
+                            radarUpgradeFallbackSent = true;
+                            seenParkingActiveAfterOpen = true;
+                            Log.log("radar360: handoff from turn360 (video confirmed)");
+                        } else {
+                            // 原车可能只开了 OPS。下个节拍重新按雷达条件申请升级，不能继承“手关影像”资格。
+                            releaseLocked();
+                        }
                     } else if (!cfgEnabled || trippedThisBoot) {
                         // 仅在热关开关 / safe_mode / 熔断时主动清理，正常行驶交由原厂自然退出
                         ownedByUs = false;
                         ownerSource = OWNER_NONE;
-                        openedViaSilentVps = false;
                         cooldownUntilMs = now + NORMAL_COOL_MS;
                         if (!nativeOn) {
                             Log.log("turn360: exit (disabled) native already off -> no close");
@@ -596,7 +589,6 @@ final class TurnAssist360 implements InvocationHandler {
                     if (!radarEnabled || trippedThisBoot) {
                         ownedByUs = false;
                         ownerSource = OWNER_NONE;
-                        openedViaSilentVps = false;
                         radarUpgradedFromOps = false;
                         radarUpgradeFallbackSent = false;
                         cooldownUntilMs = now + NORMAL_COOL_MS;
@@ -628,6 +620,8 @@ final class TurnAssist360 implements InvocationHandler {
                     && !Float.isNaN(curSpeed) && curSpeed >= 0f && curSpeed <= TRIGGER_MAX_SPEED
                     && !speedToHigh && !extMirrorFolded && !trunkOpen
                     && isForwardGear(curLever)) {
+                    ownerGeneration++;
+                    openedViaSilentVps = false;
                     ownedByUs = true;
                     ownerSource = OWNER_TURN;
                     openedAtMs = now;
@@ -648,6 +642,8 @@ final class TurnAssist360 implements InvocationHandler {
                     && !speedToHigh && !extMirrorFolded && !trunkOpen
                     && isForwardGear(curLever)) {
                     // 5B. 前/前侧雷达报警发声触发 360（前进挡 0-12km/h + ac=1 + 前/前侧有效告警）
+                    ownerGeneration++;
+                    openedViaSilentVps = false;
                     ownedByUs = true;
                     ownerSource = OWNER_RADAR;
                     openedAtMs = now;
@@ -734,87 +730,95 @@ final class TurnAssist360 implements InvocationHandler {
             Rebind.ensureDsiWatcher();
         }
         // 当处于持有态或开启任一联动时，每 500ms 查询一次 isParkingActivated() 精准同步原厂泊车态
-        if ((ownedByUs || cfgEnabled || radarEnabled) && (now - lastApiPollMs) >= 500L) {
+        if ((ownedByUs || cfgEnabled || radarEnabled || apiParkingActive) && (now - lastApiPollMs) >= 500L) {
             lastApiPollMs = now;
             pollApiParkingState();
         }
         executePendingAction();
     }
 
-    /** 立即执行 vwcn-svc 被唤醒后的挂起动作（无等待延迟）。 */
+    // 服务线程可能被其它 DSI 调用占住。每次真正发指令前重读当前条件，
+    // 旧周期的结果也不得清理后来的一次申请。LOCK 不跨原厂服务调用。
+    private static boolean allowAction(int generation, int req) {
+        synchronized (LOCK) {
+            if (generation != ownerGeneration || mustYieldLocked()) return false;
+            if (req == REQ_CLOSE || req == REQ_HIDE_FALLBACK)
+                return closeGuardActive && !ownedByUs && (pdcActive || vpsActive || disp0Has17 || popupVideoActive);
+            float speed = Dash.currentSpeed();
+            long now = MonoTick.nowMs();
+            if (!ownedByUs || trippedThisBoot || p360Ok != 1 || Float.isNaN(speed)
+                || speedToHigh || extMirrorFolded || trunkOpen || isNativeVideoActiveLocked()
+                || now - openedAtMs >= OPEN_FAIL_RELEASE_MS) return false;
+            if (ownerSource == OWNER_TURN) {
+                return req == REQ_OPEN && cfgEnabled && !manualDismissLock && !isNativeParkingActiveLocked()
+                    && speed <= TRIGGER_MAX_SPEED && activeDir != 0 && !curHwyBlink
+                    && now >= hazardLockUntilMs && now - lastPulseAtMs <= HOLD_MS;
+            }
+            if (ownerSource != OWNER_RADAR || !radarEnabled || !pdcAvailable || radarManualDismissLock
+                || speed > RADAR_MAX_SPEED || !acousticParkingActive || !isFrontOrFrontSideAnyWarnLocked())
+                return false;
+            return req != REQ_RADAR_UPGRADE || isNativeOpsOnlyLocked();
+        }
+    }
+
     static void executePendingAction() {
-        int req;
+        int req, generation;
         String reason;
         synchronized (LOCK) {
             req = pendingReq;
+            if (req == REQ_NONE) return;
+            generation = ownerGeneration;
             reason = pendingReason;
             pendingReq = REQ_NONE;
             pendingReason = "";
         }
-        if (req == REQ_NONE) return;
-        if (req == REQ_OPEN) {
-            boolean wantSilent = new File(SILENT_TMP).exists();
-            boolean useSilent = wantSilent && mSetVpsState != null;
-            boolean ok = setParkingActive(true, useSilent);
-            openedViaSilentVps = (useSilent && ok);
-            String via = useSilent ? "silentVpsExp" : (pdcAvailable ? "pdcPla" : "vpsOnly");
-            Log.log("turn360: OPEN (" + reason + ") via=" + via + " ok=" + ok);
-            if (!ok) {
-                synchronized (LOCK) {
-                    ownedByUs = false;
-                    ownerSource = OWNER_NONE;
-                    cooldownUntilMs = MonoTick.nowMs() + NORMAL_COOL_MS;
-                }
+        if (!allowAction(generation, req)) {
+            synchronized (LOCK) {
+                if (generation == ownerGeneration) releaseLocked();
             }
-        } else if (req == REQ_RADAR_UPGRADE) {
-            int popupCode = resolveOpsUpgradePopupCode();
-            boolean ok = showParkingPopup(popupCode, VPSSCREEN_SPLITSCREEN, VPSCURRENTVIEW_FRONTVIEW, VPSMODE_LASTMODE, 0);
-            Log.log("radar360: UPGRADE (" + reason + ") showParkingPopup(" + popupCode + ",2,2,15,0) ok=" + ok);
+            Log.log("turn360: cancelled stale action (" + reason + ")");
+            return;
+        }
+        if (req == REQ_CLOSE) {
+            boolean silent = openedViaSilentVps && !pdcActive && mSetVpsState != null;
+            openedViaSilentVps = false;
+            boolean ok = setParkingActive(false, silent, generation, req);
+            Log.log("turn360: CLOSE (" + reason + ") silent=" + silent + " ok=" + ok);
+            return;
+        }
+        if (req == REQ_HIDE_FALLBACK) {
+            tryHideParkingFallback(generation);
+            return;
+        }
+
+        boolean silent = req == REQ_OPEN && new File(SILENT_TMP).exists() && mSetVpsState != null;
+        boolean directFallback = false;
+        boolean ok;
+        if (req == REQ_RADAR_UPGRADE) {
+            int code = resolveOpsUpgradePopupCode();
+            ok = showParkingPopup(code, VPSSCREEN_SPLITSCREEN, VPSCURRENTVIEW_FRONTVIEW,
+                                  VPSMODE_LASTMODE, 0, generation);
             if (!ok) {
-                // showParkingPopup 反射调用失败则立即回退 setParkingActive(true)
-                boolean fb = setParkingActive(true);
-                Log.log("radar360: UPGRADE direct-fallback setParkingActive(true) ok=" + fb);
-                synchronized (LOCK) {
+                directFallback = true;
+                ok = setParkingActive(true, false, generation, req);
+            }
+        } else {
+            ok = setParkingActive(true, silent, generation, req);
+        }
+        Log.log("turn360: OPEN (" + reason + ") req=" + req + " silent=" + silent
+            + " directFallback=" + directFallback + " ok=" + ok);
+        synchronized (LOCK) {
+            if (generation != ownerGeneration || !ownedByUs) return;
+            if (!ok) {
+                releaseLocked();
+                cooldownUntilMs = MonoTick.nowMs() + NORMAL_COOL_MS;
+            } else {
+                openedViaSilentVps = silent;
+                if (directFallback) {
                     radarUpgradedFromOps = false;
                     radarUpgradeFallbackSent = true;
-                    if (!fb) {
-                        ownedByUs = false;
-                        ownerSource = OWNER_NONE;
-                        cooldownUntilMs = MonoTick.nowMs() + NORMAL_COOL_MS;
-                    }
                 }
             }
-        } else if (req == REQ_RADAR_FALLBACK_OPEN) {
-            boolean ok = setParkingActive(true);
-            Log.log("radar360: UPGRADE_FALLBACK (" + reason + ") setParkingActive(true) ok=" + ok);
-            if (!ok) {
-                synchronized (LOCK) {
-                    ownedByUs = false;
-                    ownerSource = OWNER_NONE;
-                    cooldownUntilMs = MonoTick.nowMs() + NORMAL_COOL_MS;
-                }
-            }
-        } else if (req == REQ_CLOSE) {
-            // 二次确认此时未切入 R 挡且未激活 PLA，严防竞态误关倒车影像/自动泊车
-            synchronized (LOCK) {
-                if (curLever == 2 || plaActive) {
-                    Log.log("turn360: CLOSE aborted (" + (curLever == 2 ? "R gear" : "PLA") + " active)");
-                    return;
-                }
-            }
-            boolean useSilentClose = openedViaSilentVps && !pdcActive && mSetVpsState != null;
-            openedViaSilentVps = false;
-            boolean ok = setParkingActive(false, useSilentClose);
-            String via = useSilentClose ? "silentVpsExp" : (pdcAvailable ? "pdcPla" : "vpsOnly");
-            Log.log("turn360: CLOSE (" + reason + ") via=" + via + " ok=" + ok);
-        } else if (req == REQ_HIDE_FALLBACK) {
-            synchronized (LOCK) {
-                if (curLever == 2 || plaActive) {
-                    Log.log("turn360: HIDE_FALLBACK aborted (" + (curLever == 2 ? "R gear" : "PLA") + " active)");
-                    return;
-                }
-            }
-            tryHideParkingFallback();
         }
     }
 
@@ -1160,7 +1164,7 @@ final class TurnAssist360 implements InvocationHandler {
     }
 
     /** 构造 DisplayContent 并调用 DSICarParkingSystem.showParkingPopup(DisplayContent)。 */
-    private static boolean showParkingPopup(int popup, int screen, int view, int mode, int bowl) {
+    private static boolean showParkingPopup(int popup, int screen, int view, int mode, int bowl, int generation) {
         if (dsiSvc == null || mShowParkingPopup == null || clsDisplayContent == null) {
             return false;
         }
@@ -1180,7 +1184,7 @@ final class TurnAssist360 implements InvocationHandler {
                     new Integer(mode), new Integer(bowl)
                 });
             }
-            if (dc == null) return false;
+            if (dc == null || !allowAction(generation, REQ_RADAR_UPGRADE)) return false;
             mShowParkingPopup.invoke(dsiSvc, new Object[] { dc });
             return true;
         } catch (Throwable t) {
@@ -1238,6 +1242,7 @@ final class TurnAssist360 implements InvocationHandler {
             if (!important && (now - lastRadarDiagLogMs) < RADAR_DIAG_THROTTLE_MS) {
                 return;
             }
+            float curSpeed = Dash.currentSpeed();
             lastRadarDiagLogMs = now;
             StringBuffer sb = new StringBuffer(180);
             sb.append("radar360-diag[").append(tag).append("]: F=")
@@ -1259,13 +1264,8 @@ final class TurnAssist360 implements InvocationHandler {
         if (line != null) Log.log(line);
     }
 
-    /** 直接经 DSICarParkingSystem 拉起或关闭 360 泊车（默认有 PDC 走 setPDCPLASystemState，纯 VPS 走 setVPSSystemState）。 */
-    private static boolean setParkingActive(boolean activate) {
-        return setParkingActive(activate, false);
-    }
-
     /** preferVps=true 仅由 /tmp/turn360_silent 实车实验开关触发，用于测试有 PDC 车型纯 VPS 能否静音拉起 360。 */
-    private static boolean setParkingActive(boolean activate, boolean preferVps) {
+    private static boolean setParkingActive(boolean activate, boolean preferVps, int generation, int req) {
         if (dsiSvc == null) {
             Log.log("turn360: setParkingActive(" + activate + ") dsiSvc null");
             return false;
@@ -1275,6 +1275,7 @@ final class TurnAssist360 implements InvocationHandler {
         }
         try {
             if (preferVps && mSetVpsState != null) {
+                if (!allowAction(generation, req)) return false;
                 mSetVpsState.invoke(dsiSvc, new Object[] { activate ? Boolean.TRUE : Boolean.FALSE });
                 return true;
             }
@@ -1284,10 +1285,12 @@ final class TurnAssist360 implements InvocationHandler {
                     Boolean.FALSE,
                     new Integer(0)
                 });
+                if (!allowAction(generation, req)) return false;
                 mSetPdcPla.invoke(dsiSvc, new Object[] { st });
                 return true;
             }
             if (mSetVpsState != null) {
+                if (!allowAction(generation, req)) return false;
                 mSetVpsState.invoke(dsiSvc, new Object[] { activate ? Boolean.TRUE : Boolean.FALSE });
                 return true;
             }
@@ -1299,13 +1302,14 @@ final class TurnAssist360 implements InvocationHandler {
         }
     }
 
-    private static boolean triggerParking(boolean activate) {
+    private static boolean triggerParking(boolean activate, int generation) {
         ensureParkingApi();
         if (parkingActSvc == null || mTriggerParking == null) {
             Log.log("turn360: triggerParking(" + activate + ") unavailable");
             return false;
         }
         try {
+            if (!allowAction(generation, REQ_HIDE_FALLBACK)) return false;
             mTriggerParking.invoke(parkingActSvc, new Object[] { activate ? Boolean.TRUE : Boolean.FALSE });
             return true;
         } catch (Throwable t) {
@@ -1315,8 +1319,8 @@ final class TurnAssist360 implements InvocationHandler {
     }
 
     /** 泊车关闭卡死兜底：先尝试 triggerParking(false) 走原厂 deactivateParking，再尝试 ScreenAreaParkingContentManager.hide()。 */
-    private static void tryHideParkingFallback() {
-        if (triggerParking(false)) {
+    private static void tryHideParkingFallback(int generation) {
+        if (triggerParking(false, generation)) {
             Log.log("turn360: fallback triggerParking(false) invoked");
         }
         String[] candidates = new String[] {
@@ -1335,6 +1339,7 @@ final class TurnAssist360 implements InvocationHandler {
                 }
                 Method mHide = Reflect.findPublicMethod(c, "hide", new Class[0]);
                 if (mHide != null && (Modifier.isStatic(mHide.getModifiers()) || inst != null)) {
+                    if (!allowAction(generation, REQ_HIDE_FALLBACK)) return;
                     mHide.invoke(Modifier.isStatic(mHide.getModifiers()) ? null : inst, new Object[0]);
                     Log.log("turn360: fallback " + candidates[i] + ".hide() invoked");
                     return;
@@ -1434,8 +1439,20 @@ final class TurnAssist360 implements InvocationHandler {
                         popupVideoActive = false;
                         popupOpsOnlyActive = false;
                         lastPopupCode = POPUP_NONE;
-                    } else if ("updatePDCPLASystemState".equals(name)) { pdcActive = false; plaActive = false; }
-                    else if ("updateAcousticParkingSystem".equals(name)) acousticParkingActive = false;
+                    } else if ("updatePDCPLASystemState".equals(name)) {
+                        synchronized (LOCK) {
+                            plaUnknown = true;
+                            releaseLocked();
+                        }
+                    } else if ("updateAcousticParkingSystem".equals(name)) acousticParkingActive = false;
+                    else if ("updatePDCStatusLevelFront".equals(name) || "updatePDCStatusLevelLeft".equals(name)
+                        || "updatePDCStatusLevelRight".equals(name)) {
+                        synchronized (LOCK) {
+                            int[] levels = name.endsWith("Front") ? frontLvl : name.endsWith("Left") ? leftLvl : rightLvl;
+                            for (int i = 0; i < levels.length; i++) levels[i] = 0;
+                            radarHardSinceMs = radarCloseSinceMs = 0L;
+                        }
+                    }
                 } else {
                     if ("updateParkingSystemViewOptions".equals(name) && args[0] != null) {
                         Object vo = args[0];
@@ -1469,14 +1486,13 @@ final class TurnAssist360 implements InvocationHandler {
                         Object stObj = args[0];
                         boolean prevPdc = pdcActive;
                         boolean prevPla = plaActive;
-                        if (stObj != null) {
-                            int pSt = Reflect.readFlag(stObj, "pdcSystemState");
-                            int plSt = Reflect.readFlag(stObj, "plaSystemState");
+                        int pSt = Reflect.readFlag(stObj, "pdcSystemState");
+                        int plSt = Reflect.readFlag(stObj, "plaSystemState");
+                        synchronized (LOCK) {
                             if (pSt >= 0) pdcActive = (pSt == 1);
                             if (plSt >= 0) plaActive = (plSt == 1);
-                        } else {
-                            pdcActive = false;
-                            plaActive = false;
+                            plaUnknown = plSt < 0;
+                            if (plaActive || plaUnknown) releaseLocked();
                         }
                         if (!pdcStateLogged || (cfgEnabled && (pdcActive != prevPdc || plaActive != prevPla) && stateChangeLogCnt < 20)) {
                             pdcStateLogged = true;

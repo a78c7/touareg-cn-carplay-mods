@@ -22,6 +22,12 @@ final class VoiceParser {
         }
 
         String norm = normalize(rawInput);
+        // 先看完整口述。若在 dispatchClause 中才识别末尾的问号或否定词，前半句可能已经写车。
+        String intent = replaceAll(replaceAll(replaceAll(norm, " ", ""), "　", ""), "\n", "");
+        if (containsAny(intent, QUERY_MARKERS)) {
+            return answerReadOnly(intent, ctrl);
+        }
+        if (containsAny(intent, NEGATION_MARKERS)) return NO_ACTION;
         Vector clauses = splitClauses(norm);
         Vector replies = new Vector();
 
@@ -61,6 +67,38 @@ final class VoiceParser {
             out.append((String) replies.elementAt(i));
         }
         return out.toString();
+    }
+
+    private static final String NO_ACTION = "未执行操作，请明确说出要打开、关闭或切换的功能";
+    private static final String[] NEGATION_MARKERS = {
+        "不", "别", "勿", "禁止", "无需", "免得", "取消", "算了", "没", "未", "停止操作"
+    };
+    private static final String[] QUERY_MARKERS = {
+        "?", "？", "吗", "嘛", "么", "呢", "是否", "是不是", "有没有", "能否", "可否", "如何", "为何",
+        "哪", "几度", "几档", "几挡", "几级", "多少", "查", "状态", "确认", "告诉我", "看看", "看下", "看一下",
+        "开没", "关没", "了没", "在没", "有没", "没关", "未关", "忘关", "开着", "关着", "当前", "现在是",
+        "问", "想知道", "帮我看", "咋", "几种", "几速", "何时", "能不能", "可不可以", "会不会", "行不行", "好不好"
+    };
+
+    // 只调用读取与格式化方法。未知问题也不能落回命令分发器。混合问句整句不执行写入。
+    private static String answerReadOnly(String c, ClimateController ctrl) {
+        VehicleExtController ext = ctrl.getExtController();
+        if (ext != null && containsAny(c, OPENING_NOUNS)
+            && !containsAny(c, new String[] { "除雾", "加热", "吹" })) return ext.formatOpeningsReport(ctrl);
+        String report = telemetryReport(c, ext);
+        if (report != null) return report;
+        if (containsAny(c, new String[] { "空调", "风量", "风速", "座椅加热", "座椅通风", "除雾", "几度", "多少度" })) {
+            return ctrl.formatStatusSummary();
+        }
+        return "没听懂这个查询，未执行操作";
+    }
+
+    private static String telemetryReport(String c, VehicleExtController ext) {
+        if (ext == null) return null;
+        if (c.indexOf("胎压") >= 0) return ext.formatTireReport();
+        if (containsAny(c, new String[] { "油量", "剩多少油", "还有多少油", "续航" })) return ext.formatFuelReport();
+        if (containsAny(c, new String[] { "机油温", "冷却液", "水温", "波箱温", "变速箱温", "三温" })) return ext.formatThermalReport();
+        return null;
     }
 
     /* ======================== 1. 清洗、错字修正与中文数字规整 ======================== */
@@ -364,16 +402,8 @@ final class VoiceParser {
 
         // 0) 全车扩展控车与遥测查询（氛围灯/按摩/驾驶模式/空悬/启停/HUD/丹拿/尾门/胎压/油量/三温）
         if (ext != null) {
-            // 0.1 胎压 / 油量续航 / 三温查询
-            if (c.indexOf("胎压") >= 0) {
-                return ext.formatTireReport();
-            }
-            if (containsAny(c, new String[] { "油量", "剩多少油", "还有多少油", "续航" })) {
-                return ext.formatFuelReport();
-            }
-            if (containsAny(c, new String[] { "机油温", "机油温度", "冷却液", "水温", "波箱温", "变速箱温", "三温" })) {
-                return ext.formatThermalReport();
-            }
+            String report = telemetryReport(c, ext);
+            if (report != null) return report;
 
             // 0.2 30 色氛围灯
             if (c.indexOf("氛围灯") >= 0) {
@@ -422,8 +452,13 @@ final class VoiceParser {
 
             // 0.4 自动启停
             if (c.indexOf("自动启停") >= 0 || c.indexOf("启停") >= 0) {
+                if (!off && !containsAny(c, new String[] { "打开", "开启", "启用", "恢复", "开自动启停" })) return NO_ACTION;
                 return ext.setStartStopDisabled(off);
             }
+
+            // 仅说出部件或模式名称不构成写入意图。
+            if (containsAny(c, new String[] { "悬架", "空悬", "底盘", "装卸模式", "装载模式" })
+                && !off && !containsAny(c, new String[] { "打开", "开启", "切换", "设为", "调到", "调至", "升高", "举升", "抬高", "调高", "升起", "调低", "降低", "降下", "恢复" })) return NO_ACTION;
 
             // 0.5 空气悬架举升与装卸模式（同时兼容“空气悬挂最高/最低、悬架/空悬/底盘”）
             if (containsAny(c, new String[] { "装卸模式", "装载模式" })
@@ -445,6 +480,7 @@ final class VoiceParser {
             if (containsAny(c, new String[] { "运动模式", "动态模式", "舒适模式", "经济模式", "标准模式", "越野模式", "雪地模式", "个性化模式", "驾驶模式" })
                 && c.indexOf("hud") < 0 && c.indexOf("抬头显示") < 0) {
                 if (off) return ext.setDriveMode("normal");
+                if (!containsAny(c, new String[] { "切", "换", "打开", "开启", "设为", "调到", "调至", "进入", "恢复", "下一个", "下个", "循环" })) return NO_ACTION;
                 if (c.indexOf("运动") >= 0 || c.indexOf("动态") >= 0) return ext.setDriveMode("sport");
                 if (c.indexOf("越野") >= 0) return ext.setDriveMode("offroad");
                 if (c.indexOf("雪地") >= 0) return ext.setDriveMode("snow");
@@ -776,7 +812,7 @@ final class VoiceParser {
     /* ======================== 4. 判定与数字提取纯字符串辅助 ======================== */
 
     private static boolean isOff(String c) {
-        if (containsAny(c, new String[] { "关闭", "关掉", "关了", "停掉", "停止", "别开", "不要", "取消", "关上", "退出" })) {
+        if (containsAny(c, new String[] { "关闭", "关掉", "关了", "停掉", "停止", "关上", "退出" })) {
             return true;
         }
         // 单独出现“关”字，且前面不是“开”（避开“开关”）

@@ -70,7 +70,8 @@ public final class Rebind implements Runnable {
     private static int ctxLogCnt;
     private static long lastCtxLogMono;
     private static int fallbackHoldCnt;
-    private static long lastProtectLogMono;
+    // 显示序列仅由 vwcn-rebind 消费。泊车期间用后到的渲染器目标替换旧目标。
+    private static volatile String deferredDisplay;
 
     static String applied = "";
     static String appliedToggle = "";
@@ -120,7 +121,26 @@ public final class Rebind implements Runnable {
 
     /** Display 4 安全保护：倒车 R 挡或 360 泊车活跃态时，严禁强抢仪表显示层。 */
     static boolean isDisplay4Protected() {
-        return Dash.isReverseGear() || TurnAssist360.isParkingActive();
+        return Dash.isGearProtected() || TurnAssist360.isParkingActive();
+    }
+
+    static boolean hasDeferredDisplay() {
+        return deferredDisplay != null;
+    }
+
+    private static boolean deferIfProtected(String seq) {
+        if (!isDisplay4Protected()) return false;
+        deferredDisplay = seq;
+        toggleRequested = false; // 新目标覆盖此前还未执行的切换
+        return true;
+    }
+
+    static boolean resumeDisplay() {
+        String seq = deferredDisplay;
+        if (seq == null || isDisplay4Protected()) return false;
+        deferredDisplay = null;
+        if (!rebind(seq)) deferredDisplay = seq;
+        return true;
     }
 
     private static boolean isActivePrefix(int[] actual, int[] target) {
@@ -162,11 +182,13 @@ public final class Rebind implements Runnable {
                                     Log.log("rebind: DSI display 4 watcher confirmed active " + list(ids));
                                 }
                                 int[] h = hold;
-                                if (h != null && !isActivePrefix(ids, h)) {
+                                if (h != null) {
                                     synchronized (RESTORE_LOCK) {
-                                        lastSeenCluster = list(ids);
-                                        restoreFromCtx = false;
-                                        restoreNeeded = true;
+                                        if (hold == h) {
+                                            restoreNeeded = !isActivePrefix(ids, h);
+                                            lastSeenCluster = restoreNeeded ? list(ids) : null;
+                                            restoreFromCtx = false;
+                                        }
                                     }
                                 }
                             }
@@ -255,6 +277,10 @@ public final class Rebind implements Runnable {
     }
 
     private static void applyToggle() {
+        if (isDisplay4Protected() || hasDeferredDisplay()) {
+            toggleRequested = true;
+            return;
+        }
         int[] sh = streamHold;
         if (sh == null) {
             Log.log("switch: aborted, stream ended");
@@ -335,6 +361,12 @@ public final class Rebind implements Runnable {
         try {
             DisplayManagementService s = (DisplayManagementService) ctx.getService(r);
             if (s == null) return false;
+            if (isDisplay4Protected()) {
+                synchronized (RESTORE_LOCK) {
+                    if (hold == ids) restoreNeeded = true;
+                }
+                return false;
+            }
             s.showDisplayables(CLUSTER_DISPLAY, ids);
             return true;
         } finally {
@@ -343,6 +375,10 @@ public final class Rebind implements Runnable {
     }
 
     static boolean rebind(String seq) {
+        // 断流/重建使上一条切换请求失效。延后的是整个显示序列，不能只跳过第一步。
+        if (seq.startsWith("unhold")) toggleRequested = false;
+        if (deferIfProtected(seq)) return true;
+        deferredDisplay = null;
         BundleContext ctx = bctx;
         if (ctx == null) {
             Log.log("rebind: no BundleContext");
@@ -373,6 +409,7 @@ public final class Rebind implements Runnable {
             for (int i = 0; i < groups.size() && !stop; i++) {
                 String g = ((String) groups.elementAt(i)).trim();
                 if (g.length() == 0 || g.startsWith("#")) continue;
+                if (deferIfProtected(seq)) return true;
                 if (g.startsWith("vis")) {
                     try {
                         callMvc(g.equals("vis1") ? "setMapViewerClusterVisible" : "setMapViewerClusterInvisible");
@@ -416,6 +453,7 @@ public final class Rebind implements Runnable {
                         restoreFromCtx = false;
                     }
                     lastAssertMono = MonoTick.nowMs();
+                    if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, hold);
                     Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(hold));
                     Thread.sleep(400L);
@@ -437,6 +475,7 @@ public final class Rebind implements Runnable {
                         restoreFromCtx = false;
                     }
                     lastAssertMono = MonoTick.nowMs();
+                    if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, new int[] { DISP });
                     Thread.sleep(150L);
                     if (!userNative || streamHold == null) {
@@ -444,6 +483,7 @@ public final class Rebind implements Runnable {
                         return true;
                     }
                     lastAssertMono = MonoTick.nowMs();
+                    if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, hold);
                     Log.log("rebind: nativeoverlay display " + CLUSTER_DISPLAY + " -> " + list(hold)
                         + " (streamHold=" + list(streamHold) + ")");
@@ -461,6 +501,7 @@ public final class Rebind implements Runnable {
                         restoreNeeded = false;
                         restoreFromCtx = false;
                     }
+                    if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, new int[] { DISP });
                     Log.log("rebind: nativeunoverlay -> [33] (streamHold=" + list(streamHold) + ")");
                     Thread.sleep(300L);
@@ -479,6 +520,7 @@ public final class Rebind implements Runnable {
                         restoreFromCtx = false;
                     }
                     lastAssertMono = MonoTick.nowMs();
+                    if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, hold);
                     Log.log("rebind: overlay display " + CLUSTER_DISPLAY + " -> " + list(hold));
                     Thread.sleep(400L);
@@ -502,6 +544,7 @@ public final class Rebind implements Runnable {
                     continue;
                 }
                 int[] ids = parse(g);
+                if (deferIfProtected(seq)) return true;
                 s.showDisplayables(CLUSTER_DISPLAY, ids);
                 Log.log("rebind: display " + CLUSTER_DISPLAY + " -> " + list(ids));
                 Thread.sleep(400L);
@@ -540,6 +583,7 @@ public final class Rebind implements Runnable {
         }
         long lastPollMono = 0L;
         long lastHoldMono = 0L;
+        boolean wasProtected = false;
         String failedQ = null;
         long nextTryMono = 0L;
         while (!stop) {
@@ -547,13 +591,8 @@ public final class Rebind implements Runnable {
                 Thread.sleep(100L);
                 long now = MonoTick.nowMs();
                 pollToggleFile(TOGGLE_FILE);
-                if (toggleRequested) {
-                    toggleRequested = false;
-                    applyToggle();
-                    lastHoldMono = MonoTick.nowMs();
-                    continue;
-                }
-                if ((now - lastPollMono) >= 1000L) {
+                boolean protectedNow = isDisplay4Protected();
+                if ((wasProtected && !protectedNow) || (now - lastPollMono) >= 1000L) {
                     lastPollMono = now;
                     String q = f.exists() ? readRaw(f) : "";
                     if (q.length() > 0 && !q.equals(applied)) {
@@ -571,6 +610,22 @@ public final class Rebind implements Runnable {
                             }
                         }
                     }
+                }
+                // 先读 clusterd 最新目标，再恢复。保护期间保留 restoreNeeded 直到收到在位通知或重新显示。
+                wasProtected = isDisplay4Protected();
+                if (wasProtected) continue;
+                if (hasDeferredDisplay()) {
+                    if (now >= nextTryMono && resumeDisplay()) {
+                        lastHoldMono = MonoTick.nowMs();
+                        if (hasDeferredDisplay()) nextTryMono = now + 2000L;
+                    }
+                    continue;
+                }
+                if (toggleRequested) {
+                    toggleRequested = false;
+                    applyToggle();
+                    lastHoldMono = MonoTick.nowMs();
+                    continue;
                 }
                 int[] h = hold;
                 if (h != null) {
@@ -595,15 +650,6 @@ public final class Rebind implements Runnable {
                         }
                     }
                     if (doRestore) {
-                        // Display 4 安全上下文保护：R 挡或 360 泊车活跃态绝不强抢覆盖
-                        if (isDisplay4Protected()) {
-                            lastCtxCheckMono = now;
-                            if ((now - lastProtectLogMono) >= 5000L) {
-                                lastProtectLogMono = now;
-                                Log.log("rebind: yielding display 4 (R gear or 360 parking active, prev=" + prev + ")");
-                            }
-                            continue;
-                        }
                         if (fromCtx) {
                             // 对未知 activeContext 谨慎让位：记录日志并由后续 showDisplayablesResult 确认是否真被切走
                             lastCtxCheckMono = now;

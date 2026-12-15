@@ -761,6 +761,8 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
     t->p360ok = -1;
     t->incok = -1;
     if (!buf || !buf[0]) return;
+    int seen_spd = 0;
+    double real = -1.0;
     const char *s = buf;
     while (*s) {
         while (*s == ' ' || *s == '\n' || *s == '\r' || *s == '\t') s++;
@@ -768,14 +770,24 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
         const char *eq = strchr(s, '=');
         if (!eq) break;
         size_t kl = (size_t)(eq - s);
-        if (kl == 3 && memcmp(s, "spd", 3) == 0) t->spd = strtod(eq + 1, NULL);
+        if ((kl == 3 && memcmp(s, "spd", 3) == 0) || (kl == 4 && memcmp(s, "rspd", 4) == 0)) {
+            /* A malformed, missing or duplicate sample must not parse as parked. */
+            char *end;
+            double v = strtod(eq + 1, &end);
+            if (!(eq[1] >= '0' && eq[1] <= '9' && v >= 0.0 && v <= 400.0 &&
+                  (*end == '\0' || isspace((unsigned char)*end)))) v = -1.0;
+            if (kl == 3) t->spd = (++seen_spd == 1) ? v : -1.0;
+            else if (v > real) real = v;
+        }
         else if (kl == 3 && memcmp(s, "odo", 3) == 0) t->odo = strtod(eq + 1, NULL);
         else if (kl == 3 && memcmp(s, "hdg", 3) == 0) t->hdg = strtod(eq + 1, NULL);
         else if (kl == 4 && memcmp(s, "ssok", 4) == 0) t->ssok = atoi(eq + 1) ? 1 : 0;
         else if (kl == 6 && memcmp(s, "p360ok", 6) == 0) t->p360ok = atoi(eq + 1) ? 1 : 0;
         else if (kl == 5 && memcmp(s, "incok", 5) == 0) t->incok = atoi(eq + 1) ? 1 : 0;
-        while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
+        while (*s && *s != ' ' && *s != '\n' && *s != '\r' && *s != '\t') s++;
     }
+    /* A moving wheel-speed sample may veto zero, never invent a parked reading. */
+    if (real > 0.0 && t->spd == 0.0) t->spd = real;
 }
 
 static void read_dash_state_ext(dash_tele_t *t) {
@@ -802,8 +814,25 @@ static int driving_lock_state(void) {
     return (spd > 3.0) ? 1 : 0;
 }
 
-static int is_driving_now(void) {
-    return (driving_lock_state() > 0);
+/* Standalone WiFi installs have no telemetry producer. Once installed,
+ * neither a stale heartbeat nor a client confirmation can override signal loss. */
+static int telemetry_expected(void) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/eso/hmi/lsd/jars/VWClusterNav_v6.jar", get_app_root());
+    return getenv("NETD_DASH_STATE_PATH") != NULL || g_dash_shm != NULL ||
+           file_exists(path) || file_exists(DASH_STATE_PATH);
+}
+
+static int settings_locked(void) {
+    int state = driving_lock_state();
+    return state > 0 || (state < 0 && telemetry_expected());
+}
+
+/* Flash and restart require actual zero, not the convenience UI's 3 km/h threshold. */
+static int maintenance_allowed(int confirmed) {
+    double speed;
+    read_dash_state(&speed, NULL);
+    return speed == 0.0 || (speed < 0.0 && confirmed && !telemetry_expected());
 }
 
 /* All shell invocations in touareg_netd use compile-time string literals only (no user input). */
@@ -3146,10 +3175,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         char xrw[64];
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
         if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
-        int dlock = driving_lock_state();
-        if (dlock > 0) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再升级"); return 0; }
-        if (dlock < 0 && !has_confirm_parked(req, hdr_end, query)) {
-            send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1）后再升级");
+        int confirmed = has_confirm_parked(req, hdr_end, query);
+        if (!maintenance_allowed(confirmed)) {
+            send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零");
             return 0;
         }
         if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return 0; }
@@ -3203,6 +3231,11 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             rc = ota_verify_tar_with_keys(app_root, tmp_tar,
                                           OTA_TRUSTED_PUBKEYS, OTA_PUBKEY_SLOT_COUNT,
                                           msg, sizeof(msg));
+            if (rc == 0 && !maintenance_allowed(confirmed)) {
+                unlink(tmp_tar);
+                send_json(cfd, 403, 0, "上传期间车速状态改变，已取消升级");
+                return 0;
+            }
             if (rc == 0) {
                 mount_app_rw();
                 rc = ota_apply_tar(app_root, tmp_tar, msg, sizeof(msg));
@@ -3221,7 +3254,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         char xrw[64];
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
         if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
-        if (is_driving_now()) { send_json(cfd, 403, 0, "车辆行驶中，请停车后再操作皮肤"); return 0; }
+        if (settings_locked()) { send_json(cfd, 403, 0, "车速未知或行驶中，暂停皮肤操作"); return 0; }
         if (clen == 0 || clen > THEME_MAX_BYTES) {
             send_json(cfd, 413, 0, "皮肤文件大小超限（需 1 B ～ 128 KB）");
             return 0;
@@ -3497,8 +3530,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
             return g_conn_keepalive;
         }
-        if (is_driving_now()) {
-            send_json(cfd, 403, 0, "车辆行驶中，请停车后再修改车机设置");
+        if (settings_locked()) {
+            send_json(cfd, 403, 0, "车速未知或行驶中，暂停修改车机设置");
             return g_conn_keepalive;
         }
         if (strcmp(target, "/api/dash") == 0) {
@@ -3679,8 +3712,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
         } else if (strcmp(target, "/api/ota/rollback") == 0) {
             g_conn_keepalive = 0;
-            if (driving_lock_state() < 0 && !has_confirm_parked(req, hdr_end, body)) {
-                send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1 或 confirm_parked=1）后再回滚");
+            if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
+                send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零后再回滚");
                 return 0;
             }
             const char *app_root = get_app_root();
@@ -3806,8 +3839,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
             } else if (strcmp(act, "reboot_hu") == 0) {
-                if (driving_lock_state() < 0 && !has_confirm_parked(req, hdr_end, body)) {
-                    send_json(cfd, 403, 0, "未检测到实时车速信号，请确认车辆已停稳（附带 X-Confirm-Parked: 1 或 confirm_parked=1）后再软重启车机");
+                if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
+                    send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零后再软重启车机");
                     return g_conn_keepalive;
                 }
                 g_conn_keepalive = 0;

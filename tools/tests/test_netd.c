@@ -543,6 +543,22 @@ static void test_http_security_and_routing(void) {
             assert(strstr(resp, "\"live\":true") != NULL);
             assert(strstr(resp, "rspd=12.0") != NULL);
         }
+        /* A fresh packet without a usable speed is not evidence of a stop. */
+        setenv("NETD_DASH_STATE_PATH", st_path, 1);
+        const char *bad[] = {"n=1", "spd=", "spd=NaN", "spd=0bad", "spd=0 spd=0", "rspd=0", "spd=-1"};
+        for (size_t k = 0; k < sizeof(bad)/sizeof(bad[0]); k++) {
+            dash_tele_t tele;
+            parse_dash_tele(bad[k], &tele);
+            assert(tele.spd < 0);
+        }
+        sf = fopen(st_path, "w"); assert(sf); fputs("n=301 spd=0.0\n", sf); fclose(sf);
+        assert(maintenance_allowed(0));
+        sf = fopen(st_path, "w"); assert(sf); fputs("n=302 pok=1\n", sf); fclose(sf);
+        assert(settings_locked() && !maintenance_allowed(1));
+        sf = fopen(st_path, "w"); assert(sf); fputs("n=303 spd=0 rspd=12\n", sf); fclose(sf);
+        assert(settings_locked() && !maintenance_allowed(1));
+        sf = fopen(st_path, "w"); assert(sf); fputs("n=304 spd=1\n", sf); fclose(sf);
+        assert(!maintenance_allowed(1));
         unsetenv("NETD_DASH_STATE_PATH");
     }
 

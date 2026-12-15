@@ -272,6 +272,22 @@ public final class VoiceClimateE2ETest {
             writeTextFile(tmpDash,
                 "n=10 spd=48.5 gm=4 gc=4 rpm=1650 oil=92 cool=90 gbt=76 cab=23.5 out=18 tank=68 rng=540 odo=41234.5 tpfl=2.5 tpfr=2.5 tprl=2.4 tprr=2.4 tpst=0\n");
 
+            // 全句只读意图必须先于任何写入判断，包括前段指令、感受调温与后置否定。
+            String[] readOnly = {
+                "现在是什么驾驶模式", "现在是运动模式吗", "自动启停关了吗", "启停有没有打开", "空气悬挂最高？",
+                "关闭自动启停?", "空调开了吗", "打开空调了没", "按摩开着吗", "查看HUD高度", "氛围灯亮度多少",
+                "我没让你打开空调", "不要打开座椅加热", "别关空调", "不 要 关 闭自动启停", "关闭自动启停，算了", "不要切换运动模式",
+                "我有点冷，空调开了吗", "切换越野模式，启停关了吗", "自动启停", "驾驶模式", "运动模式", "空气悬挂最低"
+            };
+            for (int ri = 0; ri < readOnly.length; ri++) {
+                MockDsiEnv.clearCalls();
+                String reply = VoiceParser.parseAndExecute(readOnly[ri], ctrl);
+                check("只读或歧义零写入 " + readOnly[ri], MockDsiEnv.callCount() == 0 && reply.length() > 0,
+                    reply + " " + MockDsiEnv.calls);
+            }
+            assertReply("空调问句只播状态", ctrl, "空调开了吗", "主驾", 0);
+            assertReply("未支持的查询不可切换模式", ctrl, "现在是运动模式吗", "未执行", 0);
+
             // 15.3 一句话多意图并发解析与执行（核心场景）
             java.io.File legacyToast = new java.io.File("/tmp/hud_toast.json");
             legacyToast.delete();
@@ -518,7 +534,7 @@ public final class VoiceClimateE2ETest {
             check("Voice query openings all closed",
                 closedQuery.indexOf("均已关闭") >= 0 && closedQuery.indexOf("未配备") < 0 && MockDsiEnv.callCount() == 0, closedQuery);
 
-            // P1-1 红队回归：组合查询不拆碎、无标点混排不吃调温、关闭后备箱/打开车门不答非所问、肯定式问句不漏判
+            // P1-1 红队回归：组合查询不拆碎、无标点混排保持只读、关闭后备箱/打开车门不答非所问、肯定式问句不漏判
             String comboQuery = VoiceParser.parseAndExecute("车窗、天窗、后备箱关了吗", ctrl);
             check("P1-1 combo query '车窗、天窗、后备箱关了吗' single clean reply",
                 comboQuery.indexOf("均已关闭") >= 0 && comboQuery.indexOf("未配备") < 0 && comboQuery.indexOf("，") < 0, comboQuery);
@@ -537,8 +553,8 @@ public final class VoiceClimateE2ETest {
                 closeBootRep + " | " + openDoorRep);
             MockDsiEnv.clearCalls();
             String noPunctMix = VoiceParser.parseAndExecute("主驾24度车窗关了吗", ctrl);
-            check("P1-1 no-punct '主驾24度车窗关了吗' executes temp AND openings query",
-                noPunctMix.indexOf("24度") >= 0 && noPunctMix.indexOf("均已关闭") >= 0 && MockDsiEnv.callCount() == 1, noPunctMix);
+            check("整句问句即使混入无标点调温也不写车",
+                noPunctMix.indexOf("均已关闭") >= 0 && MockDsiEnv.callCount() == 0, noPunctMix);
 
             // 模拟车窗未关 + 天窗未关（4 参 updateAirconPureAirExtended）& 后备箱未关（updateVPSVideoInfo）
             org.dsi.ifc.caraircondition.AirconPureAirSetup paSetup = new org.dsi.ifc.caraircondition.AirconPureAirSetup();
@@ -681,6 +697,11 @@ public final class VoiceClimateE2ETest {
                 tmpToggle.delete();
                 VehicleExtController.clusterTogglePath = tmpToggle.getAbsolutePath();
                 try {
+                    MockDsiEnv.clearCalls();
+                    String readOnlyMap = httpReq(port2, "POST", "/voice", "application/json",
+                        "{\"q\":\"切换仪表地图，自动启停关了吗\"}");
+                    check("HTTP 问句既不写切图文件也不调用 DSI",
+                        readOnlyMap.indexOf("未执行") >= 0 && !tmpToggle.exists() && MockDsiEnv.callCount() == 0, readOnlyMap);
                     String mapVoice = VoiceParser.parseAndExecute("切换仪表地图", ctrl);
                     check("Voice toggle cluster map writes trigger file",
                         mapVoice.indexOf("仪表地图切换指令") >= 0 && tmpToggle.exists() && readTextFile(tmpToggle).indexOf("1") >= 0,

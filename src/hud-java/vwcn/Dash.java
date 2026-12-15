@@ -60,7 +60,36 @@ public final class Dash {
     private Field fPower, fTorque, fRpm, fVehSpd, fPedal, fBrake, fSteer, fAx, fAy;
     private Field fReal, fYaw;
     private Field[] fWheel = new Field[0];
-    private Field fSpeedVal;
+    private Field fSpeedVal, fSpeedState;
+
+    // R3 属性 14 实测着车 8–10 Hz、熄火约 3 Hz。仅接受最近 2 秒的原始高频回调，
+    // 遥测心跳不能续期。墙钟只用于否决停顿/跳时，不能延长 MonoTick 期限。
+    static final long SPEED_TTL_MS = 2000L;
+    private static final class SpeedSample {
+        final float displayed, real;
+        final long tick, wall;
+        SpeedSample(float displayed, float real, long tick, long wall) {
+            this.displayed = displayed;
+            this.real = real;
+            this.tick = tick;
+            this.wall = wall;
+        }
+    }
+    private volatile SpeedSample speedSample;
+    private volatile boolean gearProtected;
+
+    private SpeedSample freshSpeed() {
+        SpeedSample v = speedSample;
+        if (v == null) return null;
+        long age = MonoTick.nowMs() - v.tick;
+        long elapsed = System.currentTimeMillis() - v.wall;
+        return age >= 0L && age < SPEED_TTL_MS && elapsed >= 0L && elapsed < SPEED_TTL_MS ? v : null;
+    }
+
+    static float currentSpeed() {
+        SpeedSample v = INSTANCE.freshSpeed();
+        return v == null ? Float.NaN : v.displayed;
+    }
 
     // 中频 DynamicVehicleInfoMidFrequent 首帧缓存 Field
     private boolean mfBound;
@@ -105,9 +134,9 @@ public final class Dash {
 
     private Dash() {}
 
-    /** 供 Rebind 判断当前是否处于倒挡（lever == 2），防止抢屏覆盖倒车提示。 */
-    static boolean isReverseGear() {
-        return INSTANCE.lever == 2;
+    /** 中频只在变化时推送；明确失效或挂 R 后，等新的有效非 R 挡再恢复仪表。 */
+    static boolean isGearProtected() {
+        return INSTANCE.gearProtected;
     }
 
     /** 探测无线控制台 touareg_netd 是否运行（不依赖 0700 权限的 wifi_dev 目录，Issue #32）。 */
@@ -170,7 +199,8 @@ public final class Dash {
             && (new File("/mnt/app/eso/bin/apps/cluster/offroad_auto").exists()
                 || new File("/tmp/offroad_auto").exists()
                 || new File("/tmp/offroad_force").exists());
-        boolean want = ((hasCluster && Rebind.hold != null) || overlayOn || offroadOn || hasNetd || logging
+        boolean showing = hasCluster && (Rebind.hold != null || Rebind.streamHold != null);
+        boolean want = (showing || Rebind.hasDeferredDisplay() || overlayOn || offroadOn || hasNetd || logging
             || TurnAssist360.isEnabled() || new File("/tmp/dash_on").exists())
             && !new File(OFF).exists();
         if (want && !subscribed) {
@@ -227,11 +257,23 @@ public final class Dash {
             }
         } catch (Throwable t) { Log.log("dash clear kombi: " + t); }
         try { ExtraDSI.unsubscribeAll(); } catch (Throwable t) { Log.log("dash clear extradsi: " + t); }
+        withdrawTelemetry();
+        Log.log("dash: unsubscribed");
+    }
+
+    // 与 vwcn-io 串行，防止退订前已排队的旧帧覆盖撤回帧。
+    private synchronized void withdrawTelemetry() {
         subscribed = false;
-        if (!UdpBridge.isShmPresent()) {
+        lastLine = "";
+        invalidateSpeed();
+        invalidateGear();
+        // SHM 路径主动撤回上一帧的速度/挡位，文件兼容路径直接撤下。
+        if (UdpBridge.isShmPresent()) {
+            long seq = ++n;
+            UdpBridge.sendDash(seq, "n=" + seq);
+        } else {
             new File(STATE).delete();
         }
-        Log.log("dash: unsubscribed");
     }
 
     private void updateEstGear() {
@@ -293,7 +335,8 @@ public final class Dash {
         return seenTq || (ExtraDSI.tqOpt != 0 && tqZeroTrips < 30);
     }
 
-    private void write(long nowMono) {
+    private synchronized void write(long nowMono) {
+        if (!subscribed) return;
         boolean pOk = powerAvailable();
         boolean tOk = torqueAvailable();
         StringBuffer b = new StringBuffer(680);
@@ -301,15 +344,23 @@ public final class Dash {
         if (pOk && !Float.isNaN(power)) b.append(" p=").append(round1(power));
         if (tOk && torque != Integer.MIN_VALUE) b.append(" tq=").append(torque);
         if (rpm != Integer.MIN_VALUE) b.append(" rpm=").append(rpm);
-        if (!Float.isNaN(speed)) b.append(" spd=").append(round1(speed));
-        if (!Float.isNaN(realSpeed) && realSpeed >= 0f && realSpeed <= 400f) b.append(" rspd=").append(round1(realSpeed));
+        SpeedSample sample = freshSpeed();
+        if (sample != null) {
+            if (!Float.isNaN(sample.displayed)) b.append(" spd=").append(round1(sample.displayed));
+            if (!Float.isNaN(sample.real)) b.append(" rspd=").append(round1(sample.real));
+        }
         if (!Float.isNaN(yaw) && yaw >= -360f && yaw <= 360f) b.append(" yaw=").append(round1(yaw));
         if (pedal != Integer.MIN_VALUE) b.append(" ped=").append(pedal);
         if (!Float.isNaN(brake)) b.append(" brk=").append(round1(brake));
         if (steer != Integer.MIN_VALUE) b.append(" str=").append(steer);
         if (!Float.isNaN(gxS)) b.append(" gx=").append(round2(gxS));
         if (!Float.isNaN(gyS)) b.append(" gy=").append(round2(gyS));
-        if (lever != Integer.MIN_VALUE) b.append(" gm=").append(lever).append(" gc=").append(effectiveGear());
+        int gm = lever;
+        if (gm != Integer.MIN_VALUE) {
+            b.append(" gm=").append(gm);
+            if ((sample != null && !Float.isNaN(sample.displayed)) || (gear >= 1 && gear <= 8))
+                b.append(" gc=").append(effectiveGear());
+        }
         if (gbt != Integer.MIN_VALUE) b.append(" gbt=").append(gbt);
         if (!Float.isNaN(oil)) b.append(" oil=").append(Math.round(oil));
         if (!Float.isNaN(coolant)) b.append(" cool=").append(Math.round(coolant));
@@ -454,17 +505,40 @@ public final class Dash {
         return Integer.MIN_VALUE;
     }
 
-    private float readCarSpeedObj(Object spdObj) {
-        if (spdObj == null) return Float.NaN;
+    private float readSpeed(Field source, Object d) {
+        if (source == null) return Float.NaN;
         try {
-            if (fSpeedVal == null) {
-                fSpeedVal = spdObj.getClass().getField("speedValue");
+            Object obj = source.get(d);
+            if (obj == null) return Float.NaN;
+            float value;
+            if (obj instanceof Number) {
+                value = ((Number) obj).floatValue();
+            } else {
+                if (fSpeedVal == null || fSpeedVal.getDeclaringClass() != obj.getClass()) {
+                    fSpeedVal = obj.getClass().getField("speedValue");
+                    fSpeedState = Reflect.findField(obj.getClass(), "speedValueState");
+                }
+                // MH2p CarBCSpeed 的 speedValueState=1 有效；兼容旧接口仅提供数值。
+                if (fSpeedState != null && fSpeedState.getInt(obj) != 1) return Float.NaN;
+                value = fSpeedVal.getFloat(obj);
             }
-            return fSpeedVal.getFloat(spdObj);
+            return value >= 0f && value <= 400f ? value : Float.NaN;
         } catch (Throwable t) {
-            return Reflect.readMember(spdObj, "speedValue") instanceof Number
-                ? ((Number) Reflect.readMember(spdObj, "speedValue")).floatValue() : Float.NaN;
+            return Float.NaN;
         }
+    }
+
+    private void invalidateSpeed() {
+        speedSample = null;
+        speed = realSpeed = Float.NaN;
+        estGear = candGear = candHits = 0;
+    }
+
+    private void invalidateGear() {
+        gearProtected = true;
+        lever = gear = Integer.MIN_VALUE;
+        estGear = candGear = candHits = 0;
+        TurnAssist360.onMidFrequent(-1, false, Integer.MIN_VALUE);
     }
 
     private void bindHf(Object d) {
@@ -564,15 +638,19 @@ public final class Dash {
     }
 
     private void onHf(Object d, int valid) {
-        if (d == null || valid != 1) return;
+        if (d == null || valid != 1) {
+            invalidateSpeed();
+            return;
+        }
+        long nowTick = MonoTick.nowMs();
         long nowWall = System.currentTimeMillis();
         if (!hfBound) bindHf(d);
         power = getFloatF(fPower, d);
         torque = getIntF(fTorque, d, Integer.MIN_VALUE);
         rpm = getIntF(fRpm, d, Integer.MIN_VALUE);
-        Object vsObj = null;
-        try { if (fVehSpd != null) vsObj = fVehSpd.get(d); } catch (Throwable ig) {}
-        speed = readCarSpeedObj(vsObj);
+        speed = readSpeed(fVehSpd, d);
+        realSpeed = readSpeed(fReal, d);
+        speedSample = new SpeedSample(speed, realSpeed, nowTick, nowWall);
         pedal = getIntF(fPedal, d, Integer.MIN_VALUE);
         brake = getFloatF(fBrake, d);
         steer = getIntF(fSteer, d, Integer.MIN_VALUE);
@@ -588,7 +666,6 @@ public final class Dash {
             axRaw = ax;
             ayRaw = ay;
         }
-        realSpeed = getFloatF(fReal, d);
         yaw = getFloatF(fYaw, d);
         if (fWheel != null && fWheel.length == 4) {
             float v0 = getFloatF(fWheel[0], d), v1 = getFloatF(fWheel[1], d),
@@ -610,9 +687,6 @@ public final class Dash {
         } else if (!seenTq && rpm >= 1300 && !Float.isNaN(speed) && speed >= 12.0f && tqZeroTrips < 100) {
             tqZeroTrips++;
         }
-        // 同步实时表显车速给 TurnAssist360（优先表显车速，NaN 回退真实车速）
-        TurnAssist360.onSpeed(Float.isNaN(speed) ? realSpeed : speed);
-
         acc.speed(nowWall, Float.isNaN(realSpeed) ? speed : realSpeed);
         if (powerAvailable()) acc.power(nowWall, power);
         if (torqueAvailable()) acc.torque(nowWall, torque);
@@ -621,11 +695,23 @@ public final class Dash {
     }
 
     private void onMf(Object d, int valid) {
-        if (d == null || valid != 1) return;
+        if (d == null || valid != 1) {
+            invalidateGear();
+            return;
+        }
         if (!mfBound) bindMf(d);
         accOn = getFlagF(fAcc, d);
-        gear = getIntF(fCurGear, d, Integer.MIN_VALUE);
-        lever = getIntF(fLever, d, Integer.MIN_VALUE);
+        int nextLever = getIntF(fLever, d, Integer.MIN_VALUE);
+        if (nextLever < 1 || nextLever > 13) {
+            invalidateGear();
+        } else {
+            gearProtected = nextLever == 2;
+            gear = getIntF(fCurGear, d, Integer.MIN_VALUE);
+            lever = nextLever;
+            int blink = getIntF(fBlink, d, -1);
+            int hwy = getFlagF(fHwyBlink, d);
+            TurnAssist360.onMidFrequent(blink, hwy == 1, nextLever);
+        }
         gbt = getIntF(fGbt, d, Integer.MIN_VALUE);
         float ct = getFloatF(fAcTemp, d);
         if (!Float.isNaN(ct) && ct >= -40f && ct <= 85f) cabinTemp = ct;
@@ -640,10 +726,6 @@ public final class Dash {
         if (getFlagF(fCoolWarn, d) == 1) cf |= (1 << 7);
         if (getFloatF(fTransWarn, d) > 0f) cf |= (1 << 8);
         cidFlags = cf;
-
-        int blink = getIntF(fBlink, d, -1);
-        int hwy = getFlagF(fHwyBlink, d);
-        TurnAssist360.onMidFrequent(blink, hwy == 1, lever);
     }
 
     private static float readTempVal(Object t) {
