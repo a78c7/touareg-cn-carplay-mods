@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+// Exercise the production browser code against the release generator. No network or vehicle.
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+const vm=require('node:vm');
+const {execFileSync}=require('node:child_process');
+const html=require('node:fs').readFileSync('src/touareg_netd/web_ui.html','utf8');
+const code=html.slice(html.indexOf('/* OTA: external'),html.indexOf("$('btnOtaRollback').onclick="));
+const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
+const payload=Buffer.alloc(8192,77);
+const manifest=JSON.parse(execFileSync('python3',['-B','-c',[
+  "import runpy,json,sys",
+  "m=runpy.run_path('.github/scripts/update_ota_channels.py')",
+  "def release(tag):",
+  " names=['touareg-ota-'+p+tag+'.tar' for p in ('','plus-')]",
+  " assets=[dict(name=n,size=int(sys.argv[2]),state='uploaded',digest='sha256:'+sys.argv[1],browser_download_url='https://github.com/'+m['DEFAULT_REPO']+'/releases/download/'+tag+'/'+n) for n in names]",
+  " return dict(tag_name=tag,prerelease='-' in tag,draft=False,assets=assets,body='- Hello')",
+  "print(json.dumps(m['compute_channels']([release('v25.4'),release('v25.5-beta10')])))"
+].join('\n'),digest(payload),String(payload.length)]));
+const fresh=()=>JSON.parse(JSON.stringify(manifest));
+const status={ok:true,version:'v25.3',ota_ver:'v25.3',ota_protocol:2,ota_components:['cl_render','touareg_netd'],speed:0,telemetry_expected:1};
+const voice={...status,ota_components:manifest.stable.plus.files,ota_voice_current:0};
+function fixture(options={}){
+  const nodes={},calls=[];
+  const $=id=>nodes[id]||(nodes[id]={dataset:{},files:[]});
+  const car=options.car||status;
+  let n=0;
+  const ctx={$,S:car,PIN:'local-secret',busy:false,TextDecoder,AbortController,
+    setTimeout,clearTimeout,confirm:()=>options.confirm!==false,fmtSz:String,
+    setTxt(id,v){$(id).textContent=v;},updateHeaderStatus(j){ctx.otaLoaded(j);ctx.otaControls(j);},
+    resetPin(){ctx.PIN='';},loadStatus(){},async fetch(url,init){
+      calls.push({url,init});
+      const json=(data,status=200)=>({ok:status===200,status,async json(){return data;}});
+      if(url==='/api/status')return json(++n===3&&options.after?options.after:car);
+      if(url==='/api/ota/plan')return json(options.plan||{ok:true,package:init.headers['X-OTA-Package']});
+      if(url==='/api/ota/upload'){
+        if(options.drop)throw new TypeError('network error');
+        return options.denied?json({need_pin:true},401):json({ok:true});
+      }
+      if(!url.startsWith('https://'))throw Error(url);
+      if(options.offline||(options.fallback&&url.startsWith('https://raw.')))throw new TypeError('offline');
+      if(url.endsWith('/main/tools/VERSION'))return {ok:true,url,headers:{get(){return '6';}},arrayBuffer:async()=>Buffer.from('v99.9\\n')};
+      const isJson=url.endsWith('.json');
+      const data=isJson?Buffer.from(JSON.stringify(options.data||manifest)):options.payload||payload;
+      const response={ok:true,url,headers:{get(){return String(data.length);}},async arrayBuffer(){return data;}};
+      if(!isJson&&options.redirect)response.redirected=true;
+      return response;
+    }};
+  vm.runInNewContext(code,ctx);
+  return {ctx,$,calls,check:()=>$('btnOtaCheck').onclick(),install:()=>$('btnOtaInstall').onclick(),
+    uploads:()=>calls.filter(x=>x.url==='/api/ota/upload')};
+}
+async function main(){
+  const {ctx}=fixture();
+  for(const n of [0,1,55,56,63,64,65,1000,2**16]){
+    const data=Buffer.alloc(n,157);
+    assert.equal(ctx.otaSHA256(data),digest(data));
+  }
+  for(const [a,b] of [['v25.3','v25.3-beta9'],['v25.10','v25.9'],['v25.3.1','v25.3'],['v26.0-rc10','v26.0-rc2'],['v26.0-beta.10','v26.0-beta2'],['v26.0-rc','v26.0-beta99']]){
+    assert.equal(ctx.otaCompare(a,b),1);assert.equal(ctx.otaCompare(b,a),-1);
+  }
+  assert.equal(ctx.otaCompare('v25.4','v25.4.0'),0);
+  assert.throws(()=>ctx.otaVersion('v25'));
+  for(const invalid of ['v1234567','v25.4-hotfix2','latest','v25.0?','v25.4/../x','v25.4\n'])assert.throws(()=>ctx.otaVersion(invalid));
+  const pick=(car=status,channel='stable',data=fresh())=>ctx.otaSelect(data,car,channel);
+  assert.equal(pick().tag,'v25.4');
+  assert.equal(pick(voice).kind,'plus');
+  assert.equal(pick({...voice,ota_components:['touareg_netd','vw_homekit']}).kind,'base');
+  assert.equal(pick(status,'beta').tag,'v25.5-beta10');
+  const noBeta=fresh();noBeta.beta.has_newer=false;
+  assert.equal(pick(status,'beta',noBeta).tag,'v25.4');
+  assert.match(pick({...status,ota_ver:'v26.0'}).reason,/降级/);
+  assert.ok(pick({...voice,ota_ver:'v25.4'}).addVoice);
+  assert.match(pick({...voice,ota_ver:'v25.4',ota_voice_current:1}).reason,/无需/);
+  assert.match(pick({...status,ota_ver:'v25.4'}).reason,/无需/);
+  for(const mutate of [
+    m=>m.schema=1,m=>m.repo='other',m=>m.stable.version='v26.0-rc',m=>m.stable.package='plus',
+    m=>m.stable.github_raw_url+='?x',m=>m.stable.cnb_url='https://other.invalid',
+    m=>m.stable.plus.github_url='javascript:void(0)',m=>m.stable.files.pop(),m=>m.stable.sha256='',
+    m=>m.stable.asset_name='other.tar',m=>m.stable.size_bytes=6291457,m=>m.stable.size_bytes=0
+  ]){
+    const m=fresh();mutate(m);assert.throws(()=>pick(voice,'stable',m));
+  }
+  const probe=fixture();
+  await probe.$('btnOtaTest').onclick();
+  assert.equal(probe.calls.length,1);assert.equal(probe.calls[0].url,'https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/main/tools/VERSION');
+  assert.equal(probe.calls[0].init.headers,undefined);assert.equal(probe.calls[0].init.credentials,'omit');
+  assert.match(probe.$('otaTestMsg').textContent,/手机能访问/);
+  assert.equal(probe.$('otaDetail').hidden,undefined);
+  const ok=fixture({car:voice,fallback:true});
+  assert.equal(ok.calls.length,0);
+  await ok.check();await Promise.all([ok.install(),ok.install()]);
+  assert.equal(ok.uploads().length,1);
+  assert.ok(ok.calls.some(x=>x.url===manifest.stable.plus.cnb_raw_url));
+  for(const {url,init} of ok.calls){
+    assert.equal(init.redirect,'error');
+    if(url.startsWith('https:')){
+      assert.equal(init.credentials,'omit');assert.equal(init.referrerPolicy,'no-referrer');
+      assert.equal(init.headers,undefined);assert.equal(init.body,undefined);
+      assert.ok(!url.includes('local-secret'));
+    }else{
+      assert.equal(init.mode,'same-origin');assert.equal(init.headers['X-Pin'],'local-secret');
+      assert.ok(['/api/status','/api/ota/plan','/api/ota/upload'].includes(url));
+    }
+  }
+  const {headers,body}=ok.uploads()[0].init;
+  assert.equal(headers['X-OTA-Version'],'v25.4');assert.equal(headers['X-OTA-Package'],'plus');
+  assert.equal(headers['X-Confirm-Parked'],'1');assert.equal(headers['X-Requested-With'],'touareg-webui');
+  assert.equal(digest(body),digest(payload));
+  assert.equal(ok.$('btnOtaRestart').hidden,false);
+  ok.ctx.updateHeaderStatus({...voice,ota_restart_required:1,ota_ver:'v25.4'});
+  assert.ok(ok.$('btnOtaCheck').disabled);
+  ok.ctx.updateHeaderStatus({...voice,version:'v25.4',ota_ver:'v25.4',ota_voice_current:1,ota_restart_required:0});
+  assert.equal(ok.$('btnOtaRestart').hidden,true);
+  for(const options of [
+    {confirm:false},{offline:true},{payload:Buffer.alloc(8192)},{payload:Buffer.alloc(8193)},{redirect:true},
+    {plan:{ok:false,msg:'已是最新'}},{plan:{ok:true,package:'plus'}},
+    {after:{...status,speed:1}},{after:{...status,speed:-1}},{after:{...status,ota_pending:1}},
+    {after:{...status,ota_ver:'v27.0'}},{after:voice},{after:{...status,ota_restart_required:1}},
+    {car:{...status,speed:0.1}},{car:{...status,speed:null}},{car:{...status,ota_pending:1}}
+  ]){
+    const f=fixture(options);await f.check();await f.install();
+    assert.equal(f.uploads().length,0,JSON.stringify(Object.keys(options)));
+  }
+  for(const opts of [{denied:true},{drop:true}]){
+    const f=fixture(opts);await f.check();await f.install();assert.equal(f.uploads().length,1);
+    assert.equal(f.$('btnOtaRestart').hidden,true);
+    if(opts.denied)assert.equal(f.ctx.PIN,'');
+  }
+  const legacy=fixture({car:{...status,ota_protocol:1}});
+  await legacy.check();assert.match(legacy.$('otaMsg').textContent,/兼容包/);
+  legacy.$('otaFile').files=[{name:manifest.stable.asset_name,size:12345}];
+  await legacy.$('btnOtaUpload').onclick();
+  assert.equal(legacy.uploads().length,1);
+  assert.equal(legacy.uploads()[0].init.headers['X-OTA-Package'],undefined);
+  assert.ok(!legacy.calls.some(c=>c.url.startsWith('https://')||c.url==='/api/ota/plan'));
+  for(const [file,kind] of [[manifest.stable.asset_name,'base'],[manifest.stable.plus.asset_name,'plus'],['legacy.tar',undefined]]){
+    const local=fixture({car:voice});local.$('otaFile').files=[{name:file,size:10000}];
+    await local.$('btnOtaUpload').onclick();
+    assert.equal(local.uploads()[0].init.headers['X-OTA-Package'],kind);
+    assert.equal(local.uploads()[0].init.headers['X-OTA-Version'],kind?'v25.4':undefined);
+    assert.ok(!local.calls.some(c=>c.url.startsWith('https://')));
+  }
+  console.log('Online OTA: manifest, version and component selection, privacy, integrity, parking, acknowledgement and legacy upload passed');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

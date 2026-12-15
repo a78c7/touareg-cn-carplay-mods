@@ -141,6 +141,8 @@ static const ota_slot_t OTA_ALLOWLIST[] = {
     { "touareg_netd",       "eso/bin/apps/wifi_dev/touareg_netd",  0755 },
     { "VWClusterNav_v6.jar","eso/hmi/lsd/jars/VWClusterNav_v6.jar",0644 },
     { "VWPopupFilter.jar",  "eso/hmi/lsd/jars/VWPopupFilter.jar",  0644 },
+    { "VWVoiceClimate.jar","eso/hmi/lsd/jars/VWVoiceClimate.jar",0644 },
+    { "vw_homekit",        "eso/bin/vw_homekit",                 0755 },
     { NULL, NULL, 0 }
 };
 
@@ -345,6 +347,7 @@ typedef struct {
     char   ver_txt[64];
     size_t ver_len;
     int    has_ver;
+    int    signed_ok;
     int    present[OTA_MAX_SLOTS];
     int    count_files;
 } ota_verified_meta_t;
@@ -497,7 +500,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
         snprintf(dev_flag, sizeof(dev_flag), "%s/eso/bin/apps/wifi_dev/allow_unsigned_ota", app_root);
         struct stat dst_dev;
         int allow_unsigned = (stat(dev_flag, &dst_dev) == 0 && S_ISREG(dst_dev.st_mode));
-        if (!allow_unsigned) {
+        if (!allow_unsigned || has_sig) {
             uint8_t sig_raw[64];
             if (!has_sig || sig_len == 0) {
                 snprintf(msg, msz, "升级包缺少官方 Ed25519 签名（manifest.sha256.sig）");
@@ -509,6 +512,8 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
                                                 meta->manifest_len, keys, nkeys) != 0) {
                 snprintf(msg, msz, "升级包 Ed25519 签名校验失败（非官方包或已被篡改）");
                 err = -23;
+            } else {
+                meta->signed_ok = 1;
             }
         }
     }
@@ -534,8 +539,13 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
     }
     if (!err) {
         for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
-            if (!meta->present[i]) continue;
             char want_hex[65];
+            if (!meta->present[i]) {
+                if (ota_manifest_lookup(meta->manifest, OTA_ALLOWLIST[i].name, want_hex)) {
+                    snprintf(msg,msz,"升级包缺少签名清单中的组件"); err=-17; break;
+                }
+                continue;
+            }
             if (!ota_manifest_lookup(meta->manifest, OTA_ALLOWLIST[i].name, want_hex)) {
                 snprintf(msg, msz, "manifest.sha256 缺少 %s 哈希", OTA_ALLOWLIST[i].name);
                 err = -17; break;
@@ -631,6 +641,59 @@ OTA_MAYBE_UNUSED static int ota_verify_tar_with_keys(const char *app_root, const
     return rc;
 }
 
+/* Append-only slot indices preserve the six-member legacy TAR layout. */
+enum { OTA_VOICE = 6, OTA_HOME = 7 };
+static int ota_installed(const char *root, int idx) {
+    char path[512];
+    int n=snprintf(path,sizeof(path),"%s/%s",root,OTA_ALLOWLIST[idx].rel_dst);
+    struct stat st;
+    return n>0 && (size_t)n<sizeof(path) && !lstat(path,&st) && S_ISREG(st.st_mode) && st.st_size>0;
+}
+
+/* Never replace slot 99 if files are left over from an interrupted or third-party install. */
+static int ota_voice_registered(const char *root) {
+    char path[512], line[2048];
+    snprintf(path,sizeof(path),"%s/eso/hmi/lsd/config/bundles.properties",root);
+    FILE *fp=fopen(path,"r");
+    if (!fp) return 0;
+    int name=0, activator=0, startup=0, bad=0;
+    while (fgets(line,sizeof(line),fp)) {
+        if (!strchr(line,'\n') && !feof(fp)) { bad=1; break; }
+        char *w=line;
+        for (const char *r=line; *r; r++) if (!isspace((unsigned char)*r)) *w++=*r;
+        *w=0;
+        if (!strncmp(line,"Bundle.Name.99=",15)) {
+            name++;
+            if (strcmp(line+15,"VWVoiceClimate") && strcmp(line+15,"VWVoiceClimate.jar")) bad=1;
+        } else if (!strncmp(line,"Bundle.Activator.99=",20)) {
+            activator++;
+            if (strcmp(line+20,"vwvc.Activator")) bad=1;
+        } else if (!strncmp(line,"Bundle.Startup.Lateload=",24)) {
+            const char *v=line+24;
+            while (*v) {
+                size_t len=strcspn(v,",");
+                if (len==2 && v[0]=='9' && v[1]=='9') startup++;
+                v+=len;
+                if (*v) v++;
+            }
+        }
+    }
+    if (ferror(fp)) bad=1;
+    fclose(fp);
+    return !bad && name==1 && activator==1 && startup==1;
+}
+
+static int ota_pair_ready(const char *root) {
+    return ota_installed(root,OTA_VOICE) && ota_installed(root,OTA_HOME) && ota_voice_registered(root);
+}
+
+static int ota_pair_check(const char *root, const int *present, char *msg, size_t msz) {
+    if (!present[OTA_VOICE] && !present[OTA_HOME]) return 0;
+    if (present[OTA_VOICE] && present[OTA_HOME] && ota_pair_ready(root)) return 0;
+    snprintf(msg,msz,"Siri 和家庭控车需要成套安装，未改动。请核对完整 U 盘安装或选择兼容包");
+    return -26;
+}
+
 /* 判断该白名单槽位是否允许在本机覆盖更新：
  *   1) 仅覆盖车机已安装的普通文件（不越权新增未装组件）；
  *   2) 保护单装弹窗屏蔽（未装 VWClusterNav_v6.jar）的车主：v25.0 起弹窗屏蔽已并入 Bundle 97，
@@ -641,7 +704,7 @@ static int ota_slot_eligible(const char *app_root, const ota_verified_meta_t *me
     int dn = snprintf(dst, sizeof(dst), "%s/%s", app_root, OTA_ALLOWLIST[idx].rel_dst);
     if (dn <= 0 || (size_t)dn >= sizeof(dst)) return 0;
     struct stat dst_st;
-    if (stat(dst, &dst_st) != 0 || !S_ISREG(dst_st.st_mode)) return 0;
+    if (lstat(dst, &dst_st) != 0 || !S_ISREG(dst_st.st_mode)) return 0;
     if (strcmp(OTA_ALLOWLIST[idx].name, "VWPopupFilter.jar") == 0) {
         char nav_dst[512];
         int nn = snprintf(nav_dst, sizeof(nav_dst), "%s/eso/hmi/lsd/jars/VWClusterNav_v6.jar", app_root);
@@ -872,6 +935,9 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         unlink(tar_path);
         return -25;
     }
+    if (ota_pair_check(app_root,meta->present,msg,msz)) {
+        free(meta); unlink(tar_path); return -26;
+    }
     /* 目标存在性预检：若包内全部组件在车机均未安装（或仅含需受保护跳过的过渡空壳），立即拒绝返回 -24 */
     int match_count = 0;
     for (int i = 0; OTA_ALLOWLIST[i].name; i++) {
@@ -1101,6 +1167,7 @@ static int ota_rollback_backup(const char *app_root, char *msg, size_t msz) {
         snprintf(msg,msz,"备份缺失、清单不完整或校验失败，未执行回滚");
         return -3;
     }
+    if (ota_pair_check(app_root,target.selected,msg,msz)) return -26;
     if (ota_save_set(app_root,undo,target.selected) || ota_journal(app_root,"undo")) {
         snprintf(msg,msz,"无法保存当前组件，已取消回滚");
         return -1;

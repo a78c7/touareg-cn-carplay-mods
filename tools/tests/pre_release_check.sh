@@ -50,6 +50,9 @@ cppcheck --enable=warning,performance,portability \
   src/voice-climate/vw_homekit/car_bridge.c
 
 node tools/tests/test_portal.cjs
+node tools/tests/test_online_ota.cjs
+python3 -B tools/tests/test_ota_channels_and_shortcut.py
+python3 -B tools/tests/test_ota_pair.py
 
 echo "=== [4/7] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'
@@ -153,6 +156,10 @@ if open('tools/preview/vinyl_music_theme.js', 'rb').read() != open('tools/config
 if open('tools/preview/ultra_dual_theme.js', 'rb').read() != open('tools/configurator/web/ultra_dual_theme.js', 'rb').read():
     errors.append('tools/preview/ultra_dual_theme.js != tools/configurator/web/ultra_dual_theme.js')
 vc_jar_p = 'USB/未选模块/VW_VoiceClimate/Update/VWVoiceClimate.jar'
+for binary, macro in [('VWVoiceClimate.jar', 'OTA_VOICE_SHA'), ('vw_homekit', 'OTA_HOME_SHA')]:
+    expected_sha = hashlib.sha256(open(os.path.join(os.path.dirname(vc_jar_p), binary), 'rb').read()).hexdigest()
+    if f'#define {macro} "{expected_sha}"' not in h_txt or expected_sha.encode() not in open('USB/未选模块/VW_WiFi_Dev/Update/touareg_netd', 'rb').read():
+        errors.append(f'console and {binary} hashes do not agree; regenerate header and rebuild touareg_netd')
 sc_checks = [
     ('src/voice-climate/shortcuts/途锐全车AI控车.shortcut', 'shortcuts/ai_control.shortcut'),
     ('src/voice-climate/shortcuts/途锐下车查车快照.shortcut', 'shortcuts/parked_snapshot.shortcut'),

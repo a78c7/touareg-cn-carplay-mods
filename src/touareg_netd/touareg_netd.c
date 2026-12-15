@@ -1826,6 +1826,8 @@ static void read_small_text(const char *path, char *out, size_t sz, const char *
     fclose(fp);
 }
 
+#include "ota_plan.h"
+
 static int diag_buf_append(char *buf, size_t *l, size_t cap, const char *s, size_t sl) {
     if (!s || sl == 0) return 1;
     if (*l >= cap || sl >= cap - *l) return 0;
@@ -2507,7 +2509,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], ota_ver[48];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), NETD_VERSION);
+    ota_current_version(get_app_root(),ota_ver,sizeof(ota_ver));
 
     char bcm0_str[32];
     if (g_bcm0_ip != 0) ip_to_str(g_bcm0_ip, bcm0_str, sizeof(bcm0_str));
@@ -2606,8 +2608,10 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     size_t l = 0;
     char ipstr[32], esc1[320], esc2[320], ota_ver[48], esc_ov[64];
     ip_to_str(bcm2_ip, ipstr, sizeof(ipstr));
-    read_small_text(WIFI_DIR "/ota_version", ota_ver, sizeof(ota_ver), NETD_VERSION);
+    ota_current_version(get_app_root(),ota_ver,sizeof(ota_ver));
     json_escape(ota_ver, esc_ov, sizeof(esc_ov));
+    char inventory[384];
+    ota_inventory(get_app_root(),inventory,sizeof(inventory));
     dash_tele_t tele;
     read_dash_state_ext(&tele);
     char dash_p[384], vc_jar_p[384];
@@ -2640,6 +2644,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     const char *pf_dir = get_popup_filter_dir();
     advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l,
         "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,\"ota_pending\":%d,\"telemetry_expected\":%d,"
+        "\"ota_protocol\":2,\"ota_components\":[%s],\"ota_voice_current\":%d,\"ota_restart_required\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
@@ -2653,6 +2658,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
         "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(), ota_pending(get_app_root()), telemetry_expected(),
+        inventory, ota_voice_current(get_app_root()), g_ota_restart_required,
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
@@ -3190,9 +3196,12 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
         if (strcmp(xrw, "touareg-webui") != 0) { send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）"); return 0; }
         int confirmed = has_confirm_parked(req, hdr_end, query);
-        if (!maintenance_allowed(confirmed)) {
+        if (!confirmed || !maintenance_allowed(confirmed)) {
             send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零");
             return 0;
+        }
+        if (g_ota_restart_required || ota_pending(get_app_root())) {
+            send_json(cfd, 409, 0, "请先完成上次更新或恢复，未接收新包"); return 0;
         }
         if (clen == 0 || clen > OTA_MAX_BYTES) { send_json(cfd, 413, 0, "升级包大小超限（需 1 B ～ 6 MB 的标准 .tar 包）"); return 0; }
         const char *app_root = get_app_root();
@@ -3242,9 +3251,16 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         if (!io_ok || written != clen) {
             snprintf(msg, sizeof(msg), "接收升级包中断（%lu/%lu B）", (unsigned long)written, (unsigned long)clen);
         } else {
-            rc = ota_verify_tar_with_keys(app_root, tmp_tar,
-                                          OTA_TRUSTED_PUBKEYS, OTA_PUBKEY_SLOT_COUNT,
-                                          msg, sizeof(msg));
+            char expected[64], package[16];
+            header_get(req,hdr_end,"X-OTA-Version",expected,sizeof(expected));
+            header_get(req,hdr_end,"X-OTA-Package",package,sizeof(package));
+            ota_verified_meta_t *meta=calloc(1,sizeof(*meta));
+            if (!meta) snprintf(msg,sizeof(msg),"内存不足，未开始升级");
+            else {
+                rc=ota_verify_tar_internal(app_root,tmp_tar,OTA_TRUSTED_PUBKEYS,OTA_PUBKEY_SLOT_COUNT,meta,msg,sizeof(msg));
+                if (!rc) rc=ota_match_request(app_root,meta,expected,package,msg,sizeof(msg));
+                free(meta);
+            }
             if (rc == 0 && !maintenance_allowed(confirmed)) {
                 unlink(tmp_tar);
                 send_json(cfd, 403, 0, "上传期间车速状态改变，已取消升级");
@@ -3253,6 +3269,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             if (rc == 0) {
                 mount_app_rw();
                 rc = ota_apply_tar(app_root, tmp_tar, msg, sizeof(msg));
+                if (!rc) g_ota_restart_required=1;
                 mount_app_ro();
             }
         }
@@ -3518,6 +3535,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
 
     if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
         if (strcmp(target, "/api/status") == 0) handle_status(cfd, bcm2_ip);
+        else if (strcmp(target, "/api/ota/plan") == 0) handle_ota_plan(cfd,req,hdr_end);
         else if (strcmp(target, "/api/live") == 0) handle_live(cfd);
         else if (strcmp(target, "/api/dl") == 0) { g_conn_keepalive = 0; handle_download(cfd, query); }
         else if (strcmp(target, "/api/diag") == 0) { g_conn_keepalive = 0; handle_diag_bundle(cfd, bcm2_ip); }
@@ -3734,6 +3752,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             char msg[256];
             mount_app_rw();
             int rc = ota_rollback_backup(app_root, msg, sizeof(msg));
+            if (!rc) g_ota_restart_required=1;
             mount_app_ro();
             send_json(cfd, rc == 0 ? 200 : 400, rc == 0, msg);
             return 0;

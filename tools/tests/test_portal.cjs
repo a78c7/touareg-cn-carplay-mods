@@ -39,3 +39,16 @@ assert.equal(html.split('id="btnDiagDl"').length,2);
 assert.match(html,/<section id="p-set"[^>]*>\s*<div class="card diag-row">/);
 assert.match(html,/downloadWithPin\('\/api\/diag'/);
 console.log('Control panel snapshot / diagnostic entry checks passed');
+const settings=html.split('<section id="p-set"')[1].split('</section>')[0];
+const sections=['btnDiagDl','otaCard','ctrlAssist','ctrlToggles','ctrlPersonal','advSection'];
+for(let i=0;i<sections.length;i++){
+  const offset=settings.indexOf('id="'+sections[i]+'"');
+  assert.ok(offset>=0 && (!i||offset>settings.indexOf('id="'+sections[i-1]+'"')),sections[i]);
+}
+assert.equal((html.match(/\bdata-t="(car|dash|set)"/g)||[]).length,3);
+assert.match(settings,/<details id="advSection" class="opt-card">[\s\S]*id="btnOtaRollback"/);
+assert.match(settings,/<details id="otaManual">[\s\S]*id="otaFile"/);
+assert.doesNotMatch(html.split('<header>')[1].split('</header>')[0],/ipTxt|procTxt|odoTxt/);
+assert.match(html,/async function downloadWithPin[\s\S]*?'X-Pin':PIN[\s\S]*?redirect:'error'/);
+assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
+             [...html.matchAll(/\bid="([^"]+)"/g)].length,'duplicate id');

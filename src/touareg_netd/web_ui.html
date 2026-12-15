@@ -173,26 +173,70 @@ body.live-fs main{max-width:1200px;padding:10px}
 .diag-row button svg{width:17px;height:17px}
 #otaRecovery{color:var(--warn);font-weight:650;margin:8px 0}
 @media(max-width:360px){.diag-row{flex-wrap:wrap;gap:8px}.diag-row button{width:100%}}
+body.dark{color-scheme:dark}
+#p-set .sub{font-size:12.5px;line-height:1.55}
+#p-set label{font-size:14px;min-width:0}
+#p-set .row>input[type=number]{width:38%}
+#p-set .row>label{overflow-wrap:anywhere}
+#p-set .card h2{font-size:16px}
+#p-set .card:not(.diag-row) h2{margin-bottom:6px}
+#p-set .row:last-child{padding-bottom:2px}
+#p-set summary{cursor:pointer}
+#p-set summary:focus-visible,.tab:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+#p-set .meta{font-size:12px;overflow-wrap:anywhere}
+#otaCard{overflow-wrap:anywhere}
+#otaCard .btn,#otaChannel{min-height:44px}
+#otaCard [hidden]{display:none}
+#otaCard a{color:var(--code-tx)}
+#otaToolbar{display:flex;gap:10px;margin:10px 0 6px}
+#otaToolbar>*{flex:1;min-width:0}
+#otaChannel{padding:6px 8px;font-size:16px}
+#otaDetail{background:var(--card2);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-top:10px}
+#otaSummary{white-space:pre-line;font-size:14px;line-height:1.65;margin:6px 0}
+#otaModules,#otaNotes{margin-top:6px}
+#btnOtaInstall,#btnOtaUpload,#btnOtaRestart{width:100%;margin-top:10px}
+#otaMsg{font-size:13px;line-height:1.6;white-space:pre-line;margin-top:8px}
+#otaMsg:empty{display:none}
+#otaMsg[data-kind=error]{color:var(--err)}
+#otaMsg[data-kind=done]{color:var(--ok)}
+#otaManual{border-top:1px solid var(--bd);margin-top:10px}
+#otaManual summary{color:var(--code-tx);font-weight:600;padding:11px 0 3px}
+#otaManual .sub{margin:6px 0}
+#btnOtaTest{flex-shrink:0}
+#otaManual input{min-width:0;margin-top:6px}
+#advSection>summary:after{content:'展开';color:var(--code-tx);font-size:13px}
+#advSection[open]>summary:after{content:'收起'}
+#advSection>summary:after{flex-shrink:0}
+#p-set .adv-sub h3{flex-wrap:wrap}
+#verTxt:empty{display:none}
+#verTxt,#otaVerBadge{white-space:normal;overflow-wrap:anywhere}
+.hdr-l{min-width:0}
+@media(max-width:380px){
+  main{padding-left:10px;padding-right:10px}
+  .tabs{padding-left:10px;padding-right:10px}
+  #p-set .card{padding:12px}
+  #row_offroad_auto{align-items:flex-start}
+  #row_offroad_auto>div{flex-direction:column-reverse}
+  #p-set .adv-sub .row{flex-wrap:wrap}
+  #p-set .adv-sub .row>label{flex:1 1 125px}
+  #p-set .adv-sub .row>input[type=number]{min-width:76px}
+  .pwa-tip{font-size:11.5px}
+}
 </style>
 </head>
 <body>
 <div id="pwaTip" class="pwa-tip">
-  <span>📱 Safari 点「分享」→「添加到主屏幕」，免记网址全屏直开<b>途锐中控</b></span>
+  <span>Safari 点「分享」→「添加到主屏幕」可直接打开。</span>
   <button type="button" class="x" id="btnPwaClose" aria-label="关闭">×</button>
 </div>
 <header>
   <h1>
-    <span class="hdr-l">途锐中控台 <span id="verTxt" class="sub-tag">__TOUAREG_VERSION__</span></span>
+    <span class="hdr-l">途锐中控 <span id="verTxt" class="sub-tag">__TOUAREG_VERSION__</span></span>
     <span class="hdr-r">
       <button type="button" class="theme-btn" id="btnTheme" title="切换日间/夜间界面">🌙 夜间</button>
       <span id="spdBadge" class="badge">连接中...</span>
     </span>
   </h1>
-  <div class="meta">
-    <span id="ipTxt">MH2p · 10.174.189.1:8080</span>
-    <span id="procTxt">状态: --</span>
-    <span id="odoTxt"></span>
-  </div>
 </header>
 
 <div id="safeBanner" class="safe-banner">
@@ -204,9 +248,9 @@ body.live-fs main{max-width:1200px;padding:10px}
 </div>
 
 <div class="tabs">
-  <div class="tab on" data-t="car">控车</div>
-  <div class="tab" data-t="dash">仪表</div>
-  <div class="tab" data-t="set">设置</div>
+  <button type="button" class="tab on" data-t="car">控车</button>
+  <button type="button" class="tab" data-t="dash">仪表</button>
+  <button type="button" class="tab" data-t="set">设置</button>
 </div>
 
 <main>
@@ -521,44 +565,93 @@ body.live-fs main{max-width:1200px;padding:10px}
   <section id="p-set" class="pane">
     <div class="card diag-row">
       <div><h2>故障诊断</h2><span class="sub" id="diagHint">已过滤常见隐私，分享前请复查。</span></div>
-      <button class="btn pri" type="button" id="btnDiagDl" aria-describedby="diagHint">
+      <button class="btn pri" type="button" id="btnDiagDl" aria-describedby="diagHint" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>下载诊断包
       </button>
     </div>
+    <div class="card" id="otaCard">
+      <h2>软件更新<span id="otaVerBadge" class="sub-tag">正在读取版本</span></h2>
+      <div id="otaRecovery" role="alert" hidden>上次操作未完成。请保持停车，不要重启。在「高级与排障」中恢复。</div>
+      <div id="otaToolbar">
+        <select id="otaChannel" aria-label="更新通道" autocomplete="off">
+          <option value="stable">正式版</option>
+          <option value="beta">测试版</option>
+        </select>
+        <button id="btnOtaCheck" type="button" class="btn pri" disabled>检查更新</button>
+      </div>
+      <span class="sub" id="otaHint">点击后由手机联网检查。只更新已装模块，不会自动重启。</span>
+      <div id="otaDetail" hidden>
+        <strong id="otaTitle"></strong>
+        <div id="otaSummary"></div>
+        <span class="sub" id="otaModules"></span>
+        <span class="sub" id="otaNotes"></span>
+        <button class="btn pri" type="button" id="btnOtaInstall" hidden disabled>下载并安装</button>
+      </div>
+      <div id="otaMsg" role="status" aria-live="polite"></div>
+      <button class="btn" type="button" id="btnOtaRestart" onclick="confirmReboot()" hidden disabled>软重启车机</button>
+      <details id="otaManual">
+        <summary>手动上传或使用 iPhone 快捷指令</summary>
+        <div class="sub">手机无法联网时，可提前从
+          <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases" target="_blank" rel="noopener noreferrer">GitHub</a>
+          或 <a href="https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases" target="_blank" rel="noopener noreferrer">CNB</a>
+          下载本项目的 OTA 包。保留原文件名，选 .tar 文件（最大 6 MB），无需解压。</div>
+        <div class="sub">旧控制台先用兼容包升级并重启。已装 Siri 和家庭控车的新版控制台可用含控车的 plus 包。新增或卸载模块请用完整 ZIP 和 U 盘。</div>
+        <input type="file" id="otaFile" accept=".tar" aria-label="选择 OTA 升级包">
+        <button class="btn" type="button" id="btnOtaUpload" disabled>验签并安装本地包</button>
+        <div class="sub">若对应版本已提供签名的「途锐一键在线升级」，也可导入后使用。旧测试版请勿使用。</div>
+        <div class="row">
+          <button type="button" class="btn" id="btnOtaTest">测试手机联网</button>
+          <span class="sub" id="otaTestMsg" role="status">只测试 GitHub 连通性，不判断是否有更新。</span>
+        </div>
+      </details>
+    </div>
+
     <div id="ctrlAssist" class="card">
-      <h2>原车便利增强<span class="sub-tag">自动识别硬件</span></h2>
+      <h2>原车便利功能</h2>
       <div class="row" id="row_auto_ss_off"><label>每次点火自动关闭自动启停<span class="sub" id="ssHint">点火后尝试关闭一次，之后仍能手动开启。</span></label><input type="checkbox" id="tg_auto_ss_off" class="write-act" onchange="doToggle('auto_ss_off',this.checked)"></div>
       <div class="row" id="row_turn_360_on"><label>低速转向联动原厂 360 全景<span class="sub" id="p360Hint">前进挡低速转向时请求开启，由原车控制退出。</span></label><input type="checkbox" id="tg_turn_360_on" class="write-act" onchange="doToggle('turn_360_on',this.checked)"></div>
       <div class="row" id="row_radar_360_on"><label>雷达近距联动原厂 360 全景<span class="sub" id="r360Hint">低速前进且前方雷达发声时请求开启。</span></label><input type="checkbox" id="tg_radar_360_on" class="write-act" onchange="doToggle('radar_360_on',this.checked)"></div>
     </div>
 
     <div id="ctrlToggles" class="card">
-      <h2>仪表与弹窗开关</h2>
-      <div class="sub" style="margin:-2px 0 8px">方向盘按键已统一：<b>上下键（▲/▼）直接切皮肤（含越野仪表）· 双击 OK 键 0 延迟切原车地图</b>（自动越野页下双击 OK 退回地图，原车地图下上下键照常缩放）。</div>
-      <div class="row cl-only" id="row_offroad_auto"><label>越野模式自动展开越野仪表<span class="sub" id="offroadHint">旋钮切越野/雪地/沙地模式自动展开纯黑原厂风越野仪表（倾角/空悬/托森四驱/胎压/热管理，双击 OK 临时退回）</span></label><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" class="btn sm write-act" id="btnOffroadPreview" onclick="toggleOffroadPreview()">预览</button><input type="checkbox" id="tg_offroad_auto" class="write-act" onchange="doToggle('offroad_auto',this.checked)"></div></div>
-      <div class="row cl-only"><label>v23 皮肤引擎<span class="sub">30fps 双纹理稳态，支持内置越野仪表与自定义皮肤，异常自动秒退回经典通道</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
+      <h2>仪表显示</h2>
+      <div class="sub">上下键切皮肤，双击 OK 切换原车地图。自动越野页双击 OK 退出，原车地图用上下键缩放。</div>
+      <div class="row cl-only" id="row_offroad_auto"><label>越野模式自动展开越野仪表<span class="sub" id="offroadHint">切到越野、雪地或沙地模式时自动展开。</span></label><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" class="btn sm write-act" id="btnOffroadPreview" onclick="toggleOffroadPreview()">预览</button><input type="checkbox" id="tg_offroad_auto" class="write-act" onchange="doToggle('offroad_auto',this.checked)"></div></div>
+      <div class="row cl-only"><label>v23 皮肤引擎<span class="sub">使用内置越野仪表和自定义皮肤。</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row cl-only" id="row_v23_idle"><label>无地图流 / 断联待机皮肤<span class="sub" id="v23IdleHint">未连 CarPlay 时显示待机皮肤；开启自动联动启用 v23 皮肤引擎</span></label><input type="checkbox" id="tg_v23_idle" class="write-act" onchange="doToggle('v23_idle',this.checked)"></div>
       <div class="row cl-only" id="row_dash_overlay"><label>原车地图透明叠加信息框<span class="sub" id="dashOverlayHint">未连 CarPlay 时在原车仪表地图上透明浮显左右信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常）</span></label><input type="checkbox" id="tg_dash_overlay" class="write-act" onchange="doToggle('dash_overlay',this.checked)"></div>
       <div class="row cl-only" id="row_dash_overlay_native"><label>连 CarPlay 双击切原车也叠信息框<span class="sub" id="dashOverlayNativeHint">连 CarPlay 时双击 OK 切原车地图也透明叠加左右信息框（默认关闭，开启自动联动启用上方透明信息框；<b>开启后双击切换会有约 1.5～2 秒延迟</b>）</span></label><input type="checkbox" id="tg_dash_overlay_native" class="write-act" onchange="doToggle('dash_overlay_native',this.checked)"></div>
+    </div>
+
+    <div id="ctrlPersonal" class="card">
+      <h2>个性设置</h2>
       <div class="row cl-only"><label>方向盘语音键短按唤 Siri<span class="sub">CarPlay 在线时短按方向盘语音键直接唤出 Siri（原厂长按不受影响）</span></label><input type="checkbox" id="tg_siri_short" class="write-act" onchange="doToggle('siri_short',this.checked)"></div>
       <div class="row"><label>屏蔽众行家「已注册主用户」弹窗<span class="sub" id="pfOnlineHint">连手机热点通外网时自动拦截众行家主用户提示框（勾上约 5 秒生效）</span></label><input type="checkbox" id="tg_no_online_main_user" class="write-act" onchange="doToggle('no_online_main_user',this.checked)"></div>
     </div>
 
-    <div class="card">
-      <h2>无线升级 (OTA)<span id="otaVerBadge" class="sub-tag">__TOUAREG_VERSION__</span></h2>
-      <div class="sub" style="margin-bottom:8px">停车后上传官方 <code>touareg-ota-*.tar</code>（最大 6 MB）。只更新已安装的仪表、导航和控制台等组件。新增功能或更新 Siri 和家庭控车，请用完整 ZIP 和 U 盘。</div>
-      <div id="otaRecovery" role="alert" hidden>上次操作未完成。请保持停车，勿重启，展开「高级与排障」选择恢复。</div>
-      <input type="file" id="otaFile" accept=".tar">
-      <div class="actions">
-        <button class="btn pri write-act" type="button" id="btnOtaUpload">验签并安装升级包</button>
-        <button class="btn dan write-act" type="button" onclick="confirmReboot()">软重启车机</button>
-      </div>
-      <div id="otaMsg" class="sub" style="margin-top:8px"></div>
-    </div>
-
     <!-- 默认折叠区：所有工程调试/宽画布/SSH/热点/原始日志/回滚集中沉底 -->
     <details id="advSection" class="opt-card">
-      <summary><span>⚙ 高级与排障</span><span class="sub" style="margin:0">宽画布 · SSH · 热点 · 日志 · 回滚</span></summary>
+      <summary><span>高级与排障 · 恢复与重启</span></summary>
+  <div class="meta">
+    <span id="ipTxt">MH2p · 10.174.189.1:8080</span>
+    <span id="procTxt">状态: --</span>
+    <span id="odoTxt"></span>
+  </div>
+      <div class="adv-sub">
+        <h3>恢复与重启</h3>
+        <div class="actions" style="margin-bottom:8px">
+          <button class="btn sm" type="button" id="btnAdvReboot" onclick="confirmReboot()" disabled>软重启车机</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('restart_render')">刷新仪表画面</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('restart_carplay')">重连 CarPlay</button>
+          <button class="btn sm write-act" type="button" onclick="doAct('clear_safe_mode')">重置安全模式基线</button>
+          <button class="btn sm dan write-act" type="button" id="btnOtaRollback" disabled>回滚上一版 OTA 备份</button>
+        </div>
+        <div class="row cl-only-adv"><label>停用仪表地图<span class="sub">下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
+        <div class="row cl-only-adv"><label>白闪 A/B 排查：10Hz 合成器<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
+        <div class="row cl-only-adv"><label>白闪 A/B 排查：20fps 刷屏<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
+        <div class="row"><label>手动安全模式<span class="sub">下次重启跳过全部改装插件回归纯原厂</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
+      </div>
+
 
       <div class="adv-sub cl-only-blk" id="advWideBlk">
         <h3>宽画布参数（cl.conf，需重连 CarPlay 生效）</h3>
@@ -607,19 +700,6 @@ body.live-fs main{max-width:1200px;padding:10px}
         <div id="driveList" class="sub">加载中...</div>
       </div>
 
-      <div class="adv-sub">
-        <h3>运维、回滚与保底排查</h3>
-        <div class="actions" style="margin-bottom:8px">
-          <button class="btn sm write-act" type="button" onclick="doAct('restart_render')">刷新仪表画面</button>
-          <button class="btn sm write-act" type="button" onclick="doAct('restart_carplay')">重连 CarPlay</button>
-          <button class="btn sm write-act" type="button" onclick="doAct('clear_safe_mode')">重置安全模式基线</button>
-          <button class="btn sm dan write-act" type="button" id="btnOtaRollback" disabled>回滚上一版 OTA 备份</button>
-        </div>
-        <div class="row cl-only-adv"><label>停用仪表地图<span class="sub">下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
-        <div class="row cl-only-adv"><label>白闪 A/B 排查：10Hz 合成器<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
-        <div class="row cl-only-adv"><label>白闪 A/B 排查：20fps 刷屏<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
-        <div class="row"><label>手动安全模式<span class="sub">下次重启跳过全部改装插件回归纯原厂</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
-      </div>
     </details>
   </section>
 </main>
@@ -992,9 +1072,9 @@ function renderEditor(){
 }
 
 async function downloadWithPin(url,fallbackName,btn){
-  if(btn)btn.disabled=true;
+  if(btn){btn.disabled=true;btn.dataset.downloading='1';}
   try{
-    const r=await fetch(url,{headers:{'X-Pin':PIN}});
+    const r=await fetch(url,{headers:{'X-Pin':PIN},mode:'same-origin',redirect:'error',cache:'no-store'});
     const ct=r.headers.get('Content-Type')||'';
     if(r.status===401||ct.indexOf('application/json')>=0){
       const j=await r.json().catch(()=>({}));
@@ -1012,7 +1092,7 @@ async function downloadWithPin(url,fallbackName,btn){
     document.body.appendChild(a);a.click();document.body.removeChild(a);
     setTimeout(()=>URL.revokeObjectURL(objUrl),1500);
   }catch(e){toast('下载失败: '+e.message);}
-  finally{if(btn)btn.disabled=false;}
+  finally{if(btn){delete btn.dataset.downloading;btn.disabled=false;}}
 }
 function renderFileList(elId,files,type,emptyTxt){
   const box=$(elId);box.innerHTML='';
@@ -1063,15 +1143,12 @@ function updateHeaderStatus(j){
   else if(j.speed>0){b.textContent='行驶 '+j.speed.toFixed(1)+' km/h'+(driving?' · 设置只读':'');b.className='badge warn';}
   else{b.textContent='车速为零';b.className='badge ok';}
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
-  $('otaRecovery').hidden=!j.ota_pending;
-  $('btnOtaUpload').disabled=busy||!!j.ota_pending||j.speed>0||driving;
-  $('btnOtaRollback').textContent=j.ota_pending?'恢复未完成的操作':'回滚上一版 OTA 备份';
-  $('btnOtaRollback').disabled=driving||j.speed>0||busy||(!j.has_ota_backup&&!j.ota_pending);
+  otaControls(j);
   $('tg_auto_ss_off').disabled=driving||busy||(j.ssok===0&&!$('tg_auto_ss_off').checked);
   $('tg_turn_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_turn_360_on').checked);
   $('tg_radar_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_radar_360_on').checked);
   $('verTxt').textContent=j.ota_ver||j.version||'__TOUAREG_VERSION__';
-  $('otaVerBadge').textContent='当前 '+(j.ota_ver||j.version||'__TOUAREG_VERSION__');
+  $('otaVerBadge').textContent=otaCurrent(j)?'当前 '+otaCurrent(j):'版本未知';
   const b0=j.bcm0_ip||'10.174.189.1',b2=(j.bcm2_ip&&j.bcm2_ip!=='0.0.0.0')?(' · 热点 '+j.bcm2_ip):'';
   $('ipTxt').textContent='MH2p · '+b0+':8080'+b2;
   $('procTxt').textContent='仪表: '+(j.cl_render?'运行':'待机');
@@ -1103,35 +1180,37 @@ async function postForm(url,obj,extraHeaders){
   return j;
 }
 function confirmReboot(){
+  if(busy||otaCheckBusy||!S||S.ota_pending||!otaParked(S))return;
   const noSpd=!S||S.speed<0;
   const msg=noSpd?'当前未读取到车速信号，请务必确认已挂 P 挡停稳！\n确定软重启车机（约 35 秒）？':'确认软重启车机？请先确保车辆已挂 P 挡停稳（约 35 秒）。';
   if(confirm(msg))doActWithOpts('reboot_hu',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});
 }
 async function pollBadgeOnly(){
-  if(document.hidden||$('pinModal').classList.contains('on'))return;
+  if(document.hidden||busy||otaCheckBusy||$('pinModal').classList.contains('on'))return;
   try{
-    const r=await fetch('/api/status',{headers:{'X-Pin':PIN}});
+    const r=await fetch('/api/status',{headers:{'X-Pin':PIN},mode:'same-origin',redirect:'error',cache:'no-store'});
     if(!r.ok)return;
     const j=await r.json();
-    if(j&&j.ok){S=j;updateHeaderStatus(j);}
+    if(j&&j.ok&&!busy&&!otaCheckBusy){if(!S)return loadStatus();S=j;otaLoaded(j);updateHeaderStatus(j);}
   }catch(_){}
 }
 
 async function loadStatus(){
   try{
-    const r=await fetch('/api/status',{headers:{'X-Pin':PIN}});
+    const r=await fetch('/api/status',{headers:{'X-Pin':PIN},mode:'same-origin',redirect:'error',cache:'no-store'});
     const j=await r.json();
     if(r.status===401||j.need_pin){$('pinErr').textContent=PIN?(j.msg||'管理口令错误，请重新输入'):'';$('pinModal').classList.add('on');return;}
     if(!r.ok||!j.ok){toast(j.msg||('请求受限 (HTTP '+r.status+')'));return;}
     S=j;
-    updateHeaderStatus(S);
+    otaLoaded(j);updateHeaderStatus(S);
     const hasCl=S.has_cluster_mod!==0,hasPf=S.has_popup_filter!==0;
     $('noClusterNote').style.display=hasCl?'none':'block';
     $('clusterCards').style.display=hasCl?'block':'none';
     $('ctrlAssist').style.display=hasCl?'block':'none';
-    $('ctrlToggles').style.display=(hasCl||hasPf)?'block':'none';
+    $('ctrlToggles').style.display=hasCl?'block':'none';
+    $('ctrlPersonal').style.display=(hasCl||hasPf)?'block':'none';
     $('advWideBlk').style.display=hasCl?'block':'none';
-    document.querySelectorAll('#ctrlToggles .cl-only,.cl-only-adv').forEach(el=>{el.style.display=hasCl?'':'none';});
+    document.querySelectorAll('#ctrlToggles .cl-only,#ctrlPersonal .cl-only,.cl-only-adv').forEach(el=>{el.style.display=hasCl?'':'none';});
 
     const d=S.dash||{};
     L=(d.items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
@@ -1189,7 +1268,10 @@ async function loadStatus(){
     /* 按当前激活页轻按需拉取，守住 bcm0 pf 并发连接红线 */
     if($('p-car').classList.contains('on'))loadCarState(false);
     else if($('p-dash').classList.contains('on'))loadV23ThemeStatus();
-  }catch(e){toast('读取状态失败: '+e.message);}
+  }catch(e){
+    if(!S){setTxt('spdBadge','未连接');setTxt('otaVerBadge','版本未知');setTxt('verTxt','');setTxt('otaHint','无法连接车机。请先连接车内网络，再刷新页面。');}
+    if(S)toast('读取状态失败，请检查车机连接。');
+  }
 }
 
 $('btnDiagDl').onclick=function(){downloadWithPin('/api/diag','touareg_diag_sanitized.txt',this);};
@@ -1233,7 +1315,7 @@ function updateOffroadUi(j){
   if(sm.offroad_fused){hint.style.color='var(--warn)';hint.textContent='⚠ 越野仪表触发保护熔断（不影响 CarPlay 与原车地图）；重新开关或点预览恢复';}
   else if(prevOn){hint.style.color='var(--ok)';hint.textContent='正在预览纯黑原厂风越野仪表'+(shown?'（仪表已显示）':'（约 1 秒切入…）')+'；再点退出或双击 OK 退回';}
   else if(shown){hint.style.color='var(--ok)';hint.textContent='当前仪表正处于自动越野模式；方向盘双击 OK 可临时退回地图';}
-  else{hint.style.color='';hint.textContent='旋钮切越野/雪地/沙地模式自动展开纯黑原厂风越野仪表（倾角/空悬/托森四驱/胎压/热管理，双击 OK 临时退回）';}
+  else{hint.style.color='';hint.textContent='切到越野、雪地或沙地模式时自动展开。';}
 }
 function toggleOffroadPreview(){const prevOn=!!(S&&S.v23&&S.v23.offroad_preview);doAct(prevOn?'offroad_preview_off':'offroad_preview_on');}
 
@@ -1296,32 +1378,323 @@ async function doAutoBcm2(val){
   finally{busy=false;if(S)updateHeaderStatus(S);}
 }
 
-$('btnOtaUpload').onclick=async()=>{
-  if(busy)return;
-  const f=$('otaFile').files[0];
-  if(!f)return toast('请先选择 touareg-ota-*.tar 升级包');
-  if(!f.name.endsWith('.tar'))return toast('请上传 .tar 格式升级包');
-  if(f.size>6*1024*1024)return toast('升级包超过 6 MB 限制');
-  if(!confirm('请确认已挂 P 挡停稳！\n将 '+f.name+' ('+fmtSz(f.size)+') 验签写入车机？期间请勿熄火。'))return;
-  busy=true;if(S)updateHeaderStatus(S);
-  $('otaMsg').textContent='正在上传并校验 Ed25519 签名与 SHA-256...';
+/* OTA: external sources are anonymous GETs only. Never use an address supplied by JSON. */
+const OTA_REPO='a78c7/touareg-cn-carplay-mods';
+const OTA_SOURCES=[
+  {label:'GitHub',root:'https://raw.githubusercontent.com/'+OTA_REPO+'/ota-channels/',release:'https://github.com/'+OTA_REPO+'/releases/download/'},
+  {label:'CNB',root:'https://cnb.cool/'+OTA_REPO+'/-/git/raw/ota-channels/',release:'https://cnb.cool/'+OTA_REPO+'/-/releases/download/'}
+];
+const OTA_LIMIT=6*1024*1024;
+const OTA_BASE=['cl_render','clusterd','cl_probe.so','touareg_netd','VWClusterNav_v6.jar','VWPopupFilter.jar'];
+const OTA_VOICE=['VWVoiceClimate.jar','vw_homekit'];
+const OTA_LABELS=['仪表画面','仪表服务','地图传输','手机控制台','导航与抬头显示','弹窗过滤','Siri 控车','苹果家庭'];
+const OTA_FILES=OTA_BASE.concat(OTA_VOICE);
+let otaOffer=null,otaCheckBusy=false,otaAwaitRestart=false;
+// Only a fresh status from the running daemon can clear the post-install interlock.
+function otaLoaded(j){
+  if(!otaAwaitRestart||j.ota_pending||j.ota_restart_required!==0)return;
+  otaAwaitRestart=false;
+  otaMessage('车机已运行 '+j.version+'。','done');
+}
+// Match ota_plan.h: numeric fields are capped at six digits, beta.10 follows beta2.
+function otaVersion(tag){
+  const m=typeof tag==='string'&&tag.length<=40&&/^v(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?(?:-(alpha|beta|rc)(?:[.-]?(\d{1,6}))?)?$/.exec(tag);
+  if(!m)throw new Error('版本号格式异常，无法安全比较。');
+  return [+m[1],+(m[2]||0),+(m[3]||0),m[4]?{alpha:1,beta:2,rc:3}[m[4]]:4,+(m[5]||0)];
+}
+function otaCompare(a,b){
+  const x=otaVersion(a),y=otaVersion(b);
+  for(let i=0;i<x.length;i++)if(x[i]!==y[i])return x[i]>y[i]?1:-1;
+  return 0;
+}
+function otaCurrent(j){return j.ota_ver||j.version;}
+function otaParked(j){
+  return !!j&&Number.isFinite(j.speed)&&(j.speed===0||(j.speed<0&&j.telemetry_expected===0));
+}
+function otaVoice(j){
+  return j.ota_protocol===2&&Array.isArray(j.ota_components)&&OTA_VOICE.every(k=>j.ota_components.includes(k));
+}
+function otaBlocked(j){
+  if(!j||!PIN)return '请先连接车机并输入管理口令。';
+  if(j.ota_pending)return '请先在「高级与排障」中恢复未完成的操作。';
+  if(j.ota_restart_required||otaAwaitRestart)return '请先软重启车机，让已安装的更新生效。';
+  if(!otaParked(j))return '请挂 P 挡停稳，等待车速恢复为零。';
+  return '';
+}
+function otaVersionGuard(j,tag,kind){
+  const diff=otaCompare(tag,otaCurrent(j));
+  if(diff<0)return '当前版本更高，已阻止降级。';
+  if(kind==='plus'&&!otaVoice(j))return '控车组件不完整，请改用兼容包。';
+  if(!diff&&!(kind==='plus'&&tag===otaCurrent(j)&&(j.ota_voice_current===0||j.ota_voice_current===false)))return '已是当前版本，无需更新。';
+  return '';
+}
+function otaPackage(pkg,tag,kind){
+  const name='touareg-ota-'+(kind==='plus'?'plus-':'')+tag+'.tar';
+  const files=kind==='plus'?OTA_FILES:OTA_BASE;
+  if(!pkg||pkg.package!==kind||pkg.asset_name!==name||!Number.isInteger(pkg.size_bytes)||pkg.size_bytes<1||pkg.size_bytes>OTA_LIMIT||
+     typeof pkg.sha256!=='string'||!/^[a-f0-9]{64}$/i.test(pkg.sha256)||
+     !Array.isArray(pkg.files)||pkg.files.length!==files.length||!files.every(k=>pkg.files.includes(k))||
+     pkg.github_raw_url!==OTA_SOURCES[0].root+name||pkg.cnb_raw_url!==OTA_SOURCES[1].root+name||
+     pkg.github_url!==OTA_SOURCES[0].release+tag+'/'+name||pkg.cnb_url!==OTA_SOURCES[1].release+tag+'/'+name)
+    throw new Error('升级包来源、组件或校验信息不匹配。');
+  return {tag,kind,name,files,size:pkg.size_bytes,sha:pkg.sha256.toLowerCase()};
+}
+function otaModuleNames(files,j){
+  const installed=j.ota_components;
+  return files.filter(k=>installed.includes(k)&&(k!=='VWPopupFilter.jar'||installed.includes('VWClusterNav_v6.jar')))
+    .map(k=>OTA_LABELS[OTA_FILES.indexOf(k)]).join('、');
+}
+function otaSelect(data,j,channel){
+  if(!data||data.schema!==2||data.repo!==OTA_REPO||!data.stable||typeof data.stable.version!=='string'||data.stable.version.includes('-'))
+    throw new Error('更新清单不适用。');
+  const stable=data.stable;
+  otaVersion(stable.version);
+  let rel=stable,beta=false;
+  if(channel==='beta'){
+    if(!data.beta||typeof data.beta.has_newer!=='boolean')throw new Error('测试版信息不完整。');
+    if(data.beta.has_newer){
+      if(otaCompare(data.beta.version,stable.version)<=0)throw new Error('测试版早于正式版。');
+      rel=data.beta;beta=true;
+    }
+  }
+  if(typeof rel.summary!=='string'||!rel.summary.trim()||rel.summary.length>1200||typeof rel.plus_available!=='boolean')
+    throw new Error('更新说明不完整。');
+  const base=otaPackage(rel,rel.version,'base');
+  const pkg=rel.plus_available&&otaVoice(j)?otaPackage(rel.plus,rel.version,'plus'):base;
+  const reason=otaVersionGuard(j,pkg.tag,pkg.kind);
+  const modules=otaModuleNames(pkg.files,j);
+  if(!modules.length)throw new Error('未找到可更新的已装模块。');
+  return Object.assign(pkg,{modules,reason,summary:rel.summary,beta,
+    prefix:beta?'测试版':channel==='beta'?'暂无更新测试版，正式版':'正式版',
+    addVoice:!reason&&pkg.tag===otaCurrent(j),from:otaCurrent(j),voice:otaVoice(j)});
+}
+
+// The console uses HTTP on the vehicle LAN. SubtleCrypto is unavailable on many phones.
+// FIPS 180-4 SHA-256 for bounded OTA buffers only. Signature verification stays on the car.
+function otaSHA256(bytes){
+  if(bytes.length>OTA_LIMIT)throw new Error('升级包过大。');
+  const K=[
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  const H=new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const rotr=(x,n)=>(x>>>n)|(x<<(32-n));
+  const data=new Uint8Array(Math.ceil((bytes.length+9)/64)*64);
+  data.set(bytes);data[bytes.length]=128;
+  const view=new DataView(data.buffer),w=new Uint32Array(64);
+  view.setUint32(data.length-4,bytes.length*8);
+  for(let pos=0;pos<data.length;pos+=64){
+    for(let i=0;i<16;i++)w[i]=view.getUint32(pos+4*i);
+    for(let i=16;i<64;i++){
+      const x=w[i-15],y=w[i-2];
+      w[i]=w[i-16]+(rotr(x,7)^rotr(x,18)^(x>>>3))+w[i-7]+(rotr(y,17)^rotr(y,19)^(y>>>10));
+    }
+    let a=H[0],b=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+    for(let i=0;i<64;i++){
+      const u=h+(rotr(e,6)^rotr(e,11)^rotr(e,25))+((e&f)^(~e&g))+K[i]+w[i];
+      const v=(rotr(a,2)^rotr(a,13)^rotr(a,22))+((a&b)^(a&c)^(b&c));
+      h=g;g=f;f=e;e=(d+u)|0;d=c;c=b;b=a;a=(u+v)|0;
+    }
+    H[0]+=a;H[1]+=b;H[2]+=c;H[3]+=d;H[4]+=e;H[5]+=f;H[6]+=g;H[7]+=h;
+  }
+  return Array.from(H,x=>x.toString(16).padStart(8,'0')).join('');
+}
+async function otaReadBytes(resp,limit){
+  const size=Number(resp.headers.get('Content-Length'));
+  if(size>limit)throw new Error('文件过大。');
+  if(!resp.body||!resp.body.getReader){
+    if(!Number.isInteger(size)||size<1)throw new Error('无法确认文件大小。');
+    const bytes=new Uint8Array(await resp.arrayBuffer());
+    if(bytes.length>limit)throw new Error('文件过大。');
+    return bytes;
+  }
+  const out=new Uint8Array(limit),reader=resp.body.getReader();
+  let used=0;
+  for(;;){
+    const {done,value}=await reader.read();
+    if(done)break;
+    if(used+value.length>limit){await reader.cancel();throw new Error('文件过大。');}
+    out.set(value,used);used+=value.length;
+  }
+  return out.subarray(0,used);
+}
+// No version comparison here: main/tools/VERSION may differ from both release channels.
+$('btnOtaTest').onclick=async()=>{
+  const button=$('btnOtaTest');
+  if(button.disabled)return;
+  button.disabled=true;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
+  const url='https://raw.githubusercontent.com/'+OTA_REPO+'/main/tools/VERSION';
+  setTxt('otaTestMsg','正在从手机测试连接…');
   try{
-    const r=await fetch('/api/ota/upload',{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'application/octet-stream','X-Confirm-Parked':'1'},body:f});
-    const j=await r.json();
-    if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'管理口令错误';$('pinModal').classList.add('on');throw new Error(j.msg||'需要口令');}
-    if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
-    $('otaMsg').textContent='✓ '+(j.msg||'升级成功，请点「软重启车机」生效');
-    toast(j.msg||'升级成功，请软重启生效');
-    $('otaFile').value='';loadStatus();
-  }catch(e){$('otaMsg').textContent='✗ 升级失败：'+e.message;toast('升级失败: '+e.message);loadStatus();}
-  finally{busy=false;if(S)updateHeaderStatus(S);}
+    const r=await fetch(url,{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
+      redirect:'error',cache:'no-store',signal:controller.signal});
+    if(!r.ok||r.redirected||r.url!==url||!(await otaReadBytes(r,128)).length)throw new Error();
+    setTxt('otaTestMsg','手机能访问 GitHub。测试结果不代表有更新。');
+  }catch(_){setTxt('otaTestMsg','手机未能访问 GitHub。请检查蜂窝网络，或改用手动上传。');}
+  finally{clearTimeout(timer);controller.abort();button.disabled=false;}
 };
+async function otaRemote(pkg,select){
+  let reason='';
+  for(const source of OTA_SOURCES){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),pkg?45000:9000);
+    const url=source.root+(pkg?pkg.name:'ota_channels.json');
+    otaMessage((pkg?'正在下载升级包':'正在检查更新')+' · '+source.label);
+    try{
+      const resp=await fetch(url,{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
+        redirect:'error',cache:'no-store',signal:controller.signal});
+      if(!pkg&&resp.status===404)throw new Error('未找到更新清单。');
+      if(!resp.ok||resp.redirected||resp.url!==url)throw new Error('无法取得文件。');
+      const bytes=await otaReadBytes(resp,pkg?pkg.size:65536);
+      if(!pkg)return select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
+      if(bytes.length!==pkg.size||otaSHA256(bytes)!==pkg.sha)throw new Error('文件大小或 SHA-256 校验不符。');
+      return bytes;
+    }catch(e){
+      reason=e.name==='AbortError'?'请求超时。':e instanceof TypeError?'手机无法连接下载源。':
+        e instanceof SyntaxError?'清单格式有误。':e.message;
+    }finally{clearTimeout(timer);controller.abort();}
+  }
+  throw new Error(reason+(pkg?'未上传到车机。请稍后重试，或使用下方手动上传。':'请展开下方手动上传，测试手机联网或选择本地包。'));
+}
+
+function otaMessage(text,kind){
+  $('otaMsg').dataset.kind=kind||'';
+  setTxt('otaMsg',text);
+}
+function otaClear(){
+  otaOffer=null;
+  $('otaDetail').hidden=true;
+  $('btnOtaInstall').hidden=true;
+}
+function otaControls(j){
+  const blocked=otaBlocked(j),restart=!!j.ota_restart_required||!!otaAwaitRestart;
+  const locked=busy||otaCheckBusy;
+  $('otaRecovery').hidden=!j.ota_pending;
+  $('otaChannel').disabled=locked;
+  $('btnDiagDl').disabled=!PIN||!!$('btnDiagDl').dataset.downloading;
+  $('btnOtaCheck').disabled=locked||!!blocked;
+  $('btnOtaUpload').disabled=locked||!!blocked;
+  $('otaFile').disabled=locked||!!blocked;
+  $('btnOtaInstall').disabled=locked||!!blocked||!otaOffer||!!otaOffer.reason;
+  $('btnOtaRestart').hidden=!restart||!!j.ota_pending;
+  $('btnOtaRestart').disabled=$('btnAdvReboot').disabled=locked||!otaParked(j)||!!j.ota_pending;
+  $('btnOtaRollback').textContent=j.ota_pending?'恢复未完成的操作':'回滚上一版 OTA 备份';
+  $('btnOtaRollback').disabled=locked||!otaParked(j)||(!j.has_ota_backup&&!j.ota_pending);
+  setTxt('otaHint',blocked||($('otaChannel').value==='beta'?'测试版可能不稳定。没有更新的测试版时会列出正式版。':'点击后由手机联网检查。只更新已装模块，不会自动重启。'));
+  if(otaOffer&&(otaOffer.from!==otaCurrent(j)||j.ota_pending||restart||otaVoice(j)!==otaOffer.voice))otaClear();
+}
+function otaShow(pkg){
+  otaOffer=pkg;
+  setTxt('otaTitle',pkg.prefix+' '+pkg.tag+' · '+fmtSz(pkg.size));
+  setTxt('otaSummary',pkg.summary);
+  setTxt('otaModules','本车涉及模块 · '+pkg.modules);
+  setTxt('otaNotes',pkg.addVoice?'本版可补更控车。安装时也会重写包内其他已装模块。':
+    pkg.kind==='plus'?'含控车更新。安装后请核对配对和控车状态。':'兼容包不含 Siri 和家庭控车。');
+  $('btnOtaInstall').hidden=!!pkg.reason;
+  setTxt('btnOtaInstall',pkg.addVoice?'补更控车组件':'下载并安装 '+pkg.tag);
+  $('otaDetail').hidden=false;
+  otaMessage(pkg.reason);
+}
+async function otaLocal(url,options={}){
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),options.body?90000:9000);
+  try{
+    const r=await fetch(url,{...options,headers:{'X-Pin':PIN,...options.headers},mode:'same-origin',
+      cache:'no-store',redirect:'error',signal:controller.signal});
+    const j=await r.json().catch(()=>({}));
+    if(r.status===401||j.need_pin){
+      resetPin();setTxt('pinErr','请重新输入管理口令。');
+      throw new Error('管理口令验证失败。');
+    }
+    if(r.status===404&&url==='/api/ota/plan')throw new Error('控制台不支持版本预检，请先升级兼容包并重启。');
+    if(!r.ok||j.ok!==true)throw new Error(j.msg||('车机未确认操作（HTTP '+r.status+'）。'));
+    return j;
+  }finally{clearTimeout(timer);}
+}
+async function otaStatus(){
+  const j=await otaLocal('/api/status');
+  S=j;updateHeaderStatus(j);
+  const blocked=otaBlocked(j);
+  if(blocked)throw new Error(blocked);
+  return j;
+}
+$('otaChannel').value='stable';
+$('otaChannel').onchange=()=>{otaClear();otaMessage('');if(S)otaControls(S);};
+$('btnOtaCheck').onclick=async()=>{
+  if(busy||otaCheckBusy||otaBlocked(S))return;
+  const channel=$('otaChannel').value;
+  otaClear();otaCheckBusy=true;otaControls(S);
+  try{
+    const j=await otaStatus();
+    if(j.ota_protocol!==2||!Array.isArray(j.ota_components))throw new Error('请先用手动上传的兼容包升级控制台并重启。');
+    otaVersion(otaCurrent(j));
+    const pkg=await otaRemote(null,data=>otaSelect(data,j,channel));
+    if(otaBlocked(S)||otaCurrent(S)!==pkg.from||otaVoice(S)!==pkg.voice)throw new Error('车机状态已变化，请重新检查。');
+    otaShow(pkg);
+  }catch(e){otaMessage(e.message||'检查失败，请稍后重试。','error');}
+  finally{otaCheckBusy=false;otaControls(S);}
+};
+function otaManualPackage(file){
+  const m=file&&/^touareg-ota-(plus-)?(v[\w.-]+)\.tar$/.exec(file.name);
+  if(!file||!file.name.endsWith('.tar')||!file.size||file.size>OTA_LIMIT)throw new Error('请选择官方 .tar 包，最大 6 MB。');
+  // Legacy signed TARs may contain only a subset of base files. A filename is not a signature.
+  if(!m)return {name:file.name,size:file.size,legacy:true};
+  otaVersion(m[2]);
+  return {tag:m[2],kind:m[1]?'plus':'base',size:file.size,name:file.name,beta:m[2].includes('-')};
+}
+function otaValidateInstall(j,pkg,online){
+  const reason=otaBlocked(j)||(!pkg.legacy&&otaVersionGuard(j,pkg.tag,pkg.kind));
+  if(reason)throw new Error(reason);
+  if(online&&(j.ota_protocol!==2||pkg.from!==otaCurrent(j)||pkg.voice!==otaVoice(j)||
+      !Array.isArray(j.ota_components)||pkg.modules!==otaModuleNames(pkg.files,j)))
+    throw new Error('版本或已装模块发生变化，请重新检查。');
+}
+async function otaInstall(online){
+  if(busy||otaCheckBusy||otaBlocked(S))return;
+  let sent=false;
+  try{
+    const file=$('otaFile').files[0],pkg=online?otaOffer:otaManualPackage(file);
+    if(!pkg)throw new Error('请先检查更新。');
+    otaValidateInstall(S,pkg,online);
+    if(!confirm((pkg.legacy?'旧包无法从文件名确认版本，请先核对来源和版本，避免降级。\n':'')+(pkg.beta?'测试版可能不稳定。\n':'')+'确认已挂 P 挡停稳，'+(online?'下载并安装 ':'安装 ')+pkg.name+'（'+fmtSz(pkg.size)+'）？\n请保持供电和连接。完成后需手动重启。'))return;
+    busy=true;updateHeaderStatus(S);
+    otaValidateInstall(await otaStatus(),pkg,online);
+    const body=online?await otaRemote(pkg):file;
+    if(online)otaValidateInstall(await otaStatus(),pkg,true);
+    const headers=!pkg.legacy&&S.ota_protocol===2?{'X-OTA-Version':pkg.tag,'X-OTA-Package':pkg.kind}:{};
+    if(!pkg.legacy&&S.ota_protocol===2){
+      const plan=await otaLocal('/api/ota/plan',{headers});
+      if(plan.package!==pkg.kind)throw new Error('车机建议的包型已变化，请重新检查。');
+    }
+    otaValidateInstall(S,pkg,online);
+    otaMessage('车机正在验签并安装。请勿熄火或断开连接。');
+    sent=true;
+    const j=await otaLocal('/api/ota/upload',{method:'POST',headers:{...headers,
+      'X-Requested-With':'touareg-webui','X-Confirm-Parked':'1','Content-Type':'application/octet-stream'},body});
+    otaAwaitRestart=true;otaClear();$('otaFile').value='';
+    otaMessage((j.msg||'安装成功。')+' 请手动软重启车机。','done');
+  }catch(e){
+    if(sent)otaClear();
+    otaMessage((e.name==='AbortError'||e instanceof TypeError?'连接中断。':e.message)+
+      (sent?' 请先核对版本和恢复提示，不要重复上传。':''),'error');
+  }finally{
+    busy=false;if(S)updateHeaderStatus(S);
+    if(sent&&PIN)loadStatus();
+  }
+}
+$('btnOtaInstall').onclick=()=>otaInstall(true);
+$('btnOtaUpload').onclick=()=>otaInstall(false);
 $('btnOtaRollback').onclick=async()=>{
-  if(busy)return;
+  if(busy||otaCheckBusy||!otaParked(S))return;
   if(!confirm(S&&S.ota_pending?'已停车挂 P 挡，确认撤销上次未完成的操作？':'已停车挂 P 挡，确认回滚上一版 OTA 备份？'))return;
   busy=true;if(S)updateHeaderStatus(S);
   $('otaMsg').textContent='正在恢复备份...';
-  try{const j=await postForm('/api/ota/rollback',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});$('otaMsg').textContent='✓ '+(j.msg||'已回滚，请软重启');toast(j.msg||'已回滚');loadStatus();}
+  try{const j=await postForm('/api/ota/rollback',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});otaClear();otaAwaitRestart=true;otaMessage(j.msg||'已回滚，请软重启','done');toast(j.msg||'已回滚');loadStatus();}
   catch(e){$('otaMsg').textContent='✗ 回滚失败：'+e.message;toast('回滚失败: '+e.message);loadStatus();}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };
@@ -1465,7 +1838,7 @@ function renderLive(kv,tankL,latFlip,isDemo){
   $('lvState').className='badge '+(isDemo?'warn':'ok');
 }
 async function pollLiveOnce(){
-  if(document.hidden||$('pinModal').classList.contains('on'))return;
+  if(document.hidden||busy||otaCheckBusy||$('pinModal').classList.contains('on'))return;
   if(lvDemo){
     lvDemoT+=0.25;const s=83+14*Math.sin(lvDemoT*0.7);
     renderLive({spd:s+3,rspd:s,rpm:2400+1400*Math.abs(Math.sin(lvDemoT*0.7)),ped:28+32*Math.abs(Math.sin(lvDemoT*0.7)),brk:0,p:142,tq:368,pok:1,tqok:1,t1:5.88,gm:4,gc:4,str:Math.round(18*Math.sin(lvDemoT*0.5)),tpfl:2.5,tpfr:2.5,tprl:2.5,tprr:2.5,wfl:s-0.2,wfr:s+0.3,wrl:s-0.3,wrr:s+0.1,gx:0.18*Math.sin(lvDemoT*0.9),gy:-0.15*Math.cos(lvDemoT*0.6),gmx:0.64,yaw:6.2*Math.cos(lvDemoT*0.6),cv:8.6,cu:0,tank:78,rng:590,pitch:-1.5,roll:-3.2*Math.cos(lvDemoT*0.6),alt:48,hdg:(284+Math.round(lvDemoT*8))%360,incok:1,oil:94,gbt:73,cool:90,cab:24.5,out:21,acc:1,cf:0},90,0,true);
@@ -1501,6 +1874,7 @@ document.querySelectorAll('#p-set .row').forEach(row=>{
   const label=row.querySelector('label'),box=row.querySelector('input[type=checkbox]');
   if(label&&box&&box.id)label.htmlFor=box.id;
 });
+document.querySelectorAll('.write-act').forEach(el=>{el.disabled=true;});
 loadStatus();
 setInterval(()=>{
   pollBadgeOnly();

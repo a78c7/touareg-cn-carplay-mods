@@ -116,7 +116,7 @@ static void test_http_security_and_routing(void) {
 
     uint32_t ip_owner    = htonl(0xC0A82B02u); /* 192.168.43.2 */
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
-    char resp[131072];
+    static char resp[262144];
 
     /* 1) Landing page "/" does not require PIN and serves v25.3 UI with unified steering-wheel keys */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
@@ -306,6 +306,28 @@ static void test_http_security_and_routing(void) {
         "GET /api/dl?type=log&name=secret.key HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
     run_http_req(req_dl_bad, strlen(req_dl_bad), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 404") != NULL);
+
+    /* Update discovery is authenticated, local and read-only, even for Shortcuts. */
+    {
+        const char *plan = "GET /api/ota/plan HTTP/1.1\r\nHost: touareg.local\r\n"
+            "X-Pin: 839201\r\nX-OTA-Version: v999.0\r\nX-OTA-Package: plus\r\n\r\n";
+        run_http_req(plan,strlen(plan),ip_owner,resp,sizeof(resp));
+        assert(strstr(resp,"\"package\":\"base\"") && strstr(resp,"\"ok\":true"));
+        const char *anon="GET /api/ota/plan HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
+        run_http_req(anon,strlen(anon),ip_attacker,resp,sizeof(resp));
+        assert(strstr(resp,"401") && !strstr(resp,"\"package\""));
+        run_http_req("GET /api/status HTTP/1.1\r\nX-Pin: 839201\r\n\r\n",strlen("GET /api/status HTTP/1.1\r\nX-Pin: 839201\r\n\r\n"),ip_owner,resp,sizeof(resp));
+        assert(strstr(resp,"\"ota_protocol\":2") && strstr(resp,"\"ota_components\":[]"));
+        assert(strstr(resp,"\"ota_restart_required\":0"));
+        char msg[256];
+        assert(!ota_plan(tmpdir,"v1.0","base",msg,sizeof(msg)));
+        assert(!ota_plan(tmpdir,NETD_VERSION,"plus",msg,sizeof(msg)));
+        assert(!ota_plan(tmpdir,"v999.0-junk","base",msg,sizeof(msg)));
+        assert(!ota_plan(tmpdir,"v999.0","other",msg,sizeof(msg)));
+        g_ota_restart_required=1;
+        assert(!ota_plan(tmpdir,"v999.0","base",msg,sizeof(msg)));
+        g_ota_restart_required=0;
+    }
 
     /* 9) OTA upload verifies in RAM (/tmp) BEFORE touching eMMC:
      *    forged/garbage/unsigned packages MUST NOT create app_root/eso/bin/apps/.ota_stage
