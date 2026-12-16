@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "cl_conf_parse.h"
+#include "cl_display_events.h"
 
 static const char *cl_disp_id(void) { const char *e = getenv("CL_DISPID"); return (e && *e) ? e : "33"; }
 
@@ -301,7 +302,7 @@ static int v23_map_setup(int w, int h);
 static int v23_map_on_decoded_frame(int didx, const int *blit_attribs);
 static void v23_map_shutdown(void);
 static void v23_probe_init_classic(void);
-static void v23_probe_enqueue_blit(int didx, const int *blit_attribs);
+static int v23_probe_enqueue_blit(int didx, const int *blit_attribs);
 static int v23_classic_should_shield(int didx, int have_clean_frame);
 static int run_v23_idle_mode(int argc, char **argv);
 static int run_v23_offroad_mode(int argc, char **argv);
@@ -339,6 +340,8 @@ int main(int argc, char **argv) {
             auto_ok ? "ok" : "fail", auto_w, auto_h);
     }
 
+    int events_ok = cl_events_start();
+    LOG("DISPLAY_EVT enabled=%d\n", events_ok);
     /* capture= 渲染模式选择（v25.0 仅保留 h264 经典硬解 + v23/v23_idle 30fps GLES2 引擎） */
     const char *capture = get_arg_s(argc, argv, "capture", "h264");
     if (strcmp(capture, "h264") == 0) {
@@ -1432,9 +1435,11 @@ static void cl_post_buf(screen_buffer_t dst, int pidx, int is_real_frame) {
     if (!dst || !g_dec.post_win) return;
     int dd[4] = { 0, 0, g_post_w ? g_post_w : g_dec.width, g_post_h ? g_post_h : g_dec.height };
     int rc = screen_post_window(g_dec.post_win, dst, 1, dd, 0);
+    int post_errno = rc ? errno : 0;
+    if (rc != 0) cl_note_event(CL_POST_FAIL, g_dec.frames_displayed, 0, pidx, rc, post_errno);
     if (rc != 0 && g_post_err_cnt < 5) {
         g_post_err_cnt++;
-        rdbg_printf("screen_post_window failed rc=%d errno=%d pidx=%d\n", rc, errno, pidx);
+        rdbg_printf("screen_post_window failed rc=%d errno=%d pidx=%d\n", rc, post_errno, pidx);
     }
     screen_flush_context(g_dec.scr_ctx, 0);
     g_last_posted_buf  = dst;
@@ -1869,9 +1874,11 @@ static int cb_display_picture(void* user, void* disp_info) {
         g_last_real_post_ms > 0 &&
         (now_us() / 1000ULL) - g_last_real_post_ms < 20) {
 #ifdef USE_DASH
-        v23_probe_enqueue_blit(didx, blit_attribs);
+        int prc = v23_probe_enqueue_blit(didx, blit_attribs);
+        int perr = prc ? errno : 0;
         if (cl_flush_blits_idle() != 0) return 1;
-        if (v23_classic_should_shield(didx, g_have_clean_didx)) {
+        if (prc) cl_note_event(CL_PROBE_ONLY, g_dec.frames_displayed, 0, didx, prc, perr);
+        if (!prc && v23_classic_should_shield(didx, g_have_clean_didx)) {
             return 1;
         }
         if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;
@@ -1894,7 +1901,8 @@ static int cb_display_picture(void* user, void* disp_info) {
     int cur_extra = (dst_h > dh) ? (dst_h - dh) : 0;
     dash_tick();
     dash_overlay_buf(dst_buf, cur_extra);
-    v23_probe_enqueue_blit(didx, blit_attribs);
+    int prc = v23_probe_enqueue_blit(didx, blit_attribs);
+    int perr = prc ? errno : 0;
 #endif
     /* 同步等待 GPU 2D Blit 完成（~1ms）并严格校验 VIC 错误码，杜绝失败旧槽上屏 */
     int fl_rc = cl_flush_blits_idle();
@@ -1903,7 +1911,9 @@ static int cb_display_picture(void* user, void* disp_info) {
         return 1;
     }
 #ifdef USE_DASH
-    if (v23_classic_should_shield(didx, g_have_clean_didx)) {
+    /* dst_buf already contains overlays and is not a CPU-readable map. */
+    if (prc) cl_note_event(CL_PROBE_CLASSIC, g_dec.frames_displayed, 0, didx, prc, perr);
+    if (!prc && v23_classic_should_shield(didx, g_have_clean_didx)) {
         return 1;
     }
     if (g_pinned_didx >= 0 && g_pinned_didx != didx) g_prev_pinned_didx = g_pinned_didx;

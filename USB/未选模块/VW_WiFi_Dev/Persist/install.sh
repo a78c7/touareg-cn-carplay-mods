@@ -1,5 +1,5 @@
 #!/bin/ksh
-# VW_WiFi_Dev v25.3 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/隔离 SSH 版）
+# VW_WiFi_Dev v25.4 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/隔离 SSH 版）
 # 核心改进：
 #   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
 #      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
@@ -38,7 +38,7 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot (v25.3 CarPlay-clean zero-kill) ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (v25.4 CarPlay-clean zero-kill) ===" > "$LOG"
 
 # 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
@@ -435,4 +435,4 @@ stop_temp_dev() {
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev v25.3 guard spawned (default CarPlay-clean zero-kill)"
+echo "VW_WiFi_Dev v25.4 guard spawned (default CarPlay-clean zero-kill)"

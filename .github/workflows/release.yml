@@ -91,16 +91,8 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             test "$(git rev-list -n1 "refs/tags/$TAG")" = "$(git rev-parse HEAD)"
           fi
-          awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' docs/RELEASE_NOTES.md > notes.md 2>/dev/null || true
-          cat >> notes.md <<EOF
-
-          ### 选哪个包
-
-          - **首次安装、增删功能、更新电脑工具**，下载 \`touareg-cn-carplay-mods-$TAG.zip\`。完整解压到空白 FAT32 U 盘根目录，用「改装设置」选功能并保存，自检通过后再插车。
-          - **已装新版控制台**，停车挂 P 挡，打开「设置 → 无线升级」，让车机选择适用的升级包。只更新已装功能，更新后请按提示手动重启。
-          - **旧版控制台（v22.1 起）**，先手动上传 \`touareg-ota-$TAG.tar\` 兼容包，重启后再检查更新。含控车的 \`touareg-ota-plus-$TAG.tar\` 只适用于新版控制台且已完整安装 Siri 和家庭控车的车辆。
-          - 优先用本页附件，不要选 Source code。也可查看 [备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)。请核对版本和 SHA256SUMS.txt。
-          EOF
+          awk -v t="## $TAG" '$0==t{f=1;next} /^## /{f=0} f' docs/RELEASE_NOTES.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "Missing release notes for $TAG" >&2; exit 1; }
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "touareg-cn-carplay-mods-$TAG.zip" "touareg-ota-$TAG.tar" "touareg-ota-plus-$TAG.tar" "SHA256SUMS.txt" --clobber
           else

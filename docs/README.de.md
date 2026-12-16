@@ -18,15 +18,17 @@ Konfigurator, Handyoberfläche, lokale Sprachbefehle und Kurzbefehle sind auf Ch
 
 ## Welches Paket brauche ich?
 
-**Vollständige ZIP-Datei** (`touareg-cn-carplay-mods-*.zip`) für die Erstinstallation, das Hinzufügen und Entfernen von Funktionen sowie Updates für Siri, Apple Home oder den Konfigurator. Die Archive unter `Source code` sind dafür ungeeignet.
+**Erstinstallation, Funktionen hinzufügen oder entfernen, CarLife oder Konfigurator aktualisieren** — wählen Sie **touareg-cn-carplay-mods-v25.4.zip** unter den Anhängen der Veröffentlichung. Überspringen Sie die Archive unter `Source code`.
 
-**Handyoberfläche ab v22.1** unterstützt signierte `touareg-ota-*.tar` unter 设置 (Einstellungen) → 无线升级 (OTA), bei älteren Versionen unter 运维. Die TAR-Datei für v25.3 aktualisiert nur installierte Komponenten für Instrumente, Navigation und Bedienoberfläche.
+**Handyoberfläche v22.1 bis v25.3** — laden Sie die offiziell signierte Datei `touareg-ota-v25.4.tar` unter 设置 → 无线升级 (OTA) oder 运维 hoch. Im Stand manuell neu starten und erneut prüfen. Das alte TAR-Paket für v25.3 enthält keine Programme für Siri oder Apple Home.
 
-**Vorschau, noch nicht veröffentlicht.** Unter 设置 → 软件更新 (Softwareupdate) sucht und lädt das Handy standardmäßig stabile Versionen. Bei älteren Versionen zuerst das Basispaket hochladen, im Stand manuell neu starten und erneut prüfen. Das erweiterte Paket aktualisiert auch bereits installierte Programme für Siri und Apple Home. [Update und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
+**Ab v25.4** unter 设置 → 软件更新 (Softwareupdate) nach Updates suchen. Stabile Versionen sind voreingestellt, Beta-Versionen optional. Nach Bestätigung lädt das Handy das Paket herunter und überträgt es. Im Stand manuell neu starten. Bei vollständig installiertem Siri und Apple Home ergänzt `touareg-ota-plus-v25.4.tar` das Update. Der bisherige Siri-Kurzbefehl bleibt für Abfragen nutzbar. [Updates und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
+
+Der Schutz vor weißem Aufblitzen und die laufende Höhenanzeige müssen noch im Fahrzeug geprüft werden. Bei fehlenden Höhenwerten erscheint „--“.
 
 [**Zur Veröffentlichung und dort Assets öffnen**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Versionshinweise](RELEASE_NOTES.md)
 
-> **Auf die Version achten.** Bei [v25.3](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) sind `Data` und `Meta` sofort nach dem Entpacken vorhanden. Die Installation kann schon vor der Konfiguration starten. Im Entwicklungspaket heißen die Ordner zunächst `__PendingData` und `__PendingMeta`. Erst nach Auswahl und Speichern einer Installation oder Deinstallation entstehen `Data` und `Meta`. Nicht von Hand umbenennen. Änderungen im Entwicklungszweig sind im veröffentlichten Paket v25.3 nicht enthalten.
+> **Auf die Version achten.** Bei [v25.3](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) sind `Data` und `Meta` sofort nach dem Entpacken vorhanden. Die Installation kann schon vor der Konfiguration starten. In v25.4 heißen die Ordner zunächst `__PendingData` und `__PendingMeta`. Erst nach Auswahl und Speichern einer Installation oder Deinstallation entstehen `Data` und `Meta`. Nicht von Hand umbenennen.
 
 ## Installation in 4 Schritten
 
@@ -71,7 +73,7 @@ Verbinden Sie im Stand CarPlay, wählen Sie mit der rechten Lenkradtaste die Nav
 - **Schwarze Ränder oder Funkprobleme** · Kopplung auf beiden Seiten löschen und neu verbinden. Funktioniert nach P2878 nur die Kabelverbindung, prüfen Sie 升 P2878 无线 5GHz 修复. Die Rundinstrumente lassen sich je nach Fahrzeug unter 设置 → 组合仪表 (Kombiinstrument) ausblenden.
 - **Abbruch oder fehlende Funktionen** · Bewahren Sie Stick und Fahrzeugsicherung auf. Vermeiden Sie wiederholte Installationen. Suchen Sie in den [vorhandenen Meldungen](https://github.com/a78c7/touareg-cn-carplay-mods/issues) und nennen Sie Modelljahr, Firmware, Paketversion, Verbindung, Zeitpunkt und Symptome. [Problem melden](https://github.com/a78c7/touareg-cn-carplay-mods/issues/new/choose) · [Diskussionen](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)
 
-**Vor dem Teilen prüfen.** Die Entwicklungsversion bietet den Diagnosebericht oben unter 设置 (Einstellungen). Bei v25.3 finden Sie ihn unter 设置 → 高级与排障 (Erweitert und Fehlerbehebung), bei älteren Versionen unter 日志 (Protokolle). Ohne Handyoberfläche auf einem weiteren leeren FAT32-Stick nur den Ordner `cluster_logs` im Hauptverzeichnis anlegen und den Stick etwa zwei Minuten anschließen.
+**Vor dem Teilen prüfen.** v25.4 bietet den Diagnosebericht oben unter 设置 (Einstellungen). Bei v25.3 finden Sie ihn unter 设置 → 高级与排障 (Erweitert und Fehlerbehebung), bei älteren Versionen unter 日志 (Protokolle). Ohne Handyoberfläche auf einem weiteren leeren FAT32-Stick nur den Ordner `cluster_logs` im Hauptverzeichnis anlegen und den Stick etwa zwei Minuten anschließen.
 
 Entfernen Sie auch aus `sanitized`-Dateien Namen, Standorte, Straßennamen, FIN und Sprachprotokolle. Teilen Sie nur relevante Ausschnitte. **Keine privaten Schlüssel, Passwörter, Sicherungen, Rohprotokolle oder kompletten USB-Inhalte an Foren, Chats oder KI-Dienste schicken.** Bei v25.3 kann eine Sprachabfrage als Befehl verstanden werden. Kontrollieren Sie Türen und Fenster am Fahrzeug.
 
@@ -118,7 +120,7 @@ Bei alleiniger Installation der Fahrzeugsteuerung verwenden Sie `http://touareg.
 <summary>Wiederherstellung, Deinstallation und Aufzeichnung</summary>
 
 - Verwenden Sie nur das passende signierte TAR dieses Projekts. Prüfen Sie nach dem Update die einzelnen Funktionen. Eine Wiederherstellung setzt vorhandene Sicherungen voraus und betrifft nur die aktualisierten Komponenten.
-- Wählen Sie im vollständigen ZIP 卸载 (Deinstallieren), prüfen Sie Abhängigkeiten, speichern Sie und wiederholen Sie die Installation. Eine HUD-Deinstallation kann Karte, Sprachbedienung und Filter betreffen. Beim Entfernen der Fahrzeugsteuerung löscht v25.3 die HomeKit-Kopplung. Die Entwicklungsversion behält sie bei. [Vor dem Verkauf die Kopplung aufheben](09-Siri与家庭控车.md). Beim Entfernen der Handyoberfläche werden Update-Sicherungen gelöscht. Sichern Sie Ihre Einstellungen vorab.
+- Wählen Sie im vollständigen ZIP 卸载 (Deinstallieren), prüfen Sie Abhängigkeiten, speichern Sie und wiederholen Sie die Installation. Eine HUD-Deinstallation kann Karte, Sprachbedienung und Filter betreffen. Beim Entfernen der Fahrzeugsteuerung löscht v25.3 die HomeKit-Kopplung. v25.4 behält sie bei. [Vor dem Verkauf die Kopplung aufheben](09-Siri与家庭控车.md). Beim Entfernen der Handyoberfläche werden Update-Sicherungen gelöscht. Sichern Sie Ihre Einstellungen vorab.
 - Für [Fahrtdaten](04-仪表信息框.md) wählen Sie ④ U 盘工具 (USB-Werkzeuge). Verwenden Sie einen separaten Stick ohne aktive `Data`- oder `Meta`-Ordner.
 
 </details>

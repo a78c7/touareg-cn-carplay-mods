@@ -148,8 +148,7 @@ static int v23_load_extra_gl(void) {
 #define V23_CPU_SLOTS   3
 #define V23_MAP_FB_BUFS 3
 #define V23_WIN_BUFFERS 4
-#define V23_PROBE_W     160
-#define V23_PROBE_H     64
+#include "v23_probe_recovery.h"
 #define V23_PROBE_RING  16
 
 /* g_v23_stop 定义在 cluster.c 顶部以便 SIGTERM/分辨率变更处理器同步通知 GL 线程即时退出 */
@@ -178,6 +177,7 @@ typedef struct {
     int             cpu_front;
     float           copy_ms_ema;
     uint64_t        last_copy_end_us;
+    size_t          sample_bytes; /* verified linear CPU view, zero disables recovery */
     int             has_fresh;    /* cpu_ready 槽是否存有尚未晋升的新帧 */
     uint32_t        seq;          /* 每次新帧 +1 */
     uint32_t        frames_in;
@@ -272,16 +272,17 @@ static inline int v23_is_hot_chroma(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 /* 拷贝 40KB 小画板至缓存环，执行自动昼夜滞回测光 + 250ms 瞬态白底空帧主动护盾 + 全天候脉冲/白闪黑匣子检测 */
-static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hold) {
+static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hold, int prefilled) {
     if (out_shield_hold) *out_shield_hold = 0;
     if (!g_v23_probe.ready || !g_v23_probe.ptr || g_v23_probe.stride < V23_PROBE_W * 4) return prev_night;
     uint32_t idx = g_v23_probe.count;
     int cur_slot = (int)(idx & (V23_PROBE_RING - 1u));
     uint8_t *cur = g_v23_probe.ring[cur_slot];
     const int row_bytes = V23_PROBE_W * 4;
-    if (g_v23_probe.stride == row_bytes) {
+    /* CPU fallback has already filled cur. Never read back a failed probe. */
+    if (!prefilled && g_v23_probe.stride == row_bytes) {
         memcpy(cur, g_v23_probe.ptr, (size_t)row_bytes * V23_PROBE_H);
-    } else {
+    } else if (!prefilled) {
         for (int y = 0; y < V23_PROBE_H; y++) {
             memcpy(cur + (size_t)y * row_bytes,
                    g_v23_probe.ptr + (size_t)y * (size_t)g_v23_probe.stride,
@@ -599,8 +600,18 @@ static void v23_probe_init_classic(void) {
     }
 }
 
-static void v23_probe_enqueue_blit(int didx, const int *blit_attribs) {
-    if (!g_v23_probe.ready || !g_v23_probe.buf || !blit_attribs || didx < 0 || didx >= MAX_SURFACES) return;
+static int v23_present(EGLDisplay display, EGLSurface surface, unsigned attempt,
+                       unsigned seq, int slot, enum cl_event_kind kind) {
+    if (eglSwapBuffers(display, surface) == EGL_TRUE) return 1;
+    cl_note_event(kind, attempt, seq, slot, 0, (int)eglGetError());
+    return 0;
+}
+
+static int v23_probe_enqueue_blit(int didx, const int *blit_attribs) {
+    if (!g_v23_probe.ready || !g_v23_probe.buf || !blit_attribs || didx < 0 || didx >= MAX_SURFACES) {
+        errno = EINVAL;
+        return -2;
+    }
     int probe_attribs[] = {
         SCREEN_BLIT_SOURCE_X,           blit_attribs[1],
         SCREEN_BLIT_SOURCE_Y,           blit_attribs[3],
@@ -612,13 +623,13 @@ static void v23_probe_enqueue_blit(int didx, const int *blit_attribs) {
         SCREEN_BLIT_DESTINATION_HEIGHT, V23_PROBE_H,
         SCREEN_BLIT_END
     };
-    (void)screen_blit(g_dec.scr_ctx, g_v23_probe.buf, g_dec.decode_bufs[didx], probe_attribs);
+    return screen_blit(g_dec.scr_ctx, g_v23_probe.buf, g_dec.decode_bufs[didx], probe_attribs);
 }
 
 static int v23_classic_should_shield(int didx, int have_clean_frame) {
     if (!g_v23_probe.ready) return 0;
     int hold = 0;
-    g_v23_map.auto_night = v23_probe_scan_and_luma(didx, g_v23_map.auto_night, &hold);
+    g_v23_map.auto_night = v23_probe_scan_and_luma(didx, g_v23_map.auto_night, &hold, 0);
     return (have_clean_frame && hold) ? 1 : 0;
 }
 
@@ -629,6 +640,8 @@ static int v23_map_setup(int w, int h) {
     v23_diag_reset();
     if (w <= 0) w = V23_CANVAS_W;
     if (h <= 0) h = V23_CANVAS_H;
+    if (w > INT32_MAX / 4 || (size_t)h > SIZE_MAX / ((size_t)w * 4u)) return -1;
+    g_v23_map.sample_bytes = 0;
     g_v23_map.width = w;
     g_v23_map.height = h;
     g_v23_map.pix = NULL;
@@ -728,12 +741,18 @@ static int v23_map_setup(int w, int h) {
         int min_st = w * (g_v23_map.is_rgb565 ? 2 : 4);
         screen_get_buffer_property_pv(g_v23_map.buf, SCREEN_PROPERTY_POINTER, &p);
         screen_get_buffer_property_iv(g_v23_map.buf, SCREEN_PROPERTY_STRIDE, &st);
-        if (!p || st < min_st) {
+        if (!p || st < min_st || (size_t)h > SIZE_MAX / (size_t)st) {
             v23_diag("v23: pixmap CPU mapping invalid (ptr=%p stride=%d min=%d)", p, st, min_st);
             goto fail;
         }
         g_v23_map.ptr = (uint8_t *)p;
         g_v23_map.stride = st;
+        /* Unsupported metadata disables only the exceptional CPU resample. */
+        int actual_fmt = 0, actual_sz[2] = {0, 0};
+        if (screen_get_buffer_property_iv(g_v23_map.buf, SCREEN_PROPERTY_FORMAT, &actual_fmt) == 0 &&
+            screen_get_buffer_property_iv(g_v23_map.buf, SCREEN_PROPERTY_BUFFER_SIZE, actual_sz) == 0 &&
+            actual_fmt == fmt && actual_sz[0] == w && actual_sz[1] == h)
+            g_v23_map.sample_bytes = (size_t)st * (size_t)h;
         memset(p, 0, (size_t)st * (size_t)h);
     }
 
@@ -753,9 +772,10 @@ static int v23_map_setup(int w, int h) {
     v23_probe_init_classic();
 
     screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
-    v23_diag("v23: 1 pixmap + %d cpu_bufs ready (rgb565=%d stride=%d ptr=%p) probe=%d (%dx%d stride=%d)",
+    v23_diag("v23: 1 pixmap + %d cpu_bufs ready (rgb565=%d stride=%d ptr=%p) probe=%d (%dx%d stride=%d) sample_ok=%d",
              V23_CPU_SLOTS, g_v23_map.is_rgb565, g_v23_map.stride, (void *)g_v23_map.ptr,
-             g_v23_probe.ready, V23_PROBE_W, V23_PROBE_H, g_v23_probe.stride);
+             g_v23_probe.ready, V23_PROBE_W, V23_PROBE_H, g_v23_probe.stride,
+             g_v23_map.sample_bytes != 0);
 
     g_v23_map.initialized = 1;
     pthread_attr_t pattr;
@@ -865,19 +885,39 @@ static int v23_map_on_decoded_frame(int didx, const int *blit_attribs) {
     }
 
     int rc = screen_blit(g_dec.scr_ctx, g_v23_map.buf, g_dec.decode_bufs[didx], blit_attribs);
-    if (rc == 0) {
-        v23_probe_enqueue_blit(didx, blit_attribs);
+    int main_err = rc ? errno : 0;
+    int prc = 0, perr = 0;
+    if (rc == 0 && g_v23_probe.ready) {
+        prc = v23_probe_enqueue_blit(didx, blit_attribs);
+        if (prc) perr = errno;
     }
     int frc = cl_flush_blits_idle();
     if (rc != 0 || frc != 0) {
-        rdbg_err("v23_map_on_decoded_frame: VIC blit/flush failed rc=%d frc=%d errno=%d didx=%d\n", rc, frc, errno, didx);
+        cl_note_event(rc ? CL_BLIT_FAIL : CL_SYNC_FAIL, g_dec.frames_displayed,
+                      g_v23_map.seq, didx, rc ? rc : frc, rc ? main_err : errno);
         return 0;
     }
 
     int night = g_v23_map.auto_night;
     int shield_hold = 0;
     if (g_v23_probe.ready) {
-        night = v23_probe_scan_and_luma(didx, night, &shield_hold);
+        int sampled = 0;
+        if (prc && blit_attribs) {
+            /* Destination rectangle, not the source crop. Never read the stale probe,
+             * overwrite its driver mapping, or enqueue a second VIC command. */
+            uint8_t *slot = g_v23_probe.ring[g_v23_probe.count & (V23_PROBE_RING - 1u)];
+            sampled = v23_resample_map(slot, V23_PROBE_BYTES,
+                g_v23_map.ptr, g_v23_map.sample_bytes, g_v23_map.width,
+                g_v23_map.height, g_v23_map.stride, g_v23_map.is_rgb565,
+                blit_attribs[9], blit_attribs[11], blit_attribs[13], blit_attribs[15]);
+        }
+        if (!prc || sampled)
+            night = v23_probe_scan_and_luma(didx, night, &shield_hold, sampled);
+        if (prc) {
+            int held = shield_hold && g_v23_map.frames_in > 0u;
+            cl_note_event(!sampled ? CL_PROBE_UNSAFE : held ? CL_PROBE_HOLD : CL_PROBE_PASS,
+                g_dec.frames_displayed, g_v23_map.seq + (held ? 0u : 1u), didx, prc, perr);
+        }
         if (shield_hold && g_v23_map.frames_in > 0u) {
             return 0;
         }
@@ -2977,6 +3017,7 @@ static int v23_run_gl_loop(int run_mode) {
     int timeout_streak = 0;
     int clean_boot_frames = 0;
     int boot_sentinel_active = 0;
+    unsigned swap_attempt = 0;
     int ready_written = 0;
     char cur_source[32] = "builtin";
     char cur_err[512] = "";
@@ -3471,10 +3512,12 @@ static int v23_run_gl_loop(int run_mode) {
         }
 
         /* 6. 叠画顶部安全提示横幅并按单调绝对网格送显 */
+        int posted = 0;
         if (!skip_swap) {
             v23_flush_pending_clear(gc);
             v23_draw_banner(gc, t_now);
-            eglSwapBuffers(edpy, esurf);
+            posted = v23_present(edpy, esurf, ++swap_attempt, gc->map_last_seq,
+                                 gc->map_fb_idx, CL_SWAP_FAIL);
         }
         {
             uint64_t t_after = v23_now_us();
@@ -3488,7 +3531,7 @@ static int v23_run_gl_loop(int run_mode) {
             }
         }
 
-        if (!ready_written) {
+        if (!ready_written && posted) {
             ready_written = 1;
             int rfd = open("/tmp/cl_render_ready", O_WRONLY | O_CREAT | O_TRUNC, 0666);
             if (rfd >= 0) {
@@ -3503,7 +3546,7 @@ static int v23_run_gl_loop(int run_mode) {
                      ww, wh, alloc_win_bufs, V23_MAP_FB_BUFS, with_carplay_map, target_fps);
         }
 
-        if (!skip_swap) fps_frames++;
+        if (posted) fps_frames++;
         if (t_now - last_fps_us >= 1000000ULL) {
             double sec = (double)(t_now - last_fps_us) * 1e-6;
             meas_fps = (int)((double)fps_frames / sec + 0.5);
@@ -3801,6 +3844,7 @@ static int run_dash_overlay_mode(int argc, char **argv) {
     /* 4. 10fps（100ms 步进，对齐原厂 Display 4 rate10）轻量透明合成主循环 */
     const uint64_t frame_us = 100000ULL;
     uint64_t next_frame_us = v23_now_us() + frame_us;
+    unsigned swap_attempt = 0;
     int ready_written = 0;
 
     while (!g_v23_stop) {
@@ -3836,9 +3880,9 @@ static int run_dash_overlay_mode(int argc, char **argv) {
             }
         }
 
-        eglSwapBuffers(edpy, esurf);
+        int posted = v23_present(edpy, esurf, ++swap_attempt, 0, -1, CL_OVERLAY_FAIL);
 
-        if (!ready_written) {
+        if (!ready_written && posted) {
             ready_written = 1;
             int rfd = open("/tmp/cl_render_ready", O_WRONLY | O_CREAT | O_TRUNC, 0666);
             if (rfd >= 0) {

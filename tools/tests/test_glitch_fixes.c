@@ -29,6 +29,7 @@
 #include "cl_nal_pack.h"
 #include "v23_theme_watch.h"
 #include "v23_white_streak.h"
+#include "v23_probe_recovery.h"
 #define V23_MEDIA_RETRY_ONLY
 #include "v23_media.h"
 
@@ -1468,7 +1469,56 @@ static void test_issue44_cl_dash_conf_streaming(void) {
     printf("  [PASS] Issue #44: cl.conf (2089B) & dash.conf (8576B) & >32KB streaming parser + long-comment drain + regression guard\n");
 }
 
+/* A padded, unaligned subrectangle with poisoned margins in both formats. */
+static void test_probe_recovery(void) {
+    enum { W = 323, H = 132 };
+    uint8_t out[V23_PROBE_BYTES + 1];
+    for (int fmt = 0; fmt < 2; ++fmt) {
+        int bpp = fmt ? 2 : 4;
+        int stride = W * bpp + 17;
+        size_t size = (size_t)stride * H;
+        uint8_t *mem = (uint8_t *)malloc(size + 1);
+        assert(mem);
+        uint8_t *image = mem + 1;
+        memset(image, 0xaa, size);
+        for (int y = 0; y < V23_PROBE_H; ++y) {
+            for (int x = 0; x < V23_PROBE_W; ++x) {
+                uint8_t *p = image + (2*y + 3)*stride + (2*x + 2)*bpp;
+                unsigned color = (x + y) % 3;
+                if (fmt) {
+                    unsigned v = color == 0 ? 31u : color == 1 ? 2016u : 63488u;
+                    p[0] = (uint8_t)v;
+                    p[1] = (uint8_t)(v >> 8);
+                } else {
+                    memset(p, 0, 4);
+                    p[color] = p[3] = 255;
+                }
+            }
+        }
+        memset(out, 0x66, sizeof out);
+        assert(v23_resample_map(out, V23_PROBE_BYTES, image, size, W, H, stride, fmt, 1, 2, 320, 128));
+        for (int y = 0; y < V23_PROBE_H; ++y)
+            for (int x = 0; x < V23_PROBE_W; ++x)
+                for (int c = 0; c < 4; ++c)
+                    assert(out[4*(y*V23_PROBE_W+x)+c] == ((c == 3 || c == (x+y)%3) ? 255 : 0));
+        assert(out[V23_PROBE_BYTES] == 0x66);
+        memset(out, 0x66, sizeof out);
+        assert(!v23_resample_map(out, V23_PROBE_BYTES-1, image, size, W,H,stride,fmt,0,0,W,H));
+        assert(!v23_resample_map(out, sizeof out, image, size-1, W,H,stride,fmt,0,0,W,H));
+        assert(!v23_resample_map(out, sizeof out, image, size, W,H,W*bpp-1,fmt,0,0,W,H));
+        assert(!v23_resample_map(out, sizeof out, image, size, W,H,stride,fmt,-1,0,W,H));
+        assert(!v23_resample_map(out, sizeof out, image, size, W,H,stride,fmt,0,INT32_MAX,W,1));
+        assert(!v23_resample_map(out, sizeof out, image, size, W,H,stride,fmt,0,0,0,H));
+        assert(!v23_resample_map(out, sizeof out, image, size, W,H,stride,2,0,0,W,H));
+        assert(!v23_resample_map(out, sizeof out, NULL, size, W,H,stride,fmt,0,0,W,H));
+        for (size_t i = 0; i < sizeof out; ++i) assert(out[i] == 0x66);
+        free(mem);
+    }
+    puts("  [PASS] probe recovery: RGBX/565 padded crop, unaligned rows, bounds and rejected inputs");
+}
+
 int main(void) {
+    test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
     test_shm_v2_abi_and_live_backlog();
     test_cl_probe_production_nal_and_aead();

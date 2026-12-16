@@ -49,6 +49,7 @@ cppcheck --enable=warning,performance,portability \
   src/voice-climate/vw_homekit/hap_mdns.c \
   src/voice-climate/vw_homekit/car_bridge.c
 
+python3 -B tools/tests/test_probe_pipeline.py
 node tools/tests/test_portal.cjs
 node tools/tests/test_online_ota.cjs
 python3 -B tools/tests/test_ota_channels_and_shortcut.py
@@ -137,6 +138,32 @@ if f'echo "{ver}"' not in wifi_upd and f"echo '{ver}'" not in wifi_upd and f'ech
 
 # 6) web_ui_data.h 内容 SHA-256 逐字节校验（不仅比长度）
 expected_html = read('src/touareg_netd/web_ui.html').replace('__TOUAREG_VERSION__', ver).encode('utf-8')
+# CI packages prebuilt QNX binaries. A new header alone cannot update a stale USB payload.
+from pathlib import Path
+payload = Path('USB/未选模块')
+for module, binary, marker in [
+    ('VW_HUD_3_CarPlayCluster', 'cl_render', ver),
+    ('VW_HUD_3_CarPlayCluster', 'cl_probe.so', ver),
+    ('VW_HUD_3_CarPlayCluster', 'clusterd', f'clusterd {ver} start'),
+    ('VW_FullScreenCarLife', 'carlife_probe.so', ver),
+    ('VW_WiFi_Dev', 'touareg_netd', f'touareg_netd {ver} started '),
+]:
+    target = payload / module / 'Update' / binary
+    raw = target.read_bytes()
+    if marker.encode() + (b'' if binary == 'touareg_netd' else b'\0') not in raw:
+        errors.append(f'{target}: missing build marker for {ver}')
+    if binary == 'touareg_netd' and expected_html not in raw:
+        errors.append(f'{target}: embedded console does not match web_ui.html')
+for module, jar in [
+    ('VW_HUD_2_ClusterNav', 'VWClusterNav_v6.jar'),
+    ('VW_NoBtAuthPopup', 'VWPopupFilter.jar'),
+    ('VW_NoSimPopup', 'VWPopupFilter.jar'),
+]:
+    target = payload / module / 'Update' / jar
+    with zipfile.ZipFile(target) as archive:
+        if f'Implementation-Version: {ver}'.encode() not in archive.read('META-INF/MANIFEST.MF').splitlines():
+            errors.append(f'{target}: wrong Implementation-Version for {ver}')
+
 h_txt = read('src/touareg_netd/web_ui_data.h')
 arr_m = re.search(r'WEB_UI_HTML\[\]\s*=\s*\{(.*?)\};', h_txt, re.S)
 len_m = re.search(r'WEB_UI_HTML_LEN\s*=\s*(\d+)', h_txt)

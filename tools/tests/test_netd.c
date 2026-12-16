@@ -118,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     static char resp[262144];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.3 UI with steering-wheel defaults and optional zoom */
+    /* 1) Landing page "/" does not require PIN and serves v25.4 UI with steering-wheel defaults and optional zoom */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.3") != NULL);
+    assert(strstr(resp, "v25.4") != NULL);
     assert(strstr(resp, "上下键默认切皮肤，可在电脑「改装设置」里改成缩放") != NULL);
     assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
@@ -400,7 +400,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.3\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.4\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -1645,6 +1645,12 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     char *resp = (char *)malloc(rcap);
     assert(resp != NULL);
 
+    const char *event = "[48256] DISPLAY_EVT sample_hold wall_ms=1797380589000 pid=123 "
+                        "frame=87 seq=51 slot=2 rc=-1 err=5 n=1\n";
+    char display_path[320];
+    snprintf(display_path, sizeof display_path, "%s/cl_render_dbg", log_dir);
+    write_pin_file(display_path, event);
+
     /* 1) >12KB cl_probe.log：前 4KB 握手头 + 省略分隔 + 后 10KB 尾部 + UTF-8/行边界完整 + 隐私脱敏 */
     {
         char p[320];
@@ -1797,6 +1803,8 @@ static void test_diag_bundle_head_tail_and_fold(void) {
     assert(strstr(dio_txt, "DIO_TAIL_FINAL_OK") != NULL);
     assert(dio_len < 6000u); /* >45 KB 原始 RG 刷屏经折叠压至远小于 6 KB */
     free(dio_txt);
+
+    assert(strstr(body, event) != NULL);
 
     /* 核验 theme_status.json 完整未误伤 */
     assert(strstr(body, "\"theme_name\":\"双表巡航 · 地图中置\"") != NULL);
