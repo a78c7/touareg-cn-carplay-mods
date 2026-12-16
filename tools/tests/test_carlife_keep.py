@@ -1,5 +1,6 @@
 """Exercise the USB scripts in a private tree. The #49 probe transcript is simulated."""
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -94,4 +95,9 @@ def test(root):
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as path:
         test(Path(path))
+        exe = Path(path)/'test_carlife'
+        src = Path(__file__).resolve().with_suffix('.c')
+        subprocess.run([os.environ.get('CC', 'cc'), '-O1', '-fsanitize=address,undefined',
+                        str(src), '-lpthread', '-ldl', '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], cwd=path, check=True, timeout=10)
     print('CarLife #49 simulated view: 9 rejection cases, install/reinstall and uninstall/retry passed')

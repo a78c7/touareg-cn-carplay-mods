@@ -557,7 +557,8 @@ static void map_carlife_turn_to_iap2(uint32_t raw, uint32_t *out_type, uint32_t 
         case 24: case 25: case 26: case 27: case 28: case 31:
             t = 12u; desc = "到达"; break;
         default:
-            t = 0u; desc = "直行"; break;
+            /* A missing or unrecognised CarLife instruction has no known direction. */
+            t = 255u; desc = "方向未知"; break;
     }
     *out_type = t;
     *out_jtype = jt;
