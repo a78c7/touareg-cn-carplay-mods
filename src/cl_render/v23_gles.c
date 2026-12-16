@@ -1757,10 +1757,13 @@ static void v23_op_poly(void *u, const float *xy, int npts, const v23_circle_opt
 
 static void v23_op_arc(void *u, float cx, float cy, float r, float start_deg, float end_deg, const v23_arc_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
+    if (!nav_isfinite_f(cx) || !nav_isfinite_f(cy) || !nav_isfinite_f(r) ||
+        !nav_isfinite_f(start_deg) || !nav_isfinite_f(end_deg)) return;
     float span = end_deg - start_deg;
-    if (nav_fabsf(span) < 0.05f || r < 1.0f) return;
-    int segs = (int)(nav_fabsf(span) / 4.5f) + 4;
-    if (segs > 96) segs = 96;
+    if (!nav_isfinite_f(span) || nav_fabsf(span) < 0.05f || r < 1.0f) return;
+    float fsegs = nav_fabsf(span) / 4.5f + 4.0f;
+    int segs = (fsegs >= 96.0f) ? 96 : (int)fsegs;
+    if (segs < 4) segs = 4;
     float hw = (o->line_width > 0.5f ? o->line_width : 4.0f) * 0.5f;
     float ww = (float)gc->win_w, wh = (float)gc->win_h;
     const float D2R = 0.0174532925f;
@@ -1800,14 +1803,17 @@ static void v23_op_arc(void *u, float cx, float cy, float r, float start_deg, fl
 
 static void v23_op_ticks(void *u, float cx, float cy, float r_in, float r_out, float start_deg, float end_deg, int count, const v23_ticks_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
+    if (count <= 0 || !nav_isfinite_f(cx) || !nav_isfinite_f(cy) || !nav_isfinite_f(r_in) ||
+        !nav_isfinite_f(r_out) || !nav_isfinite_f(start_deg) || !nav_isfinite_f(end_deg)) return;
     const float D2R = 0.0174532925f;
     float ww = (float)gc->win_w, wh = (float)gc->win_h;
+    int maj_every = (o->major_every > 0) ? o->major_every : 1;
     float verts[32 * 6 * 6];
     int nv = 0;
     for (int i = 0; i <= count; i++) {
         float f = (float)i / (float)count;
         float ang = (start_deg + (end_deg - start_deg) * f) * D2R;
-        int is_maj = (i % o->major_every) == 0;
+        int is_maj = (i % maj_every) == 0;
         int is_red = o->has_red && (f >= o->red_from_frac);
         float r0 = is_maj ? (r_in - o->major_len) : r_in;
         float ca = nav_cosf(ang), sa = nav_sinf(ang);
@@ -1825,6 +1831,8 @@ static void v23_op_ticks(void *u, float cx, float cy, float r_in, float r_out, f
 
 static void v23_op_needle(void *u, float cx, float cy, float len, float tail, float angle_deg, const v23_needle_opts_t *o) {
     v23_gl_ctx_t *gc = (v23_gl_ctx_t *)u;
+    if (!nav_isfinite_f(cx) || !nav_isfinite_f(cy) || !nav_isfinite_f(len) ||
+        !nav_isfinite_f(tail) || !nav_isfinite_f(angle_deg)) return;
     float a = angle_deg * 0.0174532925f;
     float ca = nav_cosf(a), sa = nav_sinf(a);
     float px = -sa, py = ca;
@@ -2314,7 +2322,7 @@ static void v23_draw_banner(v23_gl_ctx_t *gc, uint64_t now_u) {
     v23_op_rect(gc, 320.0f, 200.0f, 1280.0f, 52.0f, &ro);
     v23_text_opts_t to;
     memset(&to, 0, sizeof(to));
-    to.size = 22.0f; to.bold = 1; to.align = 1; to.baseline = 1; to.max_width = 1240.0f;
+    to.size = 24.0f; to.bold = 1; to.align = 1; to.baseline = 1; to.max_width = 1240.0f;
     to.color = (v23_rgba_t){ 1.0f, 1.0f, 1.0f, 1.0f, 1 };
     v23_op_text(gc, gc->banner_text, 960.0f, 226.0f, &to);
 }
@@ -2366,7 +2374,8 @@ static void v23_render_classic_c(v23_gl_ctx_t *gc) {
         bg.grad_h = 0;
         v23_op_rect(gc, 0.0f, 0.0f, 1920.0f, 639.0f, &bg);
 
-        const float cx = 960.0f, cy = 345.0f, r = 160.0f;
+        /* 严守全天候安全区 y=200..508：cy=354, r=132, line_width=16(hw=8), glow=14 -> 外沿 [200, 508] */
+        const float cx = 960.0f, cy = 354.0f, r = 132.0f;
         v23_arc_opts_t ao_bg;
         memset(&ao_bg, 0, sizeof(ao_bg));
         ao_bg.color = (v23_rgba_t){ 148.0f/255.0f, 163.0f/255.0f, 184.0f/255.0f, 0.18f, 1 };
@@ -2408,7 +2417,7 @@ static void v23_render_classic_c(v23_gl_ctx_t *gc) {
         to_sub.align = 1;
         to_sub.color = acc;
         to_sub.glow_col = acc;
-        v23_op_text(gc, sub_s, cx, cy + 62.0f, &to_sub);
+        v23_op_text(gc, sub_s, cx, cy + 58.0f, &to_sub);
     }
 
     int nav_active = (bus->conf_nav_box == 2) ||
@@ -2626,7 +2635,7 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
     double r_g   = nav_sqrt(r_gx * r_gx + r_gy * r_gy);
     if (r_gx < -0.02) r_g = -r_g;
     double r_oil = v23_sanitize_num((double)raw_v.oil, &bus->ready_oil);
-    double r_gb  = v23_sanitize_num((double)raw_v.gbt, &bus->ready_gearbox);
+    double r_gb  = v23_sanitize_gearbox((double)raw_v.gbt, &bus->ready_gearbox);
     double r_alt = v23_sanitize_num((double)raw_v.alt, &bus->ready_alt);
     double r_cab = v23_sanitize_num((double)raw_v.cab, &bus->ready_cabin);
     double r_tpfl = v23_sanitize_num((double)raw_v.tpfl, &dummy);
@@ -2693,7 +2702,7 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
     bus->oil = sm_oil; bus->gearbox = sm_gb; bus->alt = r_alt; bus->cabin = r_cab;
     bus->coolant = v23_sanitize_num((double)raw_v.cool, &dummy);
     bus->outside = v23_sanitize_num((double)raw_v.out, &dummy);
-    bus->cons    = v23_sanitize_num((double)raw_v.cv, &dummy);
+    bus->cons    = v23_sanitize_cons((double)raw_v.cv, &dummy);
     bus->fuel    = v23_calc_fuel(raw_v.tank, g_dash_conf.tank_l, &dummy);
     bus->range   = v23_sanitize_num((double)raw_v.rng, &dummy);
     bus->pitch = sm_pitch; bus->roll = sm_roll;
@@ -3021,8 +3030,8 @@ static int v23_run_gl_loop(int run_mode) {
     int ready_written = 0;
     char cur_source[32] = "builtin";
     char cur_err[512] = "";
-    time_t last_sel_mt = 0;
-    char last_sel_txt[64] = "";
+    v23_sel_watch_t sel_watch;
+    v23_sel_watch_init(&sel_watch);
 
     static const char *V23_LIVE_THEME_PATH  = "/tmp/theme_live.js";
     static const char *V23_SAVED_THEME_PATH = "/mnt/app/eso/bin/apps/cluster/themes_user/my_theme.js";
@@ -3224,90 +3233,127 @@ static int v23_run_gl_loop(int run_mode) {
             }
         }
 
-        /* 1b. 每 100ms 轮询 RAM 内 /tmp/v23_theme_select（支持整数 0..N / -1 及 next/prev，无论有无 my_theme.js
-         *     均将纯 C 内置「越野仪表」常驻追加在皮肤列表末尾，方向盘上下键随时 0 延迟秒切！） */
-        if (!standalone_offroad && ready_written && (last_sel_ms == 0 || now_ms - last_sel_ms >= 100ULL)) {
+        /* 1b. 每 100ms 轮询 RAM 内 /tmp/v23_theme_select（支持整数 0..N / -1、主题 ID/名及 next/prev；
+         *     启动首轮遇残留相对指令 next/prev 仅同步基线指纹、绝不执行 v23_step_theme 幽灵切皮肤！） */
+        if (!standalone_offroad && ready_written && (!sel_watch.inited || now_ms - last_sel_ms >= 100ULL)) {
             last_sel_ms = now_ms;
             struct stat st_sel;
+            int sel_exists = 0;
+            int64_t sel_mt = 0;
+            char sb_txt[64];
+            sb_txt[0] = '\0';
             if (stat("/tmp/v23_theme_select", &st_sel) == 0) {
                 FILE *sf = fopen("/tmp/v23_theme_select", "r");
                 if (sf) {
-                    char sb_txt[64];
-                    sb_txt[0] = '\0';
-                    if (fgets(sb_txt, sizeof(sb_txt), sf) &&
-                        (st_sel.st_mtime != last_sel_mt || strcmp(sb_txt, last_sel_txt) != 0)) {
-                        last_sel_mt = st_sel.st_mtime;
-                        snprintf(last_sel_txt, sizeof(last_sel_txt), "%s", sb_txt);
-                        int has_user = (using_user && user_sb && user_sb->entry_count > 0);
-                        int base_cnt = has_user ? user_sb->entry_count : 1;
-                        int offroad_idx = base_cnt;
-                        int skip_offroad = access("/mnt/app/eso/bin/apps/cluster/hide_offroad", F_OK) == 0;
-                        int cur_idx = (offroad_showing || manual_offroad) ? offroad_idx
-                                    : (has_user ? (fallback_active ? -1 : user_sb->active_idx) : 0);
-                        int want = 0;
-                        if (strncmp(sb_txt, "next", 4) == 0) {
-                            want = v23_step_theme(base_cnt, cur_idx, 1, skip_offroad);
-                        } else if (strncmp(sb_txt, "prev", 4) == 0) {
-                            want = v23_step_theme(base_cnt, cur_idx, -1, skip_offroad);
-                        } else {
-                            want = atoi(sb_txt);
-                        }
-                        /* 自动弹出/预览越野态下若用户主动按上下键切往非越野皮肤，同步解除自动/预览锁定 */
-                        if (want != offroad_idx && (offroad_showing || offroad_force_cfg)) {
-                            if (offroad_force_cfg) {
-                                unlink("/tmp/offroad_force");
-                                offroad_force_cfg = 0;
-                                offroad_prev_force = 0;
-                            }
-                            if (gc->cur_raw.offr == 1) {
-                                offroad_dismissed = 1;
-                            }
-                            if (offroad_showing) {
-                                offroad_showing = 0;
-                                unlink("/tmp/v23_offroad_shown");
-                            }
-                        }
-                        if (want < 0) {
-                            /* -1 表示暂时切回纯 C 默认经典版，同步释放音乐解码线程与封面纹理 */
-                            manual_offroad = 0;
-                            gc->offroad_manual = 0;
-                            if (has_user) {
-                                fallback_active = 1;
-                                v23_media_teardown(gc);
-                                if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
-                                v23_compile_user_shader(gc, NULL);
-                            }
-                            v23_set_banner(gc, "已切回内置默认经典版", 0, 3);
-                        } else if (want == offroad_idx) {
-                            manual_offroad = 1;
-                            gc->offroad_manual = 1;
-                            if (cur_err[0] == '\0') fallback_active = 0;
-                            v23_media_teardown(gc);
-                            v23_compile_user_shader(gc, NULL);
-                            v23_set_banner(gc, "已切换风格：越野仪表", 0, 3);
-                        } else if (want < base_cnt) {
-                            manual_offroad = 0;
-                            gc->offroad_manual = 0;
-                            if (has_user) {
-                                fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
-                                user_sb->active_idx = want;
-                                v23_compile_user_shader(gc, &user_sb->metas[want]);
-                                char bm[200];
-                                snprintf(bm, sizeof(bm), "已切换风格：%s", user_sb->metas[want].name);
-                                v23_set_banner(gc, bm, 0, 3);
-                            } else {
-                                fallback_active = 0; cur_err[0] = '\0';
-                                v23_compile_user_shader(gc, NULL);
-                                v23_set_banner(gc, "已切换风格：内置默认经典版", 0, 3);
-                            }
-                        }
-                        gc->offroad_active = (offroad_showing || manual_offroad) ? 1 : 0;
-                        if (with_carplay_map && gc->map_ever_flipped) {
-                            v23_upload_map_slot(gc, gc->map_active_slot);
-                        }
-                        v23_write_status_json(has_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                    if (fgets(sb_txt, sizeof(sb_txt), sf) && sb_txt[0]) {
+                        sel_exists = 1;
+                        sel_mt = (int64_t)st_sel.st_mtime;
                     }
                     fclose(sf);
+                }
+            }
+            int abs_idx = 0, abs_is_num = 0;
+            v23_sel_action_t sel_act = v23_sel_watch_poll(&sel_watch, sel_exists, sel_mt, sb_txt, &abs_idx, &abs_is_num);
+            if (sel_act == V23_SEL_SYNCED_SKIP) {
+                v23_diag("theme select boot baseline synced (ignored stale relative cmd: %.32s)", sb_txt);
+            } else if (sel_act != V23_SEL_NONE) {
+                int has_user = (using_user && user_sb && user_sb->entry_count > 0);
+                int base_cnt = has_user ? user_sb->entry_count : 1;
+                int offroad_idx = base_cnt;
+                int skip_offroad = access("/mnt/app/eso/bin/apps/cluster/hide_offroad", F_OK) == 0;
+                int cur_idx = (offroad_showing || manual_offroad) ? offroad_idx
+                            : (has_user ? (fallback_active ? -1 : user_sb->active_idx) : 0);
+                int want = 0;
+                int apply_want = 1;
+                if (sel_act == V23_SEL_NEXT) {
+                    want = v23_step_theme(base_cnt, cur_idx, 1, skip_offroad);
+                } else if (sel_act == V23_SEL_PREV) {
+                    want = v23_step_theme(base_cnt, cur_idx, -1, skip_offroad);
+                } else if (abs_is_num) {
+                    want = abs_idx;
+                } else {
+                    char tok[64];
+                    const char *p = sb_txt;
+                    while (*p == ' ' || *p == '\t') p++;
+                    size_t tl = 0;
+                    while (p[tl] && p[tl] != '\r' && p[tl] != '\n' && p[tl] != '#' && tl + 1 < sizeof(tok)) {
+                        tok[tl] = p[tl];
+                        tl++;
+                    }
+                    while (tl > 0 && (tok[tl - 1] == ' ' || tok[tl - 1] == '\t')) tl--;
+                    tok[tl] = '\0';
+                    apply_want = 0;
+                    if (strcmp(tok, "builtin_offroad") == 0 || strcmp(tok, "越野仪表") == 0) {
+                        want = offroad_idx;
+                        apply_want = 1;
+                    } else if (strcmp(tok, "default_classic") == 0 || strcmp(tok, "内置默认经典版") == 0) {
+                        want = has_user ? -1 : 0;
+                        apply_want = 1;
+                    } else if (has_user) {
+                        for (int ti = 0; ti < user_sb->entry_count; ti++) {
+                            if (strcmp(tok, user_sb->metas[ti].id) == 0 || strcmp(tok, user_sb->metas[ti].name) == 0) {
+                                want = ti;
+                                apply_want = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (apply_want) {
+                    /* 自动弹出/预览越野态下若用户主动按上下键切往非越野皮肤，同步解除自动/预览锁定 */
+                    if (want != offroad_idx && (offroad_showing || offroad_force_cfg)) {
+                        if (offroad_force_cfg) {
+                            unlink("/tmp/offroad_force");
+                            offroad_force_cfg = 0;
+                            offroad_prev_force = 0;
+                        }
+                        if (gc->cur_raw.offr == 1) {
+                            offroad_dismissed = 1;
+                        }
+                        if (offroad_showing) {
+                            offroad_showing = 0;
+                            unlink("/tmp/v23_offroad_shown");
+                        }
+                    }
+                    if (want < 0) {
+                        /* -1 表示暂时切回纯 C 默认经典版，同步释放音乐解码线程与封面纹理 */
+                        manual_offroad = 0;
+                        gc->offroad_manual = 0;
+                        if (has_user) {
+                            fallback_active = 1;
+                            v23_media_teardown(gc);
+                            if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
+                            v23_compile_user_shader(gc, NULL);
+                        }
+                        v23_set_banner(gc, "已切回内置默认经典版", 0, 3);
+                    } else if (want == offroad_idx) {
+                        manual_offroad = 1;
+                        gc->offroad_manual = 1;
+                        if (cur_err[0] == '\0') fallback_active = 0;
+                        v23_media_teardown(gc);
+                        v23_compile_user_shader(gc, NULL);
+                        v23_set_banner(gc, "已切换风格：越野仪表", 0, 3);
+                    } else if (want < base_cnt) {
+                        manual_offroad = 0;
+                        gc->offroad_manual = 0;
+                        if (has_user) {
+                            fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
+                            user_sb->active_idx = want;
+                            v23_compile_user_shader(gc, &user_sb->metas[want]);
+                            char bm[200];
+                            snprintf(bm, sizeof(bm), "已切换风格：%s", user_sb->metas[want].name);
+                            v23_set_banner(gc, bm, 0, 3);
+                        } else {
+                            fallback_active = 0; cur_err[0] = '\0';
+                            v23_compile_user_shader(gc, NULL);
+                            v23_set_banner(gc, "已切换风格：内置默认经典版", 0, 3);
+                        }
+                    }
+                    gc->offroad_active = (offroad_showing || manual_offroad) ? 1 : 0;
+                    if (with_carplay_map && gc->map_ever_flipped) {
+                        v23_upload_map_slot(gc, gc->map_active_slot);
+                    }
+                    v23_write_status_json(has_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
                 }
             }
         }

@@ -21,6 +21,7 @@ public final class MockDsiEnv {
     public static org.dsi.ifc.carvehiclestates.OilLevelData readOil;
     public static int readValidity = 1, readCount, clearCount;
     public static boolean readOpen, readClose, failClear;
+    public static boolean readOnlyPdcClose, readOnlyVpsClose, readVpsInvalidPdcClose;
     public static org.dsi.ifc.base.DSIListener lateListener;
     public static boolean readback(org.dsi.ifc.base.DSIListener l, int[] attrs) {
         if (!"vwvc.Readback".equals(l.toString())) return false;
@@ -29,8 +30,17 @@ public final class MockDsiEnv {
         if (l instanceof org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener) {
             if (attrs.length != 2) throw new AssertionError("parking attrs");
             org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener pl = (org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener)l;
-            if (readClose) pl.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), readValidity);
-            if (readOpen || readClose) pl.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(readOpen), readValidity);
+            if (readVpsInvalidPdcClose) {
+                pl.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(false), 2);
+                pl.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), 1);
+            } else if (readOnlyPdcClose) {
+                pl.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), readValidity);
+            } else if (readOnlyVpsClose) {
+                pl.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(false), readValidity);
+            } else {
+                if (readClose) pl.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), readValidity);
+                if (readOpen || readClose) pl.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(readOpen), readValidity);
+            }
         } else if (attrs.length != 1) throw new AssertionError("unexpected extra subscription");
         else if (l instanceof org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener) {
             if (readOil != null) ((org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener)l).updateOilLevelData(readOil,readValidity);

@@ -30,10 +30,11 @@ LABELS = [
     '真实车速', '横摆角速', '车内温度', '左前轮速', '右前轮速', '左后轮速', '右后轮速', '底盘工况', '航向'
 ]
 UNITS = ['kW', 'Nm', 'g', 'rpm', 'km/h', '%', 'bar', '°', '°C', '°/s', 'L/100km', 'km/L', 'L/h', 'L', 'km', 'm', 'h', 's']
-# Tuned so 5 rows (incl. "当前消耗 88.8 L/100km") fit inside the stock 295px (x=5..300) left box at full 46px Bold digits.
+# Tuned so 5-6 rows fit inside the stock 295px (x=5..300) left box with >=24px bold labels;
+# units (16/15/14px) and dense 7-10 row tiers (c/s) stay compact to prevent clipping inside 295x308.
 SIZES = [
     ('n', 46, 24, 16),
-    ('m', 41, 22, 15),
+    ('m', 41, 24, 15),
     ('c', 35, 20, 15),
     ('s', 29, 18, 14),
 ]

@@ -273,10 +273,10 @@ final class MdnsResponder implements Runnable {
                 + " ifs=[" + describeCarPlayInterfaces() + "] v6sock=" + (this.sock6 != null));
 
             byte[] buf = new byte[1500];
-            long lastScanMs = System.currentTimeMillis();
+            long lastScanMs = MonoTick.ms();
 
             while (!stopFlag && !ClimateController.isBypassed()) {
-                long now = System.currentTimeMillis();
+                long now = MonoTick.ms();
                 if (now - lastScanMs >= 5000L || now < lastScanMs) {
                     lastScanMs = now;
                     refreshInterfaces(ms, this.sock6);

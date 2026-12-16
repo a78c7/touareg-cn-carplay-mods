@@ -836,7 +836,8 @@ def main():
     run_mdns_regression_tests(binary, pin)
     run_low_trim_backend_tests(binary, pin)
     run_pair_lockout_tests(binary, pin)
-    print("\n✅ ALL 23/23 PRODUCTION HAP R2 v2.3 + PAIR-SETUP COOLDOWN + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
+    run_hardening_regression_tests(binary, pin)
+    print("\n✅ ALL 26/26 PRODUCTION HAP R2 v2.4 + HARDENING (CL OVERFLOW / R-FLAG / SLOW-CLIENT TIMEOUT) + PAIR-SETUP COOLDOWN + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
 
 
 def build_dns_ptr_query(name: str, txid: int = 0x4242, unicast_qu: bool = True) -> bytes:
@@ -1402,6 +1403,127 @@ def run_pair_lockout_tests(binary: str, pin: str):
             assert st == 200, f"GET /accessories after cooldown recovery failed: {st}"
         finally:
             cli_ok.close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+        if os.path.exists(state_file):
+            os.remove(state_file)
+
+
+def run_hardening_regression_tests(binary: str, pin: str):
+    """[24-26/26] v25.5 安全与协议加固回归：Content-Length 回绕拒收 / r:false+ev:true 回 204 / 慢客户端写超时不冻主循环。"""
+    print("[24/26] Content-Length 4294967295 / 负数 / 非数字 严格拒收且进程存活 ...")
+    hap_port = 17113
+    state_file = tempfile.mktemp(prefix="vwhk_harden_", suffix=".dat")
+    proc = subprocess.Popen(
+        [binary, "--iface", "none", "--bind", "127.0.0.1",
+         "--port", str(hap_port), "--state", state_file,
+         "--pin", pin, "--mock"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+    )
+    try:
+        wait_tcp_ready(hap_port)
+        ios_sk = Ed25519PrivateKey.generate()
+        ios_id = "HARDEN-TEST-IOS-01"
+        acc_id, acc_pk = do_pair_setup(hap_port, pin, ios_id, ios_sk)
+
+        # 24a) 明文畸形 Content-Length（4294967295、-1、abc、999999999999、32768）全部安全拒收不崩溃
+        for bad_cl in ("4294967295", "-1", "abc", "999999999999", "32768", "10abc"):
+            s = socket.create_connection(("127.0.0.1", hap_port), timeout=2.0)
+            s.settimeout(2.0)
+            try:
+                raw_req = (
+                    f"PUT /characteristics HTTP/1.1\r\n"
+                    f"Host: touareg-hk.local\r\n"
+                    f"Content-Length: {bad_cl}\r\n\r\n"
+                    f"{{}}"
+                ).encode("ascii")
+                s.sendall(raw_req)
+                resp = b""
+                try:
+                    while True:
+                        ch = s.recv(1024)
+                        if not ch:
+                            break
+                        resp += ch
+                except (ConnectionResetError, socket.timeout):
+                    pass
+                assert b"400 Bad Request" in resp or resp == b"", f"bad_cl={bad_cl} unexpected resp={resp!r}"
+            finally:
+                s.close()
+
+        # 24b) 加密会话内发 Content-Length: 4294967295 同样拒收断开且绝不 malloc(0) 崩溃
+        cli_bad = do_pair_verify(hap_port, ios_id, ios_sk, acc_id, acc_pk)
+        try:
+            bad_enc = (
+                "PUT /characteristics HTTP/1.1\r\n"
+                "Host: touareg-hk.local\r\n"
+                "Content-Type: application/hap+json\r\n"
+                "Content-Length: 4294967295\r\n\r\n"
+                "{\"characteristics\":[]}"
+            ).encode("ascii")
+            cli_bad._send_raw(bad_enc)
+            cli_bad.sock.settimeout(2.0)
+            got_400_or_eof = False
+            try:
+                cli_bad._recv_more()
+                if b"400 Bad Request" in cli_bad.dec_buf:
+                    got_400_or_eof = True
+            except (ConnectionError, OSError):
+                got_400_or_eof = True
+            assert got_400_or_eof, f"Encrypted CL=4294967295 was not rejected: {cli_bad.dec_buf!r}"
+        finally:
+            cli_bad.close()
+
+        # 确认守护进程完全健康可继续建立正常加密会话
+        cli = do_pair_verify(hap_port, ios_id, ios_sk, acc_id, acc_pk)
+        try:
+            print('[25/26] JSON "r":false,"ev":true 精准回 204 No Content（不再被跨字段 true 误判）...')
+            st_r_false, rb_r_false = cli.request(
+                "PUT", "/characteristics",
+                b'{"characteristics":[{"aid":3,"iid":11,"value":3,"r":false,"ev":true}]}'
+            )
+            assert st_r_false == 204 and rb_r_false == b"", \
+                f'Expected 204 for {{"r":false,"ev":true}}, got st={st_r_false} body={rb_r_false!r}'
+
+            st_r_true, rb_r_true = cli.request(
+                "PUT", "/characteristics",
+                b'{"characteristics":[{"aid":3,"iid":11,"value":3,"r":true,"ev":false}]}'
+            )
+            assert st_r_true == 200 and b'"value":3' in rb_r_true, \
+                f'Expected 200 with value for {{"r":true,"ev":false}}, got st={st_r_true} body={rb_r_true!r}'
+
+            st_r_one, rb_r_one = cli.request(
+                "PUT", "/characteristics",
+                b'{"characteristics":[{"aid":3,"iid":11,"value":3,"r": 1}]}'
+            )
+            assert st_r_one == 200 and b'"value":3' in rb_r_one, \
+                f'Expected 200 with value for {{"r": 1}}, got st={st_r_one} body={rb_r_one!r}'
+
+            print("[26/26] 慢客户端写超时自动断链且不冻结事件循环 ...")
+            cli_slow = do_pair_verify(hap_port, ios_id, ios_sk, acc_id, acc_pk)
+            try:
+                # 缩小客户端接收缓冲并持续发 GET /accessories 不读取响应，直至触发服务端 send_all 写超时
+                cli_slow.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                req_bytes = b"GET /accessories HTTP/1.1\r\nHost: touareg-hk.local\r\n\r\n"
+                for _ in range(40):
+                    try:
+                        cli_slow._send_raw(req_bytes)
+                    except OSError:
+                        break
+                # 另开健康客户端（或用 cli）在 3.5s 内必须能收到 200 OK，证明事件循环未被慢客户端永久冻结
+                t0 = time.monotonic()
+                st_ok, _ = cli.request("GET", "/characteristics?id=3.11")
+                dt = time.monotonic() - t0
+                assert st_ok == 200 and dt < 3.5, f"Healthy client blocked by slow client: st={st_ok} dt={dt:.2f}s"
+            finally:
+                cli_slow.close()
+        finally:
+            cli.close()
     finally:
         if proc.poll() is None:
             proc.terminate()

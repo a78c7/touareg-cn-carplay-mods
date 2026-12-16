@@ -44,15 +44,39 @@ static volatile int g_patch_ok = 1;
 static int g_patched = 0;
 static uint16_t g_rg_comp_id = 0x0010;
 static void *g_iap = NULL;
+static int g_session_active = 0;
 static int g_accept_gen = 0;
 static int g_started_gen = 0;
 static int g_saw_fffb = 0;
-static int g_thread_running = 0;
+static int g_active_threads = 0;
 static volatile int g_wired_shutting_down = 0;
 static pthread_mutex_t g_thr_mtx = PTHREAD_MUTEX_INITIALIZER;
-/* 保护跨线程共享的有线 iAP2 会话状态（g_iap / g_accept_gen / g_saw_fffb / g_rg_comp_id 等） */
+/* 保护跨线程共享的有线 iAP2 会话状态（g_iap / g_session_active / g_accept_gen / g_saw_fffb / g_rg_comp_id 等） */
 static pthread_mutex_t g_state_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_wired_sess_seq = 0;
+
+typedef uint32_t (*fn_iap_addref_t)(void *iap);
+typedef uint32_t (*fn_iap_release_t)(void *iap);
+typedef int (*fn_iap_close_t)(void *iap);
+static fn_iap_addref_t real_iap_addref = NULL;
+static fn_iap_release_t real_iap_release = NULL;
+static fn_iap_close_t real_iap_close = NULL;
+
+static fn_iap_addref_t resolve_iap_addref(void) {
+    if (!real_iap_addref)
+        real_iap_addref = (fn_iap_addref_t)dlsym(RTLD_DEFAULT, "ICinemoIAP_AddRef");
+    return real_iap_addref;
+}
+static fn_iap_release_t resolve_iap_release(void) {
+    if (!real_iap_release)
+        real_iap_release = (fn_iap_release_t)dlsym(RTLD_NEXT, "ICinemoIAP_Release");
+    return real_iap_release;
+}
+static fn_iap_close_t resolve_iap_close(void) {
+    if (!real_iap_close)
+        real_iap_close = (fn_iap_close_t)dlsym(RTLD_NEXT, "ICinemoIAP_Close");
+    return real_iap_close;
+}
 
 /* 有线 CarPlay / 单屏 HiCar 盒子握手成功（IdentificationAccepted）时原地覆写递增会话令牌，
  * 供 MediaBridge 立即感知单屏有线设备接入、清零 15s 宽限倒计时并刷新媒体订阅（Issue #32）。
@@ -113,62 +137,135 @@ static int arr_replace(nme_array_t *a, const uint8_t *buf, size_t n) {
     return 0;
 }
 
+typedef struct {
+    void *iap;
+    int gen;
+    uint16_t comp_id;
+    int has_ref;
+} start_req_t;
+
 static void *start_thread(void *arg) {
-    (void)arg;
-    pthread_mutex_lock(&g_state_mtx);
-    int gen = g_accept_gen;
-    pthread_mutex_unlock(&g_state_mtx);
+    start_req_t *req = (start_req_t *)arg;
+    int ok = 0;
+    int saw_fffb = 0;
+
     for (int i = 0; i < 60 && !g_wired_shutting_down; i++) {
         pthread_mutex_lock(&g_state_mtx);
-        int saw = g_saw_fffb;
-        int cur_gen = g_accept_gen;
+        int valid = g_session_active && (g_accept_gen == req->gen) && (g_iap == req->iap);
+        saw_fffb = g_saw_fffb;
         pthread_mutex_unlock(&g_state_mtx);
-        if (saw && i >= 10) break;
+        if (!valid) break;
+        if (saw_fffb && i >= 10) { ok = 1; break; }
         usleep(100000);
-        if (gen != cur_gen) gen = cur_gen;
     }
-    pthread_mutex_lock(&g_state_mtx);
-    void *iap = g_iap;
-    uint16_t id = g_rg_comp_id;
-    int started_gen = g_started_gen;
-    int saw_fffb = g_saw_fffb;
-    gen = g_accept_gen;
-    pthread_mutex_unlock(&g_state_mtx);
+    if (!ok && !g_wired_shutting_down) {
+        pthread_mutex_lock(&g_state_mtx);
+        ok = g_session_active && (g_accept_gen == req->gen) && (g_iap == req->iap);
+        saw_fffb = g_saw_fffb;
+        pthread_mutex_unlock(&g_state_mtx);
+    }
 
-    if (!g_wired_shutting_down && !disabled() && iap && started_gen != gen) {
-        typedef int (*fn_start_t)(void *, int, const uint16_t *);
-        fn_start_t fn = (fn_start_t)dlsym(RTLD_DEFAULT, "ICinemoIAP_StartRouteGuidanceUpdates");
-        if (fn && !g_wired_shutting_down) {
-            int rc = fn(iap, 1, &id);
-            w_rg_log("StartRouteGuidanceUpdates(iap=%p, comp=0x%04x) rc=%d (fffb=%d)",
-                     iap, id, rc, saw_fffb);
-            if (rc == 0) {
+    if (ok && !g_wired_shutting_down && !disabled()) {
+        pthread_mutex_lock(&g_state_mtx);
+        int still_valid = g_session_active && (g_accept_gen == req->gen) &&
+                          (g_iap == req->iap) && (g_started_gen != req->gen);
+        uint16_t id = req->comp_id;
+        saw_fffb = g_saw_fffb;
+        pthread_mutex_unlock(&g_state_mtx);
+
+        if (still_valid) {
+            typedef int (*fn_start_t)(void *, int, const uint16_t *);
+            fn_start_t fn = (fn_start_t)dlsym(RTLD_DEFAULT, "ICinemoIAP_StartRouteGuidanceUpdates");
+            if (fn && !g_wired_shutting_down) {
                 pthread_mutex_lock(&g_state_mtx);
-                if (g_accept_gen == gen) g_started_gen = gen;
+                still_valid = g_session_active && (g_accept_gen == req->gen) && (g_iap == req->iap);
                 pthread_mutex_unlock(&g_state_mtx);
+                if (still_valid) {
+                    int rc = fn(req->iap, 1, &id);
+                    w_rg_log("StartRouteGuidanceUpdates(iap=%p, comp=0x%04x) rc=%d (fffb=%d)",
+                             req->iap, id, rc, saw_fffb);
+                    if (rc == 0) {
+                        pthread_mutex_lock(&g_state_mtx);
+                        if (g_accept_gen == req->gen) g_started_gen = req->gen;
+                        pthread_mutex_unlock(&g_state_mtx);
+                    }
+                }
+            } else if (!fn) {
+                w_rg_log("ICinemoIAP_StartRouteGuidanceUpdates not found");
             }
-        } else if (!fn) {
-            w_rg_log("ICinemoIAP_StartRouteGuidanceUpdates not found");
         }
     }
+
+    if (req->has_ref && !g_wired_shutting_down) {
+        fn_iap_release_t rel = resolve_iap_release();
+        if (rel) {
+            uint32_t rc = rel(req->iap);
+            if (rc == 0) {
+                pthread_mutex_lock(&g_state_mtx);
+                if (g_iap == req->iap) {
+                    g_iap = NULL;
+                    g_session_active = 0;
+                    g_accept_gen++;
+                }
+                pthread_mutex_unlock(&g_state_mtx);
+            }
+        }
+    }
+    free(req);
+
     pthread_mutex_lock(&g_thr_mtx);
-    g_thread_running = 0;
+    if (g_active_threads > 0) g_active_threads--;
     pthread_mutex_unlock(&g_thr_mtx);
     return NULL;
 }
 
-static void kick_start(void) {
-    if (g_wired_shutting_down) return;
+static void kick_start(void *iap, int gen, uint16_t comp_id) {
+    if (g_wired_shutting_down || !iap) return;
+    start_req_t *req = (start_req_t *)malloc(sizeof(*req));
+    if (!req) return;
+    req->iap = iap;
+    req->gen = gen;
+    req->comp_id = comp_id;
+    req->has_ref = 0;
+
+    /* 在 iAP2 回调线程同步持有一份 COM 引用，防止 1~6s 拔线时对象被释放产生悬垂指针 UAF */
+    fn_iap_addref_t addref = resolve_iap_addref();
+    fn_iap_release_t rel = resolve_iap_release();
+    if (addref && rel) {
+        (void)addref(iap);
+        req->has_ref = 1;
+    }
+
     pthread_mutex_lock(&g_thr_mtx);
-    if (!g_thread_running && !g_wired_shutting_down) {
+    int spawned = 0;
+    if (!g_wired_shutting_down && g_active_threads < 4) {
         pthread_t t;
         pthread_attr_t at;
         pthread_attr_init(&at);
         pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-        if (pthread_create(&t, &at, start_thread, NULL) == 0) g_thread_running = 1;
+        if (pthread_create(&t, &at, start_thread, req) == 0) {
+            g_active_threads++;
+            spawned = 1;
+        }
         pthread_attr_destroy(&at);
     }
     pthread_mutex_unlock(&g_thr_mtx);
+
+    if (!spawned) {
+        if (req->has_ref && rel) (void)rel(iap);
+        free(req);
+    }
+}
+
+/* 供同 .so 内 cl_probe.c 在全量 AirPlay TearDown 时立即终止待发 StartRouteGuidanceUpdates，
+ * 仅使当前会话代次失效，不清空 g_iap（兼容复用于多次拔插的单一 ICinemoIAP 实例）。 */
+__attribute__((visibility("hidden"))) void cl_wired_on_teardown(void) {
+    pthread_mutex_lock(&g_state_mtx);
+    if (g_session_active) {
+        g_session_active = 0;
+        g_accept_gen++;
+    }
+    pthread_mutex_unlock(&g_state_mtx);
 }
 
 #include "altitude.h"
@@ -246,18 +343,24 @@ EXPORT int _ZN14NmeIAP2Message6DecodeEPKhi(void *self, const uint8_t *buf, int l
             w_rg_reset();
             pthread_mutex_lock(&g_state_mtx);
             int patched = g_patched;
+            void *iap = g_iap;
+            uint16_t comp_id = g_rg_comp_id;
+            int gen = 0;
             if (patched) {
-                g_accept_gen++;
+                gen = ++g_accept_gen;
+                g_session_active = 1;
                 g_saw_fffb = 0;
             }
             pthread_mutex_unlock(&g_state_mtx);
             w_rg_log("IdentificationAccepted (patched=%d) -> w_rg_reset()", patched);
             write_wired_session_token();
-            if (patched) kick_start();
+            if (patched && iap) kick_start(iap, gen, comp_id);
         } else if (id == W_IAP2_IDENT_REJECTED) {
             w_rg_log_hex("IdentificationRejected", buf, (size_t)len);
             pthread_mutex_lock(&g_state_mtx);
             int patched = g_patched;
+            g_session_active = 0;
+            g_accept_gen++;
             if (patched) g_patch_ok = 0;
             pthread_mutex_unlock(&g_state_mtx);
             if (patched) {
@@ -286,10 +389,41 @@ EXPORT int CinemoCreateIAP(void **out) {
     if (rc == 0 && out && *out) {
         pthread_mutex_lock(&g_state_mtx);
         g_iap = *out;
+        g_session_active = 0;
+        g_accept_gen++;
         pthread_mutex_unlock(&g_state_mtx);
         if (!disabled()) w_rg_log("CinemoCreateIAP -> %p", *out);
     }
     return rc;
+}
+
+EXPORT int ICinemoIAP_Close(void *iap) {
+    fn_iap_close_t fn = resolve_iap_close();
+    if (iap) {
+        pthread_mutex_lock(&g_state_mtx);
+        if (g_iap == iap) {
+            g_session_active = 0;
+            g_accept_gen++;
+        }
+        pthread_mutex_unlock(&g_state_mtx);
+    }
+    return fn ? fn(iap) : 0;
+}
+
+EXPORT uint32_t ICinemoIAP_Release(void *iap) {
+    fn_iap_release_t fn = resolve_iap_release();
+    if (!fn) return 0;
+    uint32_t ref = fn(iap);
+    if (iap && ref == 0) {
+        pthread_mutex_lock(&g_state_mtx);
+        if (g_iap == iap) {
+            g_iap = NULL;
+            g_session_active = 0;
+            g_accept_gen++;
+        }
+        pthread_mutex_unlock(&g_state_mtx);
+    }
+    return ref;
 }
 
 __attribute__((constructor)) static void cl_wired_init(void) {
@@ -301,11 +435,13 @@ __attribute__((constructor)) static void cl_wired_init(void) {
 __attribute__((destructor)) static void cl_wired_dtor(void) {
     g_wired_shutting_down = 1;
     pthread_mutex_lock(&g_state_mtx);
+    g_session_active = 0;
+    g_accept_gen++;
     g_iap = NULL;
     pthread_mutex_unlock(&g_state_mtx);
     for (int i = 0; i < 30; i++) {
         pthread_mutex_lock(&g_thr_mtx);
-        int running = g_thread_running;
+        int running = g_active_threads;
         pthread_mutex_unlock(&g_thr_mtx);
         if (!running) break;
         usleep(10000);

@@ -12,7 +12,7 @@ import java.io.OutputStreamWriter;
 final class VoiceLog {
     private static final String LOG_PATH = "/tmp/vw_voice_climate.log";
     private static final long MAX_BYTES = 262144L;
-    private static final long START_MS = System.currentTimeMillis();
+    private static final long START_MS = MonoTick.ms();
     private static final Object LOCK = new Object();
 
     static void log(String msg) {
@@ -23,7 +23,7 @@ final class VoiceLog {
                 boolean append = !(f.exists() && f.length() > MAX_BYTES);
                 FileOutputStream fos = new FileOutputStream(f, append);
                 osw = new OutputStreamWriter(fos, "UTF-8");
-                long elapsed = System.currentTimeMillis() - START_MS;
+                long elapsed = MonoTick.ms() - START_MS;
                 osw.write("[" + elapsed + "] " + msg + "\n");
                 osw.flush();
             } catch (Throwable ignored) {

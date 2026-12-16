@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -263,6 +264,73 @@ static inline v23_watch_action_t v23_theme_watch_poll(v23_theme_watch_t *w,
         }
     }
     return V23_WATCH_NONE;
+}
+
+/* ---- /tmp/v23_theme_select 轮询与启动基线同步状态机（防残留 next/prev 幽灵切皮肤） ---- */
+typedef struct {
+    int     inited;
+    int64_t last_mt;
+    char    last_txt[64];
+} v23_sel_watch_t;
+
+typedef enum {
+    V23_SEL_NONE        = 0,
+    V23_SEL_NEXT        = 1,
+    V23_SEL_PREV        = 2,
+    V23_SEL_ABS         = 3,
+    V23_SEL_SYNCED_SKIP = 4  /* 首轮遇到残留 next/prev：仅同步基线指纹、绝不执行切皮肤 */
+} v23_sel_action_t;
+
+static inline void v23_sel_watch_init(v23_sel_watch_t *sw) {
+    memset(sw, 0, sizeof(*sw));
+}
+
+static inline int v23_sel_is_rel_kw(const char *p, const char *kw, size_t kwlen) {
+    if (strncmp(p, kw, kwlen) != 0) return 0;
+    char c = p[kwlen];
+    return (c == '\0' || c == ' ' || c == '\t' || c == '#' || c == '\r' || c == '\n');
+}
+
+/* 启动首轮（inited==0）读取 /tmp/v23_theme_select：
+ *   - 若内容为相对指令 next/prev（含 next#N / prev #N 后缀），仅记录指纹同步基线，返回 V23_SEL_SYNCED_SKIP；
+ *   - 若为绝对序号或主题名/ID，则返回 V23_SEL_ABS 正常恢复；
+ *   - 若文件不存在，标记 inited=1 后返回 V23_SEL_NONE，后续新写入的 next/prev 正常生效。 */
+static inline v23_sel_action_t v23_sel_watch_poll(v23_sel_watch_t *sw,
+                                                  int exists,
+                                                  int64_t mtime,
+                                                  const char *txt,
+                                                  int *abs_idx_out,
+                                                  int *is_num_out) {
+    int first = !sw->inited;
+    sw->inited = 1;
+    if (abs_idx_out) *abs_idx_out = 0;
+    if (is_num_out)  *is_num_out  = 0;
+    if (!exists || !txt || !txt[0]) {
+        return V23_SEL_NONE;
+    }
+    if (mtime == sw->last_mt && strcmp(txt, sw->last_txt) == 0) {
+        return V23_SEL_NONE;
+    }
+    sw->last_mt = mtime;
+    snprintf(sw->last_txt, sizeof(sw->last_txt), "%s", txt);
+
+    const char *p = txt;
+    while (*p == ' ' || *p == '\t') p++;
+    if (v23_sel_is_rel_kw(p, "next", 4)) {
+        return first ? V23_SEL_SYNCED_SKIP : V23_SEL_NEXT;
+    }
+    if (v23_sel_is_rel_kw(p, "prev", 4)) {
+        return first ? V23_SEL_SYNCED_SKIP : V23_SEL_PREV;
+    }
+    char *endp = NULL;
+    long v = strtol(p, &endp, 10);
+    if (endp && endp != p &&
+        (*endp == '\0' || *endp == ' ' || *endp == '\t' ||
+         *endp == '#' || *endp == '\r' || *endp == '\n')) {
+        if (abs_idx_out) *abs_idx_out = (int)v;
+        if (is_num_out)  *is_num_out  = 1;
+    }
+    return V23_SEL_ABS;
 }
 
 #endif /* V23_THEME_WATCH_H */

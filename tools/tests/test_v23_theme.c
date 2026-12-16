@@ -28,6 +28,8 @@ typedef struct {
     float last_r, last_g, last_b, last_a;
     float last_blur_darken, last_blur_vignette, last_cover_alpha;
     float min_font_size;
+    float min_arc_top, max_arc_bot;
+    int   has_arc_bounds;
     float cover_rots[16];
     int   cover_rot_n;
     char last_text[128];
@@ -50,7 +52,18 @@ static void m_rect(void *u, float x, float y, float w, float h, const v23_rect_o
 static void m_circle(void *u, float cx, float cy, float r, const v23_circle_opts_t *o) { (void)cx;(void)cy;(void)r;(void)o; ((mock_rec_t *)u)->circle_n++; }
 static void m_line(void *u, float x1, float y1, float x2, float y2, const v23_line_opts_t *o) { (void)x1;(void)y1;(void)x2;(void)y2;(void)o; ((mock_rec_t *)u)->line_n++; }
 static void m_poly(void *u, const float *xy, int n, const v23_circle_opts_t *o) { (void)xy;(void)n;(void)o; ((mock_rec_t *)u)->poly_n++; }
-static void m_arc(void *u, float cx, float cy, float r, float s, float e, const v23_arc_opts_t *o) { (void)cx;(void)cy;(void)r;(void)s;(void)e;(void)o; ((mock_rec_t *)u)->arc_n++; }
+static void m_arc(void *u, float cx, float cy, float r, float s, float e, const v23_arc_opts_t *o) {
+    (void)cx; (void)s; (void)e;
+    mock_rec_t *m = (mock_rec_t *)u;
+    m->arc_n++;
+    float lw = (o && o->line_width > 0.0f) ? o->line_width : 0.0f;
+    float gl = (o && o->glow > 0.0f) ? o->glow : 0.0f;
+    float top = cy - r - lw * 0.5f - gl;
+    float bot = cy + r + lw * 0.5f + gl;
+    if (!m->has_arc_bounds || top < m->min_arc_top) m->min_arc_top = top;
+    if (!m->has_arc_bounds || bot > m->max_arc_bot) m->max_arc_bot = bot;
+    m->has_arc_bounds = 1;
+}
 static void m_ticks(void *u, float cx, float cy, float ri, float ro, float s, float e, int n, const v23_ticks_opts_t *o) { (void)cx;(void)cy;(void)ri;(void)ro;(void)s;(void)e;(void)n;(void)o; ((mock_rec_t *)u)->ticks_n++; }
 static void m_needle(void *u, float cx, float cy, float l, float t, float d, const v23_needle_opts_t *o) { (void)cx;(void)cy;(void)l;(void)t;(void)d;(void)o; ((mock_rec_t *)u)->needle_n++; }
 static void m_seg(void *u, float x, float y, float w, float h, float f, const v23_segbar_opts_t *o) { (void)x;(void)y;(void)w;(void)h;(void)f;(void)o; ((mock_rec_t *)u)->seg_n++; }
@@ -217,8 +230,10 @@ int main(void) {
             v23_sandbox_render_frame(&sb, &b_live, NULL, NULL) != 0 ||
             v23_sandbox_render_frame(&sb, &b_idle, NULL, NULL) != 0 ||
             rec.map_n != 1 || rec.arc_n != 2 || rec.dash_n != 2 || rec.nav_n != 2 ||
-            rec.dash_left_n != 2 || rec.dash_right_n != 0 || rec.nav_left_n != 0 || rec.nav_right_n != 2) {
-            fprintf(stderr, "FAIL default_classic check: name=%s err=%s\n", sb.metas[0].name, sb.last_err);
+            rec.dash_left_n != 2 || rec.dash_right_n != 0 || rec.nav_left_n != 0 || rec.nav_right_n != 2 ||
+            !rec.has_arc_bounds || rec.min_arc_top < 200.0f || rec.max_arc_bot > 508.0f) {
+            fprintf(stderr, "FAIL default_classic check: name=%s top=%.1f bot=%.1f err=%s\n",
+                    sb.metas[0].name, rec.min_arc_top, rec.max_arc_bot, sb.last_err);
             fails++;
         }
 
@@ -899,8 +914,11 @@ int main(void) {
                     }
                     bus.sys_map_live = 0;
                     bus.nav_live = 0;
-                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 || rec.arc_n < 2) {
-                        fprintf(stderr, "FAIL v25 ultra_nav_big idle: arc=%d err='%s'\n", rec.arc_n, sb.last_err);
+                    rec.has_arc_bounds = 0;
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 || rec.arc_n < 2 ||
+                        !rec.has_arc_bounds || rec.min_arc_top < 200.0f || rec.max_arc_bot > 508.0f) {
+                        fprintf(stderr, "FAIL v25 ultra_nav_big idle safe zone: arc=%d top=%.1f bot=%.1f err='%s'\n",
+                                rec.arc_n, rec.min_arc_top, rec.max_arc_bot, sb.last_err);
                         fails++;
                     }
 
@@ -962,6 +980,32 @@ int main(void) {
         }
     }
 
-    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + v25 heading/persistent-bus/vinyl+ultra-no-flicker)\n");
+    /* 17. v25.5 [A-P2-9]: gearbox <-40 过滤与 cons <1000 哨兵防御 */
+    {
+        int rdy = -1;
+        double gb_neg50 = v23_sanitize_gearbox(-50.0, &rdy);
+        if (rdy != 0 || gb_neg50 != 0.0) { fprintf(stderr, "FAIL gearbox -50 filter: rdy=%d v=%.1f\n", rdy, gb_neg50); fails++; }
+        double gb_neg999 = v23_sanitize_gearbox(-999.0, &rdy);
+        if (rdy != 0 || gb_neg999 != 0.0) { fprintf(stderr, "FAIL gearbox -999 filter\n"); fails++; }
+        double gb_nan = v23_sanitize_gearbox(NAN, &rdy);
+        if (rdy != 0 || gb_nan != 0.0) { fprintf(stderr, "FAIL gearbox NaN filter\n"); fails++; }
+        double gb_neg40 = v23_sanitize_gearbox(-40.0, &rdy);
+        if (rdy != 1 || fabs(gb_neg40 - (-40.0)) > 1e-6) { fprintf(stderr, "FAIL gearbox -40 edge\n"); fails++; }
+        double gb_85 = v23_sanitize_gearbox(85.0, &rdy);
+        if (rdy != 1 || fabs(gb_85 - 85.0) > 1e-6) { fprintf(stderr, "FAIL gearbox 85 valid\n"); fails++; }
+
+        double c_32770 = v23_sanitize_cons(32770.0, &rdy);
+        if (rdy != 0 || c_32770 != 0.0) { fprintf(stderr, "FAIL cons 32770 filter\n"); fails++; }
+        double c_1000 = v23_sanitize_cons(1000.0, &rdy);
+        if (rdy != 0 || c_1000 != 0.0) { fprintf(stderr, "FAIL cons 1000 filter\n"); fails++; }
+        double c_neg = v23_sanitize_cons(-1.0, &rdy);
+        if (rdy != 0 || c_neg != 0.0) { fprintf(stderr, "FAIL cons -1 filter\n"); fails++; }
+        double c_nan = v23_sanitize_cons(NAN, &rdy);
+        if (rdy != 0 || c_nan != 0.0) { fprintf(stderr, "FAIL cons NaN filter\n"); fails++; }
+        double c_ok = v23_sanitize_cons(9.4, &rdy);
+        if (rdy != 1 || fabs(c_ok - 9.4) > 1e-6) { fprintf(stderr, "FAIL cons 9.4 valid\n"); fails++; }
+    }
+
+    if (fails == 0) printf("test_v23_theme: ALL PASSED (17 ctx ops + 3 media ops + rotationDeg + 7 fuses + Issue#14 load/CPU-preemption/wall-cap + v25 heading/persistent-bus/vinyl+ultra-no-flicker + v25.5 safe-ring/gearbox/cons)\n");
     return fails;
 }

@@ -123,14 +123,15 @@ function renderUltraNavBig(ctx, bus) {
     ctx.drawMap(0, 0, 1920, 639, MAP_STYLES.mapOpt);
   } else {
     ctx.rect(0, 0, 1920, 639, MAP_STYLES.idleBg);
-    var cx = 960, cy = 345, r = 160;
+    // 严守全天候安全区 y=200..508：cy=354, r=132, lineWidth=16(hw=8), glow=14 -> 外沿 [200, 508]
+    var cx = 960, cy = 354, r = 132;
     ctx.arc(cx, cy, r, 135, 405, MAP_STYLES.idleRingBg);
     var rf = clamp01((bus.rpm > 0 ? bus.rpm : 0) / 6800);
     MAP_STYLES.idleRingFg.color = (rf > 0.82) ? "#ef4444" : acc;
     ctx.arc(cx, cy, r, 135, 135 + 270 * rf, MAP_STYLES.idleRingFg);
     ctx.text(String(Math.round(bus.speed > 0 ? bus.speed : 0)), cx, cy + 16, MAP_STYLES.idleSpeed);
     MAP_STYLES.idleGear.color = acc;
-    ctx.text("km/h  ·  " + safeGearText(bus), cx, cy + 62, MAP_STYLES.idleGear);
+    ctx.text("km/h  ·  " + safeGearText(bus), cx, cy + 58, MAP_STYLES.idleGear);
   }
 
   // 100% 沿用用户在 dash.conf / 8080 控制台配置的左右信息框与原版大字导航卡（严格互斥防重影）

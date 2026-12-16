@@ -577,7 +577,7 @@ int main(int argc, char **argv) {
     int fast_crash_cnt = 0, v23_fail_cnt = 0, overlay_fail_cnt = 0, offroad_fail_cnt = 0, safe_logged = 0;
     int child_mode = CHILD_NONE, v23_child = 0, display_held = 0;
     int overlay_is_native = 0, native_inactive = 0;
-    int offroad_dismissed = 0, offroad_prev_want = 0, offroad_prev_force = 0;
+    int offroad_dismissed = 0, offroad_prev_want = 0, offroad_prev_force = 0, offroad_from_native = 0;
     time_t offroad_dis_mt = 0;
     char offroad_dis_txt[48] = "";
     clusterd_wd_t wd;
@@ -602,6 +602,8 @@ int main(int argc, char **argv) {
     snprintf(rebind_show_seq, sizeof rebind_show_seq, "unhold;33;hold%s,33;%s;st", did, disp_rate);
     char idle_seq[64];
     snprintf(idle_seq, sizeof idle_seq, "idle%s,33;%s;st", did, disp_rate);
+    char rebind_idle_seq[80];
+    snprintf(rebind_idle_seq, sizeof rebind_idle_seq, "unhold;33;idle%s,33;%s;st", did, disp_rate);
     char overlay_seq[64];
     snprintf(overlay_seq, sizeof overlay_seq, "unhold;33;vis1;overlay%s,33;rate10;st", did);
     char native_overlay_seq[64];
@@ -621,7 +623,7 @@ int main(int argc, char **argv) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                 waitpid(child, NULL, 0);
                 if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
-                child = 0; child_mode = CHILD_NONE; v23_child = 0; new_stream = 1;
+                child = 0; child_mode = CHILD_NONE; v23_child = 0; offroad_from_native = 0; new_stream = 1;
                 rebind(back_seq);
                 display_held = 0;
             } else if (display_held) {
@@ -687,14 +689,24 @@ int main(int argc, char **argv) {
         int offroad_force_cfg = (access("/tmp/offroad_force", F_OK) == 0);
         if (offroad_force_cfg && !offroad_prev_force) offroad_dismissed = 0;
         offroad_prev_force = offroad_force_cfg;
-        int in_v23_host = (active && !want_native_overlay && want_v23) || want_v23_idle;
+        /* A-P1-9: 用户双击 OK 切到原车地图（/tmp/vwcn_user_native）时，v23 GLES 处于休眠且仪表显示原车 [33]，
+         * 必须将 vwcn_user_native 排除出 in_v23_host，交由独立 CHILD_OFFROAD 接管越野仪表；
+         * 当 CHILD_OFFROAD 触发 rebind 清掉 /tmp/vwcn_user_native 后，由 offroad_from_native 保持状态防抖至退出越野。 */
+        int in_v23_host = ((active && !want_native_overlay && want_v23) || want_v23_idle)
+                          && !vwcn_user_native && !offroad_from_native;
         int dash_offr = (!in_v23_host && offroad_auto_cfg) ? clusterd_dash_is_offroad() : 0;
         int want_offroad_raw = (!in_v23_host) && (offroad_force_cfg || dash_offr);
-        if (!want_offroad_raw && offroad_prev_want) {
+        if (in_v23_host) {
+            /* 交回 v23 GLES 主引擎接管时清零本端状态，保留 /tmp/offroad_dismiss 供 v23_gles 消费与清理 */
             offroad_dismissed = 0;
-            unlink("/tmp/offroad_dismiss");
+            offroad_prev_want = 0;
+        } else {
+            if (!want_offroad_raw && offroad_prev_want) {
+                offroad_dismissed = 0;
+                unlink("/tmp/offroad_dismiss");
+            }
+            offroad_prev_want = want_offroad_raw;
         }
-        offroad_prev_want = want_offroad_raw;
         if (!in_v23_host && want_offroad_raw) {
             struct stat st_dis;
             if (stat("/tmp/offroad_dismiss", &st_dis) == 0) {
@@ -717,6 +729,11 @@ int main(int argc, char **argv) {
         if (!offroad_auto_cfg && !offroad_force_cfg && offroad_fail_cnt > 0) offroad_fail_cnt = 0;
         int want_offroad_standalone = (!in_v23_host && want_offroad_raw && !offroad_dismissed &&
                                        access("/tmp/offroad_fused", F_OK) != 0);
+        if (!want_offroad_standalone) {
+            offroad_from_native = 0;
+        } else if (vwcn_user_native) {
+            offroad_from_native = 1;
+        }
         write_cp_active(active ? 1 : 0);
         if (child > 0) {
             int wst = 0;
@@ -737,6 +754,7 @@ int main(int argc, char **argv) {
                             if (ffd >= 0) { const char *msg = "offroad rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                             logs("OFFROAD FUSE: offroad renderer exited abnormally -> yielded back");
                             want_offroad_standalone = 0;
+                            offroad_from_native = 0;
                             if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
                                 rebind(back_seq); display_held = 0;
                             }
@@ -831,6 +849,7 @@ int main(int argc, char **argv) {
         }
         if (want_offroad_standalone) {
             inactive = 0;
+            if (!active) new_stream = 1;
             if (child > 0 && child_mode != CHILD_OFFROAD) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                 waitpid(child, NULL, 0); child = 0; child_mode = CHILD_NONE; v23_child = 0;
@@ -867,6 +886,7 @@ int main(int argc, char **argv) {
                         int ffd = open("/tmp/offroad_fused", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         if (ffd >= 0) { const char *msg = "offroad init timeout\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                         logs("OFFROAD FUSE: offroad window ready timeout (15s x2) -> yielding back");
+                        offroad_from_native = 0;
                         if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
                             rebind(back_seq); display_held = 0;
                         }
@@ -880,9 +900,10 @@ int main(int argc, char **argv) {
             inactive = 0;
             if (child > 0 && child_mode != CHILD_CARPLAY) {
                 int was_native_ov = (child_mode == CHILD_DASH_OVERLAY && overlay_is_native);
+                int was_offroad = (child_mode == CHILD_OFFROAD);
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                 waitpid(child, NULL, 0);
-                if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
+                if (was_offroad) unlink("/tmp/v23_offroad_shown");
                 child = 0; child_mode = CHILD_NONE; v23_child = 0;
                 overlay_is_native = 0; native_inactive = 0;
                 if (was_native_ov) {
@@ -890,7 +911,7 @@ int main(int argc, char **argv) {
                     if (vwcn_user_native) {
                         rebind(native_unoverlay_seq);
                     }
-                } else {
+                } else if (!was_offroad) {
                     new_stream = 1;
                 }
             }
@@ -1008,7 +1029,7 @@ int main(int argc, char **argv) {
                 kill(child, SIGTERM); usleep(300000); kill(child, SIGKILL);
                 waitpid(child, NULL, 0);
                 if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
-                child = 0; child_mode = CHILD_NONE; v23_child = 0; new_stream = 1;
+                child = 0; child_mode = CHILD_NONE; v23_child = 0; offroad_from_native = 0; new_stream = 1;
             }
             if (child <= 0) {
                 child = fork();
@@ -1029,7 +1050,10 @@ int main(int argc, char **argv) {
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
-                    if (strcmp(did, "33") != 0) { rebind(idle_seq); display_held = 1; }
+                    if (strcmp(did, "33") != 0 && access("/tmp/vwcn_user_native", F_OK) != 0) {
+                        rebind(display_held ? rebind_idle_seq : idle_seq);
+                        display_held = 1;
+                    }
                     stage = 2; shown_t = mono_sec();
                     v23_fail_cnt = 0;
                     logm("v23 idle window ready", child);

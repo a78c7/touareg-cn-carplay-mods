@@ -698,6 +698,35 @@ public final class Dash {
         if (logging) logLine(nowWall, d);
     }
 
+    /**
+     * DSICarVehicleStates EDSDISPLAY 枚举：
+     * 0=NODISPLAY, 1=EDSNOTACTIVE（非激活！）, 2=FRONTAXLE, 3=REARAXLE, 4=FRONTREARAXLE, 5=OVERTEMP, 6=ERROR。
+     */
+    static boolean isEdsActive(int eds) {
+        return eds >= 2 && eds <= 5;
+    }
+
+    /**
+     * DSICarVehicleStates 刹车高温判定：
+     * espStatusBrakeTemperature01 为布尔/0-1 标志；
+     * espStatusBrakeTemperature02：0=INIT, 1=COLD, 2=WARM, 3=HOT, 4=OVERHEATED, 5=WET, 7=ERROR。
+     */
+    static boolean isBrakeOverheat(int brkHot1, int brkHot2) {
+        return brkHot1 == 1 || brkHot2 == 3 || brkHot2 == 4;
+    }
+
+    /**
+     * 读取 CarBC* 结构体状态位：字段存在时仅接受 state == 1，缺该字段时向后兼容放行。
+     */
+    private static boolean isBcStateValid(Object obj, String stateField) {
+        if (obj == null) return false;
+        int st = Reflect.readInt(obj, stateField, Integer.MIN_VALUE);
+        if (st == Integer.MIN_VALUE && !"state".equals(stateField)) {
+            st = Reflect.readInt(obj, "state", Integer.MIN_VALUE);
+        }
+        return st == Integer.MIN_VALUE || st == 1;
+    }
+
     private void onMf(Object d, int valid) {
         if (d == null || valid != 1) {
             invalidateGear();
@@ -716,7 +745,8 @@ public final class Dash {
             int hwy = getFlagF(fHwyBlink, d);
             TurnAssist360.onMidFrequent(blink, hwy == 1, nextLever);
         }
-        gbt = getIntF(fGbt, d, Integer.MIN_VALUE);
+        int rawGbt = getIntF(fGbt, d, Integer.MIN_VALUE);
+        gbt = (rawGbt >= -40 && rawGbt < 210) ? rawGbt : Integer.MIN_VALUE;
         float ct = getFloatF(fAcTemp, d);
         if (!Float.isNaN(ct) && ct >= -40f && ct <= 85f) cabinTemp = ct;
         int cf = 0;
@@ -724,9 +754,9 @@ public final class Dash {
         if (getFlagF(fCoasting, d) == 1) cf |= (1 << 1);
         if (getFlagF(fBraking, d)  == 1) cf |= (1 << 2);
         if (getFlagF(fEspLight, d) == 1) cf |= (1 << 3);
-        if (getFloatF(fEdsDisp, d)  > 0f) cf |= (1 << 4);
+        if (isEdsActive(getIntF(fEdsDisp, d, 0))) cf |= (1 << 4);
         if (getFloatF(fHdcColor, d) > 0f) cf |= (1 << 5);
-        if (getFlagF(fBrkHot1, d) == 1 || getFlagF(fBrkHot2, d) == 1) cf |= (1 << 6);
+        if (isBrakeOverheat(getFlagF(fBrkHot1, d), getIntF(fBrkHot2, d, 0))) cf |= (1 << 6);
         if (getFlagF(fCoolWarn, d) == 1) cf |= (1 << 7);
         if (getFloatF(fTransWarn, d) > 0f) cf |= (1 << 8);
         cidFlags = cf;
@@ -739,16 +769,20 @@ public final class Dash {
         Object v = Reflect.readMember(t, "temperatureValue");
         if (!(v instanceof Number)) return Float.NaN;
         float fv = ((Number) v).floatValue();
-        return fv < -100f ? Float.NaN : fv;
+        return (Float.isNaN(fv) || Float.isInfinite(fv) || fv < -100f || fv > 300f) ? Float.NaN : fv;
     }
 
     private void onAvgCons(int m, Object c, int s) {
-        if (c == null || s != 1) { bcAvg[m] = Float.NaN; return; }
+        if (c == null || s != 1 || !isBcStateValid(c, "state")) { bcAvg[m] = Float.NaN; return; }
         Object v = Reflect.readMember(c, "consumptionValue");
         if (!(v instanceof Number)) { bcAvg[m] = Float.NaN; return; }
         float val = ((Number) v).floatValue();
+        if (Float.isNaN(val) || Float.isInfinite(val) || val < 0f || val >= 3276.0f) {
+            bcAvg[m] = Float.NaN;
+            return;
+        }
         int unit = Reflect.readInt(c, "consumptionUnit", 0);
-        int st = Reflect.readInt(c, "state", 0);
+        int st = Reflect.readInt(c, "state", 1);
         bcAvg[m] = val;
         bcUnit[m] = unit;
         if (unit != loggedBcUnit[m]) {
@@ -765,11 +799,28 @@ public final class Dash {
         Object d = Reflect.readMember(g, "distance");
         Object sp = Reflect.readMember(g, "speed");
         Object tm = Reflect.readMember(g, "timeValue");
-        Object dv = d != null ? Reflect.readMember(d, "distanceValue") : null;
-        Object sv = sp != null ? Reflect.readMember(sp, "speedValue") : null;
-        bcDist[m] = (dv instanceof Number) ? ((Number) dv).floatValue() : Float.NaN;
-        bcSpeed[m] = (sv instanceof Number) ? ((Number) sv).floatValue() : Float.NaN;
-        bcMin[m] = tm != null ? Reflect.readInt(tm, "timeValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+        if (d != null && isBcStateValid(d, "distanceValueState")) {
+            Object dv = Reflect.readMember(d, "distanceValue");
+            double dval = (dv instanceof Number) ? ((Number) dv).doubleValue() : Double.NaN;
+            bcDist[m] = (!Double.isNaN(dval) && !Double.isInfinite(dval) && dval >= 0.0 && dval < 4.29e8)
+                ? (float) dval : Float.NaN;
+        } else {
+            bcDist[m] = Float.NaN;
+        }
+        if (sp != null && isBcStateValid(sp, "speedValueState")) {
+            Object sv = Reflect.readMember(sp, "speedValue");
+            float sval = (sv instanceof Number) ? ((Number) sv).floatValue() : Float.NaN;
+            bcSpeed[m] = (!Float.isNaN(sval) && !Float.isInfinite(sval) && sval >= 0f && sval < 6553.4f)
+                ? sval : Float.NaN;
+        } else {
+            bcSpeed[m] = Float.NaN;
+        }
+        if (tm != null && isBcStateValid(tm, "state")) {
+            int tval = Reflect.readInt(tm, "timeValue", Integer.MIN_VALUE);
+            bcMin[m] = (tval >= 0 && tval < 65532) ? tval : Integer.MIN_VALUE;
+        } else {
+            bcMin[m] = Integer.MIN_VALUE;
+        }
         if (!loggedBcGeneral[m]) {
             loggedBcGeneral[m] = true;
             Log.log("dash: bc" + m + " general dist=" + bcDist[m] + " speed=" + bcSpeed[m] + " time=" + bcMin[m]);
@@ -820,12 +871,12 @@ public final class Dash {
                     } else if ("updateBCOutsideTemperature".equals(name)) {
                         outside = (valid == 1) ? readTempVal(o) : Float.NaN;
                     } else if ("updateBCCurrentConsumption1".equals(name)) {
-                        if (o == null || valid != 1) {
+                        if (o == null || valid != 1 || !isBcStateValid(o, "state")) {
                             consumption = Float.NaN;
                         } else {
                             Object cv = Reflect.readMember(o, "consumptionValue");
                             float val = (cv instanceof Number) ? ((Number) cv).floatValue() : Float.NaN;
-                            if (Float.isNaN(val) || val < 0f || val > 1000f) {
+                            if (Float.isNaN(val) || Float.isInfinite(val) || val < 0f || val > 1000f) {
                                 consumption = Float.NaN;
                             } else {
                                 consumption = val;
@@ -849,15 +900,19 @@ public final class Dash {
                     } else if ("updateBCLongTermGeneral".equals(name)) {
                         onGeneral(2, o, valid);
                     } else if ("updateBCCurrentRange1".equals(name)) {
-                        range = (o != null && valid == 1)
-                            ? Reflect.readInt(o, "currentRangeValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+                        if (o != null && valid == 1 && isBcStateValid(o, "state")) {
+                            int rv = Reflect.readInt(o, "currentRangeValue", Integer.MIN_VALUE);
+                            range = (rv >= 0 && rv < 65532) ? rv : Integer.MIN_VALUE;
+                        } else {
+                            range = Integer.MIN_VALUE;
+                        }
                     } else if ("updateBCTotalDistance".equals(name)) {
-                        if (o == null || valid != 1) {
+                        if (o == null || valid != 1 || !isBcStateValid(o, "distanceValueState")) {
                             odo = Double.NaN;
                         } else {
                             Object dv = Reflect.readMember(o, "distanceValue");
                             double dval = (dv instanceof Number) ? ((Number) dv).doubleValue() : -1.0;
-                            if (dval <= 0.0) {
+                            if (Double.isNaN(dval) || Double.isInfinite(dval) || dval <= 0.0 || dval >= 4.29e8) {
                                 odo = Double.NaN;
                             } else {
                                 odo = dval;
@@ -868,8 +923,12 @@ public final class Dash {
                             }
                         }
                     } else if ("updateBCTankLevel1".equals(name)) {
-                        tank = (o != null && valid == 1)
-                            ? Reflect.readInt(o, "tankLevelValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+                        if (o != null && valid == 1 && isBcStateValid(o, "state")) {
+                            int tv = Reflect.readInt(o, "tankLevelValue", Integer.MIN_VALUE);
+                            tank = (tv >= 0 && tv <= 100) ? tv : Integer.MIN_VALUE;
+                        } else {
+                            tank = Integer.MIN_VALUE;
+                        }
                     }
                 }
             } catch (Throwable ig) {}

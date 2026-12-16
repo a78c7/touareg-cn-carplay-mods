@@ -17,10 +17,12 @@ public final class Activator implements BundleActivator {
 
     public void start(BundleContext context) throws Exception {
         bundleContext = context;
+        MonoTick.start();
         VoiceLog.log("VWVoiceClimate v2.1 Activator.start");
         try {
             if (ClimateController.isBypassed()) {
                 VoiceLog.log("Safe-mode / bypass flag detected; VWVoiceClimate will not start");
+                MonoTick.stopThread();
                 return;
             }
             ClimateController.startService();
@@ -36,6 +38,7 @@ public final class Activator implements BundleActivator {
         } catch (Throwable t) {
             VoiceLog.log("Activator.stop error: " + t);
         } finally {
+            MonoTick.stopThread();
             bundleContext = null;
         }
     }

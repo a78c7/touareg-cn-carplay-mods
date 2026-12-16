@@ -28,11 +28,11 @@ final class VoiceParser {
         // Any question, negation or new read-only health topic still guards the whole utterance.
         boolean tireQuery = intent.indexOf("胎压") >= 0
             && !containsAny(intent, new String[] { "顺便报", "顺带报", "同时播报" });
-        if (containsAny(intent, QUERY_MARKERS) || containsAny(intent, HEALTH_MARKERS) || tireQuery
+        if (isQueryIntent(intent) || containsAny(intent, HEALTH_MARKERS) || tireQuery
             || (containsAny(intent, OPENING_NOUNS) && containsAny(intent, new String[] { "不", "未", "没" }))) {
             return answerReadOnly(intent, ctrl);
         }
-        if (containsAny(intent, NEGATION_MARKERS)) return NO_ACTION;
+        if (isNegationIntent(intent)) return NO_ACTION;
         Vector clauses = splitClauses(norm);
         Vector replies = new Vector();
 
@@ -79,14 +79,56 @@ final class VoiceParser {
         "保养", "换油", "更换机油", "换机油", "机油", "整车检查", "车辆检查", "车况", "查车", "车辆健康"
     };
     private static final String[] NEGATION_MARKERS = {
-        "不", "别", "勿", "禁止", "无需", "免得", "取消", "算了", "没", "未", "停止操作"
+        "不要", "不用", "不必", "不需", "不准", "不许", "不可", "不能", "不让", "不给",
+        "不想", "不愿", "不打算", "不准备", "不行", "不该",
+        "不开", "不关", "不调", "不切", "不换", "不设", "不动", "不升", "不降", "不启", "不操作", "不执行",
+        "不打开", "不关闭", "不开启", "不切换", "不调整", "不设置",
+        "勿", "禁止", "无需", "免得", "取消", "算了", "停止操作",
+        "没让", "没叫", "没说", "没要", "没打算", "没准备", "没必要", "没事"
     };
     private static final String[] QUERY_MARKERS = {
-        "?", "？", "吗", "嘛", "么", "呢", "是否", "是不是", "有没有", "能否", "可否", "如何", "为何",
-        "哪", "几度", "几档", "几挡", "几级", "多少", "查", "状态", "确认", "告诉我", "看看", "看下", "看一下",
-        "开没", "关没", "了没", "在没", "有没", "没关", "未关", "忘关", "开着", "关着", "当前", "现在是",
-        "问", "想知道", "帮我看", "咋", "几种", "几速", "何时", "能不能", "可不可以", "会不会", "行不行", "好不好"
+        "?", "？", "吗", "嘛", "呢", "什么", "怎么", "咋", "开么", "关么", "了么", "好么", "行么",
+        "是否", "是不是", "有没有", "能否", "可否", "如何", "为何",
+        "哪个", "哪里", "哪儿", "哪边", "哪种", "哪一",
+        "几度", "几档", "几挡", "几级", "几种", "几速", "多少", "何时",
+        "查", "状态", "确认", "告诉我", "看看", "看下", "看一下", "帮我看", "问", "想知道",
+        "开没", "关没", "了没", "在没", "有没", "开着没", "关着没", "忘关",
+        "能不能", "可不可以", "会不会", "行不行", "好不好"
     };
+    private static final String[] CONTEXT_QUERY_MARKERS = {
+        "当前", "现在是", "开着", "关着", "没关", "未关", "没开", "未开"
+    };
+    private static final String[] ACTION_VERBS = {
+        "打开", "开启", "启用", "关闭", "关掉", "关了", "停掉", "停止", "退出",
+        "调高", "调低", "调大", "调小", "调亮", "调暗", "调到", "调为", "调至", "调成", "调整", "调节",
+        "升高", "降低", "升起", "降下", "举升", "抬高", "设为", "设到", "设成", "设置",
+        "切换", "切到", "切回", "切为", "换成", "换回", "换为", "换个", "进入", "恢复", "开到", "放到",
+        "加一", "加1", "加2", "加3", "减一", "减1", "减2", "减3",
+        "高一点", "低一点", "大一点", "小一点", "亮一点", "暗一点", "吹脸", "吹脚", "吹玻璃"
+    };
+
+    private static boolean isQueryIntent(String intent) {
+        if (containsAny(intent, QUERY_MARKERS)) return true;
+        // "当前/现在是/开着/关着/没关/未关" 仅在不包含控车动作词时视为查询，放行如「把当前温度调高两度」等自然指令
+        if (containsAny(intent, CONTEXT_QUERY_MARKERS) && !containsAny(intent, ACTION_VERBS)) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isNegationIntent(String intent) {
+        if (containsAny(intent, NEGATION_MARKERS)) return true;
+        // 拦截真实禁止口令（如「别开」「别关」「先别」「别把空调打开」），放行「特别冷/分别/区别/识别」等非否定词
+        int idx = 0;
+        while ((idx = intent.indexOf('别', idx)) >= 0) {
+            char prev = (idx > 0) ? intent.charAt(idx - 1) : 0;
+            if (prev != '特' && prev != '分' && prev != '区' && prev != '识' && prev != '告' && prev != '个') {
+                return true;
+            }
+            idx++;
+        }
+        return false;
+    }
 
     // 只调用读取与格式化方法。未知问题也不能落回命令分发器。混合问句整句不执行写入。
     private static String answerReadOnly(String c, ClimateController ctrl) {
@@ -95,7 +137,7 @@ final class VoiceParser {
             && !containsAny(c, new String[] { "除雾", "加热", "吹" })) return ext.formatOpeningsReport(ctrl, c);
         String report = telemetryReport(c, ext);
         if (report != null) return report;
-        if (containsAny(c, new String[] { "空调", "风量", "风速", "座椅加热", "座椅通风", "除雾", "几度", "多少度" })) {
+        if (containsAny(c, new String[] { "空调", "温度", "风量", "风速", "座椅加热", "座椅通风", "除雾", "几度", "多少度" })) {
             return ctrl.formatStatusSummary();
         }
         return "没听懂这个查询，未执行操作";
@@ -162,7 +204,8 @@ final class VoiceParser {
             { "前风挡除雾", "前挡除雾" }, { "前挡风除雾", "前挡除雾" },
             { "空气内循环", "内循环" }, { "空气外循环", "外循环" },
             { "air care", "空气净化" }, { "aircare", "空气净化" }, { "空气净化器", "空气净化" },
-            { "eco空调", "节能空调" }, { "eco 空调", "节能空调" }, { "eco模式", "节能空调" }, { "eco 模式", "节能空调" }, { "节能模式", "节能空调" },
+            { "eco空调", "节能空调" }, { "eco 空调", "节能空调" }, { "空调eco", "节能空调" }, { "空调 eco", "节能空调" },
+            { "eco 模式", "eco模式" },
             { "a/c", "压缩机制冷" }, { "压缩机", "压缩机制冷" },
             { "吹挡风玻璃", "吹玻璃" }, { "吹前挡", "吹玻璃" }, { "吹窗", "吹玻璃" },
             { "吹身体", "吹脸" }, { "吹面", "吹脸" }, { "吹腿", "吹脚" }, { "吹脚部", "吹脚" },
@@ -271,7 +314,7 @@ final class VoiceParser {
         "座椅", "方向盘", "前挡", "后挡", "前后除雾", "除雾", "风速", "风量", "风力",
         "内循环", "外循环", "自动空调", "同步", "空气净化", "节能空调", "最大制冷", "压缩机制冷", "制冷",
         "吹脸", "吹脚", "吹玻璃", "自动风向", "空调",
-        "氛围灯", "按摩", "驾驶模式", "运动模式", "舒适模式", "经济模式", "标准模式",
+        "氛围灯", "按摩", "驾驶模式", "运动模式", "舒适模式", "经济模式", "eco模式", "节能模式", "标准模式",
         "越野模式", "雪地模式", "个性化模式", "悬架", "底盘", "自动启停", "启停",
         "抬头显示", "hud", "丹拿", "音响", "声场", "后备箱", "车窗", "天窗", "车门", "胎压", "油量", "续航",
         "三温", "机油", "水温", "报一下", "查一下",
@@ -509,16 +552,16 @@ final class VoiceParser {
                 return ext.setSuspensionLift(!off);
             }
 
-            // 0.6 驾驶模式（经济/舒适/标准/运动/越野/雪地/个性化；“切换驾驶模式”循环下一个；“关闭运动/越野模式”退回标准）
-            if (containsAny(c, new String[] { "运动模式", "动态模式", "舒适模式", "经济模式", "标准模式", "越野模式", "雪地模式", "个性化模式", "驾驶模式" })
-                && c.indexOf("hud") < 0 && c.indexOf("抬头显示") < 0) {
+            // 0.6 驾驶模式（经济/ECO/节能/舒适/标准/运动/越野/雪地/个性化；“切换驾驶模式”循环下一个；“关闭运动/越野模式”退回标准）
+            if (containsAny(c, new String[] { "运动模式", "动态模式", "舒适模式", "经济模式", "eco模式", "节能模式", "标准模式", "越野模式", "雪地模式", "个性化模式", "驾驶模式" })
+                && c.indexOf("hud") < 0 && c.indexOf("抬头显示") < 0 && c.indexOf("空调") < 0) {
                 if (off) return ext.setDriveMode("normal");
                 if (!containsAny(c, new String[] { "切", "换", "打开", "开启", "设为", "调到", "调至", "进入", "恢复", "下一个", "下个", "循环" })) return NO_ACTION;
                 if (c.indexOf("运动") >= 0 || c.indexOf("动态") >= 0) return ext.setDriveMode("sport");
                 if (c.indexOf("越野") >= 0) return ext.setDriveMode("offroad");
                 if (c.indexOf("雪地") >= 0) return ext.setDriveMode("snow");
                 if (c.indexOf("舒适") >= 0) return ext.setDriveMode("comfort");
-                if (c.indexOf("经济") >= 0) return ext.setDriveMode("eco");
+                if (c.indexOf("经济") >= 0 || c.indexOf("eco") >= 0 || c.indexOf("节能") >= 0) return ext.setDriveMode("eco");
                 if (c.indexOf("个性") >= 0) return ext.setDriveMode("individual");
                 if (c.indexOf("标准") < 0 && containsAny(c, new String[] { "切换", "换个", "下一个", "下个", "切一下", "换一下", "切驾驶", "循环" })) {
                     return ext.cycleDriveMode();
@@ -695,7 +738,7 @@ final class VoiceParser {
         }
 
         // 8) 空调风速 / 风量（绝对 + 相对调大调小；动态适配实车 fanMaxSteps，如点火后 1~7 档）
-        if (containsAny(c, new String[] { "风速", "风量", "风力", "吹风", "最大风", "最高风", "最小风", "最低风", "风大", "风小", "风调" })) {
+        if (containsAny(c, new String[] { "风速", "风量", "风力", "吹风", "最大风", "最高风", "最小风", "最低风", "风大", "风小", "风调", "风不够" })) {
             if (off) return ctrl.setFanAbsolute(0);
             int maxFan = ctrl.getFanMaxSteps();
             boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "高到", "低到", "大到", "小到" });
@@ -746,7 +789,8 @@ final class VoiceParser {
         }
 
         // 14) 节能空调
-        if (containsAny(c, new String[] { "节能空调", "eco" })) {
+        if (containsAny(c, new String[] { "节能空调", "eco" })
+            || (c.indexOf("空调") >= 0 && c.indexOf("节能") >= 0)) {
             return ctrl.setEcoAc(!off);
         }
 

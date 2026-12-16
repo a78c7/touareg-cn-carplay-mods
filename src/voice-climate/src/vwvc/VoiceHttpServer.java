@@ -27,8 +27,8 @@ import java.util.Hashtable;
 final class VoiceHttpServer implements Runnable {
     static final int DEFAULT_PORT = 6001;
     private static final int MAX_BODY_BYTES = 4096;
-    private static final int MAX_CONCURRENT_CLIENTS = 4;
-    private static final int KEEPALIVE_IDLE_MS = 25000;
+    private static final int MAX_CONCURRENT_CLIENTS = 12;
+    private static final int KEEPALIVE_IDLE_MS = 5000;
     private static final int KEEPALIVE_MAX_REQS = 100;
     private static final String REQUIRE_TOKEN_FLAG = "/mnt/app/eso/bin/apps/voice/require_token";
     private static final String PERSIST_TOKEN_PATH = "/mnt/app/eso/bin/apps/voice/http_token";
@@ -77,7 +77,7 @@ final class VoiceHttpServer implements Runnable {
         try {
             ServerSocket ss = new ServerSocket();
             ss.setReuseAddress(true);
-            ss.bind(new InetSocketAddress(port), 8);
+            ss.bind(new InetSocketAddress(port), 16);
             this.server = ss;
             VoiceLog.log("VoiceHttpServer listening on *:" + ss.getLocalPort() + " (HTTP/1.1 keep-alive; IPv6 bridged by vw_homekit on QNX)");
             while (!stopFlag && !ClimateController.isBypassed()) {
@@ -158,23 +158,40 @@ final class VoiceHttpServer implements Runnable {
             }
         }
         if (spawned) {
-            Thread t = new Thread(new Runnable() {
-                public void run() {
-                    try {
-                        handleClientLoop(sock, true);
-                    } catch (Throwable ignored) {
-                    } finally {
-                        try { sock.close(); } catch (Throwable ignored) {}
-                        synchronized (clientCountLock) { activeClients--; }
-                    }
-                }
-            }, "vwvc-http-cli");
-            t.setDaemon(true);
-            t.start();
-        } else {
-            // 并发达到上限（4 条）时同步短连接兜底，防止线程膨胀
             try {
-                handleClientLoop(sock, false);
+                Thread t = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            handleClientLoop(sock, true);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            try { sock.close(); } catch (Throwable ignored) {}
+                            synchronized (clientCountLock) { activeClients--; }
+                        }
+                    }
+                }, "vwvc-http-cli");
+                t.setDaemon(true);
+                t.start();
+            } catch (Throwable t) {
+                synchronized (clientCountLock) { activeClients--; }
+                try { sock.close(); } catch (Throwable ignored) {}
+            }
+        } else {
+            // 达到并发上限时绝不在 accept() 主线程同步执行 handleClientLoop，立即回 503 并断开，避免饿死 HomeKit/Siri
+            VoiceLog.log("VoiceHttpServer busy (active=" + MAX_CONCURRENT_CLIENTS + "), returning 503");
+            try {
+                sock.setSoTimeout(200);
+                sendResponse(sock.getOutputStream(), "503 Service Unavailable",
+                    "text/plain; charset=utf-8", "服务繁忙，请稍后重试", false);
+                try {
+                    InputStream in = sock.getInputStream();
+                    int avail = in.available();
+                    if (avail > 0) {
+                        byte[] drain = new byte[avail > 512 ? 512 : avail];
+                        in.read(drain);
+                    }
+                } catch (Throwable ignored) {}
+                try { sock.shutdownOutput(); } catch (Throwable ignored) {}
             } catch (Throwable ignored) {
             } finally {
                 try { sock.close(); } catch (Throwable ignored) {}
@@ -558,7 +575,7 @@ final class VoiceHttpServer implements Runnable {
         hdr.append("Cache-Control: no-store\r\n");
         if (keepAlive) {
             hdr.append("Connection: keep-alive\r\n");
-            hdr.append("Keep-Alive: timeout=25, max=100\r\n\r\n");
+            hdr.append("Keep-Alive: timeout=").append(KEEPALIVE_IDLE_MS / 1000).append(", max=").append(KEEPALIVE_MAX_REQS).append("\r\n\r\n");
         } else {
             hdr.append("Connection: close\r\n\r\n");
         }
@@ -593,7 +610,7 @@ final class VoiceHttpServer implements Runnable {
         hdr.append("Cache-Control: no-store\r\n");
         if (keepAlive) {
             hdr.append("Connection: keep-alive\r\n");
-            hdr.append("Keep-Alive: timeout=25, max=100\r\n\r\n");
+            hdr.append("Keep-Alive: timeout=").append(KEEPALIVE_IDLE_MS / 1000).append(", max=").append(KEEPALIVE_MAX_REQS).append("\r\n\r\n");
         } else {
             hdr.append("Connection: close\r\n\r\n");
         }

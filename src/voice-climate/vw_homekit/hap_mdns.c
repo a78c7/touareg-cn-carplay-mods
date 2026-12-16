@@ -397,6 +397,7 @@ static int bind_and_join_candidates(hap_mdns_t *m, const hap_mdns_if_t cand[], i
 }
 
 static int write_labels(uint8_t *buf, int off, int cap, const char *name) {
+    if (off < 0 || cap < 0 || !buf || !name) return -1;
     const char *p = name;
     while (*p) {
         const char *dot = strchr(p, '.');
@@ -406,21 +407,22 @@ static int write_labels(uint8_t *buf, int off, int cap, const char *name) {
             p = dot + 1;
             continue;
         }
-        if (off + 1 + (int)len >= cap) return -1;
+        if (len > 63 || (int)len + 1 >= cap - off) return -1;
         buf[off++] = (uint8_t)len;
         memcpy(buf + off, p, len);
         off += (int)len;
         if (!dot) break;
         p = dot + 1;
     }
-    if (off + 1 > cap) return -1;
+    if (off >= cap) return -1;
     buf[off++] = 0;
     return off;
 }
 
 static int write_txt_kv(uint8_t *buf, int off, int cap, const char *kv) {
+    if (off < 0 || cap < 0 || !buf || !kv) return -1;
     size_t len = strlen(kv);
-    if (len > 255 || off + 1 + (int)len > cap) return -1;
+    if (len > 255 || (int)len + 1 > cap - off) return -1;
     buf[off++] = (uint8_t)len;
     memcpy(buf + off, kv, len);
     return off + (int)len;

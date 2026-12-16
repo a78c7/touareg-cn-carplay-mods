@@ -42,7 +42,7 @@ function fixture(options={}){
         const response=await options.hook(url,init);
         if(response)return response;
       }
-      if(options.offline||(options.fallback&&url.startsWith('https://gcore.jsdelivr.net/'))||
+      if(options.offline||(options.fallback&&url.startsWith('https://cdn.jsdelivr.net/')&&url.endsWith('.json'))||
          (options.fallback&&url.startsWith('https://fastly.jsdelivr.net/')&&url.endsWith('.tar')))throw new TypeError('offline');
       if(url.includes('/tools/VERSION'))return {ok:true,url,headers:{get(){return '6';}},arrayBuffer:async()=>Buffer.from('v99.9\n')};
       const isJson=url.split('?')[0].endsWith('.json');
@@ -92,13 +92,13 @@ async function main(){
     const m=fresh();mutate(m);assert.throws(()=>pick(voice,'stable',m));
   }
   const probeUrls=[
-    'https://gcore.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@main/tools/VERSION',
-    'https://fastly.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@main/tools/VERSION',
     'https://cdn.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@main/tools/VERSION',
+    'https://fastly.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@main/tools/VERSION',
+    'https://gcore.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@main/tools/VERSION',
     'https://api.github.com/repos/a78c7/touareg-cn-carplay-mods/contents/tools/VERSION?ref=main',
     'https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/main/tools/VERSION'
   ];
-  const probeLabels=['jsDelivr (Gcore)','jsDelivr (Fastly)','jsDelivr (CDN)','GitHub API','GitHub Raw'];
+  const probeLabels=['jsDelivr (CDN)','jsDelivr (Fastly)','jsDelivr (Gcore)','GitHub API','GitHub Raw'];
   for(const mask of [0,1,2,4,8,16,7,24,31]){
     const probe=fixture({hook(url){if(!(mask&(1<<probeUrls.indexOf(url))))throw new TypeError('no route');}});
     assert.equal(probe.calls.length,0);
@@ -140,7 +140,7 @@ async function main(){
   assert.match(unavailable.$('otaMsg').textContent,/暂未找到可用的更新清单/);
   assert.equal(unavailable.uploads().length,0);
   const malformed=fixture({hook(url){
-    if(url.startsWith('https://gcore.jsdelivr.net/'))return {ok:true,url,headers:{get:()=>1},arrayBuffer:async()=>Buffer.from('{')};
+    if(url.startsWith('https://cdn.jsdelivr.net/'))return {ok:true,url,headers:{get:()=>1},arrayBuffer:async()=>Buffer.from('{')};
     return {ok:false,status:404,url};
   }});
   await malformed.check();
@@ -149,6 +149,7 @@ async function main(){
   assert.equal(ok.calls.length,0);
   await ok.check();await Promise.all([ok.install(),ok.install()]);
   assert.equal(ok.uploads().length,1);
+  assert.ok(ok.calls.some(x=>x.url==='https://cdn.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@ota-channels/ota_channels.json'));
   assert.ok(ok.calls.some(x=>x.url==='https://fastly.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@ota-channels/ota_channels.json'));
   assert.ok(ok.calls.some(x=>x.url==='https://fastly.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@'+commitSha+'/'+manifest.stable.plus.asset_name));
   assert.ok(ok.calls.some(x=>x.url==='https://gcore.jsdelivr.net/gh/a78c7/touareg-cn-carplay-mods@'+commitSha+'/'+manifest.stable.plus.asset_name));
@@ -228,7 +229,7 @@ async function main(){
       timer:(cb,ms)=>setTimeout(cb,ms===(kind==='stall'?12000:kind==='total'?45000:8000)?8:2000),
       async hook(url,init){
         const json=url.endsWith('.json');
-        if(json&&!url.startsWith(gcore))return;
+        if(json&&!url.startsWith(cdn))return;
         if(!json&&!url.startsWith(fastly))return;
         if(json!==(kind==='badJSON'||kind==='timeout'))return;
         triggered=true;
@@ -267,8 +268,47 @@ async function main(){
   const apiOnly=fixture({hook(url){if(!url.startsWith(api))throw new TypeError('down');}});
   await apiOnly.check();await apiOnly.install();
   assert.equal(apiOnly.uploads().length,1);
-  // Manifest tries gcore, fastly, cdn, api (4); tar tries fastly, gcore, cdn, raw, api (5) => 9 total.
+  // Manifest tries cdn, fastly, gcore, api (4); tar tries fastly, gcore, cdn, raw, api (5) => 9 total.
   assert.equal(all(apiOnly).length,9);
+  assert.deepEqual(
+    all(apiOnly).slice(0,4).map(x=>new URL(x.url).host),
+    ['cdn.jsdelivr.net','fastly.jsdelivr.net','gcore.jsdelivr.net','api.github.com']
+  );
+  // Stale 12h cache guard: if cdn fails and fastly/gcore claim already up-to-date (v25.4),
+  // keep probing fresher origins (GitHub API) and pick v25.5; if fresher origins fail, return fallback cleanly.
+  const newerManifest=JSON.parse(execFileSync('python3',['-B','-c',[
+    "import runpy,json,sys",
+    "m=runpy.run_path('.github/scripts/update_ota_channels.py')",
+    "def release(tag):",
+    " names=['touareg-ota-'+p+tag+'.tar' for p in ('','plus-')]",
+    " assets=[dict(name=n,size=int(sys.argv[2]),state='uploaded',digest='sha256:'+sys.argv[1],browser_download_url='https://github.com/'+m['DEFAULT_REPO']+'/releases/download/'+tag+'/'+n) for n in names]",
+    " return dict(tag_name=tag,prerelease='-' in tag,draft=False,assets=assets,body='- Newer')",
+    "print(json.dumps(m['compute_channels']([release('v25.5')])))"
+  ].join('\n'),digest(payload),String(payload.length)]));
+  const carV254={...status,version:'v25.4',ota_ver:'v25.4'};
+  const staleBypass=fixture({car:carV254,hook(url){
+    if(url.startsWith(cdn))throw new TypeError('cdn down');
+    if(url.startsWith(api)&&url.includes('ota_channels.json')){
+      const buf=Buffer.from(JSON.stringify(newerManifest));
+      return {ok:true,url,headers:{get:()=>String(buf.length)},async arrayBuffer(){return buf;}};
+    }
+  }});
+  await staleBypass.check();
+  assert.equal(staleBypass.$('btnOtaInstall').hidden,false);
+  assert.match(staleBypass.$('otaTitle').textContent,/v25\.5/);
+  const staleFallback=fixture({car:carV254,hook(url){
+    if(url.startsWith(cdn)||url.startsWith(gcore)||url.startsWith(api)||url.startsWith('https://raw.githubusercontent.com/'))
+      throw new TypeError('down');
+  }});
+  await staleFallback.check();
+  assert.equal(staleFallback.$('btnOtaInstall').hidden,true);
+  assert.match(staleFallback.$('otaMsg').textContent,/已是当前版本/);
+  // Purgeable primary (cdn.jsdelivr.net) returns immediately on up-to-date without probing stale mirrors.
+  const freshUpToDate=fixture({car:carV254});
+  await freshUpToDate.check();
+  assert.equal(all(freshUpToDate).length,1);
+  assert.ok(all(freshUpToDate)[0].url.startsWith(cdn));
+  assert.match(freshUpToDate.$('otaMsg').textContent,/已是当前版本/);
   for(const {url,init} of all(apiOnly)){
     assert.equal(init.credentials,'omit');assert.equal(init.referrerPolicy,'no-referrer');
     assert(!url.includes('local-secret'));assert(!init.body);

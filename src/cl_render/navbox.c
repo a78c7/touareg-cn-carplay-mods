@@ -27,69 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ---- 纯 C 数学与字符串辅助（避免引入 QNX 6.5/6.6 libm 私有符号如 _FSin / __assert） ---- */
-static inline int nav_ifloor(double x) { int i = (int)x; return (x < (double)i) ? (i - 1) : i; }
-static inline int nav_iceil(double x)  { int i = (int)x; return (x > (double)i) ? (i + 1) : i; }
-static inline double nav_fabs(double x) { return x < 0.0 ? -x : x; }
-static inline float nav_fabsf(float x)  { return x < 0.0f ? -x : x; }
-
-static double nav_sqrt(double x) {
-    if (x <= 0.0) return 0.0;
-    /* 初始估计 + 6 次牛顿迭代，双精度全位精确 */
-    union { double d; uint64_t u; } v;
-    v.d = x;
-    v.u = (v.u >> 1) + 0x1ff8000000000000ULL;
-    double g = v.d;
-    for (int i = 0; i < 6; i++) g = 0.5 * (g + x / g);
-    return g;
-}
-
-static float nav_sqrtf(float x) {
-    if (x <= 0.0f) return 0.0f;
-    union { float f; uint32_t u; } v;
-    v.f = x;
-    v.u = (v.u >> 1) + 0x1fc00000U;
-    float g = v.f;
-    for (int i = 0; i < 4; i++) g = 0.5f * (g + x / g);
-    return g;
-}
-
-static double nav_fmod(double x, double y) {
-    if (y == 0.0) return 0.0;
-    double q = x / y;
-    int qi = (int)q;
-    return x - (double)qi * y;
-}
-
-static float nav_sinf(float x) {
-    const float PI = 3.14159265f, TWO_PI = 6.28318531f;
-    while (x > PI)  x -= TWO_PI;
-    while (x < -PI) x += TWO_PI;
-    if (x > PI * 0.5f)  x = PI - x;
-    if (x < -PI * 0.5f) x = -PI - x;
-    float x2 = x * x;
-    return x * (1.0f - x2 * (0.16666667f - x2 * (0.00833333f - x2 * 0.00019841f)));
-}
-
-static float nav_cosf(float x) {
-    return nav_sinf(x + 1.57079633f);
-}
-
-static float nav_atan2f(float y, float x) {
-    const float PI = 3.14159265f, HALF_PI = 1.57079633f;
-    if (x == 0.0f) return y > 0.0f ? HALF_PI : (y < 0.0f ? -HALF_PI : 0.0f);
-    float ax = nav_fabsf(x), ay = nav_fabsf(y);
-    float z, r;
-    if (ax >= ay) {
-        z = ay / ax;
-        r = z / (1.0f + 0.28125f * z * z);
-    } else {
-        z = ax / ay;
-        r = HALF_PI - z / (1.0f + 0.28125f * z * z);
-    }
-    if (x < 0.0f) r = PI - r;
-    return y < 0.0f ? -r : r;
-}
+/* ---- 纯 C99 / IEEE-754 O(1) 数学辅助（零 libm 私有符号、零 while 死循环） ---- */
+#include "nav_math.h"
 
 static const char *nav_memchr(const char *s, int c, size_t n) {
     for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] == (unsigned char)c) return s + i;
@@ -801,13 +740,16 @@ static float nav_sdf_tri(float px, float py, float x0, float y0, float x1, float
 
 /* 圆弧到点的距离（角度为标准弧度，screen 坐标系 +x 右、+y 下；a0 -> a1 按 ccw_screen=+1/-1 走） */
 static float nav_sdf_arc(float px, float py, float cx, float cy, float R, float a0, float a1) {
-    /* 假设 a0 <= a1（按递增弧度扫描，总跨度 <= 2*PI） */
+    /* 假设 a0 <= a1（按递增弧度扫描，总跨度 <= 2*PI），O(1) 常数时间归约 */
     float dx = px - cx, dy = py - cy;
+    if (!nav_isfinite_f(dx) || !nav_isfinite_f(dy) || !nav_isfinite_f(a0) || !nav_isfinite_f(a1)) {
+        return 1e6f;
+    }
     float ang = nav_atan2f(dy, dx);
-    float two_pi = 6.2831853f;
-    while (ang < a0) ang += two_pi;
-    while (ang > a0 + two_pi) ang -= two_pi;
-    if (ang <= a1) {
+    const double two_pi = 6.28318530717958647692;
+    double rel = nav_fmod((double)ang - (double)a0, two_pi);
+    if (rel < 0.0) rel += two_pi;
+    if ((double)a0 + rel <= (double)a1) {
         return nav_fabsf(nav_sqrtf(dx * dx + dy * dy) - R);
     }
     float ax0 = cx + R * nav_cosf(a0), ay0 = cy + R * nav_sinf(a0);
@@ -926,10 +868,10 @@ static void nav_build_turn_icon(nav_shape_t *sh, int S, int mtype, int junction,
     int is_rb = (junction == 1) || mtype == 6 || mtype == 7 || mtype == 19 || (mtype >= 28 && mtype <= 46);
     if (is_rb) {
         if (mtype >= 28 && mtype <= 46) *rb_exit_num = mtype - 27;
-        float cx = 32.0f * s, cy = 28.0f * s, R = 15.0f * s;
-        /* 暗淡完整环岛圆环 + 底部入口 */
-        nav_sh_arc(sh, 0, cx, cy, R, 0.0f, 6.283185f, 3.2f * s);
-        nav_sh_cap(sh, 0, cx, 57.0f * s, cx, cy + R, 3.6f * s);
+        float cx = 32.0f * s, cy = 28.0f * s, R = 16.5f * s;
+        /* 暗淡完整环岛圆环 + 底部入口（放大内环净空以容纳 24px 出口号） */
+        nav_sh_arc(sh, 0, cx, cy, R, 0.0f, 6.283185f, 3.0f * s);
+        nav_sh_cap(sh, 0, cx, 57.0f * s, cx, cy + R, 3.5f * s);
         /* 出口角度：iAP2 0=直行(正上 -PI/2), +90=右(0), -90=左(-PI), ±180=掉头(+PI/2) */
         float ex_deg = (float)exit_angle;
         if (mtype == 19) ex_deg = 180.0f;
@@ -943,20 +885,11 @@ static void nav_build_turn_icon(nav_shape_t *sh, int S, int mtype, int junction,
             ex_deg = driving_side ? -60.0f : 60.0f;
         }
         float ex_ang = (-90.0f + ex_deg) * (PI / 180.0f);
-        /* 入口位于正下方 +PI/2；右行逆时针绕行（屏幕坐标角度递减），左行顺时针（角度递增） */
-        float ent = PI * 0.5f;
-        if (!driving_side) {
-            float a1 = ent, a0 = ex_ang;
-            while (a0 >= a1) a0 -= 2.0f * PI;
-            if (a1 - a0 < 0.35f) a0 = a1 - 0.8f;
-            nav_sh_arc(sh, 1, cx, cy, R, a0, a1, 3.8f * s);
-        } else {
-            float a0 = ent, a1 = ex_ang;
-            while (a1 <= a0) a1 += 2.0f * PI;
-            if (a1 - a0 < 0.35f) a1 = a0 + 0.8f;
-            nav_sh_arc(sh, 1, cx, cy, R, a0, a1, 3.8f * s);
-        }
-        nav_sh_cap(sh, 1, cx, 57.0f * s, cx, cy + R, 3.8f * s);
+        /* 入口位于正下方 +PI/2；右行逆时针绕行（屏幕坐标角度递减），左行顺时针（角度递增）；O(1) 无循环归约 */
+        float a0 = 0.0f, a1 = 0.0f;
+        nav_roundabout_arc_bounds(ex_ang, driving_side, &a0, &a1);
+        nav_sh_arc(sh, 1, cx, cy, R, a0, a1, 3.5f * s);
+        nav_sh_cap(sh, 1, cx, 57.0f * s, cx, cy + R, 3.5f * s);
         float dx = nav_cosf(ex_ang), dy = nav_sinf(ex_ang);
         float sx0 = cx + dx * R, sy0 = cy + dy * R;
         float tx = cx + dx * (R + 13.0f * s), ty = cy + dy * (R + 13.0f * s);
@@ -1142,22 +1075,7 @@ static const char *nav_short_action(int mtype, int driving_side) {
     }
 }
 
-/* ---- 车道指引（0x5204）单条车道矢量箭头 ---- */
-static int nav_snap_lane_bucket(int deg) {
-    /* 返回 0:直行, 1:左前(-45), 2:左(-90), 3:左急(-135), 4:左掉头(-180),
-     *      5:右前(+45), 6:右(+90), 7:右急(+135), 8:右掉头(+180) */
-    while (deg > 180) deg -= 360;
-    while (deg < -180) deg += 360;
-    if (deg >= -22 && deg <= 22)   return 0;
-    if (deg >= -67 && deg < -22)   return 1;
-    if (deg >= -112 && deg < -67)  return 2;
-    if (deg >= -157 && deg < -112) return 3;
-    if (deg < -157)                return 4;
-    if (deg > 22 && deg <= 67)     return 5;
-    if (deg > 67 && deg <= 112)    return 6;
-    if (deg > 112 && deg <= 157)   return 7;
-    return 4; /* 中国右行默认左掉头 */
-}
+/* ---- 车道指引（0x5204）单条车道矢量箭头（nav_snap_lane_bucket 由 nav_math.h 提供 O(1) 实现） ---- */
 
 static void nav_add_lane_arrow(nav_shape_t *sh, int layer, int bucket, float sw, float sh_h) {
     float cx = sw * 0.5f;
@@ -1468,24 +1386,27 @@ static void nav_render(const nav_state_t *st) {
         if (rb_num > 0 && rb_num <= 19) {
             char rbs[8];
             snprintf(rbs, sizeof(rbs), "%d", rb_num);
-            int rw = nav_text_width(rbs, 19, 0, 1);
+            int rb_px = 24;
+            int rw = nav_text_width(rbs, rb_px, 0, 1);
             int rx = (pad_x - 2) + icon_s / 2 - rw / 2;
-            int ry = hero_y + (int)(icon_s * 28.0f / 64.0f) + 6;
-            nav_draw_text(rbs, rx, ry, 19, 0, 1, 255, 255, 255, 255);
+            int ry = hero_y + (int)(icon_s * 28.0f / 64.0f) + 8;
+            nav_draw_text(rbs, rx, ry, rb_px, 0, 1, 255, 255, 255, 255);
         }
 
     }
     int tx = mtype >= 0 ? pad_x + icon_s + 8 : pad_x;
     int tw = W - pad_x - tx;
-    /* 距离数字 + 单位（大字粗体，按宽度自动防裁切） */
+    /* 距离数字 + 单位（大字粗体，按宽度自动防裁切，单位字号严守 >=24px） */
     char dnum[16];
     const char *dunit = "";
     nav_fmt_dist(st->dist_to_maneuver, dnum, sizeof(dnum), &dunit);
     int d_px = has_lanes ? 44 : 48;
-    int u_px = 22;
+    int u_px = 24;
     if (nav_text_width(dnum, d_px, 1, 1) + (dunit[0] ? (4 + nav_text_width(dunit, u_px, 1, 1)) : 0) > tw) {
         d_px = 38;
-        u_px = 20;
+        if (nav_text_width(dnum, d_px, 1, 1) + (dunit[0] ? (4 + nav_text_width(dunit, u_px, 1, 1)) : 0) > tw) {
+            d_px = 34;
+        }
     }
     int d_base = hero_y + nav_font_ascent(d_px, 1) - 2;
     int after_d = nav_draw_text(dnum, tx, d_base, d_px, 1, 1, 255, 255, 255, 255);
@@ -1619,7 +1540,7 @@ static void nav_render(const nav_state_t *st) {
     if (row_h < 34) row_h = 34;
     int lab_px = 27;
     int val_px = 36;
-    int unit_px = 21;
+    int unit_px = 24;
     int val_asc = nav_font_ascent(val_px, 1);
 
     /* 行 0：剩余路程 */
@@ -1630,12 +1551,19 @@ static void nav_render(const nav_state_t *st) {
 
         char dn[16]; const char *du = "";
         nav_fmt_dist(st->dist_remaining, dn, sizeof(dn), &du);
+        int lab_w = nav_text_width("剩余路程", lab_px, 1, 0);
+        int r0_vpx = val_px;
         int uw = du[0] ? nav_text_width(du, unit_px, 1, 1) : 0;
-        int vw = nav_text_width(dn, val_px, 1, 1);
+        int vw = nav_text_width(dn, r0_vpx, 1, 1);
+        if (lab_w + 6 + vw + (du[0] ? (5 + uw) : 0) > inner_w) {
+            r0_vpx = 30;
+            vw = nav_text_width(dn, r0_vpx, 1, 1);
+        }
+        int vbase = (r0_vpx == val_px) ? base : (ry + (row_h - r0_vpx) / 2 + nav_font_ascent(r0_vpx, 1));
         int ux = W - pad_x - uw;
         int vx = (du[0] ? (ux - 5) : (W - pad_x)) - vw;
-        nav_draw_text(dn, vx, base, val_px, 1, 1, 255, 255, 255, 255);
-        if (du[0]) nav_draw_text(du, ux, base - 1, unit_px, 1, 1, 180, 188, 198, 255);
+        nav_draw_text(dn, vx, vbase, r0_vpx, 1, 1, 255, 255, 255, 255);
+        if (du[0]) nav_draw_text(du, ux, vbase - 1, unit_px, 1, 1, 180, 188, 198, 255);
     }
 
     /* 行 1：剩余时间 */
@@ -1665,18 +1593,27 @@ static void nav_render(const nav_state_t *st) {
                 char hs[12], ms[12];
                 snprintf(hs, sizeof(hs), "%d", hh);
                 snprintf(ms, sizeof(ms), "%d", mm);
-                int w_h = nav_text_width(hs, val_px, 1, 1);
+                int lab_w = nav_text_width("剩余时间", lab_px, 1, 0);
+                int r1_vpx = val_px;
+                int w_h = nav_text_width(hs, r1_vpx, 1, 1);
                 int w_hu = nav_text_width("时", unit_px, 1, 0);
-                int w_m = mm > 0 ? nav_text_width(ms, val_px, 1, 1) : 0;
+                int w_m = mm > 0 ? nav_text_width(ms, r1_vpx, 1, 1) : 0;
                 int w_mu = mm > 0 ? nav_text_width("分", unit_px, 1, 0) : 0;
                 int tot = w_h + 2 + w_hu + (mm > 0 ? (4 + w_m + 2 + w_mu) : 0);
+                if (lab_w + 6 + tot > inner_w) {
+                    r1_vpx = 30;
+                    w_h = nav_text_width(hs, r1_vpx, 1, 1);
+                    w_m = mm > 0 ? nav_text_width(ms, r1_vpx, 1, 1) : 0;
+                    tot = w_h + 2 + w_hu + (mm > 0 ? (4 + w_m + 2 + w_mu) : 0);
+                }
+                int vbase = (r1_vpx == val_px) ? base : (ry + (row_h - r1_vpx) / 2 + nav_font_ascent(r1_vpx, 1));
                 int cx = W - pad_x - tot;
-                cx = nav_draw_text(hs, cx, base, val_px, 1, 1, 255, 255, 255, 255) + 2;
-                cx = nav_draw_text("时", cx, base - 1, unit_px, 1, 0, 180, 188, 198, 255);
+                cx = nav_draw_text(hs, cx, vbase, r1_vpx, 1, 1, 255, 255, 255, 255) + 2;
+                cx = nav_draw_text("时", cx, vbase - 1, unit_px, 1, 0, 180, 188, 198, 255);
                 if (mm > 0) {
                     cx += 4;
-                    cx = nav_draw_text(ms, cx, base, val_px, 1, 1, 255, 255, 255, 255) + 2;
-                    nav_draw_text("分", cx, base - 1, unit_px, 1, 0, 180, 188, 198, 255);
+                    cx = nav_draw_text(ms, cx, vbase, r1_vpx, 1, 1, 255, 255, 255, 255) + 2;
+                    nav_draw_text("分", cx, vbase - 1, unit_px, 1, 0, 180, 188, 198, 255);
                 }
             }
         }
@@ -1720,8 +1657,8 @@ static void nav_render_idle(const char *cur_road) {
     int tw = W - pad_x - tx;
     int title_px = 32;
     nav_draw_text_clip("未在导航", tx, hero_y + nav_font_ascent(title_px, 0) + 1, tw, title_px, 1, 0, 236, 242, 248, 255);
-    int sub_px = 22;
-    nav_draw_text_clip("巡航待机", tx, hero_y + icon_s - 3, tw, sub_px, 1, 0, 116, 196, 235, 235);
+    int sub_px = 24;
+    nav_draw_text_clip("巡航待机", tx, hero_y + icon_s - 1, tw, sub_px, 1, 0, 116, 196, 235, 235);
 
     /* 2. 中间当前道路区（有当前道路名时大字显示，否则柔和提示） */
     int div_trip_y = H - 120;
@@ -1866,16 +1803,12 @@ static void nav_render_setup_pin(const char *pin) {
     int h1_px = 24;
     const char *addr = "10.174.189.1:8080";
     int a_w = nav_text_width(addr, h1_px, 1, 1);
-    while (h1_px > 18 && a_w > inner_w) {
-        h1_px -= 2;
-        a_w = nav_text_width(addr, h1_px, 1, 1);
-    }
     int a_x = (W - a_w) / 2;
     if (a_x < pad_x) a_x = pad_x;
     nav_draw_text_clip(addr, a_x, 202 + nav_font_ascent(h1_px, 1), inner_w, h1_px, 1, 1, 168, 214, 255, 245);
 
-    int h2_px = 21;
-    const char *tip = "手机登录成功后自动隐藏";
+    int h2_px = 24;
+    const char *tip = "手机登录后自动隐藏";
     int tip_w = nav_text_width(tip, h2_px, 1, 0);
     int tip_x = (W - tip_w) / 2;
     if (tip_x < pad_x) tip_x = pad_x;

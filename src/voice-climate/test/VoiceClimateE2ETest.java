@@ -233,6 +233,7 @@ public final class VoiceClimateE2ETest {
 
         testVehicleHealth(ctrl);
         testReadback();
+        testV255AuditFixes(mdns);
         System.out.println("=== VWVoiceClimate E2E: PASS=" + passCount + " FAIL=" + failCount + " ===");
         if (failCount > 0) System.exit(1);
     }
@@ -250,7 +251,7 @@ public final class VoiceClimateE2ETest {
             check("Health readback binding", ctrl.bindForTest(), "bind");
             VehicleExtController ext = ctrl.getExtController();
             VehicleHealth h = (VehicleHealth)fieldOf(ext,"health").get(ext);
-            long stale = System.currentTimeMillis() - 62000L;
+            long stale = MonoTick.ms() - 62000L;
             long[] last = (long[])fieldOf(ext,"lastQuery").get(ext);
             check("Missing vs invalid", h.oil(stale).indexOf("暂未收到原车") >= 0, "missing");
             RDKTireDisplayData t = new RDKTireDisplayData();
@@ -291,10 +292,10 @@ public final class VoiceClimateE2ETest {
             assertReply("isolated failed clear",ctrl,"机油量多少","原车刻度7",0);
             last[1]=0; MockDsiEnv.failClear=false;
             assertReply("no listener leak on retry",ctrl,"机油量多少","过期",0);
-            h.update("updateOilLevelData",new Object[]{o,new Integer(2)},System.currentTimeMillis());
+            h.update("updateOilLevelData",new Object[]{o,new Integer(2)},MonoTick.ms());
             assertReply("invalid callback supersedes old oil",ctrl,"机油量多少","无效",0);
             o.oilsystem=false;
-            h.update("updateOilLevelData",new Object[]{o,new Integer(1)},System.currentTimeMillis());
+            h.update("updateOilLevelData",new Object[]{o,new Integer(1)},MonoTick.ms());
             assertReply("measurement unavailable",ctrl,"机油量多少","暂不提供",0);
             check("clock rollback", "clock".equals(h.status(true,stale-1)), "clock");
             MockDsiEnv.readOil=null; MockDsiEnv.readTires=null;
@@ -777,8 +778,8 @@ public final class VoiceClimateE2ETest {
             check("仅有后备箱回调不能判全车关好", partial.indexOf("\"airOpeningsKnown\":false") >= 0
                 && partial.indexOf("\"trunkKnown\":true") >= 0 && partial.indexOf("\"openingsKnown\":false") >= 0
                 && partial.indexOf("检查不完整") >= 0 && partial.indexOf("后备箱已关闭") < 0, partial);
-            check("回调过期和时钟回拨", !VehicleExtController.openingsFresh(System.currentTimeMillis() - 61000L)
-                && !VehicleExtController.openingsFresh(System.currentTimeMillis() + 15000L), "timestamp");
+            check("回调过期和时钟回拨", !VehicleExtController.openingsFresh(MonoTick.ms() - 61000L)
+                && !VehicleExtController.openingsFresh(MonoTick.ms() + 15000L), "timestamp");
             // 模拟车窗未关 + 天窗未关（4 参 updateAirconPureAirExtended）& 后备箱未关（updateVPSVideoInfo）
             org.dsi.ifc.caraircondition.AirconPureAirSetup paSetup = new org.dsi.ifc.caraircondition.AirconPureAirSetup();
             MockDsiEnv.listener.updateAirconPureAirExtended(
@@ -1445,6 +1446,345 @@ public final class VoiceClimateE2ETest {
         sku.dispatchReleased(PTT_KEY);
         check("PTT restoreAllHooks works", vwMgr.vwPressedCount == 2 && vwMgr.vwReleasedCount == 2,
             "vwP=" + vwMgr.vwPressedCount + " vwR=" + vwMgr.vwReleasedCount);
+    }
+
+    private static void testV255AuditFixes(MdnsResponder mdns) throws Exception {
+        ClimateController ctrl = new ClimateController();
+        check("A-P1-x fresh ClimateController bindForTest", ctrl.bindForTest(), "bind");
+        VehicleExtController ext = ctrl.getExtController();
+        MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+        MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+        MockDsiEnv.pushInitialState(true, 120, 120, 3, 0, 0);
+
+        // 1) [A-P1-2] toggleClusterMap 每次写入递增 seq + ts，连续两次不删文件也能被 Rebind 识别为变化
+        java.io.File tmpToggle = java.io.File.createTempFile("vwvc_tog_v255_", ".flag");
+        String origTogglePath = VehicleExtController.clusterTogglePath;
+        VehicleExtController.clusterTogglePath = tmpToggle.getAbsolutePath();
+        try {
+            String r1 = VoiceParser.parseAndExecute("切换仪表地图", ctrl);
+            String c1 = readTextFile(tmpToggle);
+            String r2 = VoiceParser.parseAndExecute("切回 CarPlay 地图", ctrl);
+            String c2 = readTextFile(tmpToggle);
+            check("A-P1-2 toggleClusterMap writes distinct seq+ts on consecutive calls",
+                r1.indexOf("仪表地图切换指令") >= 0 && r2.indexOf("仪表地图切换指令") >= 0
+                && c1.startsWith("seq=") && c1.indexOf(" ts=") > 0 && c1.endsWith("\n")
+                && c2.startsWith("seq=") && c2.indexOf(" ts=") > 0 && c2.endsWith("\n")
+                && !c1.equals(c2),
+                "c1=" + c1.trim() + " c2=" + c2.trim());
+        } finally {
+            VehicleExtController.clusterTogglePath = origTogglePath;
+            tmpToggle.delete();
+        }
+
+        // 2) [A-P1-3] ECO 模式 / 节能模式路由至驾驶模式 eco，显式 ECO 空调 / 节能空调仍走空调
+        assertReply("A-P1-3 切换ECO模式走驾驶模式", ctrl, "切换ECO模式", "驾驶模式已切换为经济模式", 1);
+        check("A-P1-3 切换ECO模式写 driveMode(5)",
+            MockDsiEnv.calls.toString().indexOf("driveMode(5)") >= 0
+            && MockDsiEnv.calls.toString().indexOf("ecoAc") < 0, MockDsiEnv.calls.toString());
+        assertReply("A-P1-3 切换 ECO 模式(带空格)走驾驶模式", ctrl, "切换 ECO 模式", "驾驶模式已切换为经济模式", 1);
+        assertReply("A-P1-3 切节能模式走驾驶模式", ctrl, "切节能模式", "驾驶模式已切换为经济模式", 1);
+        check("A-P1-3 切节能模式写 driveMode(5)",
+            MockDsiEnv.calls.toString().indexOf("driveMode(5)") >= 0, MockDsiEnv.calls.toString());
+        assertReply("A-P1-3 关闭ECO模式退回标准驾驶模式", ctrl, "关闭ECO模式", "驾驶模式已切换为标准模式", 1);
+        assertReply("A-P1-3 裸词ECO模式零写入", ctrl, "ECO模式", "未执行操作", 0);
+        assertReply("A-P1-3 打开ECO空调仍走节能空调", ctrl, "打开ECO空调", "节能空调已打开", 1);
+        assertReply("A-P1-3 打开节能空调仍走节能空调", ctrl, "打开节能空调", "节能空调已打开", 1);
+        assertReply("A-P1-3 关闭节能空调仍走节能空调", ctrl, "关闭节能空调", "节能空调已关闭", 1);
+        assertReply("A-P1-3 打开空调节能模式仍走节能空调", ctrl, "打开空调节能模式", "节能空调已打开", 1);
+
+        // 3) [A-P2-7] 自然语含「当前/不/没」放行 + 真实否定与疑问句仍严格 0 写入
+        ctrl.setTempAbsolute(1, 220);
+        assertReply("A-P2-7 把当前温度调高两度", ctrl, "把当前温度调高两度", "主驾温度已调高2度，现在24度", 1);
+        assertReply("A-P2-7 空调不够冷调低两度", ctrl, "空调不够冷调低两度", "主驾温度已调低2度，现在22度", 1);
+        assertReply("A-P2-7 风不够大调大一点", ctrl, "风不够大调大一点", "空调风量已调到", 1);
+        assertReply("A-P2-7 主驾座椅加热没开帮我打开", ctrl, "主驾座椅加热没开帮我打开", "主驾座椅加热已调到3档", 1);
+        assertReply("A-P2-7 空调没开帮我打开", ctrl, "空调没开帮我打开", "空调已打开", 1);
+        assertReply("A-P2-7 特别冷调高两度不被别字误杀", ctrl, "特别冷，把温度调高两度", "主驾温度已调高2度，现在24度", 1);
+        assertReply("A-P2-7 这么热调低两度不被么字误杀", ctrl, "这么热调低两度", "主驾温度已调低2度，现在22度", 1);
+        assertReply("A-P2-7 空调没关帮我关掉", ctrl, "空调没关帮我关掉", "空调已关闭", 1);
+        ctrl.setHvacOn(true);
+        MockDsiEnv.clearCalls();
+        String bareSeat = VoiceParser.parseAndExecute("主驾座椅没开帮我打开", ctrl);
+        check("A-P2-7 主驾座椅没开帮我打开不被否定/查询全局拦截",
+            bareSeat.indexOf("未执行操作") < 0, bareSeat);
+
+        String[] realNegations = new String[] {
+            "别开空调", "不要开空调", "不用开座椅加热", "别关空调", "不要关自动启停",
+            "先别开座椅加热", "先别切运动模式", "不开座椅加热", "不关自动启停",
+            "不要把当前温度调高两度", "我没让你打开空调", "千万别把空气悬挂升起来"
+        };
+        for (int ni = 0; ni < realNegations.length; ni++) {
+            MockDsiEnv.clearCalls();
+            String nr = VoiceParser.parseAndExecute(realNegations[ni], ctrl);
+            check("A-P2-7 真实否定零写入: " + realNegations[ni],
+                MockDsiEnv.callCount() == 0 && nr.indexOf("未执行操作") >= 0,
+                nr + " calls=" + MockDsiEnv.calls);
+        }
+        String[] realQueries = new String[] {
+            "现在多少度", "当前温度是多少", "当前温度", "有没有开", "关了吗",
+            "空调有没有开", "自动启停关了吗", "当前是什么驾驶模式",
+            "空调没开", "我没开空调", "座椅加热没开", "氛围灯没开"
+        };
+        for (int qi = 0; qi < realQueries.length; qi++) {
+            MockDsiEnv.clearCalls();
+            String qr = VoiceParser.parseAndExecute(realQueries[qi], ctrl);
+            check("A-P2-7 真实问句零写入: " + realQueries[qi],
+                MockDsiEnv.callCount() == 0 && qr.length() > 0,
+                qr + " calls=" + MockDsiEnv.calls);
+        }
+        assertReply("A-P2-7 当前温度是多少返回状态", ctrl, "当前温度是多少", "主驾", 0);
+
+        // 4) [A-P1-4] MonoTick 1970->2026 (+56年) 校时前跳与回拨防护（含 VehicleHealth / Openings / Trunk / queryOnce）
+        long[] fakeWall = new long[] { 10000L }; // 1970-01-01 00:00:10
+        MonoTick.testWallClock = fakeWall;
+        MonoTick.resetForTest(10000L, MonoTick.INITIAL_MS);
+        try {
+            long m0 = MonoTick.ms();
+            // 1970 状态下写入保养、机油、胎压、车窗与后备箱
+            SIAOilInspection siaO = new SIAOilInspection();
+            siaO.distanceStatus = siaO.timeStatus = 2; siaO.distance = 8800; siaO.time = 240;
+            MockDsiEnv.kombiListener.updateSIAOilInspection(siaO, 1);
+            SIAServiceData siaI = new SIAServiceData();
+            siaI.distanceStatus = siaI.timeStatus = 2; siaI.distance = 22000; siaI.time = 500;
+            MockDsiEnv.kombiListener.updateSIAServiceData(siaI, 1);
+            OilLevelData oilD = new OilLevelData();
+            oilD.oilsystem = true; oilD.bargraph = true; oilD.warnings = 4; oilD.level = 6;
+            ((DSICarVehicleStatesListener) binding(ext, "DSICarVehicleStates")).updateOilLevelData(oilD, 1);
+            RDKTireDisplayData tireD = new RDKTireDisplayData();
+            tireD.wheelStates = new RDKWheelStates();
+            tireD.wheelStates.frontLeft = tireD.wheelStates.frontRight = tireD.wheelStates.rearLeft = tireD.wheelStates.rearRight = 0;
+            tireD.wheelPressures = new RDKWheelPressures();
+            tireD.wheelPressures.frontLeft = tireD.wheelPressures.frontRight = tireD.wheelPressures.rearLeft = tireD.wheelPressures.rearRight = 25;
+            tireD.requiredWheelPressures = new RDKWheelPressures();
+            tireD.requiredWheelPressures.frontLeft = tireD.requiredWheelPressures.frontRight = tireD.requiredWheelPressures.rearLeft = tireD.requiredWheelPressures.rearRight = 25;
+            ((DSICarComfortListener) binding(ext, "DSICarComfort")).updateRDKTireDisplay(tireD, 1);
+            MockDsiEnv.listener.updateAirconPureAirExtended(
+                new org.dsi.ifc.caraircondition.AirconPureAirSetup(), 0,
+                new org.dsi.ifc.caraircondition.AirconPureAirMessages(false, false, false), 1);
+            MockDsiEnv.parkingListener.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(false), 1);
+            MockDsiEnv.parkingListener.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), 1);
+
+            // 模拟 GPS 授时从 1970 跳变至 2026 (+56 年)
+            fakeWall[0] = 1797408000000L;
+            long mAfterJump = MonoTick.ms();
+            check("A-P1-4 MonoTick clamps 1970->2026 jump",
+                mAfterJump >= m0 && (mAfterJump - m0) <= 500L,
+                "m0=" + m0 + " after=" + mAfterJump + " diff=" + (mAfterJump - m0));
+            assertReply("A-P1-4 1970->2026 后保养未过期", ctrl, "保养还有多久", "还剩8800公里", 0);
+            assertReply("A-P1-4 1970->2026 后胎压未过期", ctrl, "胎压正常吗", "左前2.5", 0);
+            assertReply("A-P1-4 1970->2026 后机油未过期", ctrl, "机油量多少", "原车刻度6", 0);
+            assertReply("A-P1-4 1970->2026 后门窗后备箱未过期", ctrl, "车窗和后备箱关了吗", "均已关闭", 0);
+
+            // 模拟墙钟向后回拨 1 小时：MonoTick 绝不回退，且 ticker 仍按 100ms 推进
+            fakeWall[0] -= 3600000L;
+            long mAfterRollback = MonoTick.ms();
+            check("A-P1-4 MonoTick never rolls back on wall-clock rollback",
+                mAfterRollback >= mAfterJump, "before=" + mAfterJump + " after=" + mAfterRollback);
+            long mAfterTickAnomaly = MonoTick.sampleWall(fakeWall[0] - 5000L, 100L, true);
+            check("A-P1-4 MonoTick ticker advances on rollback (no cooldown deadlock)",
+                mAfterTickAnomaly == mAfterRollback + 100L,
+                "before=" + mAfterRollback + " after=" + mAfterTickAnomaly);
+
+            // 验证 queryOnce 5000ms 冷却在墙钟回拨后绝不死锁
+            MonoTick.advanceForTest(62000L); // 让油位过期
+            long[] lastQ = (long[]) fieldOf(ext, "lastQuery").get(ext);
+            lastQ[1] = 0L;
+            MockDsiEnv.readOil = oilD;
+            MockDsiEnv.readValidity = 1;
+            assertReply("A-P1-4 首次按需查机油成功", ctrl, "机油量多少", "原车刻度6", 0);
+            // 立刻再查被 5s 冷却拦住
+            assertReply("A-P1-4 5s 冷却期内不重复查", ctrl, "机油量多少", "过期", 0);
+            // 墙钟大幅回拨后再推进 5100ms，冷却必须正常解除
+            fakeWall[0] -= 7200000L;
+            MonoTick.ms();
+            MonoTick.advanceForTest(5100L);
+            assertReply("A-P1-4 墙钟回拨后 5s 冷却正常解除不死锁", ctrl, "机油量多少", "原车刻度6", 0);
+            MockDsiEnv.readOil = null;
+        } finally {
+            MonoTick.clearTestWallClock();
+        }
+
+        // 5) [A-P1-5] DSI 回调 validFlag != 1 必须忽略 + ClimateController.isVoAvailable() 放行 state == 1
+        {
+            // 先在满配高配上推送全零 validFlag=2 无效帧，所有硬件能力与状态必须纹丝不动
+            MockDsiEnv.pushHighSpec4ZoneSwhViewOptions();
+            MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+            MockDsiEnv.pushHighSpec4ZoneSwhViewOptions();
+            MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+            ctrl.setTempAbsolute(1, 230);
+            ext.setDriveMode("sport");
+
+            org.dsi.ifc.caraircondition.AirconMasterViewOptions zeroM = new org.dsi.ifc.caraircondition.AirconMasterViewOptions();
+            zeroM.airconEcoAC = new org.dsi.ifc.caraircondition.CarViewOption(0);
+            zeroM.airconPureAirExtended = new org.dsi.ifc.caraircondition.CarViewOption(0);
+            zeroM.airconSteeringWheelHeaterViewOptions = new org.dsi.ifc.caraircondition.AirconSteeringWheelHeaterViewOptions();
+            zeroM.configuration = new org.dsi.ifc.caraircondition.AirconMasterConfiguration(2, false, false);
+            MockDsiEnv.listener.updateAirconViewOptionsMaster(zeroM, 2); // validFlag=2 INVALID!
+
+            org.dsi.ifc.caraircondition.AirconRowViewOptions zeroR1 = new org.dsi.ifc.caraircondition.AirconRowViewOptions();
+            zeroR1.zoneLeftViewOptions = new org.dsi.ifc.caraircondition.AirconZoneViewOptions(0, 0, 0);
+            zeroR1.zoneRightViewOptions = new org.dsi.ifc.caraircondition.AirconZoneViewOptions(0, 0, 0);
+            MockDsiEnv.listener.updateAirconViewOptionsRow1(zeroR1, 2); // validFlag=2 INVALID!
+            MockDsiEnv.listener.updateAirconTempZone1(new org.dsi.ifc.caraircondition.AirconTemp(60, 0), 2);
+
+            org.dsi.ifc.carlight.IntLightViewOptions zeroLight = new org.dsi.ifc.carlight.IntLightViewOptions();
+            MockDsiEnv.lightListener.updateIntLightViewOptions(zeroLight, 2);
+            org.dsi.ifc.carseat.SeatViewOptions zeroSeat = new org.dsi.ifc.carseat.SeatViewOptions();
+            MockDsiEnv.seatListener.updateSeatViewOptions(zeroSeat, 2);
+            org.dsi.ifc.cardrivingcharacteristics.CharismaViewOptions zeroChar = new org.dsi.ifc.cardrivingcharacteristics.CharismaViewOptions();
+            MockDsiEnv.driveListener.updateCharismaViewOptions(zeroChar, 2);
+            org.dsi.ifc.cardrivingcharacteristics.SuspensionControlViewOptions zeroSusp = new org.dsi.ifc.cardrivingcharacteristics.SuspensionControlViewOptions();
+            MockDsiEnv.driveListener.updateSuspensionControlViewOptions(zeroSusp, 2);
+            MockDsiEnv.driveListener.updateCharismaActiveProfile(5, 2);
+            org.dsi.ifc.carkombi.HUDViewOptions zeroHud = new org.dsi.ifc.carkombi.HUDViewOptions();
+            MockDsiEnv.kombiListener.updateHUDViewOptions(zeroHud, 2);
+            MockDsiEnv.soundListener.updatePresetEQList(0, 2);
+            MockDsiEnv.soundListener.updatePresetPositionList(0, 2);
+
+            String capsAfterInvalid = ctrl.formatCapabilitiesJson("test");
+            check("A-P1-5 validFlag=2 invalid frames ignored across climate & ext",
+                capsAfterInvalid.indexOf("\"hasSteeringWheelHeat\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasRow2\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasDrvSeatVent\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasAmbient\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasDrvMassage\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasAirSuspension\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasHud\":true") >= 0
+                && capsAfterInvalid.indexOf("\"hasDynaudio\":true") >= 0
+                && capsAfterInvalid.indexOf("\"drvTempC\":23") >= 0
+                && capsAfterInvalid.indexOf("\"driveMode\":\"sport\"") >= 0,
+                capsAfterInvalid);
+
+            // 验证 ClimateController.isVoAvailable() 放行 state == 1 (NOT_ACCESSIBLE，如未点火/关空调)
+            org.dsi.ifc.caraircondition.AirconMasterViewOptions st1M = new org.dsi.ifc.caraircondition.AirconMasterViewOptions();
+            st1M.airconEcoAC = new org.dsi.ifc.caraircondition.CarViewOption(1);
+            st1M.airconPureAirExtended = new org.dsi.ifc.caraircondition.CarViewOption(1);
+            st1M.airconSteeringWheelHeaterViewOptions = new org.dsi.ifc.caraircondition.AirconSteeringWheelHeaterViewOptions();
+            st1M.airconSteeringWheelHeaterViewOptions.heating = new org.dsi.ifc.caraircondition.CarViewOption(1);
+            st1M.configuration = new org.dsi.ifc.caraircondition.AirconMasterConfiguration(2, false, false);
+            MockDsiEnv.listener.updateAirconViewOptionsMaster(st1M, 1);
+
+            org.dsi.ifc.caraircondition.AirconRowViewOptions st1R1 = new org.dsi.ifc.caraircondition.AirconRowViewOptions();
+            st1R1.zoneLeftViewOptions = new org.dsi.ifc.caraircondition.AirconZoneViewOptions(1, 1, 1);
+            st1R1.zoneRightViewOptions = new org.dsi.ifc.caraircondition.AirconZoneViewOptions(1, 1, 1);
+            st1R1.configuration = new org.dsi.ifc.caraircondition.AirconRowConfiguration(7, 12);
+            MockDsiEnv.listener.updateAirconViewOptionsRow1(st1R1, 1);
+
+            String capsSt1 = ctrl.formatCapabilitiesJson("test");
+            check("A-P1-5 ClimateController state==1 keeps all equipped options",
+                capsSt1.indexOf("\"hasSteeringWheelHeat\":true") >= 0
+                && capsSt1.indexOf("\"hasDrvSeatHeat\":true") >= 0
+                && capsSt1.indexOf("\"hasPsgSeatHeat\":true") >= 0
+                && capsSt1.indexOf("\"hasDrvSeatVent\":true") >= 0
+                && capsSt1.indexOf("\"hasPsgSeatVent\":true") >= 0
+                && capsSt1.indexOf("\"hasAirCare\":true") >= 0
+                && capsSt1.indexOf("\"hasEcoAc\":true") >= 0
+                && capsSt1.indexOf("\"hasAirDist\":true") >= 0,
+                capsSt1);
+            assertReply("A-P1-5 state==1 放行方向盘加热", ctrl, "打开方向盘加热", "方向盘加热已调到", 1);
+            assertReply("A-P1-5 state==1 放行座椅通风", ctrl, "打开座椅通风", "主驾座椅通风已调到3档", 1);
+            assertReply("A-P1-5 state==1 放行空气净化", ctrl, "打开空气净化", "空气净化已打开", 1);
+            MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+        }
+
+        // 6) [A-P1-6] 后备箱单路 Readback（仅 PDC 或仅 VPS）& 单路 invalid 不覆盖另一路有效关闭
+        {
+            long staleT = MonoTick.ms() - 62000L;
+            fieldOf(ext, "vpsTrunkValid").setBoolean(ext, true);
+            fieldOf(ext, "pdcTrunkValid").setBoolean(ext, true);
+            fieldOf(ext, "vpsTrunkOpen").setBoolean(ext, false);
+            fieldOf(ext, "pdcTrunkOpen").setBoolean(ext, false);
+            fieldOf(ext, "vpsTrunkTimestamp").setLong(ext, staleT);
+            fieldOf(ext, "pdcTrunkTimestamp").setLong(ext, staleT);
+            long[] lastQ = (long[]) fieldOf(ext, "lastQuery").get(ext);
+            try {
+                lastQ[2] = 0L;
+                MockDsiEnv.readOnlyPdcClose = true;
+                MockDsiEnv.readValidity = 1;
+                assertReply("A-P1-6 仅 PDC 单路返回关闭即有效", ctrl, "后备箱关了吗", "原车反馈后备箱已关闭", 0);
+                MockDsiEnv.readOnlyPdcClose = false;
+
+                lastQ[2] = 0L;
+                MockDsiEnv.readOnlyVpsClose = true;
+                assertReply("A-P1-6 仅 VPS 单路返回关闭即有效", ctrl, "后备箱关了吗", "原车反馈后备箱已关闭", 0);
+                MockDsiEnv.readOnlyVpsClose = false;
+
+                lastQ[2] = 0L;
+                MockDsiEnv.readVpsInvalidPdcClose = true;
+                assertReply("A-P1-6 VPS无效不覆盖PDC有效关闭", ctrl, "后备箱关了吗", "原车反馈后备箱已关闭", 0);
+                MockDsiEnv.readVpsInvalidPdcClose = false;
+
+                lastQ[2] = 0L;
+                MockDsiEnv.readOnlyPdcClose = true;
+                MockDsiEnv.readValidity = 2;
+                assertReply("A-P1-6 单路无效报数据无效", ctrl, "后备箱关了吗", "原车数据无效", 0);
+            } finally {
+                MockDsiEnv.readOnlyPdcClose = false;
+                MockDsiEnv.readOnlyVpsClose = false;
+                MockDsiEnv.readVpsInvalidPdcClose = false;
+                MockDsiEnv.readValidity = 1;
+            }
+        }
+
+        // 7) [A-P2-6] 挡位范围 1..13（含 gm=13 D挡 / gm=11 S挡 / gm=10,12 M挡 / gm=9 B挡）
+        java.io.File tmpDashGear = java.io.File.createTempFile("vwvc_gear_", ".state");
+        String origDash = VehicleExtController.dashStatePath;
+        VehicleExtController.dashStatePath = tmpDashGear.getAbsolutePath();
+        try {
+            int[] validGms = new int[] { 9, 10, 11, 12, 13 };
+            String[] expectPrefixes = new String[] { "B", "M", "S", "M", "D" };
+            for (int gi = 0; gi < validGms.length; gi++) {
+                writeTextFile(tmpDashGear, "n=400 spd=38.0 gm=" + validGms[gi] + " gc=4 rpm=1800\n");
+                VehicleExtController.DashSnapshot ds = ext.readDashSnapshot();
+                check("A-P2-6 gm=" + validGms[gi] + " hasGear=true & label=" + expectPrefixes[gi] + "4",
+                    ds.hasGear && (expectPrefixes[gi] + "4").equals(ds.gearLabel) && !ds.parked,
+                    "hasGear=" + ds.hasGear + " label=" + ds.gearLabel);
+            }
+            writeTextFile(tmpDashGear, "n=401 spd=45.0 gm=13 gc=5 rpm=1900\n");
+            String capsGm13 = ctrl.formatCapabilitiesJson("test");
+            check("A-P2-6 gm=13 /caps hasParkedSensor=true & gear=D5",
+                capsGm13.indexOf("\"hasParkedSensor\":true") >= 0 && capsGm13.indexOf("\"gear\":\"D5\"") >= 0,
+                capsGm13);
+            writeTextFile(tmpDashGear, "n=402 spd=0.0 gm=14 gc=0 rpm=750\n");
+            check("A-P2-6 gm=14 out of range hasGear=false", !ext.readDashSnapshot().hasGear, "gm=14");
+        } finally {
+            VehicleExtController.dashStatePath = origDash;
+            tmpDashGear.delete();
+        }
+
+        // 8) [A-P1-7] VoiceHttpServer 12 并发饱和时立即回 503，绝不在 accept 线程阻塞
+        int portBusy = 16105;
+        VoiceHttpServer srvBusy = new VoiceHttpServer(ctrl, mdns, portBusy);
+        srvBusy.start();
+        Thread.sleep(200L);
+        Socket[] idleSocks = new Socket[12];
+        try {
+            for (int i = 0; i < 12; i++) {
+                idleSocks[i] = new Socket("127.0.0.1", portBusy);
+                idleSocks[i].setSoTimeout(3000);
+            }
+            // 等待 accept 线程把 12 个工作线程全部拉起
+            Thread.sleep(250L);
+            long tStart = MonoTick.ms();
+            String resp503 = httpReq(portBusy, "GET", "/ping", null, null);
+            long elapsed = MonoTick.ms() - tStart;
+            check("A-P1-7 13th connection gets fast 503 without blocking accept()",
+                resp503.indexOf("503 Service Unavailable") >= 0 && elapsed < 1000L,
+                "elapsed=" + elapsed + "ms resp=" + resp503);
+            for (int i = 0; i < 12; i++) {
+                if (idleSocks[i] != null) { try { idleSocks[i].close(); } catch (Throwable ignored) {} idleSocks[i] = null; }
+            }
+            Thread.sleep(200L);
+            String respAfter = httpReq(portBusy, "GET", "/ping", null, null);
+            check("A-P1-7 server recovers 200 OK immediately after idle sockets close",
+                respAfter.indexOf("200 OK") >= 0 && respAfter.endsWith("ok"), respAfter);
+        } finally {
+            for (int i = 0; i < 12; i++) {
+                if (idleSocks[i] != null) { try { idleSocks[i].close(); } catch (Throwable ignored) {} }
+            }
+            srvBusy.stop();
+        }
+        ext.cleanup();
     }
 
     private static void assertReply(String name, ClimateController ctrl, String input, String expectSub, int expectCalls) {

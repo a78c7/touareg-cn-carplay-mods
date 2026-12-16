@@ -993,7 +993,7 @@ static void v23_media_poll_and_update(v23_media_ctx_t *mc, v23_bus_t *bus, float
 /* 光栅化单行动态歌词到独立槽位 CPU 缓冲并上传至专属 GL_ALPHA 纹理（0% 触碰主 512 槽字形图集） */
 static void v23_media_raster_slot(v23_mtext_slot_t *ts, const char *str, int req_px, int bold, int max_w, GLuint *cur_tex0_ptr) {
     if (!ts || !ts->buf || !ts->tex) return;
-    if (req_px < 14) req_px = 14;
+    if (req_px < 24) req_px = 24;
     if (req_px > 64) req_px = 64;
     if (max_w < 80 || max_w > V23_MTEX_W - 16) max_w = V23_MTEX_W - 16;
 
@@ -1028,7 +1028,7 @@ static void v23_media_raster_slot(v23_mtext_slot_t *ts, const char *str, int req
 
     if (total_w > max_w && total_w > 0) {
         int min_px = (req_px * 72) / 100;
-        if (min_px < 22) min_px = 22;
+        if (min_px < 24) min_px = 24;
         int scaled = (req_px * max_w) / total_w;
         if (scaled < min_px) scaled = min_px;
         if (scaled < use_px) {

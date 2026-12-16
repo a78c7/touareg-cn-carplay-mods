@@ -32,6 +32,20 @@
 #include "v23_probe_recovery.h"
 #define V23_MEDIA_RETRY_ONLY
 #include "v23_media.h"
+#include "nav_math.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
+#define DASH_TEST_CORE_ONLY
+#include "dash.c"
+#define USE_DASH
+#define V23_OFFROAD_STATE_ONLY
+#include "v23_offroad.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /* ---------------- 1. 真实 SHM V2 协议、实时背压与 ABI 兼容回归 ---------------- */
 
@@ -1517,6 +1531,215 @@ static void test_probe_recovery(void) {
     puts("  [PASS] probe recovery: RGBX/565 padded crop, unaligned rows, bounds and rejected inputs");
 }
 
+/* ---------------- 11. v25.5 仪表渲染与主题修复回归（A-P1-10/11/12/13, A-P2-1/8/9, O1/O3） ---------------- */
+
+static void test_v255_render_theme_fixes(void) {
+    /* 11a. [A-P1-10] /tmp/v23_theme_select 首轮残留 next/prev 仅同步基线、绝不幽灵切皮肤；绝对序号/ID 正常恢复 */
+    {
+        v23_sel_watch_t sw;
+        int abs_idx = 0, is_num = 0;
+
+        /* 场景 A：启动时残留 "next #5\n" -> 首轮仅同步基线返回 SYNCED_SKIP，重复轮询返回 NONE，后续 "next #6\n" 生效 */
+        v23_sel_watch_init(&sw);
+        assert(v23_sel_watch_poll(&sw, 1, 1000, "next #5\n", &abs_idx, &is_num) == V23_SEL_SYNCED_SKIP);
+        assert(v23_sel_watch_poll(&sw, 1, 1000, "next #5\n", &abs_idx, &is_num) == V23_SEL_NONE);
+        assert(v23_sel_watch_poll(&sw, 1, 1000, "next #6\n", &abs_idx, &is_num) == V23_SEL_NEXT);
+
+        /* 场景 B：启动时残留 "prev#9\n"（无空格 #N 后缀）-> 首轮同步基线，后续新 mtime 生效 */
+        v23_sel_watch_init(&sw);
+        assert(v23_sel_watch_poll(&sw, 1, 2000, "prev#9\n", &abs_idx, &is_num) == V23_SEL_SYNCED_SKIP);
+        assert(v23_sel_watch_poll(&sw, 1, 2001, "prev#10\n", &abs_idx, &is_num) == V23_SEL_PREV);
+
+        /* 场景 C：启动时存在绝对序号 "1 #2\n" -> 首轮正常恢复 */
+        v23_sel_watch_init(&sw);
+        assert(v23_sel_watch_poll(&sw, 1, 3000, "1 #2\n", &abs_idx, &is_num) == V23_SEL_ABS);
+        assert(is_num == 1 && abs_idx == 1);
+
+        /* 场景 D：启动时存在主题 ID "ultra_vinyl_music\n" 与数字开头主题名 "2026_porsche\n" -> 均按名称恢复 (is_num==0) */
+        v23_sel_watch_init(&sw);
+        assert(v23_sel_watch_poll(&sw, 1, 3100, "ultra_vinyl_music\n", &abs_idx, &is_num) == V23_SEL_ABS);
+        assert(is_num == 0);
+        assert(v23_sel_watch_poll(&sw, 1, 3101, "2026_porsche\n", &abs_idx, &is_num) == V23_SEL_ABS);
+        assert(is_num == 0);
+
+        /* 场景 E：启动时文件不存在 -> 首轮初始化后，随后新写入的 "next #1\n" 立即正常切换 */
+        v23_sel_watch_init(&sw);
+        assert(v23_sel_watch_poll(&sw, 0, 0, "", &abs_idx, &is_num) == V23_SEL_NONE);
+        assert(v23_sel_watch_poll(&sw, 1, 4000, "next #1\n", &abs_idx, &is_num) == V23_SEL_NEXT);
+    }
+
+    /* 11b. [A-P1-11] 转向角双极条极性（实车左正右负：str>0 左打向左滑 <0，str<0 右打向右滑 >0） */
+    {
+        assert(dash_steer_bar_norm(225) < -0.49f && dash_steer_bar_norm(225) > -0.51f);
+        assert(dash_steer_bar_norm(-225) > 0.49f && dash_steer_bar_norm(-225) < 0.51f);
+        assert(dash_steer_bar_norm(0) == 0.0f);
+        assert(dash_steer_bar_norm(-999) == 0.0f);
+    }
+
+    /* 11c. [A-P1-12] O(1) nav_sinf/nav_cosf/nav_fmod/nav_sqrt/环岛/车道角归一化（彻底消灭 while 死循环与 int 溢出 UB） */
+    {
+        union { uint64_t u; double d; } pinf = { 0x7ff0000000000000ULL },
+                                        ninf = { 0xfff0000000000000ULL },
+                                        qnan = { 0x7ff8000000000000ULL };
+        union { uint32_t u; float f; } pinff = { 0x7f800000U },
+                                       ninff = { 0xff800000U },
+                                       qnanf = { 0x7fc00000U };
+
+        /* 超大角度与非有限值必在 O(1) 内返回有限值，绝不死循环 */
+        float s_big = nav_sinf(1.0e9f);
+        float s_neg = nav_sinf(-1.0e9f);
+        float s_max = nav_sinf(1.0e38f);
+        float c_big = nav_cosf(1.0e9f);
+        assert(nav_isfinite_f(s_big) && s_big >= -1.001f && s_big <= 1.001f);
+        assert(nav_isfinite_f(s_neg) && s_neg >= -1.001f && s_neg <= 1.001f);
+        assert(nav_isfinite_f(s_max) && s_max == 0.0f);
+        assert(nav_isfinite_f(c_big) && c_big >= -1.001f && c_big <= 1.001f);
+        assert(nav_sinf(pinff.f) == 0.0f && nav_sinf(ninff.f) == 0.0f && nav_sinf(qnanf.f) == 0.0f);
+        assert(nav_cosf(pinff.f) == 0.0f && nav_cosf(ninff.f) == 0.0f && nav_cosf(qnanf.f) == 0.0f);
+
+        /* 常规象限精度验证 */
+        assert(nav_fabsf(nav_sinf(0.0f)) < 1e-5f);
+        assert(nav_fabsf(nav_sinf(1.57079633f) - 1.0f) < 1e-4f);
+        assert(nav_fabsf(nav_sinf(-1.57079633f) + 1.0f) < 1e-4f);
+        assert(nav_fabsf(nav_cosf(0.0f) - 1.0f) < 1e-4f);
+        assert(nav_fabsf(nav_cosf(3.14159265f) + 1.0f) < 1e-4f);
+
+        /* nav_fmod 大比值不触发 (int)q 溢出 UB，且非有限/零除数安全返回 0 */
+        double fm_big = nav_fmod(1.0e12, 360.0);
+        assert(nav_isfinite_d(fm_big) && nav_fabs(fm_big - 280.0) < 1e-6);
+        double fm_huge = nav_fmod(1.0e20, 360.0);
+        assert(nav_isfinite_d(fm_huge) && nav_fabs(fm_huge) < 360.0);
+        assert(nav_fmod(pinf.d, 360.0) == 0.0 && nav_fmod(ninf.d, 360.0) == 0.0 && nav_fmod(qnan.d, 360.0) == 0.0);
+        assert(nav_fmod(123.0, 0.0) == 0.0 && nav_fmod(123.0, qnan.d) == 0.0);
+        assert(nav_fabs(nav_fmod(-30.0, 360.0) - (-30.0)) < 1e-9);
+
+        /* nav_sqrt(+Inf / NaN / <0) 安全返回 0，绝不溢出或产 NaN */
+        assert(nav_sqrt(pinf.d) == 0.0 && nav_sqrt(ninf.d) == 0.0 && nav_sqrt(qnan.d) == 0.0 && nav_sqrt(-4.0) == 0.0);
+        assert(nav_fabs(nav_sqrt(9.0) - 3.0) < 1e-12);
+        assert(nav_sqrtf(pinff.f) == 0.0f && nav_sqrtf(qnanf.f) == 0.0f && nav_fabsf(nav_sqrtf(16.0f) - 4.0f) < 1e-5f);
+
+        /* 环岛圆弧与车道角 O(1) 归约，极端整数/浮点不卡死 */
+        float ra0 = 0.0f, ra1 = 0.0f;
+        nav_roundabout_arc_bounds(1.0e9f, 0, &ra0, &ra1);
+        assert(nav_isfinite_f(ra0) && nav_isfinite_f(ra1) && ra1 > ra0);
+        nav_roundabout_arc_bounds(-1.0e9f, 1, &ra0, &ra1);
+        assert(nav_isfinite_f(ra0) && nav_isfinite_f(ra1) && ra1 > ra0);
+        nav_roundabout_arc_bounds(qnanf.f, 0, &ra0, &ra1);
+        assert(nav_isfinite_f(ra0) && nav_isfinite_f(ra1) && ra1 > ra0);
+        assert(nav_snap_lane_bucket(0) == 0);
+        assert(nav_snap_lane_bucket(-90) == 2);
+        assert(nav_snap_lane_bucket(90) == 6);
+        assert(nav_snap_lane_bucket(540) == 4);
+        assert(nav_snap_lane_bucket(INT32_MAX) >= 0 && nav_snap_lane_bucket(INT32_MAX) <= 8);
+        assert(nav_snap_lane_bucket(INT32_MIN) >= 0 && nav_snap_lane_bucket(INT32_MIN) <= 8);
+    }
+
+    /* 11d. [A-P2-8] dash_parse 严格校验 strtod，拒收 NaN/Inf/非数字/超界/空值，保留原始哨兵绝不洗成 0.0 */
+    {
+        dash_vals_t v;
+        dash_parse("oil=NaN p=Inf tq=-Inf gx=abc gy=12x rpm=999999999999 spd= cool=88 brk=5.5\nstr=120", &v);
+        assert(v.oil == -999);
+        assert(DASH_NAN(v.p));
+        assert(v.tq == -999);
+        assert(DASH_NAN(v.gx));
+        assert(DASH_NAN(v.gy));
+        assert(v.rpm == -999);
+        assert(DASH_NAN(v.spd));
+        assert(v.cool == 88);
+        assert(nav_fabsf(v.brk - 5.5f) < 1e-4f);
+        assert(v.str == 120);
+
+        /* 换行分隔非法 token 不得吞掉下一字段 */
+        dash_parse("oil=NaN\nspd=77.5", &v);
+        assert(v.oil == -999 && nav_fabsf(v.spd - 77.5f) < 1e-4f);
+    }
+
+    /* 11e. [A-P2-9] IT_TIRES 按四轮最低胎压判红带 !、IT_FUEL 钳位 0..100、IT_GEARBOX <-40、IT_CONS >=1000 */
+    {
+        dash_vals_t v;
+        char out[32];
+        const char *unit = NULL;
+
+        /* 3 轮 2.5 + 1 轮 1.7 (均值 2.3 >= 1.95 但最低轮 1.7 < 1.95, tpst=0) -> 必须判红且输出带 ! */
+        dash_parse("tpfl=2.5 tpfr=2.5 tprl=2.5 tprr=1.7 tpst=0", &v);
+        float mn = 0.0f;
+        assert(dash_tires_is_low(&v, &mn) == 1 && nav_fabsf(mn - 1.7f) < 1e-4f);
+        dash_item_value(IT_TIRES, &v, out, &unit);
+        assert(strcmp(out, "2.5·2.1!") == 0);
+        dash_item_value(IT_TPRR, &v, out, &unit);
+        assert(strcmp(out, "1.7!") == 0);
+
+        /* 四轮正常 -> 不判红、不带 ! */
+        dash_parse("tpfl=2.4 tpfr=2.4 tprl=2.3 tprr=2.3 tpst=0", &v);
+        assert(dash_tires_is_low(&v, &mn) == 0 && nav_fabsf(mn - 2.3f) < 1e-4f);
+        dash_item_value(IT_TIRES, &v, out, &unit);
+        assert(strcmp(out, "2.4·2.3") == 0);
+
+        /* IT_FUEL 钳位 0..100 */
+        g_dash_conf.tank_l = 90;
+        dash_parse("tank=125", &v);
+        dash_item_value(IT_FUEL, &v, out, &unit);
+        assert(strcmp(out, "90") == 0);
+        dash_parse("tank=-5", &v);
+        dash_item_value(IT_FUEL, &v, out, &unit);
+        assert(strcmp(out, "0") == 0);
+        g_dash_conf.tank_l = 0;
+        dash_parse("tank=125", &v);
+        dash_item_value(IT_FUEL, &v, out, &unit);
+        assert(strcmp(out, "100") == 0 && unit && strcmp(unit, "%") == 0);
+        g_dash_conf.tank_l = 90;
+
+        /* IT_GEARBOX <-40 与 IT_CONS >=1000 过滤 */
+        dash_parse("gbt=-50 cv=32770", &v);
+        dash_item_value(IT_GEARBOX, &v, out, &unit);
+        assert(strcmp(out, "-") == 0);
+        dash_item_value(IT_CONS, &v, out, &unit);
+        assert(strcmp(out, "-") == 0);
+        dash_parse("gbt=-40 cv=9.5", &v);
+        dash_item_value(IT_GEARBOX, &v, out, &unit);
+        assert(strcmp(out, "-40") == 0);
+        dash_item_value(IT_CONS, &v, out, &unit);
+        assert(strcmp(out, "9.5") == 0);
+    }
+
+    /* 11f. [A-P2-1] 默认 6 项经典信息框 m 档使用 24px 标签且完整落于 295x308 安全区内 */
+    {
+        dash_use(0);
+        g_dash_conf.x = 5; g_dash_conf.right = 300; g_dash_conf.max_h = 308; g_dash_conf.compact = -1;
+        g_nrows = 6;
+        g_rows[0] = IT_POWER; g_rows[1] = IT_TORQUE; g_rows[2] = IT_G;
+        g_rows[3] = IT_RPM;   g_rows[4] = IT_OIL;    g_rows[5] = IT_GEARBOX;
+        dash_layout();
+        assert(L_fidx == 1 && g_dash_w == 295 && g_dash_h == 308);
+        assert(L_lab[0].h == 35); /* 24px Noto Sans CJK SC Bold (同 n 档) */
+        dash_vals_t v;
+        dash_parse("p=180 tq=420 gx=0.35 gy=-0.12 rpm=4200 oil=96 gbt=82 str=180", &v);
+        dash_render(&v);
+    }
+
+    /* 11g. [O1/O3] 越野页 sm_hdg_inited 防首次从 0° 甩动 + incok==1 全 NaN 必须降级 */
+    {
+        v23_off_state_t ost;
+        memset(&ost, 0, sizeof(ost));
+        v23_off_step_heading(&ost, 185.0f, 0.25f);
+        assert(ost.sm_hdg_inited == 1 && nav_fabsf(ost.sm_hdg - 185.0f) < 1e-4f);
+        /* 跨 359° -> 2° 走最短圆弧（+3° 而非 -357°） */
+        ost.sm_hdg = 359.0f;
+        v23_off_step_heading(&ost, 2.0f, 0.5f);
+        assert(nav_fabsf(ost.sm_hdg - 0.5f) < 1e-4f);
+
+        dash_vals_t raw;
+        dash_parse("incok=1", &raw); /* roll/pitch 均为 NaN */
+        assert(v23_off_has_incline(&raw) == 0);
+        dash_parse("incok=1 pitch=6.5", &raw);
+        assert(v23_off_has_incline(&raw) == 1);
+        dash_parse("incok=0 pitch=6.5 roll=3.2", &raw);
+        assert(v23_off_has_incline(&raw) == 0);
+    }
+
+    printf("  [PASS] v25.5 render/theme fixes: sel_watch stale next/prev, steer polarity, O(1) nav_math, dash_parse strtod, tires/fuel/gearbox/cons, 24px m-tier, offroad hdg/incline\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -1530,6 +1753,7 @@ int main(void) {
     test_v23_theme_reload_hardening();
     test_clusterd_wd_and_carpos_prio();
     test_issue44_cl_dash_conf_streaming();
+    test_v255_render_theme_fixes();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

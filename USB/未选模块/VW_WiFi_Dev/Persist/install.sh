@@ -108,12 +108,12 @@ ensure_pf_bcm2() {
     if [ "$pf_tries" -ge 3 ]; then
         return 1
     fi
-    # 首次改写 pf 前先保存原厂规则快照（按 scrub -> nat -> queue -> filter 顺序），退出临时模式时精确还原
+    # 首次改写 pf 前先保存原厂规则快照（按 scrub -> queue -> nat -> filter 顺序，符合 OpenBSD/QNX pf 语法），退出临时模式时精确还原
     if [ ! -s "$PF_SNAP" ]; then
         {
             "$PFCTL" -sr 2>/dev/null | grep "^scrub"
+            "$PFCTL" -sq 2>/dev/null | grep -E "^(altq|queue)"
             "$PFCTL" -sn 2>/dev/null
-            "$PFCTL" -sq 2>/dev/null
             "$PFCTL" -sr 2>/dev/null | grep -v "^scrub"
         } > "$PF_SNAP" 2>/dev/null
     fi
@@ -256,6 +256,7 @@ stop_temp_dev() {
         fi
         rm -f "${PF_SNAP:-/tmp/pf_before_bcm2.conf}"
     fi
+    pf_tries=0
     rm -f "$TEMP_ON" "$TEMP_OFF" "$TEMP_REMAIN" /tmp/wpa_bcm2_ctrl_state
     if [ "$had_our_wpa" -eq 1 ]; then
         sleep 1

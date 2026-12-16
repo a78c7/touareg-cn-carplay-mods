@@ -491,7 +491,38 @@ final class ClimateController implements Runnable {
             VoiceLog.log(sb.toString());
             return;
         }
+        boolean valid = isValidFlag(args);
         synchronized (stateLock) {
+            if ("updateAirconPureAirExtended".equals(name)) {
+                if (valid && args[0] != null) {
+                    lastPureAirObj = args[0];
+                    airCareOn = detectFirstBooleanField(args[0], new String[] { "systemOnOff", "pureAir", "active", "state" }, airCareOn);
+                    pureAirIonisator = detectFirstBooleanField(args[0], new String[] { "ionisator" }, pureAirIonisator);
+                    pureAirFragrance = detectFirstBooleanField(args[0], new String[] { "fragrance" }, pureAirFragrance);
+                    if (!loggedPureAirSchema) {
+                        loggedPureAirSchema = true;
+                        VoiceLog.log("SCHEMA AirconPureAirSetup: " + describeObjectFields(args[0]));
+                    }
+                }
+                // 实车 4 参签名：updateAirconPureAirExtended(AirconPureAirSetup, int, AirconPureAirMessages, int validFlag)
+                Object msg = args.length >= 3 ? args[2] : null;
+                Object win = readObjField(msg, "windowsOpen");
+                Object door = readObjField(msg, "doorsOpen");
+                Object roof = readObjField(msg, "roofOpen");
+                pureAirOpeningsValid = valid && args.length >= 4
+                    && win instanceof Boolean && door instanceof Boolean && roof instanceof Boolean;
+                if (pureAirOpeningsValid) {
+                    windowsOpen = asBool(win);
+                    doorsOpen = asBool(door);
+                    roofOpen = asBool(roof);
+                    openingsTimestamp = MonoTick.ms();
+                }
+                return;
+            }
+            // 所有其余 DSI update* 回调必须校验末位 validFlag == 1，避免冷启全零无效帧覆写硬件能力位或状态
+            if (name.startsWith("update") && !valid) {
+                return;
+            }
             if ("updateAirconViewOptionsMaster".equals(name)) {
                 parseMasterViewOptions(args[0]);
             } else if ("updateAirconViewOptionsRow1".equals(name)) {
@@ -542,15 +573,15 @@ final class ClimateController implements Runnable {
                 int master = readIntField(args[0], "master", 0);
                 boolean zr = readBoolField(args[0], "slaveZR1R", false);
                 syncOn = (master != 0) && zr;
-            } else if ("updateAirconSeatHeaterZone1".equals(name) && args.length >= 2) {
+            } else if ("updateAirconSeatHeaterZone1".equals(name) && args.length >= 3) {
                 drvSeatHeat = rawSeatToLevel(asInt(args[0]), asInt(args[1]));
-            } else if ("updateAirconSeatHeaterZone2".equals(name) && args.length >= 2) {
+            } else if ("updateAirconSeatHeaterZone2".equals(name) && args.length >= 3) {
                 psgSeatHeat = rawSeatToLevel(asInt(args[0]), asInt(args[1]));
-            } else if ("updateAirconSeatVentilationZone1".equals(name) && args.length >= 2) {
+            } else if ("updateAirconSeatVentilationZone1".equals(name) && args.length >= 3) {
                 drvSeatVent = rawSeatToLevel(asInt(args[0]), asInt(args[1]));
-            } else if ("updateAirconSeatVentilationZone2".equals(name) && args.length >= 2) {
+            } else if ("updateAirconSeatVentilationZone2".equals(name) && args.length >= 3) {
                 psgSeatVent = rawSeatToLevel(asInt(args[0]), asInt(args[1]));
-            } else if ("updateAirconPureAirExtended".equals(name) || "updateAirconPureAir".equals(name)) {
+            } else if ("updateAirconPureAir".equals(name)) {
                 if (args[0] != null) {
                     lastPureAirObj = args[0];
                     airCareOn = detectFirstBooleanField(args[0], new String[] { "systemOnOff", "pureAir", "active", "state" }, airCareOn);
@@ -559,21 +590,6 @@ final class ClimateController implements Runnable {
                     if (!loggedPureAirSchema) {
                         loggedPureAirSchema = true;
                         VoiceLog.log("SCHEMA AirconPureAirSetup: " + describeObjectFields(args[0]));
-                    }
-                }
-                // 实车 4 参签名：updateAirconPureAirExtended(AirconPureAirSetup, int, AirconPureAirMessages, int validFlag)
-                if ("updateAirconPureAirExtended".equals(name)) {
-                    Object msg = args.length >= 3 ? args[2] : null;
-                    Object win = readObjField(msg, "windowsOpen");
-                    Object door = readObjField(msg, "doorsOpen");
-                    Object roof = readObjField(msg, "roofOpen");
-                    pureAirOpeningsValid = args.length >= 4 && asInt(args[3]) == 1
-                        && win instanceof Boolean && door instanceof Boolean && roof instanceof Boolean;
-                    if (pureAirOpeningsValid) {
-                        windowsOpen = asBool(win);
-                        doorsOpen = asBool(door);
-                        roofOpen = asBool(roof);
-                        openingsTimestamp = System.currentTimeMillis();
                     }
                 }
             } else if ("updateAirconClimateStyleZone1".equals(name)) {
@@ -595,7 +611,7 @@ final class ClimateController implements Runnable {
                     loggedSwhSchema = true;
                     VoiceLog.log("SCHEMA AirconSteeringWheelHeater: " + describeObjectFields(args[0]));
                 } else {
-                    long dt = System.currentTimeMillis() - lastSwhCmdAtMs;
+                    long dt = MonoTick.ms() - lastSwhCmdAtMs;
                     if (lastSwhCmdAtMs > 0L && dt >= 0L && dt <= 5000L && swhCbLoggedSinceCmd < 6) {
                         swhCbLoggedSinceCmd++;
                         VoiceLog.log("SWH CB: " + describeObjectFields(args[0])
@@ -881,7 +897,7 @@ final class ClimateController implements Runnable {
                     return "方向盘加热接口不兼容";
                 }
                 synchronized (stateLock) {
-                    lastSwhCmdAtMs = System.currentTimeMillis();
+                    lastSwhCmdAtMs = MonoTick.ms();
                     swhCbLoggedSinceCmd = 0;
                 }
                 VoiceLog.log("SWH SET: on=" + on + " step=" + sendStep + " obj={" + describeObjectFields(obj) + "}");
@@ -1455,10 +1471,20 @@ final class ClimateController implements Runnable {
         return out;
     }
 
+    private static boolean isValidFlag(Object[] args) {
+        if (args == null || args.length < 2) return false;
+        Object last = args[args.length - 1];
+        return (last instanceof Integer) && ((Integer) last).intValue() == 1;
+    }
+
+    /**
+     * 与 VehicleExtController.isVoEquipped() 对齐：
+     * 放行 state == 1 (NOT_ACCESSIBLE，未点火/关空调时暂不可操作但已装硬件) 与 state == 2 (NORMAL_OPERATION)。
+     */
     private static boolean isVoAvailable(Object vo) {
         if (vo == null) return false;
         int st = readIntField(vo, "state", -1);
-        return st == 2;
+        return st == 1 || st == 2;
     }
 
     private static boolean isAnyVoSubFieldAvailable(Object container) {

@@ -1388,9 +1388,9 @@ const OTA_SOURCES=[
   {label:'CNB',root:'https://cnb.cool/'+OTA_REPO+'/-/git/raw/',release:'https://cnb.cool/'+OTA_REPO+'/-/releases/download/'}
 ];
 const OTA_CDN_MANIFEST=[
-  {label:'jsDelivr (Gcore)',host:'gcore.jsdelivr.net'},
+  {label:'jsDelivr (CDN)',host:'cdn.jsdelivr.net',fresh:true},
   {label:'jsDelivr (Fastly)',host:'fastly.jsdelivr.net'},
-  {label:'jsDelivr (CDN)',host:'cdn.jsdelivr.net'}
+  {label:'jsDelivr (Gcore)',host:'gcore.jsdelivr.net'}
 ];
 const OTA_CDN_TAR=[
   {label:'jsDelivr (Fastly)',host:'fastly.jsdelivr.net'},
@@ -1558,7 +1558,8 @@ async function otaReadBytes(resp,limit,progress){
 // The main branch's VERSION only verifies readable content. Never install from it.
 function otaMirrors(ref,name,isTar){
   const cdn=(isTar?OTA_CDN_TAR:OTA_CDN_MANIFEST).map(c=>({
-    label:c.label,url:'https://'+c.host+'/gh/'+OTA_REPO+'@'+ref+'/'+name
+    label:c.label,url:'https://'+c.host+'/gh/'+OTA_REPO+'@'+ref+'/'+name,
+    staleCache:!isTar&&!c.fresh
   }));
   const ghRaw={label:'GitHub Raw',url:OTA_SOURCES[0].root+ref+'/'+name};
   const ghApi={label:'GitHub API',api:true,
@@ -1629,7 +1630,7 @@ async function otaGet(route,limit,total){
   finally{closed=true;clearTimeout(idle);clearTimeout(deadline);controller.abort();}
 }
 async function otaRemote(pkg,select){
-  let reason='',badHash=false,missing=false,invalid='',attempt=0;
+  let reason='',badHash=false,missing=false,invalid='',attempt=0,fallback=null;
   const until=Date.now()+(pkg?120000:35000);
   for(const route of otaRoutes(pkg)){
     const left=until-Date.now();
@@ -1638,8 +1639,16 @@ async function otaRemote(pkg,select){
     try{
       const bytes=await otaGet(route,pkg?pkg.size:65536,Math.min(left,pkg?45000:15000));
       if(!pkg){
-        try{return select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}
+        let picked;
+        try{picked=select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}
         catch(e){invalid=e instanceof TypeError||e instanceof SyntaxError?'更新清单格式有误。':e.message;continue;}
+        // fastly/gcore sub-hosts keep 12h unpurgeable branch caches; if they claim no update,
+        // retain as fallback and still probe fresher origins before giving up.
+        if(route.staleCache&&picked.reason){
+          if(!fallback||otaCompare(picked.tag,fallback.tag)>0)fallback=picked;
+          continue;
+        }
+        return fallback&&otaCompare(fallback.tag,picked.tag)>0?fallback:picked;
       }
       if(bytes.length!==pkg.size||otaSHA256(bytes)!==pkg.sha){badHash=true;continue;}
       return bytes;
@@ -1648,6 +1657,7 @@ async function otaRemote(pkg,select){
       reason=e.name==='AbortError'?'请求超时。':e instanceof TypeError?'未能读取下载源。':e.message;
     }
   }
+  if(!pkg&&fallback)return fallback;
   if(!pkg&&invalid)throw new Error(invalid+' 未能确认最新版本，请稍后再试。');
   if(!pkg&&missing)throw new Error('暂未找到可用的更新清单，可能还没有发布。请稍后再试。');
   if(badHash)reason='文件大小或 SHA-256 校验不符。';

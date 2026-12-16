@@ -42,6 +42,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -51,6 +52,7 @@
 #define MAX_ACC_ID        64
 #define CONN_BUF_CAP      32768
 #define HAP_FRAME_MAX     1024
+#define SEND_TIMEOUT_MS   1500
 #define SCHEMA_CONFIG_MIN 7 /* c#=7: 新增 aid=35 独立空调制冷(A/C)开关（解耦整套空调总开关），老配对免重配自动刷新 */
 /* aid 24~28 为依赖 /tmp/dash.state 的遥测传感器（未连 CarPlay / 切原车地图 / 冷车机油未到50度时可能暂缺值） */
 #define SENSOR_AID_MASK   ((1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) | (1ULL << 28))
@@ -188,6 +190,7 @@ typedef struct {
 
     int encrypted;
     int is_admin;
+    int write_failed;
     uint8_t rx_key[32];
     uint8_t tx_key[32];
     uint64_t rx_count;
@@ -286,6 +289,7 @@ static int64_t g_pair_lockout_until_ms = 0;
 static hap_mdns_t g_mdns;
 static car_state_t g_car;
 static hap_conn_t g_conns[MAX_CONNS];
+static void conn_close(hap_conn_t *c);
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
@@ -436,12 +440,20 @@ static void state_save(void) {
         printf("[STATE] fopen(%s) failed: %s\n", tmp_path, strerror(errno));
         return;
     }
-    if (fwrite(&sf, sizeof(sf), 1, fp) == 1) {
-        fflush(fp);
-        fclose(fp);
-        rename(tmp_path, g_state_path);
+    int saved = 0;
+    if (fwrite(&sf, sizeof(sf), 1, fp) == 1 && fflush(fp) == 0) {
+        int fd = fileno(fp);
+        if (fd >= 0) (void)fsync(fd);
+        if (fclose(fp) == 0) {
+            saved = 1;
+        }
     } else {
         fclose(fp);
+    }
+    crypto_wipe(&sf, sizeof(sf));
+    if (saved) {
+        rename(tmp_path, g_state_path);
+    } else {
         unlink(tmp_path);
     }
 }
@@ -488,6 +500,7 @@ static void state_load_or_init(void) {
     uint8_t seed[32];
     random_bytes(seed, 32);
     crypto_ed25519_key_pair(g_acc_ltsk, g_acc_ltpk, seed);
+    crypto_wipe(seed, sizeof(seed));
     g_config_num = SCHEMA_CONFIG_MIN;
     g_saved_cap_mask = 0;
     g_num_pairings = 0;
@@ -534,26 +547,51 @@ static void pairing_remove(const char *id) {
 /* ======================== Socket 传输（明文 / HAP 加密帧 / EVENT 推送） ======================== */
 
 static int send_all(int fd, const uint8_t *buf, size_t len) {
+    if (fd < 0) return -1;
+    int64_t deadline = mono_ms() + SEND_TIMEOUT_MS;
     size_t sent = 0;
     while (sent < len) {
         ssize_t n = send(fd, buf + sent, len - sent, 0);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                usleep(2000);
-                continue;
-            }
-            return -1;
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
         }
         if (n == 0) return -1;
-        sent += (size_t)n;
+        if (errno == EINTR) {
+            if (mono_ms() >= deadline) return -1;
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            int64_t rem = deadline - mono_ms();
+            if (rem <= 0) return -1;
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, (int)rem);
+            if (pr <= 0) {
+                if (pr < 0 && errno == EINTR) {
+                    if (mono_ms() >= deadline) return -1;
+                    continue;
+                }
+                return -1;
+            }
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+            continue;
+        }
+        return -1;
     }
     return 0;
 }
 
 static int conn_send_bytes(hap_conn_t *c, const uint8_t *data, size_t len) {
+    if (!c || c->fd < 0 || c->write_failed) return -1;
     if (!c->encrypted) {
-        return send_all(c->fd, data, len);
+        if (send_all(c->fd, data, len) != 0) {
+            c->write_failed = 1;
+            return -1;
+        }
+        return 0;
     }
     size_t off = 0;
     uint8_t frame[2 + HAP_FRAME_MAX + 16];
@@ -571,7 +609,10 @@ static int conn_send_bytes(hap_conn_t *c, const uint8_t *data, size_t len) {
             frame, 2,
             data + off, chunk
         );
-        if (send_all(c->fd, frame, 2 + chunk + 16) != 0) return -1;
+        if (send_all(c->fd, frame, 2 + chunk + 16) != 0) {
+            c->write_failed = 1;
+            return -1;
+        }
         off += chunk;
     }
     return 0;
@@ -971,7 +1012,9 @@ static void handle_pair_verify(hap_conn_t *c, const uint8_t *body, size_t body_l
         tlv_writer_t rw;
         tlv_writer_init(&rw, resp, sizeof(resp));
         tlv_write_u8(&rw, TLV_STATE, 0x04);
-        conn_send_http(c, "200 OK", "application/pairing+tlv8", resp, rw.len);
+        if (conn_send_http(c, "200 OK", "application/pairing+tlv8", resp, rw.len) != 0) {
+            return;
+        }
 
         hap_hkdf_sha512(c->tx_key, c->pv_shared, 32, "Control-Salt", "Control-Read-Encryption-Key");
         hap_hkdf_sha512(c->rx_key, c->pv_shared, 32, "Control-Salt", "Control-Write-Encryption-Key");
@@ -1538,7 +1581,10 @@ static void hap_broadcast_events(
         db_printf(&db, "]}");
         if (matched > 0 && !db.oom) {
             printf("[HAP_EVENT] Push %d chars to %s\n", matched, tc->peer_ip);
-            conn_send_hap_event(tc, (const uint8_t *)db.data, db.len);
+            if (conn_send_hap_event(tc, (const uint8_t *)db.data, db.len) != 0 || tc->write_failed) {
+                printf("[HAP_EVENT] Write timeout/error to %s, closing slow client\n", tc->peer_ip);
+                conn_close(tc);
+            }
         }
         db_free(&db);
     }
@@ -1745,9 +1791,44 @@ static int apply_single_nonfan_write(int aid, int iid, const char *val_str) {
     return -70404;
 }
 
+static const char *find_json_key_val(const char *obj, const char *quoted_key) {
+    size_t klen = strlen(quoted_key);
+    const char *p = obj;
+    while ((p = strstr(p, quoted_key)) != NULL) {
+        const char *q = p + klen;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q == ':') {
+            q++;
+            while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+            return q;
+        }
+        p += klen;
+    }
+    return NULL;
+}
+
+static int json_val_is_true(const char *v) {
+    if (!v) return 0;
+    if (strncmp(v, "true", 4) == 0) {
+        char nx = v[4];
+        return (nx == '\0' || nx == ',' || nx == '}' || nx == ']'
+                || nx == ' ' || nx == '\t' || nx == '\r' || nx == '\n');
+    }
+    if (v[0] == '1') {
+        char nx = v[1];
+        return (nx == '\0' || nx == ',' || nx == '}' || nx == ']'
+                || nx == ' ' || nx == '\t' || nx == '\r' || nx == '\n');
+    }
+    return 0;
+}
+
 static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_t body_len) {
     if (!c->encrypted) {
         conn_send_http(c, "401 Unauthorized", "application/hap+json", NULL, 0);
+        return;
+    }
+    if (body_len > CONN_BUF_CAP) {
+        conn_send_http(c, "413 Payload Too Large", "application/hap+json", NULL, 0);
         return;
     }
     char *s = (char *)malloc(body_len + 1);
@@ -1785,24 +1866,16 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
                 it->aid = atoi(ca + 1);
                 it->iid = atoi(ci + 1);
 
-                const char *pr = strstr(obj, "\"r\"");
-                if (pr) {
-                    const char *cr = strchr(pr, ':');
-                    if (cr && (strstr(cr + 1, "true") != NULL)) {
-                        it->want_resp = 1;
-                        any_want_resp = 1;
-                    }
+                const char *vr = find_json_key_val(obj, "\"r\"");
+                if (vr && json_val_is_true(vr)) {
+                    it->want_resp = 1;
+                    any_want_resp = 1;
                 }
 
-                const char *pev = strstr(obj, "\"ev\"");
-                if (pev) {
-                    const char *cev = strchr(pev, ':');
-                    if (cev) {
-                        cev++;
-                        while (*cev == ' ' || *cev == '\t') cev++;
-                        it->has_ev = 1;
-                        it->ev_val = (strncmp(cev, "true", 4) == 0 || *cev == '1') ? 1 : 0;
-                    }
+                const char *vev = find_json_key_val(obj, "\"ev\"");
+                if (vev) {
+                    it->has_ev = 1;
+                    it->ev_val = json_val_is_true(vev);
                 }
 
                 const char *pv = strstr(obj, "\"value\"");
@@ -2008,18 +2081,36 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
 
 /* ======================== HTTP 请求分发 ======================== */
 
+/*
+ * 严格解析 HTTP Content-Length 头：
+ *   返回值：0 = 无 Content-Length 头；1 = 合法且 <= CONN_BUF_CAP；-1 = 负数/非数字/溢出/超上限/冲突重复。
+ */
 static int strcasestr_cl(const char *hdr, size_t hdr_len, size_t *out_cl) {
     *out_cl = 0;
-    for (size_t i = 0; i + 15 < hdr_len; i++) {
+    int found = 0;
+    for (size_t i = 0; i + 15 <= hdr_len; i++) {
+        if (i > 0 && hdr[i - 1] != '\n') continue;
         if ((hdr[i] == 'C' || hdr[i] == 'c')
             && strncasecmp(hdr + i, "Content-Length:", 15) == 0) {
-            const char *v = hdr + i + 15;
-            while (*v == ' ' || *v == '\t') v++;
-            *out_cl = (size_t)strtoul(v, NULL, 10);
-            return 1;
+            const char *p = hdr + i + 15;
+            const char *end = hdr + hdr_len;
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (p >= end || *p < '0' || *p > '9') return -1;
+            size_t val = 0;
+            while (p < end && *p >= '0' && *p <= '9') {
+                size_t d = (size_t)(*p - '0');
+                if (val > (CONN_BUF_CAP - d) / 10) return -1;
+                val = val * 10 + d;
+                p++;
+            }
+            while (p < end && (*p == ' ' || *p == '\t')) p++;
+            if (p < end && *p != '\r' && *p != '\n') return -1;
+            if (found && val != *out_cl) return -1;
+            *out_cl = val;
+            found = 1;
         }
     }
-    return 0;
+    return found ? 1 : 0;
 }
 
 static void dispatch_http_request(
@@ -2085,7 +2176,11 @@ static int process_http_buffer(hap_conn_t *c, uint8_t *buf, size_t *len_ptr) {
 
         size_t hdr_len = (size_t)(sep - buf);
         size_t cl = 0;
-        strcasestr_cl((const char *)buf, hdr_len, &cl);
+        int cl_rc = strcasestr_cl((const char *)buf, hdr_len, &cl);
+        if (cl_rc < 0 || cl > CONN_BUF_CAP || hdr_len > CONN_BUF_CAP - 4 || cl > CONN_BUF_CAP - 4 - hdr_len) {
+            conn_send_http(c, "400 Bad Request", "application/hap+json", NULL, 0);
+            return -1;
+        }
         size_t total_req = hdr_len + 4 + cl;
         if (*len_ptr < total_req) return 0;
 
@@ -2102,6 +2197,7 @@ static int process_http_buffer(hap_conn_t *c, uint8_t *buf, size_t *len_ptr) {
 
         int was_encrypted = c->encrypted;
         dispatch_http_request(c, method, target, buf + hdr_len + 4, cl);
+        if (c->write_failed) return -1;
 
         size_t rem = *len_ptr - total_req;
         if (rem > 0) memmove(buf, buf + total_req, rem);
@@ -2154,6 +2250,7 @@ static void conn_close(hap_conn_t *c) {
     crypto_wipe(c->pv_shared, sizeof(c->pv_shared));
     crypto_wipe(c->pv_enc_key, sizeof(c->pv_enc_key));
     c->encrypted = 0;
+    c->write_failed = 0;
     c->raw_len = 0;
     c->dec_len = 0;
     c->ev_sub_count = 0;
@@ -2319,6 +2416,11 @@ static void v6p_step_io(v6proxy_t *p, int is_client, short revents, int64_t now)
 static void accept_into_slot(int cfd, const char *ipbuf, int64_t now, const char *proto_tag) {
     int nodelay = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+    struct timeval snd_tv;
+    snd_tv.tv_sec = SEND_TIMEOUT_MS / 1000;
+    snd_tv.tv_usec = (SEND_TIMEOUT_MS % 1000) * 1000;
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
+    v6p_set_nonblock(cfd);
     int slot = -1;
     for (int s = 0; s < MAX_CONNS; s++) {
         if (g_conns[s].fd < 0) { slot = s; break; }

@@ -851,7 +851,7 @@ final class PttSiriInterceptor implements Runnable {
                         if (siriActiveAtPress) {
                             VoiceLog.log("PTT short-press RELEASED while Siri active -> StopSiri handled by KeyHandler");
                         } else {
-                            long now = System.currentTimeMillis();
+                            long now = MonoTick.ms();
                             long diff = now - lastSiriTriggerAt;
                             if (diff < 0L || diff >= COOLDOWN_MS) {
                                 lastSiriTriggerAt = now;

@@ -78,7 +78,7 @@
  * 4. 可用的车辆、导航与媒体数据总线 bus（与车机真机逐字段严格对齐）：
  *    - 【重要】全总线仅有 3 个 *Raw 字段：rpmRaw、speedRaw、realSpeedRaw；其余字段一律无 *Raw 后缀，严禁编造！
  *    - 动力速度：rpm, rpmRaw, rpmPeak, speed(表显), speedRaw, realSpeed(真实无虚高车速), realSpeedRaw,
- *      power(kW), torque(Nm), pedal(%), brake(bar), gear("D4"/"S1"/"E4"/"P"), gearNum, steer(°), yaw(°/s)
+ *      power(kW), torque(Nm), pedal(%), brake(bar), gear("D4"/"S1"/"E4"/"P"), gearNum, steer(° 左正右负), yaw(°/s)
  *    - 车身动态：g(合G), glong(纵G), glat(横G), pitch(俯仰°), roll(侧倾°), alt(海拔m), heading(GNSS真航向角0..359°), wfl, wfr, wrl, wrr(四轮轮速 km/h)
  *    - 温度油量：oil(机油°C), gearbox(波箱°C), coolant(水温°C), cabin(车内温度°C), outside(车外°C), cons(L/100km), fuel(L或%), range(km)
  *    - 胎压极值：tpfl, tpfr, tprl, tprr(bar), tires, t100(0-100秒), t100Running, pmax, tqmax, gmax

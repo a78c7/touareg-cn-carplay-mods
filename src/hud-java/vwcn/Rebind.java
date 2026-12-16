@@ -56,6 +56,7 @@ public final class Rebind implements Runnable {
     static final long HOLD_FALLBACK_MS = 5000L;
     static final File TOGGLE_FILE = new File("/tmp/vwcn_toggle");
     static final File NATIVE_FLAG = new File("/tmp/vwcn_user_native");
+    static File nativeFlagFile = NATIVE_FLAG;
 
     // 反射缓存的 MapViewerClusterService（仅低频 vis/st 命令使用，消除 5 个原厂桩类）
     private static Object mvcObj;
@@ -108,15 +109,17 @@ public final class Rebind implements Runnable {
     }
 
     private static void setNativeFlag(boolean on) {
+        File flag = nativeFlagFile;
+        if (flag == null) return;
         FileWriter fw = null;
         try {
             if (on) {
-                fw = new FileWriter(NATIVE_FLAG);
+                fw = new FileWriter(flag);
                 fw.write("1\n");
                 fw.close();
                 fw = null;
-            } else if (NATIVE_FLAG.exists()) {
-                NATIVE_FLAG.delete();
+            } else if (flag.exists()) {
+                flag.delete();
             }
         } catch (Throwable ig) {
         } finally {
@@ -157,6 +160,34 @@ public final class Rebind implements Runnable {
         return true;
     }
 
+    static void handleClusterDisplayables(int[] ids) {
+        int[] h = hold;
+        if (h == null) return;
+        boolean replacedIdle = false;
+        synchronized (RESTORE_LOCK) {
+            if (hold == h) {
+                if (!isDisplay4Protected() && idleMode && (nativeReplacedIdle(ids) || !isActivePrefix(ids, h))) {
+                    // 原车地图 [33] 或其他原车页已接管待机屏：清 hold 防上下键后台盲切皮肤，
+                    // 并同步写 /tmp/vwcn_user_native 让 v23_idle 休眠并放行独立越野。
+                    hold = null;
+                    userNative = true;
+                    setNativeFlag(true);
+                    restoreNeeded = false;
+                    restoreFromCtx = false;
+                    toggleRequested = false;
+                    replacedIdle = true;
+                } else {
+                    restoreNeeded = !isActivePrefix(ids, h);
+                    lastSeenCluster = restoreNeeded ? list(ids) : null;
+                    restoreFromCtx = false;
+                }
+            }
+        }
+        if (replacedIdle) {
+            Log.log("rebind: OEM page " + list(ids) + " replaced idle -> hold cleared, userNative=true");
+        }
+    }
+
     static synchronized void ensureDsiWatcher() {
         if (dsiWatchInstalled) return;
         try {
@@ -186,25 +217,7 @@ public final class Rebind implements Runnable {
                                     dsiWatchConfirmed = true;
                                     Log.log("rebind: DSI display 4 watcher confirmed active " + list(ids));
                                 }
-                                int[] h = hold;
-                                if (h != null) {
-                                    synchronized (RESTORE_LOCK) {
-                                        if (hold == h) {
-                                            if (nativeReplacedIdle(ids) && !isDisplay4Protected()) {
-                                                // The OEM page has already taken over. Do not send another display request.
-                                                hold = null;
-                                                userNative = true;
-                                                restoreNeeded = false;
-                                                restoreFromCtx = false;
-                                                toggleRequested = false;
-                                                return null;
-                                            }
-                                            restoreNeeded = !isActivePrefix(ids, h);
-                                            lastSeenCluster = restoreNeeded ? list(ids) : null;
-                                            restoreFromCtx = false;
-                                        }
-                                    }
-                                }
+                                handleClusterDisplayables(ids);
                             }
                         } else if ("activeContext".equals(name) && args != null && args.length >= 2
                             && args[0] instanceof Number && args[1] instanceof Number) {

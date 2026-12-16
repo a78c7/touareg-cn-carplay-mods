@@ -384,14 +384,25 @@ static int send_siri_tap(void) {
     return (rc1 == 0 && rc2 == 0) ? 0 : -1;
 }
 static char g_cluster_url[512];      /* from the phone's suggestUI (AMap sends none) */
+static pthread_mutex_t g_url_lk = PTHREAD_MUTEX_INITIALIZER;
 static volatile int g_ui = -1;        /* runtime override ("ui N" command), else g_cfg_ui */
 static volatile int g_suggest_ui_seq; /* incremented on PlatformControl 'suggestUI' to re-assert showUI from rx_thread */
-static const char *cluster_url(void) {
+static void copy_cluster_url(char *out, size_t cap) {
     int u = g_ui >= 0 ? g_ui : g_cfg_ui;
-    if (u >= 0 && u < UI_N) return UI_URLS[u];
-    return g_cluster_url[0] ? g_cluster_url : UI_URLS[0];
+    if (u >= 0 && u < UI_N) {
+        snprintf(out, cap, "%s", UI_URLS[u]);
+        return;
+    }
+    pthread_mutex_lock(&g_url_lk);
+    snprintf(out, cap, "%s", g_cluster_url[0] ? g_cluster_url : UI_URLS[0]);
+    pthread_mutex_unlock(&g_url_lk);
 }
-#define CLUSTER_URL cluster_url()
+static int send_show_ui(void) {
+    char url[sizeof g_cluster_url];
+    copy_cluster_url(url, sizeof url);
+    return send_cmd("showUI", url);
+}
+extern void cl_wired_on_teardown(void);
 /* v15: one-line status for quick checks: cat /tmp/cl_status */
 static volatile int st_info, st_ctl, st_s111, st_rx, st_ui; static volatile unsigned long st_frames, st_idr;
 static void write_status(const char *ev) {
@@ -400,7 +411,7 @@ static void write_status(const char *ev) {
                      (long)ts.tv_sec, ev, st_info, st_ctl, st_s111, st_rx, st_frames, st_idr, st_ui, g_cl_h, g_cfg_va,
                      g_ui >= 0 ? g_ui : g_cfg_ui);
     int fd = open("/tmp/cl_status", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) { write(fd, b, n); close(fd); }
+    if (fd >= 0) { (void)fchmod(fd, 0666); (void)write(fd, b, n); close(fd); }
 }
 
 /* ---------- crypto (v21.1: dynamic HomeKit pairing capture across CN Touareg P-series firmwares) ---------- */
@@ -774,7 +785,7 @@ static void *rx_thread(void *arg) {
         long el = t.tv_sec - t0.tv_sec;
         st_frames = frames;
         if (!ui_sent && idr > 0) {
-            send_cmd("showUI", CLUSTER_URL);
+            send_show_ui();
             send_cluster_night(g_night < 0 ? 0 : g_night);
             send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", g_cfg_va, "animationDurationMillis", 0, 1);
             ui_sent = 1; st_ui = 1; write_status("ui_sent");
@@ -800,7 +811,7 @@ static void *rx_thread(void *arg) {
             if (sui_due_ms > 0 && now_ms >= sui_due_ms) {
                 sui_due_ms = 0;
                 plog("suggestUI follow-up: re-assert showUI + updateViewArea(%d)", g_cfg_va);
-                send_cmd("showUI", CLUSTER_URL);
+                send_show_ui();
                 send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", g_cfg_va, "animationDurationMillis", 0, 1);
             }
         }
@@ -828,9 +839,9 @@ static void *rx_thread(void *arg) {
                     } else if (!strcmp(w, "ui")) {    /* "ui N": switch cluster scene URL live (-1 = suggested/default) */
                         int v = -1; sscanf(cb, "%*s %d", &v);
                         g_ui = (v >= 0 && v < UI_N) ? v : -1;
-                        send_cmd("showUI", CLUSTER_URL); write_status("ui");
+                        send_show_ui(); write_status("ui");
                     } else if (!strcmp(w, "wake")) {  /* "wake 1": showUI+va; "wake 2": showUI+va+zoom nudge for frozen AMap */
-                        send_cmd("showUI", CLUSTER_URL);
+                        send_show_ui();
                         send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", g_cfg_va, "animationDurationMillis", 0, 1);
                         if (raw_n >= 2) {
                             usleep(50000);
@@ -1087,8 +1098,14 @@ EXPORT int AirPlayReceiverSessionPlatformControl(void *session, uint32_t flags, 
         void *u = get_obj(params, "urls"), *first = NULL;
         if (is_arr(u) && cf_arrcount(u) > 0) first = cf_arrget(u, 0);
         if (!first) first = get_obj(params, "url");
-        if (first && gcs && gcs(first, g_cluster_url, sizeof g_cluster_url, CFENC_UTF8)) plog("suggestUI: will showUI url=%s", g_cluster_url);
-        else { g_cluster_url[0] = 0; plog("suggestUI: no url found (will re-assert cluster showUI)"); }
+        char tmp_url[sizeof g_cluster_url];
+        int got_url = (first && gcs && gcs(first, tmp_url, sizeof tmp_url, CFENC_UTF8)) ? 1 : 0;
+        pthread_mutex_lock(&g_url_lk);
+        if (got_url) snprintf(g_cluster_url, sizeof g_cluster_url, "%s", tmp_url);
+        else g_cluster_url[0] = 0;
+        pthread_mutex_unlock(&g_url_lk);
+        if (got_url) plog("suggestUI: will showUI url=%s", tmp_url);
+        else plog("suggestUI: no url found (will re-assert cluster showUI)");
         g_suggest_ui_seq++;
     }
     return real ? real(session, flags, command, qualifier, params, outParams) : -6714;
@@ -1133,6 +1150,10 @@ EXPORT int AirPlayReceiverSessionTearDown(void *session, void *req, void *c, voi
         if (full || has111) rx_stop(full ? "full teardown" : "111 teardown");
         if (full) {
             session_clear_and_drain(500);
+            cl_wired_on_teardown();
+            pthread_mutex_lock(&g_url_lk);
+            g_cluster_url[0] = 0;
+            pthread_mutex_unlock(&g_url_lk);
             if (g_pairing_sess == session) { g_pairing_sess = NULL; g_pairing_obj = NULL; }
             clear_rg_state("teardown");
         }

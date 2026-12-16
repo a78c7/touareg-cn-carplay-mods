@@ -86,6 +86,35 @@ if [ "$KEEP" = 1 ]; then
     vh_cleanup
     echo 1 > "$D/keep_view.new" && chmod 644 "$D/keep_view.new" && mv -f "$D/keep_view.new" "$D/keep_view" || exit 1
 else
+# ---- 0. 修改 viewhandler.zip 前先预检 info.txt CarLife 画布尺寸，遇非预期尺寸立即退出，绝不半途污染系统 ----
+if [ ! -f "$INFO" ]; then
+    echo "ERROR: $INFO not found, nothing touched"; vh_cleanup; exit 1
+fi
+echo "skin3 info.txt CarLife canvas:"; grep CarLife "$INFO"
+INFO_STATE=$(awk -F= '
+    { sub(/\r$/, "") }
+    $1=="Layout.CarLife.Canvas_Dimension.width" { nw++; w=$2 }
+    $1=="Layout.CarLife.Canvas_Dimension.height" { nh++; h=$2 }
+    END {
+        if (nw==1 && nh==1 && w=="1673" && h=="748") print "patched"
+        else if (nw==1 && nh==1 && w=="1152" && h=="592") print "stock"
+        else print "unexpected"
+    }
+' "$INFO")
+if [ "$INFO_STATE" = "stock" ]; then
+    sed -e 's/^Layout.CarLife.Canvas_Dimension.width=1152/Layout.CarLife.Canvas_Dimension.width=1673/' \
+        -e 's/^Layout.CarLife.Canvas_Dimension.height=592/Layout.CarLife.Canvas_Dimension.height=748/' "$INFO" > /tmp/info_cl_new.txt
+    if ! grep -q "Layout.CarLife.Canvas_Dimension.width=1673" /tmp/info_cl_new.txt \
+       || ! grep -q "Layout.CarLife.Canvas_Dimension.height=748" /tmp/info_cl_new.txt \
+       || ! same_lines /tmp/info_cl_new.txt "$INFO"; then
+        echo "ERROR: info.txt edit preflight failed, nothing touched"
+        rm -f /tmp/info_cl_new.txt; vh_cleanup; exit 1
+    fi
+elif [ "$INFO_STATE" != "patched" ]; then
+    echo "ERROR: unexpected info.txt CarLife entries, nothing touched"
+    vh_cleanup; exit 1
+fi
+
 ST=$(vh_state $VH)
 echo "skin3 viewhandler.zip CarLife: $ST"
 $VP probe $VH $P 2>&1 || true
@@ -94,51 +123,44 @@ patched)
     echo "viewhandler.zip CarLife already patched" ;;
 stock)
     [ "$(vh_state $BK_VH)" = "stock" ] || cp -v $VH $BK_VH
-    if [ "$(vh_state $BK_VH)" != "stock" ]; then echo "abort: backup to USB failed, nothing touched"; vh_cleanup; exit 0; fi
+    if [ "$(vh_state $BK_VH)" != "stock" ]; then echo "abort: backup to USB failed, nothing touched"; rm -f /tmp/info_cl_new.txt; vh_cleanup; exit 0; fi
     rm -f $MOD_PATH/backup/viewhandler_cl.new.zip
     $VP apply $VH $P $MOD_PATH/backup/viewhandler_cl.new.zip
     if [ "$(vh_state $MOD_PATH/backup/viewhandler_cl.new.zip)" != "patched" ]; then
-        echo "abort: patching failed, nothing touched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
+        echo "abort: patching failed, nothing touched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip /tmp/info_cl_new.txt; vh_cleanup; exit 0
     fi
     rm -f $VH.new
     cp -v $MOD_PATH/backup/viewhandler_cl.new.zip $VH.new
     sync
     if [ "$(vh_state $VH.new)" != "patched" ]; then
         rm -f $VH.new; sync
-        echo "abort: staging copy to /mnt/app failed verification, original untouched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
+        echo "abort: staging copy to /mnt/app failed verification, original untouched"; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip /tmp/info_cl_new.txt; vh_cleanup; exit 0
     fi
     chmod 644 $VH.new && mv -f $VH.new $VH
     sync
     if [ "$(vh_state $VH)" != "patched" ]; then
-        echo "copy failed, restoring original"; cp -v $BK_VH $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH; sync; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip; vh_cleanup; exit 0
+        echo "copy failed, restoring original"; cp -v $BK_VH $VH.new && chmod 644 $VH.new && mv -f $VH.new $VH; sync; rm -f $MOD_PATH/backup/viewhandler_cl.new.zip /tmp/info_cl_new.txt; vh_cleanup; exit 0
     fi
     rm -f $MOD_PATH/backup/viewhandler_cl.new.zip
     echo "viewhandler.zip CarLife patched" ;;
 *)
-    echo "abort: viewhandler.zip CarLife is neither stock nor patched by this mod. Nothing touched."; vh_cleanup; exit 0 ;;
+    echo "abort: viewhandler.zip CarLife is neither stock nor patched by this mod. Nothing touched."; rm -f /tmp/info_cl_new.txt; vh_cleanup; exit 0 ;;
 esac
 vh_cleanup
 
 # ---- 2. info.txt（仅改 Layout.CarLife.Canvas_Dimension，保留 CRLF 与 CarPlay 配置）----
-echo "skin3 info.txt CarLife canvas:"; grep CarLife $INFO
-if grep -q "Layout.CarLife.Canvas_Dimension.width=1673" $INFO; then
+if [ "$INFO_STATE" = "patched" ]; then
     echo "info.txt CarLife already patched"
-elif grep -q "Layout.CarLife.Canvas_Dimension.width=1152" $INFO; then
-    [[ ! -e $BK_INFO ]] && cp -v $INFO $BK_INFO
-    sed -e 's/^Layout.CarLife.Canvas_Dimension.width=1152/Layout.CarLife.Canvas_Dimension.width=1673/' \
-        -e 's/^Layout.CarLife.Canvas_Dimension.height=592/Layout.CarLife.Canvas_Dimension.height=748/' $INFO > /tmp/info_cl_new.txt
-    if grep -q "Layout.CarLife.Canvas_Dimension.width=1673" /tmp/info_cl_new.txt \
-       && grep -q "Layout.CarLife.Canvas_Dimension.height=748" /tmp/info_cl_new.txt \
-       && same_lines /tmp/info_cl_new.txt $INFO; then
-        cp -v /tmp/info_cl_new.txt $INFO.new && chmod 644 $INFO.new && mv -f $INFO.new $INFO
-        sync
-        echo "new info.txt CarLife canvas:"; grep CarLife $INFO
-    else
-        echo "info.txt edit check failed, not touched"
-    fi
-    rm -f /tmp/info_cl_new.txt
 else
-    echo "abort: unexpected info.txt CarLife entries, not touching it"
+    [[ ! -e $BK_INFO ]] && cp -v "$INFO" "$BK_INFO"
+    cp -v /tmp/info_cl_new.txt "$INFO.new" && chmod 644 "$INFO.new" && mv -f "$INFO.new" "$INFO" || {
+        echo "ERROR: info.txt write failed"
+        rm -f "$INFO.new" /tmp/info_cl_new.txt
+        exit 1
+    }
+    sync
+    echo "new info.txt CarLife canvas:"; grep CarLife "$INFO"
+    rm -f /tmp/info_cl_new.txt
 fi
 
 fi # normal full-screen mode

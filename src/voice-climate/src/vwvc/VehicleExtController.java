@@ -37,6 +37,8 @@ final class VehicleExtController {
     private volatile boolean dashSourceSeen;
     static String autoSsOffFlagPath = "/mnt/persist_new/vw_homekit/auto_ss_off";
     static String clusterTogglePath = "/tmp/vwcn_toggle";
+    private static final Object TOGGLE_LOCK = new Object();
+    private static int toggleSeq = 0;
 
     // 30 色途锐标准氛围灯色盘（1..30）：{ 中文名, R, G, B }
     static final String[] AMBIENT_NAMES = new String[] {
@@ -149,7 +151,7 @@ final class VehicleExtController {
     private int trunkGeneration;
     private final long[] lastQuery = new long[3];
     private final boolean[] queryBusy = new boolean[3], queryFault = new boolean[3];
-    private final long createdAt = System.currentTimeMillis();
+    private final long createdAt = MonoTick.ms();
 
     // 硬件选装自适应探测（基于原厂各模块 ViewOptions / 预设列表掩码；未收到 ViewOptions 前对已绑定服务暂保持兼容，收到后严格按硬件真实选装过滤）
     private boolean lightVoSeen = false;
@@ -567,14 +569,35 @@ final class VehicleExtController {
         }
     }
 
+    private static boolean isValidFlag(Object[] args) {
+        if (args == null || args.length < 2) return false;
+        Object last = args[args.length - 1];
+        return (last instanceof Integer) && ((Integer) last).intValue() == 1;
+    }
+
     private void handleExtCallback(String name, Object[] args) {
         int rgbReqStart = -1;
         int rgbReqCount = 0;
         int rgbReqTx = -1;
+        boolean validFlag = isValidFlag(args);
         synchronized (stateLock) {
             if ("updateRDKTireDisplay".equals(name) || "updateOilLevelData".equals(name)
                 || "updateSIAOilInspection".equals(name) || "updateSIAServiceData".equals(name)) {
-                health.update(name, args, System.currentTimeMillis());
+                health.update(name, args, MonoTick.ms());
+            } else if ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name)) {
+                trunkGeneration++;
+                Object open = readObjField(args[0], "trunkOpen");
+                boolean valid = args.length >= 2 && asInt(args[1]) == 1 && open instanceof Boolean;
+                if ("updateVPSVideoInfo".equals(name)) {
+                    vpsTrunkValid = valid;
+                    if (valid) { vpsTrunkOpen = asBool(open); vpsTrunkTimestamp = MonoTick.ms(); }
+                } else {
+                    pdcTrunkValid = valid;
+                    if (valid) { pdcTrunkOpen = asBool(open); pdcTrunkTimestamp = MonoTick.ms(); }
+                }
+            } else if (name.startsWith("update") && !validFlag) {
+                // 其余全部 DSI update* 回调强制校验末位 validFlag == 1，避免冷启全零无效帧覆写硬件能力位或状态
+                return;
             } else if ("updateIntLightViewOptions".equals(name) && args[0] != null) {
                 parseIntLightViewOptions(args[0]);
                 if (hasLightRgbList && !factoryRgbInFlight && factoryRgbTotal > 0 && factoryRgbCount < factoryRgbTotal) {
@@ -734,27 +757,16 @@ final class VehicleExtController {
                 hudHeight = clamp(asInt(args[0]), 0, 100);
             } else if ("updateHUDColour".equals(name)) {
                 /* DSICarKombiListener.updateHUDColour(int colourDesign, int colour, int validFlag) */
-                int col = (args.length >= 2) ? asInt(args[1]) : asInt(args[0]);
+                int col = (args.length >= 3) ? asInt(args[1]) : asInt(args[0]);
                 hudSnowMode = (col == hudColAlt);
-            } else if ("updatePresetEQ".equals(name) && args.length >= 2) {
+            } else if ("updatePresetEQ".equals(name) && args.length >= 3) {
                 int cid = asInt(args[0]);
                 if (cid >= 0) soundConnId = cid;
                 soundEq = asInt(args[1]);
-            } else if ("updatePresetPosition".equals(name) && args.length >= 2) {
+            } else if ("updatePresetPosition".equals(name) && args.length >= 3) {
                 int cid = asInt(args[0]);
                 if (cid >= 0) soundConnId = cid;
                 soundPosition = asInt(args[1]);
-            } else if ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name)) {
-                trunkGeneration++;
-                Object open = readObjField(args[0], "trunkOpen");
-                boolean valid = args.length >= 2 && asInt(args[1]) == 1 && open instanceof Boolean;
-                if ("updateVPSVideoInfo".equals(name)) {
-                    vpsTrunkValid = valid;
-                    if (valid) { vpsTrunkOpen = asBool(open); vpsTrunkTimestamp = System.currentTimeMillis(); }
-                } else {
-                    pdcTrunkValid = valid;
-                    if (valid) { pdcTrunkOpen = asBool(open); pdcTrunkTimestamp = System.currentTimeMillis(); }
-                }
             }
         }
         if (rgbReqStart >= 0 && rgbReqCount > 0 && rgbReqTx > 0) {
@@ -1345,16 +1357,22 @@ final class VehicleExtController {
         return setDriveMode(nextMode);
     }
 
-    /** 触发仪表盘地图切换（写 /tmp/vwcn_toggle 由 VWClusterNav_v6.jar 消费并在 CarPlay ↔ 原车地图间切换） */
+    /** 触发仪表盘地图切换（写递增序号+时间戳到 /tmp/vwcn_toggle，由 Rebind.pollToggleFile() 检测内容变化并切换） */
     String toggleClusterMap() {
         String path = clusterTogglePath;
         if (path == null || path.length() == 0) return "切换仪表地图失败";
+        int seq;
+        synchronized (TOGGLE_LOCK) {
+            seq = ++toggleSeq;
+            if (seq <= 0) { toggleSeq = 1; seq = 1; }
+        }
+        String payload = "seq=" + seq + " ts=" + MonoTick.ms() + "\n";
         FileOutputStream fos = null;
         try {
             fos = new FileOutputStream(new File(path), false);
-            fos.write("1\n".getBytes("ISO-8859-1"));
+            fos.write(payload.getBytes("ISO-8859-1"));
             fos.flush();
-            VoiceLog.log("EXT toggleClusterMap -> " + path);
+            VoiceLog.log("EXT toggleClusterMap -> " + path + " (" + payload.trim() + ")");
             return "已发送仪表地图切换指令";
         } catch (Throwable t) {
             VoiceLog.log("EXT toggleClusterMap err: " + t);
@@ -1594,9 +1612,9 @@ final class VehicleExtController {
 
     /* ======================== 7. 只读车窗/天窗/车门/后备箱忘关提醒 ======================== */
 
-    // DSI 为事件回调，不能把早期的关闭状态沿用到整次行程。时钟回拨同样视为失效。
+    // DSI 为事件回调，不能把早期的关闭状态沿用到整次行程。基于 MonoTick 单调时钟，免疫 1970->2026 跳时与回拨。
     static boolean openingsFresh(long stamp) {
-        long elapsed = System.currentTimeMillis() - stamp;
+        long elapsed = MonoTick.ms() - stamp;
         return stamp > 0L && elapsed >= 0L && elapsed <= 60000L;
     }
 
@@ -1632,7 +1650,7 @@ final class VehicleExtController {
     }
 
     private String trunkUnknown() {
-        String state = trunkStatus(System.currentTimeMillis());
+        String state = trunkStatus(MonoTick.ms());
         if ("invalid".equals(state)) return "后备箱状态未知，原车数据无效";
         if ("expired".equals(state)) return "后备箱状态未知，上次记录已过期，暂未收到新数据";
         if ("clock".equals(state)) return "后备箱状态未知，时间异常";
@@ -1644,7 +1662,7 @@ final class VehicleExtController {
     private static final class Readback implements InvocationHandler {
         final int kind;
         final VehicleHealth data = new VehicleHealth();
-        boolean closed, received, vps, pdc, open, invalid;
+        boolean closed, received, vps, pdc, open, validClosed, invalid;
 
         Readback(int kind) { this.kind = kind; }
 
@@ -1656,36 +1674,51 @@ final class VehicleExtController {
             if (closed || a == null || a.length == 0) return null;
             if ((kind == TIRE && "updateRDKTireDisplay".equals(name))
                 || (kind == OIL && "updateOilLevelData".equals(name))) {
-                data.update(name, a, System.currentTimeMillis());
+                data.update(name, a, MonoTick.ms());
                 received = true;
+                notifyAll();
             } else if (kind == TRUNK && ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name))) {
                 Object value = readObjField(a[0], "trunkOpen");
-                if (a.length != 2 || !(a[1] instanceof Integer) || ((Integer)a[1]).intValue() != 1 || !(value instanceof Boolean)) invalid = true;
-                else if (Boolean.TRUE.equals(value)) open = true;
+                boolean valid = a.length == 2 && (a[1] instanceof Integer)
+                    && ((Integer) a[1]).intValue() == 1 && (value instanceof Boolean);
+                if (!valid) {
+                    invalid = true;
+                } else if (Boolean.TRUE.equals(value)) {
+                    open = true;
+                } else {
+                    validClosed = true;
+                }
                 if ("updateVPSVideoInfo".equals(name)) vps = true;
                 else pdc = true;
-                received = open || (vps && pdc);
+                // 与 trunkKnown() 保持一致：任一路返回即有效，不再强制双路齐达；仅在未关或双路均到齐时提前唤醒
+                received = open || vps || pdc;
+                if (open || (vps && pdc)) notifyAll();
             }
-            if (received) notifyAll();
             return null;
         }
 
         synchronized String finish() throws InterruptedException {
-            if (!received) wait(180L);
+            if (kind == TRUNK) {
+                if (!open && !(vps && pdc)) wait(180L);
+            } else if (!received) {
+                wait(180L);
+            }
             closed = true;
             if (!received) return null;
             if (kind == TRUNK) {
                 if (open) return "原车反馈后备箱未关，请确认";
-                return invalid ? "后备箱状态未知，原车数据无效" : "原车反馈后备箱已关闭";
+                // 单路 invalid 不得覆盖另一路已确认的有效关闭状态
+                if (validClosed) return "原车反馈后备箱已关闭";
+                return "后备箱状态未知，原车数据无效";
             }
-            long now = System.currentTimeMillis();
+            long now = MonoTick.ms();
             String report = kind == TIRE ? data.tires(now) : data.oil(now);
             return "原车返回的记录，非实时测量。" + report;
         }
     }
 
     private String queryOnce(int kind) {
-        long now = System.currentTimeMillis();
+        long now = MonoTick.ms();
         DsiAllVoProbe.SharedBinding b;
         VehicleHealth original;
         String state;
@@ -1694,7 +1727,8 @@ final class VehicleExtController {
             original = health;
             state = kind == TRUNK ? trunkStatus(now) : health.status(kind == TIRE, now);
             if (!"expired".equals(state) && !("missing".equals(state) && now - createdAt >= 3000L)) return null;
-            if (queryBusy[kind] || queryFault[kind] || (lastQuery[kind] != 0 && now - lastQuery[kind] < 5000L)) return null;
+            if (queryBusy[kind] || queryFault[kind]
+                || (lastQuery[kind] != 0 && now >= lastQuery[kind] && now - lastQuery[kind] < 5000L)) return null;
             generation = kind == TRUNK ? trunkGeneration : health.generation(kind == TIRE);
             b = kind == TIRE ? tires : kind == OIL ? oil :
                 new DsiAllVoProbe.SharedBinding("DSICarParkingSystem", parkingSvc, parkingCls, parkingLsn, parkingAttrs);
@@ -1974,7 +2008,7 @@ final class VehicleExtController {
                     ds.hasGear = true;
                 } else {
                     ds.gearMode = parseIntSafe(v, -1);
-                    ds.hasGear = (ds.gearMode >= 1 && ds.gearMode <= 8);
+                    ds.hasGear = (ds.gearMode >= 1 && ds.gearMode <= 13);
                 }
             } else if ("gc".equals(k)) {
                 ds.gearNum = parseIntSafe(v, 0);
@@ -2054,18 +2088,18 @@ final class VehicleExtController {
     String formatOilLevel() {
         String reply = queryOnce(OIL);
         if (reply != null) return reply;
-        synchronized (stateLock) { return health.oil(System.currentTimeMillis()); }
+        synchronized (stateLock) { return health.oil(MonoTick.ms()); }
     }
 
     String formatService(boolean oilChange, boolean inspection) {
-        synchronized (stateLock) { return health.service(System.currentTimeMillis(), oilChange, inspection); }
+        synchronized (stateLock) { return health.service(MonoTick.ms(), oilChange, inspection); }
     }
 
     String formatTireReport() {
         String reply = queryOnce(TIRE);
         if (reply != null) return reply;
         synchronized (stateLock) {
-            String report = health.tires(System.currentTimeMillis());
+            String report = health.tires(MonoTick.ms());
             if (report != null) return report;
         }
         // No direct RDK callback yet. The existing dashboard has neither target

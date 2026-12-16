@@ -314,12 +314,12 @@ static const char V23_DEFAULT_CLASSIC_JS[] =
     "    ctx.drawMap(0, 0, 1920, 639, { alpha: 1.0 });\n"
     "  } else {\n"
     "    ctx.rect(0, 0, 1920, 639, { fill: '#070c16', fill2: '#101b2e', gradDir: 'v' });\n"
-    "    var cx = 960, cy = 345, r = 160;\n"
+    "    var cx = 960, cy = 354, r = 132;\n"
     "    ctx.arc(cx, cy, r, 135, 405, { color: 'rgba(148,163,184,0.18)', lineWidth: 16, cap: 'round' });\n"
     "    var rf = Math.min(1, bus.rpm / 6800);\n"
     "    ctx.arc(cx, cy, r, 135, 135 + 270 * rf, { color: rf > 0.82 ? '#ef4444' : acc, lineWidth: 16, cap: 'round', glow: 14 });\n"
     "    ctx.text(String(Math.round(bus.speed)), cx, cy + 16, { size: 96, bold: true, color: '#ffffff', align: 'center' });\n"
-    "    ctx.text('km/h  ·  ' + bus.gear, cx, cy + 62, { size: 24, bold: true, color: acc, align: 'center' });\n"
+    "    ctx.text('km/h  ·  ' + bus.gear, cx, cy + 58, { size: 24, bold: true, color: acc, align: 'center' });\n"
     "  }\n"
     "  var navActive = (bus.conf.nav_box === 2) || (bus.conf.nav_box === 1 && bus.nav.live);\n"
     "  var navLeft = (bus.conf.nav_side === 'left');\n"
@@ -369,6 +369,26 @@ static inline int v23_thread_cpu_us(uint64_t *out_us) {
 
 static inline double v23_sanitize_num(double v, int *ready_out) {
     if (!isfinite(v) || v <= -900.0) {
+        if (ready_out) *ready_out = 0;
+        return 0.0;
+    }
+    if (ready_out) *ready_out = 1;
+    return v;
+}
+
+/* 对齐 dash.c:936：过滤波箱冷车/无效哨兵 (< -40°C 或非有限) */
+static inline double v23_sanitize_gearbox(double v, int *ready_out) {
+    if (!isfinite(v) || v < -40.0 || v > 250.0) {
+        if (ready_out) *ready_out = 0;
+        return 0.0;
+    }
+    if (ready_out) *ready_out = 1;
+    return v;
+}
+
+/* 对齐 dash.c:940：过滤停车/异常瞬时油耗哨兵（如 32770，有效范围 [0, 1000)） */
+static inline double v23_sanitize_cons(double v, int *ready_out) {
+    if (!isfinite(v) || v < 0.0 || v >= 1000.0) {
         if (ready_out) *ready_out = 0;
         return 0.0;
     }

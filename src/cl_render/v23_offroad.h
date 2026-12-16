@@ -26,7 +26,33 @@
 typedef struct {
     float sm_roll, sm_pitch, sm_steer, sm_hdg, sm_gx, sm_gy;
     int   inited;
+    int   sm_hdg_inited;
 } v23_off_state_t;
+
+/* 倾角有效判定（与 v23_gles.c:2645 严格一致：即使 incok==1，若 roll/pitch 全 NaN 也必须降级而非假 0°） */
+static inline int v23_off_has_incline(const dash_vals_t *raw) {
+    return (raw->incok != 0) && (!DASH_NAN(raw->roll) || !DASH_NAN(raw->pitch));
+}
+
+/* 越野航向角最短圆弧平滑（首次有效直接锚定，杜绝首进越野页从 0° 甩动） */
+static inline void v23_off_step_heading(v23_off_state_t *st, float raw_hdg, float alpha) {
+    if (DASH_NAN(raw_hdg)) return;
+    float h = (float)nav_fmod((double)raw_hdg, 360.0);
+    if (h < 0.0f) h += 360.0f;
+    if (!st->sm_hdg_inited) {
+        st->sm_hdg = h;
+        st->sm_hdg_inited = 1;
+        return;
+    }
+    float dh = h - st->sm_hdg;
+    if (dh > 180.0f) dh -= 360.0f;
+    else if (dh < -180.0f) dh += 360.0f;
+    st->sm_hdg += dh * alpha;
+    if (st->sm_hdg < 0.0f) st->sm_hdg += 360.0f;
+    else if (st->sm_hdg >= 360.0f) st->sm_hdg -= 360.0f;
+}
+
+#ifndef V23_OFFROAD_STATE_ONLY
 
 static v23_off_state_t g_v23_off_state;
 
@@ -274,9 +300,9 @@ static void v23_off_draw_pitch_top(v23_gl_ctx_t *gc, const dash_vals_t *raw, con
         return;
     }
 
-    int has_inc = (raw->incok != 0) && (!DASH_NAN(raw->roll) || !DASH_NAN(raw->pitch) || raw->incok == 1);
+    int has_inc = v23_off_has_incline(raw);
     if (!has_inc) {
-        /* 无倾角传感器车型：顶部中央纯黑原厂风格优雅降级为航向 */
+        /* 无倾角传感器车型或冷车 roll/pitch 全 NaN：顶部中央纯黑原厂风格优雅降级为航向 */
         v23_rgba_t c_lbl = v23_off_col(154, 168, 188, 1.00f);
         v23_rgba_t c_val = v23_off_col(244, 247, 251, 1.00f);
         char hbuf[32];
@@ -413,10 +439,11 @@ static void v23_off_draw_roll_wings(v23_gl_ctx_t *gc, const dash_vals_t *raw, co
         }
     }
 
-    int has_inc = (raw->incok != 0) && (!DASH_NAN(raw->roll) || !DASH_NAN(raw->pitch) || raw->incok == 1);
+    int has_inc = v23_off_has_incline(raw);
     if (!has_inc) {
-        /* 无倾角传感器车型优雅降级：横向 G 值沿同一套联动激光线显示，读数固定右侧锚点 */
-        float gy = st->sm_gy;
+        /* 无倾角传感器车型或冷车全 NaN 优雅降级：横向 G 值沿同一套联动激光线显示，gy=NaN 显 --g 绝不伪造 0.00g */
+        int has_gy = !DASH_NAN(raw->gy);
+        float gy = has_gy ? st->sm_gy : 0.0f;
         float agy = nav_fabsf(gy);
         float dy = gy * 84.0f;
         if (dy > 84.0f) dy = 84.0f;
@@ -425,16 +452,17 @@ static void v23_off_draw_roll_wings(v23_gl_ctx_t *gc, const dash_vals_t *raw, co
 
         v23_rgba_t beam, core, txt_c, lbl_c;
         v23_off_angle_colors(agy * 50.0f, 20.0f, 35.0f, &beam, &core, &txt_c, &lbl_c);
-        float al = (gy < -0.05f) ? 1.00f : ((gy > 0.05f) ? 0.72f : 0.95f);
-        float ar = (gy >  0.05f) ? 1.00f : ((gy < -0.05f) ? 0.72f : 0.95f);
+        float al = (has_gy && gy < -0.05f) ? 1.00f : ((has_gy && gy > 0.05f) ? 0.72f : 0.95f);
+        float ar = (has_gy && gy >  0.05f) ? 1.00f : ((has_gy && gy < -0.05f) ? 0.72f : 0.95f);
         v23_off_laser_line(gc, 576.0f,  y_l, 722.0f,  y_l, beam, core, 3.2f, 1.6f, 612.0f,  y_l, 704.0f,  y_l, 0, al);
         v23_off_laser_line(gc, 1198.0f, y_r, 1344.0f, y_r, beam, core, 3.2f, 1.6f, 1216.0f, y_r, 1308.0f, y_r, 0, ar);
 
         char gbuf[24];
-        snprintf(gbuf, sizeof(gbuf), "%.2fg", agy);
-        const char *glbl = (agy <= 0.05f) ? "横向 G" : (gy < 0.0f ? "左偏 G" : "右偏 G");
+        if (has_gy) snprintf(gbuf, sizeof(gbuf), "%.2fg", agy);
+        else snprintf(gbuf, sizeof(gbuf), "--g");
+        const char *glbl = (!has_gy || agy <= 0.05f) ? "横向 G" : (gy < 0.0f ? "左偏 G" : "右偏 G");
         v23_off_txt(gc, glbl, 1364.0f, cy - 38.0f, 24.0f, 0, 0, 0, 120.0f, lbl_c);
-        v23_off_txt(gc, gbuf, 1360.0f, cy + 22.0f, 52.0f, 1, 0, 0, 220.0f, txt_c);
+        v23_off_txt(gc, gbuf, 1360.0f, cy + 22.0f, 52.0f, 1, 0, 0, 220.0f, has_gy ? txt_c : lbl_c);
         return;
     }
 
@@ -597,9 +625,9 @@ static void v23_off_draw_left_vitals(v23_gl_ctx_t *gc, const dash_vals_t *raw) {
     const float x = 72.0f;
     char vbuf[24];
 
-    /* 1) 波箱油温 (y=248 / 294，次级标签统一 24px) */
+    /* 1) 波箱油温 (y=248 / 294，次级标签统一 24px；与 dash.c:936 统一过滤 <-40°C) */
     v23_off_txt(gc, "波箱油温", x, 248.0f, 24.0f, 0, 0, 0, 160.0f, c_lbl);
-    if (raw->gbt != -999 && raw->gbt > -40 && raw->gbt < 220) {
+    if (raw->gbt != -999 && raw->gbt >= -40 && raw->gbt < 220) {
         snprintf(vbuf, sizeof(vbuf), "%d", raw->gbt);
         v23_rgba_t vc = (raw->gbt >= 120) ? c_dang : ((raw->gbt >= 110) ? c_warn : c_val);
         v23_off_txt(gc, vbuf, x, 294.0f, 44.0f, 1, 0, 0, 140.0f, vc);
@@ -723,16 +751,7 @@ static void v23_render_offroad_c(v23_gl_ctx_t *gc, const dash_vals_t *raw, float
     g_v23_off_state.sm_gx    += (t_gx    - g_v23_off_state.sm_gx)    * a;
     g_v23_off_state.sm_gy    += (t_gy    - g_v23_off_state.sm_gy)    * a;
 
-    if (!DASH_NAN(raw->hdg)) {
-        float h = (float)nav_fmod((double)raw->hdg, 360.0);
-        if (h < 0.0f) h += 360.0f;
-        float dh = h - g_v23_off_state.sm_hdg;
-        if (dh > 180.0f) dh -= 360.0f;
-        else if (dh < -180.0f) dh += 360.0f;
-        g_v23_off_state.sm_hdg += dh * a;
-        if (g_v23_off_state.sm_hdg < 0.0f) g_v23_off_state.sm_hdg += 360.0f;
-        else if (g_v23_off_state.sm_hdg >= 360.0f) g_v23_off_state.sm_hdg -= 360.0f;
-    }
+    v23_off_step_heading(&g_v23_off_state, raw->hdg, a);
 
     /* 1. 全天候纯黑微中心暗光无缝背景 */
     v23_off_draw_bg(gc);
@@ -745,5 +764,6 @@ static void v23_render_offroad_c(v23_gl_ctx_t *gc, const dash_vals_t *raw, float
     v23_off_draw_right_height(gc, raw, sim_t);
 }
 
+#endif /* !V23_OFFROAD_STATE_ONLY */
 #endif /* USE_DASH */
 #endif /* V23_OFFROAD_H */

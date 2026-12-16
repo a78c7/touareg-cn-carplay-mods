@@ -54,15 +54,18 @@ final class ExtraDSI {
     static volatile int shFL = -1, shFR = -1, shRL = -1, shRR = -1;
     static volatile int rollSoftWarn = 20;
     static volatile int rollHardWarn = 35;
+    static volatile int pitchSoftWarn = 20;
+    static volatile int pitchHardWarn = 35;
     static volatile int carNight = -1; // -1=未知, 0=白天, 1=夜间
 
     // 动态解析的 Charisma / SuspensionControl 枚举常量（防不同固件枚举值漂移）
     private static volatile int cProfComfort = 1, cProfNormal = 2, cProfSport = 3, cProfOffroad = 4;
-    private static volatile int cProfEco = 5, cProfIndiv = 7;
+    private static volatile int cProfEco = 5, cProfRace = 6, cProfIndiv = 7, cProfNoInit = 255;
     private static volatile int cProfOffL2 = 10, cProfOffL3 = 11, cProfOffL4 = -1, cProfOffL5 = -1, cProfOffL6 = -1;
     private static volatile int cSuspLvl1 = 1, cSuspLvl2 = 2, cSuspLvl3 = 3, cSuspLvl4 = 4, cSuspLvl5 = 5;
     private static volatile int cSuspNoLvl = 0;
-    private static volatile int cSuspStInactive = 0, cSuspStLift = 1, cSuspStSink = 2, cSuspStHold = 3;
+    // 原厂 DSICarDrivingCharacteristics：SINK_VEHICLE=1, LIFT_VEHICLE=2, HOLD_LEVEL=3
+    private static volatile int cSuspStInactive = 0, cSuspStSink = 1, cSuspStLift = 2, cSuspStHold = 3;
 
     private static Slot sDrv, sComf, sNav, sVsOpt, sGen;
     private static boolean rdkLogged, drvLogged, tadVoLogged, navLogged, vsOptLogged, suspVoLogged, genLogged;
@@ -129,6 +132,8 @@ final class ExtraDSI {
         int sp = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_DYNAMIC", -1);
         if (sp < 0) sp = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_SPORT_RACE", 3);
         cProfSport   = sp;
+        cProfRace    = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_SPORT_RACE", 6);
+        cProfNoInit  = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_NOPROFILE_INIT", 255);
         cProfOffroad = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_OFFROAD_ALLROAD", 4);
         cProfEco     = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_EFFICIENCY", 5);
         cProfIndiv   = Reflect.resolveIntConst(sc, "CHARISMAPROFILES_INDIVIDUAL", 7);
@@ -144,15 +149,16 @@ final class ExtraDSI {
         cSuspLvl4    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL4", 4);
         cSuspLvl5    = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLLEVEL_LEVEL5", 5);
         cSuspStInactive = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_INACTIVE", 0);
-        cSuspStLift     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_LIFT_VEHICLE", 1);
-        cSuspStSink     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_SINK_VEHICLE", 2);
+        cSuspStLift     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_LIFT_VEHICLE", 2);
+        cSuspStSink     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_SINK_VEHICLE", 1);
         cSuspStHold     = Reflect.resolveIntConst(sc, "SUSPENSIONCONTROLVEHICLESTATUS_HOLD_LEVEL", 3);
     }
 
-    private static int normalizeDriveProfile(int raw) {
+    static int normalizeDriveProfile(int raw) {
+        if (raw < 0 || raw == 255 || raw == cProfNoInit) return -1;
         if (raw == cProfComfort) return 1;
         if (raw == cProfNormal) return 2;
-        if (raw == cProfSport) return 3;
+        if (raw == cProfSport || raw == cProfRace || raw == 6) return 3;
         if (raw == cProfOffroad) return 4;
         if (raw == cProfEco) return 5;
         if (raw == cProfIndiv) return 7;
@@ -176,12 +182,27 @@ final class ExtraDSI {
         return (raw >= 1 && raw <= 5) ? raw : 0;
     }
 
-    private static int normalizeSuspMove(int raw) {
+    static int normalizeSuspMove(int raw) {
         if (raw == cSuspStLift) return 1;
         if (raw == cSuspStSink) return 2;
         if (raw == cSuspStHold) return 3;
         if (raw == cSuspStInactive) return 0;
         return 0;
+    }
+
+    /**
+     * 对照原厂 OffroadDisplayPitchAngleController.convertCurrentPitchAngle：
+     * CAN/DSI TADCurrentPitchAngle 遵循 ISO 8855（下坡为正、上坡为负），
+     * 入口统一取反为车头上仰/上坡为正，且规避 -0.0f。
+     */
+    static float normalizePitch(float rawDeg) {
+        if (Float.isNaN(rawDeg) || rawDeg < -60f || rawDeg > 60f) return Float.NaN;
+        return (rawDeg == 0f) ? 0f : -rawDeg;
+    }
+
+    /** RDK 胎压状态告警判定：2/3/4=低压/漏气/爆胎，21=高温(OVER_TEMPERATURE)，22=过高(OVER_PRESSURE)。 */
+    static boolean isTireStateWarning(int st) {
+        return (st >= 2 && st <= 4) || st == 21 || st == 22;
     }
 
     private static void ensureSlots() {
@@ -449,6 +470,12 @@ final class ExtraDSI {
                             int hw = Reflect.readInt(cfg, "rollAngleStartHardWarning", -1);
                             if (sw >= 5 && sw <= 40) rollSoftWarn = sw;
                             if (hw >= 15 && hw <= 55 && hw > rollSoftWarn) rollHardWarn = hw;
+                            int psw = Reflect.readInt(cfg, "pitchAngleStartSoftWarning", -1);
+                            int phw = Reflect.readInt(cfg, "pitchAngleStartHardWarning", -1);
+                            if (psw >= 5 && psw <= 40) pitchSoftWarn = psw;
+                            else pitchSoftWarn = rollSoftWarn;
+                            if (phw >= 15 && phw <= 55 && phw > pitchSoftWarn) pitchHardWarn = phw;
+                            else pitchHardWarn = rollHardWarn;
                         }
                         if (angleSt == 0 || (cfg != null && rollInst == 0 && pitchInst == 0)) {
                             inclineOk = 0;
@@ -462,6 +489,7 @@ final class ExtraDSI {
                             Log.log("extradsi: tadViewOptions angleDisplay=" + angleSt
                                 + " rollInst=" + rollInst + " pitchInst=" + pitchInst
                                 + " warn=" + rollSoftWarn + "/" + rollHardWarn
+                                + " pwarn=" + pitchSoftWarn + "/" + pitchHardWarn
                                 + " -> incok=" + inclineOk);
                         }
                     }
@@ -477,14 +505,17 @@ final class ExtraDSI {
                     if (inclineOk == 0) {
                         pitchDeg = Float.NaN;
                     } else {
-                        float v = ((Number) args[0]).floatValue();
-                        if (!Float.isNaN(v) && v >= -60f && v <= 60f) pitchDeg = v;
+                        // 对照原厂 OffroadDisplayPitchAngleController：ISO 8855 下坡为正/上坡为负，入口取反防 -0.0f
+                        float v = normalizePitch(((Number) args[0]).floatValue());
+                        if (!Float.isNaN(v)) pitchDeg = v;
                     }
                 } else if ("updateCharismaActiveProfile".equals(name) && args[0] instanceof Number) {
                     int raw = ((Number) args[0]).intValue();
                     int norm = normalizeDriveProfile(raw);
-                    driveProfileId = norm;
-                    offroadActive = (norm == 4 || norm == 10 || norm == 11) ? 1 : 0;
+                    if (norm >= 0) {
+                        driveProfileId = norm;
+                        offroadActive = (norm == 4 || norm == 10 || norm == 11) ? 1 : 0;
+                    }
                 } else if ("updateSuspensionControlViewOptions".equals(name)) {
                     Object vo = args[0];
                     if (vo != null) {
@@ -571,10 +602,10 @@ final class ExtraDSI {
                         int s1 = Reflect.readInt(ws, "frontRight", 0);
                         int s2 = Reflect.readInt(ws, "rearLeft", 0);
                         int s3 = Reflect.readInt(ws, "rearRight", 0);
-                        if (s0 >= 2 && s0 <= 4) mask |= 1;
-                        if (s1 >= 2 && s1 <= 4) mask |= 2;
-                        if (s2 >= 2 && s2 <= 4) mask |= 4;
-                        if (s3 >= 2 && s3 <= 4) mask |= 8;
+                        if (isTireStateWarning(s0)) mask |= 1;
+                        if (isTireStateWarning(s1)) mask |= 2;
+                        if (isTireStateWarning(s2)) mask |= 4;
+                        if (isTireStateWarning(s3)) mask |= 8;
                         tpWarn = mask;
                     }
 
@@ -616,12 +647,15 @@ final class ExtraDSI {
         return defVal;
     }
 
-    /** 将有效航向角归一化到 0..359（360 -> 0），过滤负值与超界哨兵值。 */
+    /**
+     * 将原厂 PosPosition.directionAngle（正北相对车头偏角，逆时针航向：正东=270°/正西=90°）
+     * 转为标准顺时针真航向 0..359°（0=北, 90=东, 180=南, 270=西），过滤负值与超界哨兵值。
+     */
     static int normalizeHeading(int rawDeg) {
         if (rawDeg < 0 || rawDeg > 360) return Integer.MIN_VALUE;
-        int deg = rawDeg % 360;
-        if (deg < 0) deg += 360;
-        return deg;
+        int norm = rawDeg % 360;
+        if (norm < 0) norm += 360;
+        return (360 - norm) % 360;
     }
 
     private static final class NavHandler implements InvocationHandler {

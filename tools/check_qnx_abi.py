@@ -5,8 +5,8 @@ tools/check_qnx_abi.py — QNX 6.6 ARMv7 ELF ABI & 动态符号硬门禁（纯 P
 核查项：
   1. 全部车机原生二进制均为 ELF32 Little-Endian ARM (EM_ARM=40)；
   2. 可执行文件 PT_INTERP 严格等于 /usr/lib/ldqnx.so.2（彻底阻断 Linux ld.so.1 错链事故）；
-  3. 全部可执行文件与 .so 均必须包含 SysV DT_HASH（QNX 动态加载器必需）；Linux 交叉链接产物同时要求 DT_GNU_HASH
-     （vw_homekit 由 QNX 原生 ntoarm-ld 链接，天然仅生成 SysV DT_HASH）；
+  3. 全部动态链接可执行文件与 .so 均必须包含 SysV DT_HASH（QNX 动态加载器必需）；Linux 交叉链接产物同时要求 DT_GNU_HASH
+     （ad-hoc 模式自动识别无 PT_DYNAMIC/PT_INTERP 的静态 ELF，如 fecswap，避免误报）；
   4. cl_render 严格禁止链接 libz.so.2（已切除保时捷 canim 死代码），且严禁存在直接未定义 gl* 符号
      （必须经 eglGetProcAddress 动态解析以防撞 SDK 桩崩溃）；
   5. clusterd 与 vw_homekit 必须链接 libsocket（支撑 127.0.0.1 lo0 通信与 CarPlay 私有链路网络服务）；
@@ -95,6 +95,7 @@ def parse_elf32(path):
     return {
         "e_type": e_type,
         "interp": interp,
+        "has_dynamic": bool(dyn_off and dyn_sz),
         "has_dt_hash": has_dt_hash,
         "has_gnu_hash": has_gnu_hash,
         "needed": needed,
@@ -128,17 +129,20 @@ def check_ad_hoc_files(paths, allow_no_gnu_hash=False):
             errors.append(f"{p}: {exc}")
             continue
         is_exe = info["e_type"] == 2  # ET_EXEC
-        if is_exe and info["interp"] != "/usr/lib/ldqnx.so.2":
-            errors.append(f"{p}: bad PT_INTERP={info['interp']!r} (expected '/usr/lib/ldqnx.so.2')")
-        if not info["has_dt_hash"]:
-            errors.append(f"{p}: missing DT_HASH (required by QNX loader)")
-        if not allow_no_gnu_hash and not info["has_gnu_hash"]:
-            errors.append(f"{p}: missing DT_GNU_HASH (must link with GNU arm-linux-gnueabi-ld --hash-style=both)")
+        is_static = is_exe and not info["has_dynamic"] and info["interp"] is None
+        if not is_static:
+            if is_exe and info["interp"] != "/usr/lib/ldqnx.so.2":
+                errors.append(f"{p}: bad PT_INTERP={info['interp']!r} (expected '/usr/lib/ldqnx.so.2')")
+            if not info["has_dt_hash"]:
+                errors.append(f"{p}: missing DT_HASH (required by QNX loader)")
+            if not allow_no_gnu_hash and not info["has_gnu_hash"]:
+                errors.append(f"{p}: missing DT_GNU_HASH (must link with GNU arm-linux-gnueabi-ld --hash-style=both)")
         bad_syms = [s for s in info["undef"] if s in QNX_MISSING_UNDEF_SYMS]
         if bad_syms:
             errors.append(f"{p}: forbidden QNX-missing undefined symbols (include aeabi_shim.h): {bad_syms[:8]}")
+        interp_label = "static" if is_static else (info["interp"] or "shared")
         print(
-            f"  OK {label:22s} {info['size']:9d} B  interp={info['interp'] or 'shared':19s}  needed={','.join(info['needed'])}"
+            f"  OK {label:22s} {info['size']:9d} B  interp={interp_label:19s}  needed={','.join(info['needed'])}"
         )
     if errors:
         print("QNX ABI CHECK FAILED:")

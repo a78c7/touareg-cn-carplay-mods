@@ -301,16 +301,27 @@ def check_qnx_lines(path: str, lines_with_no, is_update_script: bool = False):
                     f"{path}:{lineno}: 车机端 `grep` 不支持 BRE `\\|`（请改用 `grep -E` 或 `awk`）: {seg_s}"
                 )
 
-            # 4) /tmp (RAMFS) 禁止 mv / ln / mkdir
-            m_tmp_op = re.match(r"^(mv|ln|mkdir)\s+(.+)$", scan_seg.strip())
-            if m_tmp_op:
-                op = m_tmp_op.group(1)
-                args_str = m_tmp_op.group(2)
-                # 检查参数里是否出现 /tmp/... 路径
-                if re.search(r"(?:^|\s)[\"']?/tmp(?:/|\b)", args_str):
-                    errors.append(
-                        f"{path}:{lineno}: 车机 `/tmp` (/dev/shmem RAMFS) 不支持 `{op}`（禁 rename/link/建子目录）: {seg_s}"
+            # 4) /tmp (RAMFS) 禁止 mv / ln / mkdir（覆盖首 token 以及 if/then/else/do/!/VAR=.../{/(/$( 后的命令位）
+            if not re.match(r"^(?:grep|case)\b", scan_seg.strip()):
+                for m_tmp_op in re.finditer(r"(?:^|[\s(`{$!])(?P<op>mv|ln|mkdir)(?=\s)", scan_seg):
+                    op_start = m_tmp_op.start("op")
+                    prefix = scan_seg[:op_start].rstrip()
+                    is_cmd_pos = (
+                        prefix == ""
+                        or prefix.endswith(("$(", "`", "(", "{", "then", "do", "else", "!"))
+                        or bool(re.search(r"(?:^|\s)(?:if|elif|while|until|then|do|else|exec|sudo|time)$", prefix))
+                        or bool(re.match(r"^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]*\s*)+$", prefix))
                     )
+                    if not is_cmd_pos:
+                        continue
+                    op = m_tmp_op.group("op")
+                    args_str = re.split(r"[)`}]", scan_seg[m_tmp_op.end("op") :], maxsplit=1)[0]
+                    # 检查参数里是否出现 /tmp/... 路径
+                    if re.search(r"(?:^|\s)[\"']?/tmp(?:/|\b)", args_str):
+                        errors.append(
+                            f"{path}:{lineno}: 车机 `/tmp` (/dev/shmem RAMFS) 不支持 `{op}`（禁 rename/link/建子目录）: {seg_s}"
+                        )
+                        break
 
         if is_fi and if_depth > 0:
             # 退出当前 if 作用域时回收对应 guard
@@ -548,8 +559,11 @@ def run_self_test() -> int:
             "grep 'foo\\|bar' /tmp/a.log\n"
             "mv /tmp/a /tmp/b\n"
             "mkdir /tmp/sub\n"
+            "if mv /tmp/x /tmp/y; then :; fi\n"
+            "FOO=1 mkdir -p /tmp/sub2\n"
+            "{ ln -s /mnt/app/a /tmp/link; }\n"
             "wc -l /tmp/a.log\n",
-            6,
+            9,
         ),
         (
             "good_qnx_clean",

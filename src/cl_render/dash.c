@@ -32,6 +32,7 @@
 #include <unistd.h>
 #include "dash_font.h"
 #include "touareg_state_shm.h"
+#include "nav_math.h"
 
 #define DASH_NAN(x) ((x) != (x))
 static inline float dash_nanf(void) { union { uint32_t u; float f; } v = { 0x7fc00000u }; return v.f; }
@@ -465,11 +466,21 @@ static void dash_parse(const char *line, dash_vals_t *o) {
                 r0 >= 0 && r0 <= 100 && r1 >= 0 && r1 <= 100) {
                 o->sh[0] = f0; o->sh[1] = f1; o->sh[2] = r0; o->sh[3] = r1;
             }
-            while (*s && *s != ' ') s++;
+            while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
             continue;
         }
-        double d = strtod(eq + 1, NULL);
-        if (d != d || d > 2000000000.0 || d < -2000000000.0) d = 0.0;
+        const char *valp = eq + 1;
+        if (*valp == '\0' || *valp == ' ' || *valp == '\t' || *valp == '\n' || *valp == '\r') {
+            while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
+            continue;
+        }
+        char *endp = NULL;
+        double d = strtod(valp, &endp);
+        if (endp == valp || !nav_isfinite_d(d) || d > 2000000000.0 || d < -2000000000.0 ||
+            (*endp != '\0' && *endp != ' ' && *endp != '\n' && *endp != '\r' && *endp != '\t')) {
+            while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
+            continue;
+        }
         int di = dash_round(d);
         if      (!strcmp(key, "n"))     o->n = (long)d;
         else if (!strcmp(key, "p"))     o->p = (float)d;
@@ -546,7 +557,7 @@ static void dash_parse(const char *line, dash_vals_t *o) {
                 else if (!strcmp(key, BK[m][4])) o->btime[m] = di;
             }
         }
-        while (*s && *s != ' ') s++;
+        while (*s && *s != ' ' && *s != '\n' && *s != '\r') s++;
     }
 }
 
@@ -582,8 +593,9 @@ static void dash_fill_bg(void) {
             int cy = y < R ? R : (y >= H - R ? H - R - 1 : y);
             if (cx != x || cy != y) {
                 float dx = (float)(x - cx), dy = (float)(y - cy);
-                cov = (float)R + 0.5f - sqrtf(dx * dx + dy * dy);
-                if (cov < 0) cov = 0; if (cov > 1) cov = 1;
+                cov = (float)R + 0.5f - nav_sqrtf(dx * dx + dy * dy);
+                if (cov < 0) cov = 0;
+                if (cov > 1) cov = 1;
             }
             int a = (int)(g_dash_conf.alpha * cov + 0.5f);
             g_dash_px[y * W + x] = (a > 0) ? dash_px(14, 18, 24, a) : 0u;
@@ -725,6 +737,25 @@ static void dash_draw_range_bar(int x0, int y0, int w, int h, float frac, int ha
     }
 }
 
+/* 统一转向角极性（实车左正右负：左打 str>0 进度条向左滑，右打 str<0 向右滑） */
+static inline float dash_steer_bar_norm(int str) {
+    return (str == -999) ? 0.0f : (-(float)str / 450.0f);
+}
+
+/* 四轮胎压异常判定：任一有效单轮 <1.95 bar 或网关报胎压告警位即判异常并输出最低胎压 */
+static inline int dash_tires_is_low(const dash_vals_t *v, float *min_out) {
+    float tps[4] = { v->tpfl, v->tpfr, v->tprl, v->tprr };
+    float mn = dash_nanf();
+    int any = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!DASH_NAN(tps[i])) {
+            if (!any || tps[i] < mn) { mn = tps[i]; any = 1; }
+        }
+    }
+    if (min_out) *min_out = mn;
+    return (v->tpst != 0) || (any && mn < 1.95f);
+}
+
 static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int w, int h) {
     int ar = g_dash_conf.acc_r, ag = g_dash_conf.acc_g, ab = g_dash_conf.acc_b;
     switch (it) {
@@ -747,7 +778,7 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
         /* 城市轻油门非线性观感曲线（x^0.75 = sqrt(x)*sqrt(sqrt(x))），数字仍显示真实油门百分比 */
         float rf = (v->ped > 0) ? ((float)v->ped / 100.0f) : 0.0f;
         if (rf > 1.0f) rf = 1.0f;
-        float f = (rf > 0.0f) ? (sqrtf(rf) * sqrtf(sqrtf(rf))) : 0.0f;
+        float f = (rf > 0.0f) ? (nav_sqrtf(rf) * nav_sqrtf(nav_sqrtf(rf))) : 0.0f;
         dash_draw_seg_bar(x0, y0, w, h, f, 18, 2, ar, ag, ab);
         break;
     }
@@ -758,7 +789,7 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
     }
     case IT_G: {
         int ok = !DASH_NAN(v->gx) && !DASH_NAN(v->gy);
-        float gt = ok ? sqrtf(v->gx * v->gx + v->gy * v->gy) : 0.0f;
+        float gt = ok ? nav_sqrtf(v->gx * v->gx + v->gy * v->gy) : 0.0f;
         float sg = (ok && v->gx < -0.02f) ? -gt : gt;
         dash_draw_bipolar_bar(x0, y0, w, h, sg / 0.85f, ok);
         break;
@@ -772,7 +803,7 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
         break;
     }
     case IT_STEER:
-        dash_draw_bipolar_bar(x0, y0, w, h, (v->str == -999) ? 0.0f : ((float)v->str / 450.0f), v->str != -999);
+        dash_draw_bipolar_bar(x0, y0, w, h, dash_steer_bar_norm(v->str), v->str != -999);
         break;
     case IT_PITCH:
         dash_draw_bipolar_bar(x0, y0, w, h, DASH_NAN(v->pitch) ? 0.0f : (v->pitch / 25.0f), !DASH_NAN(v->pitch));
@@ -821,22 +852,24 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
     }
     case IT_FUEL: {
         int ok = (v->tank != -999);
-        int r = (ok && v->tank <= 15) ? 255 : 64;
-        int g = (ok && v->tank <= 15) ? 128 : 208;
-        int b = (ok && v->tank <= 15) ? 56  : 255;
-        dash_draw_range_bar(x0, y0, w, h, ok ? ((float)v->tank / 100.0f) : 0.0f, ok, 0.15f, 0.0f, r, g, b);
+        int pct = ok ? (v->tank < 0 ? 0 : (v->tank > 100 ? 100 : v->tank)) : 0;
+        int r = (ok && pct <= 15) ? 255 : 64;
+        int g = (ok && pct <= 15) ? 128 : 208;
+        int b = (ok && pct <= 15) ? 56  : 255;
+        dash_draw_range_bar(x0, y0, w, h, ok ? ((float)pct / 100.0f) : 0.0f, ok, 0.15f, 0.0f, r, g, b);
         break;
     }
     case IT_TIRES: case IT_TPFL: case IT_TPFR: case IT_TPRL: case IT_TPRR: {
         float p = dash_nanf();
-        int warn = 0;
-        if (it == IT_TPFL)      { p = v->tpfl; warn = v->tpst & 1; }
-        else if (it == IT_TPFR) { p = v->tpfr; warn = v->tpst & 2; }
-        else if (it == IT_TPRL) { p = v->tprl; warn = v->tpst & 4; }
-        else if (it == IT_TPRR) { p = v->tprr; warn = v->tpst & 8; }
+        int low = 0;
+        if (it == IT_TPFL)      { p = v->tpfl; low = ((v->tpst & 1) != 0) || (!DASH_NAN(p) && p < 1.95f); }
+        else if (it == IT_TPFR) { p = v->tpfr; low = ((v->tpst & 2) != 0) || (!DASH_NAN(p) && p < 1.95f); }
+        else if (it == IT_TPRL) { p = v->tprl; low = ((v->tpst & 4) != 0) || (!DASH_NAN(p) && p < 1.95f); }
+        else if (it == IT_TPRR) { p = v->tprr; low = ((v->tpst & 8) != 0) || (!DASH_NAN(p) && p < 1.95f); }
         else {
-            warn = v->tpst;
-            /* 修复漏判右前/右后胎压：四轮取有效前后轴均值，任一侧有效即可正确出条 */
+            float mn = dash_nanf();
+            low = dash_tires_is_low(v, &mn);
+            /* 四轮取有效前后轴均值，按四轮最低胎压判红；任一轮低压时进度条按最低胎压落入红区告警 */
             float f = (!DASH_NAN(v->tpfl) && !DASH_NAN(v->tpfr)) ? 0.5f * (v->tpfl + v->tpfr)
                       : (!DASH_NAN(v->tpfl) ? v->tpfl : v->tpfr);
             float r = (!DASH_NAN(v->tprl) && !DASH_NAN(v->tprr)) ? 0.5f * (v->tprl + v->tprr)
@@ -844,9 +877,9 @@ static void dash_draw_row_bar(int it, const dash_vals_t *v, int x0, int y0, int 
             if (!DASH_NAN(f) && !DASH_NAN(r)) p = 0.5f * (f + r);
             else if (!DASH_NAN(f)) p = f;
             else p = r;
+            if (low && !DASH_NAN(mn)) p = mn;
         }
         int ok = !DASH_NAN(p);
-        int low = warn || (ok && p < 1.95f);
         /* 1.5..3.4 bar 视区：低红警 <1.95 bar，高红刻度放宽至 3.1 bar 避免满载冷胎压 2.8~3.0 bar 及热胎误显红区 */
         dash_draw_range_bar(x0, y0, w, h, ok ? ((p - 1.5f) / 1.9f) : 0.0f, ok,
                             (2.1f - 1.5f) / 1.9f, (3.1f - 1.5f) / 1.9f,
@@ -923,7 +956,7 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
     case IT_TORQUE:  I(v->tq == -999, "%d", v->tq); break;
     case IT_G:
         if (DASH_NAN(v->gx) || DASH_NAN(v->gy)) snprintf(o, 32, "-");
-        else dash_fmt_g(o, sqrtf(v->gx * v->gx + v->gy * v->gy), 1, v->gx);
+        else dash_fmt_g(o, nav_sqrtf(v->gx * v->gx + v->gy * v->gy), 1, v->gx);
         break;
     case IT_GLONG:   if (DASH_NAN(v->gx)) snprintf(o, 32, "-"); else dash_fmt_g(o, v->gx, 0, 0); break;
     case IT_GLAT:    if (DASH_NAN(v->gy)) snprintf(o, 32, "-"); else dash_fmt_g(o, g_dash_conf.lat_flip ? -v->gy : v->gy, 0, 0); break;
@@ -937,11 +970,14 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
     case IT_OIL:     I(v->oil == -999, "%d", v->oil); break;
     case IT_COOLANT: I(v->cool == -999, "%d", v->cool); break;
     case IT_OUTSIDE: I(v->out == -999, "%d", v->out); break;
-    case IT_CONS:    I(DASH_NAN(v->cv) || v->cv > 999, "%.1f", v->cv); *unit = dash_cons_unit(v->cu); break;
+    case IT_CONS:    I(DASH_NAN(v->cv) || v->cv < 0.0f || v->cv >= 1000.0f, "%.1f", v->cv); *unit = dash_cons_unit(v->cu); break;
     case IT_FUEL:
         if (v->tank == -999) snprintf(o, 32, "-");
-        else if (g_dash_conf.tank_l > 0) snprintf(o, 32, "%d", (v->tank * g_dash_conf.tank_l + 50) / 100);
-        else { snprintf(o, 32, "%d", v->tank); *unit = "%"; }
+        else {
+            int pct = v->tank < 0 ? 0 : (v->tank > 100 ? 100 : v->tank);
+            if (g_dash_conf.tank_l > 0) snprintf(o, 32, "%d", (pct * g_dash_conf.tank_l + 50) / 100);
+            else { snprintf(o, 32, "%d", pct); *unit = "%"; }
+        }
         break;
     case IT_RANGE:   I(v->rng == -999, "%d", v->rng); break;
     case IT_T100:
@@ -959,16 +995,17 @@ static void dash_item_value(int it, const dash_vals_t *v, char *o, const char **
     case IT_TIRES:
         if (DASH_NAN(v->tpfl) && DASH_NAN(v->tpfr) && DASH_NAN(v->tprl) && DASH_NAN(v->tprr)) snprintf(o, 32, "-");
         else {
+            int warn = dash_tires_is_low(v, NULL);
             float f = (!DASH_NAN(v->tpfl) && !DASH_NAN(v->tpfr)) ? 0.5f * (v->tpfl + v->tpfr) : (!DASH_NAN(v->tpfl) ? v->tpfl : v->tpfr);
             float r = (!DASH_NAN(v->tprl) && !DASH_NAN(v->tprr)) ? 0.5f * (v->tprl + v->tprr) : (!DASH_NAN(v->tprl) ? v->tprl : v->tprr);
-            if (DASH_NAN(f) || DASH_NAN(r)) snprintf(o, 32, "%.1f", DASH_NAN(f) ? r : f);
-            else snprintf(o, 32, "%.1f·%.1f", f, r);
+            if (DASH_NAN(f) || DASH_NAN(r)) snprintf(o, 32, "%.1f%s", DASH_NAN(f) ? r : f, warn ? "!" : "");
+            else snprintf(o, 32, "%.1f·%.1f%s", f, r, warn ? "!" : "");
         }
         break;
-    case IT_TPFL:    I(DASH_NAN(v->tpfl), "%.1f%s", v->tpfl, (v->tpst & 1) ? "!" : ""); break;
-    case IT_TPFR:    I(DASH_NAN(v->tpfr), "%.1f%s", v->tpfr, (v->tpst & 2) ? "!" : ""); break;
-    case IT_TPRL:    I(DASH_NAN(v->tprl), "%.1f%s", v->tprl, (v->tpst & 4) ? "!" : ""); break;
-    case IT_TPRR:    I(DASH_NAN(v->tprr), "%.1f%s", v->tprr, (v->tpst & 8) ? "!" : ""); break;
+    case IT_TPFL:    I(DASH_NAN(v->tpfl), "%.1f%s", v->tpfl, ((v->tpst & 1) || v->tpfl < 1.95f) ? "!" : ""); break;
+    case IT_TPFR:    I(DASH_NAN(v->tpfr), "%.1f%s", v->tpfr, ((v->tpst & 2) || v->tpfr < 1.95f) ? "!" : ""); break;
+    case IT_TPRL:    I(DASH_NAN(v->tprl), "%.1f%s", v->tprl, ((v->tpst & 4) || v->tprl < 1.95f) ? "!" : ""); break;
+    case IT_TPRR:    I(DASH_NAN(v->tprr), "%.1f%s", v->tprr, ((v->tpst & 8) || v->tprr < 1.95f) ? "!" : ""); break;
     case IT_PITCH:     I(DASH_NAN(v->pitch), "%+.1f", v->pitch); break;
     case IT_ROLL:      I(DASH_NAN(v->roll), "%+.1f", v->roll); break;
     case IT_ALT:       I(v->alt == -999, "%d", v->alt); break;
@@ -1155,6 +1192,7 @@ static inline uint64_t dash_elapsed_ms(uint64_t now_ms, uint64_t prev_ms) {
     return (now_ms >= prev_ms) ? (now_ms - prev_ms) : 0ULL;
 }
 
+#ifndef DASH_TEST_CORE_ONLY
 /* 优先无锁 Seqlock 读取 /touareg_dash_shm，未挂载或未就绪时回退读 /tmp/dash.state */
 static int dash_read_raw_line(uint64_t now_ms, char *out, size_t cap) {
     if (!g_dash_shm && (g_dash_shm_try_ms == 0ULL || dash_elapsed_ms(now_ms, g_dash_shm_try_ms) >= 2000ULL)) {
@@ -1285,3 +1323,4 @@ static int dash_poll(uint64_t caller_ms) {
     if (want != g_dash_have) { g_dash_have = want; changed = 1; }
     return changed;
 }
+#endif /* !DASH_TEST_CORE_ONLY */
