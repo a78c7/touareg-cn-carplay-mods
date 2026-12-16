@@ -2,13 +2,16 @@
 # -*- coding: utf-8 -*-
 """
 自动生成途锐 8080 手机一键在线升级所需的双通道版本清单（ota_channels.json）
-与手机通用下载单页（index.html），并可选推送至独立孤儿分支 ota-channels（GitHub + CNB）。
+与手机通用下载单页（index.html），并以两提交结构推送至独立孤儿分支 ota-channels（GitHub + CNB）。
 
 设计原则：
   1. 零额外服务器：清单与单页托管于独立孤儿分支 ota-channels，不污染 main 提交历史；
-  2. GitHub 优先 + CNB 国内兜底：每个通道均同时提供 GitHub Release 直链与 CNB 国内免梯子直链；
-  3. 正式版 / 测试版安全分流：仅当存在比最新正式版更新的预发布版时，beta.has_newer 才为 true；
-     否则 beta 自动安全回落指向最新正式版，避免车友误点测试版反而降级到旧版本。
+  2. 两提交不可变载荷 + 全浏览器源 CORS 强校验：Commit #1 仅提交验签后的 *.tar 并记录
+     assets_commit，Commit #2 写入含 assets_commit 的清单与单页；推送后主动刷新 jsDelivr
+     缓存，并校验 Fastly / Gcore / CDN、GitHub Raw / API 全浏览器源均满足 HTTP 200、
+     零重定向、ACAO=*、非 same-origin CORP 与 SHA-256 一致；CNB 保留为手动下载与快捷指令源；
+  3. 正式版 / 测试版安全分流与 v25.4 向后兼容：保持 schema=2 与原 4 个 URL 字段不变；
+     仅当存在比最新正式版更新的预发布版时 beta.has_newer 为 true，否则安全回落最新正式版。
 """
 
 import argparse
@@ -23,11 +26,21 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 import urllib.request
 
 DEFAULT_REPO = "a78c7/touareg-cn-carplay-mods"
 DEFAULT_BRANCH = "ota-channels"
+BROWSER_ORIGIN = "http://touareg.local:8080"
+JSDELIVR_HOSTS = ("fastly.jsdelivr.net", "gcore.jsdelivr.net", "cdn.jsdelivr.net")
+PURGE_PATHS = (
+    f"/gh/{DEFAULT_REPO}@{DEFAULT_BRANCH}/ota_channels.json",
+    f"/gh/{DEFAULT_REPO}@{DEFAULT_BRANCH}/index.html",
+    f"/gh/{DEFAULT_REPO}@main/tools/VERSION",
+)
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 BASE = ["cl_render", "clusterd", "cl_probe.so", "touareg_netd", "VWClusterNav_v6.jar", "VWPopupFilter.jar"]
 VOICE = ["VWVoiceClimate.jar", "vw_homekit"]
 MAX_SIZE = 6 * 1024 * 1024
@@ -264,9 +277,11 @@ def render_mobile_html(data):
         links = []
         for p in [c, c["plus"]]:
             if p:
-                links.append(f'<p>{html.escape(p["components"])} · {p["size_mb"]}<br>'
-                             f'<a href="{p["github_url"]}">GitHub 下载</a>'
-                             f'<a href="{p["cnb_url"]}">CNB 备用下载</a></p>')
+                gh_href = html.escape(p["github_url"], quote=True)
+                cnb_href = html.escape(p["cnb_url"], quote=True)
+                links.append(f'<p>{html.escape(p["components"])} · {html.escape(p["size_mb"])}<br>'
+                             f'<a href="{gh_href}">GitHub 下载</a>'
+                             f'<a href="{cnb_href}">CNB 手动下载</a></p>')
         cards.append(f'<section><h2>{html.escape(c["channel_label"])}</h2>'
                      f'<pre>{html.escape(c["summary"])}</pre>{"".join(links)}</section>')
     return """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -276,8 +291,20 @@ def render_mobile_html(data):
 section{border-top:1px solid #ced8e2}pre{white-space:pre-wrap;font:inherit}a{display:inline-block;
 color:#0857a7;padding:10px 1em 10px 0}h1{font-size:1.55em}h2{font-size:1.2em}</style>
 <h1>途锐无线升级</h1><p>请停车挂 P 挡。只更新已安装的功能。首次安装或增删功能请用完整 U 盘包。</p>
+<p>新版控制台「设置 → 软件更新」优先通过 jsDelivr 国内可直连节点（Fastly / Gcore / CDN）自动下载并校验升级包，并以 GitHub 兜底；CNB 因浏览器跨域策略限制，供本页或控制台外链手动点击下载后再手动上传。</p>
 <p>旧版控制台先手动上传不含控车的兼容包。含控车的升级包只适用于支持新版升级且已完整安装 Siri 和家庭控车的车辆。请优先让控制台选择。</p>
 """ + "".join(cards) + "</html>\n"
+
+
+def iter_unique_packages(data):
+    seen = set()
+    for key in ("stable", "beta"):
+        ch = data[key]
+        for meta in (ch, ch.get("plus")):
+            if not meta or meta["asset_name"] in seen:
+                continue
+            seen.add(meta["asset_name"])
+            yield ch["version"], meta
 
 
 def prepare(data, directory):
@@ -295,12 +322,51 @@ def prepare(data, directory):
             verify_package(meta, ch["version"], blob)
             (directory / meta["asset_name"]).write_bytes(blob)
             seen[meta["asset_name"]] = meta.get("github_release_cors", False)
-    (directory / "ota_channels.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    (directory / "index.html").write_text(render_mobile_html(data))
+    (directory / "ota_channels.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (directory / "index.html").write_text(render_mobile_html(data), encoding="utf-8")
 
 
-def publish(directory, sync_cnb):
+def stage_ota_branch(data, directory):
+    """Build a 2-commit orphan ota-channels branch so tarballs have an immutable commit SHA."""
+    tar_names = sorted(meta["asset_name"] for _, meta in iter_unique_packages(data))
+    if not tar_names:
+        raise ValueError("no OTA tarballs to commit")
+    for name in tar_names:
+        if not (directory / name).is_file():
+            raise ValueError(f"missing prepared OTA tarball: {name}")
+
+    def git(*args, **kwargs):
+        return subprocess.run(["git", *args], cwd=directory, check=True, **kwargs)
+
+    git_author = [
+        "-c", "user.name=github-actions[bot]",
+        "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "-c", "commit.gpgsign=false",
+    ]
+    git("init", "-b", DEFAULT_BRANCH)
+    # Commit #1: immutable tarball snapshot only -> gives assets_commit SHA.
+    git("add", "--force", "--", *tar_names)
+    git(*git_author, "commit", "-m", "Stage verified OTA packages")
+    assets_commit = git("rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
+    if not COMMIT_SHA.fullmatch(assets_commit):
+        raise ValueError(f"invalid assets_commit SHA: {assets_commit!r}")
+
+    # Commit #2: keep tarballs in tree for v25.4/shortcut compatibility and add manifest + mobile page.
+    data["assets_commit"] = assets_commit
+    manifest_bytes = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    (directory / "ota_channels.json").write_bytes(manifest_bytes)
+    (directory / "index.html").write_text(render_mobile_html(data), encoding="utf-8")
+    git("add", "--force", "--", "ota_channels.json", "index.html")
+    git(*git_author, "commit", "-m", "Refresh verified OTA packages and channel manifest")
+    return assets_commit, manifest_bytes
+
+
+def publish(directory, sync_cnb, data=None):
     # Only the dedicated branch in this temporary checkout can be updated.
+    if data is None:
+        data = json.loads((directory / "ota_channels.json").read_text(encoding="utf-8"))
+    assets_commit, manifest_bytes = stage_ota_branch(data, directory)
+
     targets = [("github.com", "x-access-token", os.environ["GH_TOKEN"])]
     if sync_cnb and os.environ.get("CNB_TOKEN"):
         targets.append(("cnb.cool", "cnb", os.environ["CNB_TOKEN"]))
@@ -308,17 +374,169 @@ def publish(directory, sync_cnb):
     def git(*args, **kwargs):
         subprocess.run(["git", *args], cwd=directory, check=True, **kwargs)
 
-    git("init", "-b", DEFAULT_BRANCH)
-    git("add", "--force", "index.html", "ota_channels.json", "*.tar")
-    git("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "commit", "-m", "Refresh verified OTA packages and channel manifest")
     ask = directory / ".git" / "askpass.sh"
-    ask.write_text('#!/bin/sh\ncase "$1" in *Username*) echo "$OTA_USER";; *) echo "$OTA_TOKEN";; esac\n')
+    ask.write_text('#!/bin/sh\ncase "$1" in *Username*) echo "$OTA_USER";; *) echo "$OTA_TOKEN";; esac\n', encoding="utf-8")
     ask.chmod(0o700)
     for host, user, token in targets:
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS=str(ask), OTA_USER=user, OTA_TOKEN=token)
         git("-c", "credential.helper=", "push", "--force",
             f"https://{host}/{DEFAULT_REPO}.git", f"HEAD:refs/heads/{DEFAULT_BRANCH}", env=env)
+    return assets_commit, manifest_bytes
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """Match web_ui.html fetch(..., {redirect: 'error'}): reject any 3xx redirect."""
+    def _reject(self, req, fp, code, msg, headers):
+        loc = headers.get("Location", "")
+        raise ValueError(f"unexpected redirect ({code}) for {req.full_url}" + (f" -> {loc}" if loc else ""))
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _reject
+
+
+def _header_value(headers, name):
+    if hasattr(headers, "get"):
+        val = headers.get(name)
+        if val is not None:
+            return str(val).strip()
+    target = name.lower()
+    items = headers.items() if hasattr(headers, "items") else []
+    for k, v in items:
+        if str(k).lower() == target:
+            return str(v).strip()
+    return ""
+
+
+def check_browser_cors(url, status, headers):
+    """Enforce anonymous browser CORS/CORP contract matching web_ui.html."""
+    if status != 200:
+        raise ValueError(f"expected HTTP 200 from {url}, got {status}")
+    acao = _header_value(headers, "Access-Control-Allow-Origin")
+    if acao != "*":
+        raise ValueError(f"browser CORS rejected for {url}: Access-Control-Allow-Origin={acao!r}")
+    corp = _header_value(headers, "Cross-Origin-Resource-Policy").lower()
+    if corp and corp != "cross-origin":
+        raise ValueError(f"browser CORP rejected for {url}: Cross-Origin-Resource-Policy={corp!r}")
+
+
+def purge_jsdelivr(paths=PURGE_PATHS, retries=3, retry_delay=3.0, sleep=time.sleep, opener=None):
+    """Actively purge dynamic jsDelivr branch URLs across both Cloudflare (CF) and Fastly (FY)."""
+    client = opener or urllib.request.build_opener(NoRedirects())
+    for path in paths:
+        url = f"https://purge.jsdelivr.net{path}"
+        last_err = None
+        for attempt in range(retries + 1):
+            try:
+                req = urllib.request.Request(url, headers={
+                    "Accept": "application/json",
+                    "User-Agent": "touareg-ota-channels/1.0",
+                })
+                with client.open(req, timeout=30) as resp:
+                    status = getattr(resp, "status", resp.getcode())
+                    if status != 200:
+                        raise ValueError(f"purge HTTP {status}")
+                    payload = json.loads(resp.read(65536).decode("utf-8"))
+                entry = (payload.get("paths") or {}).get(path) if isinstance(payload, dict) else None
+                providers = entry.get("providers") if isinstance(entry, dict) else None
+                if (isinstance(payload, dict) and payload.get("status") == "finished"
+                        and isinstance(providers, dict)
+                        and providers.get("CF") is True and providers.get("FY") is True):
+                    last_err = None
+                    break
+                raise ValueError(f"incomplete purge response: {payload!r}")
+            except Exception as exc:
+                last_err = exc
+                if attempt < retries:
+                    sleep(retry_delay * (attempt + 1))
+        if last_err is not None:
+            raise RuntimeError(f"jsDelivr purge failed for {path}: {last_err}") from last_err
+
+
+def _fetch_browser_url(url, *, extra_headers=None, max_bytes=MAX_SIZE, fallback_token="", opener=None):
+    client = opener or urllib.request.build_opener(NoRedirects())
+
+    def do_get(use_token=False):
+        headers = {
+            "Origin": BROWSER_ORIGIN,
+            "User-Agent": "touareg-ota-channels/1.0",
+            "Cache-Control": "no-cache",
+        }
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(url, headers=headers)
+        if use_token:
+            req.add_unredirected_header("Authorization", f"Bearer {fallback_token}")
+        with client.open(req, timeout=60) as resp:
+            status = getattr(resp, "status", resp.getcode())
+            final_url = resp.geturl() if hasattr(resp, "geturl") else url
+            if final_url != url:
+                raise ValueError(f"unexpected redirect for {url} -> {final_url}")
+            check_browser_cors(url, status, resp.headers)
+            return resp.read(max_bytes + 1)
+
+    try:
+        return do_get(use_token=False)
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        if code in (403, 429) and fallback_token and urlparse(url).netloc == "api.github.com":
+            return do_get(use_token=True)
+        raise
+
+
+def verify_browser_mirrors(data, assets_commit, manifest_bytes, token="", retries=3, retry_delay=3.0,
+                           sleep=time.sleep, opener=None):
+    """Verify every browser-facing OTA origin for HTTP 200, no redirect, CORS/CORP, and exact SHA-256."""
+    if not COMMIT_SHA.fullmatch(assets_commit):
+        raise ValueError(f"invalid assets_commit SHA: {assets_commit!r}")
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest_size = len(manifest_bytes)
+    packages = [meta for _, meta in iter_unique_packages(data)]
+
+    checks = []
+    for host in JSDELIVR_HOSTS:
+        checks.append((f"https://{host}/gh/{DEFAULT_REPO}@{DEFAULT_BRANCH}/ota_channels.json",
+                       manifest_size, manifest_sha, None, ""))
+        for meta in packages:
+            checks.append((f"https://{host}/gh/{DEFAULT_REPO}@{assets_commit}/{meta['asset_name']}",
+                           meta["size_bytes"], meta["sha256"], None, ""))
+
+    checks.append((f"https://raw.githubusercontent.com/{DEFAULT_REPO}/{DEFAULT_BRANCH}/ota_channels.json",
+                   manifest_size, manifest_sha, None, ""))
+    for meta in packages:
+        checks.append((f"https://raw.githubusercontent.com/{DEFAULT_REPO}/{assets_commit}/{meta['asset_name']}",
+                       meta["size_bytes"], meta["sha256"], None, ""))
+
+    api_headers = {"Accept": "application/vnd.github.raw+json"}
+    checks.append((f"https://api.github.com/repos/{DEFAULT_REPO}/contents/ota_channels.json?ref={DEFAULT_BRANCH}",
+                   manifest_size, manifest_sha, api_headers, token))
+    for meta in packages:
+        checks.append((f"https://api.github.com/repos/{DEFAULT_REPO}/contents/{meta['asset_name']}?ref={assets_commit}",
+                       meta["size_bytes"], meta["sha256"], api_headers, token))
+
+    for url, expect_size, expect_sha, extra_headers, fallback_token in checks:
+        last_err = None
+        for attempt in range(retries + 1):
+            try:
+                body = _fetch_browser_url(
+                    url,
+                    extra_headers=extra_headers,
+                    max_bytes=expect_size,
+                    fallback_token=fallback_token,
+                    opener=opener,
+                )
+                if len(body) != expect_size:
+                    raise ValueError(f"size mismatch for {url}: got {len(body)}, expected {expect_size}")
+                got_sha = hashlib.sha256(body).hexdigest()
+                if got_sha != expect_sha:
+                    raise ValueError(f"SHA-256 mismatch for {url}: got {got_sha}, expected {expect_sha}")
+                last_err = None
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt < retries:
+                    sleep(retry_delay * (attempt + 1))
+        if last_err is not None:
+            raise RuntimeError(f"browser mirror verification failed for {url}: {last_err}") from last_err
 
 
 def main():
@@ -330,15 +548,19 @@ def main():
     if args.from_json:
         if args.push_branch or args.sync_cnb:
             parser.error("local previews cannot be published")
-        print(json.dumps(compute_channels(json.loads(args.from_json.read_text())), ensure_ascii=False, indent=2))
+        print(json.dumps(compute_channels(json.loads(args.from_json.read_text(encoding="utf-8"))),
+                         ensure_ascii=False, indent=2))
         return
     if not args.push_branch or os.environ.get("GITHUB_REPOSITORY") != DEFAULT_REPO:
         parser.error("publication requires the official workflow and dedicated branch")
     releases = fetch_github_releases(DEFAULT_REPO, os.environ["GH_TOKEN"])
     data = compute_channels(releases)
     with tempfile.TemporaryDirectory() as stage:
-        prepare(data, Path(stage))
-        publish(Path(stage), args.sync_cnb)
+        stage_dir = Path(stage)
+        prepare(data, stage_dir)
+        assets_commit, manifest_bytes = publish(stage_dir, args.sync_cnb, data=data)
+        purge_jsdelivr()
+        verify_browser_mirrors(data, assets_commit, manifest_bytes, token=os.environ.get("GH_TOKEN", ""))
 
 
 if __name__ == "__main__":

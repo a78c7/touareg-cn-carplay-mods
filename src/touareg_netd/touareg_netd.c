@@ -73,7 +73,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.4"
+#define NETD_VERSION "v25.4.1"
 #endif
 
 static int g_dry_test = 0;
@@ -824,8 +824,27 @@ static int driving_lock_state(void) {
     return (spd > 3.0) ? 1 : 0;
 }
 
+static const char *get_hmi_safe_mode_path(void) {
+    const char *p = getenv("NETD_HMI_SAFE_MODE_PATH");
+    return (p && p[0]) ? p : "/tmp/vw_hmi_safe_mode";
+}
+
+static const char *get_safe_cleared_path(void) {
+    const char *p = getenv("NETD_SAFE_CLEARED_PATH");
+    return (p && p[0]) ? p : "/tmp/vw_safe_mode_cleared";
+}
+
+/* HMI 插件在手动安全模式、连续崩溃自动熔断，或刚清除安全模式待重启期间不会启动，
+ * 此时无车速遥测；但只要读到任意正向车速（>0），下方逻辑仍严格拦截。 */
+static int hmi_safe_mode_active(void) {
+    return dir_file_exists(get_cluster_dir(), "safe_mode") ||
+           file_exists(get_hmi_safe_mode_path()) ||
+           file_exists(get_safe_cleared_path());
+}
+
 /* Standalone WiFi installs have no telemetry producer. Once installed,
- * neither a stale heartbeat nor a client confirmation can override signal loss. */
+ * neither a stale heartbeat nor a client confirmation can override signal loss,
+ * unless HMI telemetry is intentionally suppressed by safe mode / recovery state. */
 static int telemetry_expected(void) {
     char path[512];
     snprintf(path, sizeof(path), "%s/eso/hmi/lsd/jars/VWClusterNav_v6.jar", get_app_root());
@@ -842,7 +861,24 @@ static int settings_locked(void) {
 static int maintenance_allowed(int confirmed) {
     double speed;
     read_dash_state(&speed, NULL);
-    return speed == 0.0 || (speed < 0.0 && confirmed && !telemetry_expected());
+    return speed == 0.0 ||
+           (speed < 0.0 && confirmed && (!telemetry_expected() || hmi_safe_mode_active()));
+}
+
+static int rollback_allowed(int confirmed, const char *app_root) {
+    double speed;
+    read_dash_state(&speed, NULL);
+    return speed == 0.0 ||
+           (speed < 0.0 && confirmed &&
+            (!telemetry_expected() || hmi_safe_mode_active() || ota_pending(app_root)));
+}
+
+static int reboot_allowed(int confirmed, int restart_required) {
+    double speed;
+    read_dash_state(&speed, NULL);
+    return speed == 0.0 ||
+           (speed < 0.0 && confirmed &&
+            (!telemetry_expected() || hmi_safe_mode_active() || restart_required));
 }
 
 /* All shell invocations in touareg_netd use compile-time string literals only (no user input). */
@@ -2652,7 +2688,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
         "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"ssh_enabled\":%d,"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
-        "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d},"
+        "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d,\"cleared_await_reboot\":%d},"
         "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d,\"offroad_preview\":%d,\"offroad_shown\":%d},"
         "\"dash\":{\"items\":\"%s\",\"show\":%d,\"r_items\":\"%s\",\"r_show\":%d,\"bars\":%d,\"smooth\":%d,\"accent\":\"%s\","
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
@@ -2668,12 +2704,13 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
         dir_file_exists(cl_dir, "safe_mode"),
-        file_exists("/tmp/vw_hmi_safe_mode"),
+        file_exists(get_hmi_safe_mode_path()),
         file_exists("/tmp/vw_dio_safe_mode"),
         file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"),
         file_exists("/tmp/dash_overlay_fused"),
         file_exists("/tmp/offroad_fused"),
+        (tele.spd < 0.0 && file_exists(get_safe_cleared_path())) ? 1 : 0,
         file_exists("/tmp/v23_fallback_v22"),
         file_exists("/tmp/theme_live.js"),
         file_exists(CLUSTER_DIR "/themes_user/my_theme.js"),
@@ -3581,7 +3618,36 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
             return g_conn_keepalive;
         }
-        if (settings_locked()) {
+        /* 分层安全门：
+         *  - Tier 1（脱困开关：safe_mode / clear_safe_mode / temp_dev_on / temp_dev_off）：
+         *    仅在明确行车（speed > 3 km/h）时拦截，避免安全模式/遥测缺失造成 403 自锁死；
+         *  - Tier 2（高危维保：/api/ota/rollback 与 reboot_hu）：交由各自路由执行更严的零车速与停稳确认；
+         *  - Tier 3（普通设置）：维持原 settings_locked() 拦截。 */
+        int is_rescue_post = 0;
+        int is_maint_post = 0;
+        if (strcmp(target, "/api/ota/rollback") == 0) {
+            is_maint_post = 1;
+        } else if (strcmp(target, "/api/toggle") == 0) {
+            char tname[32];
+            form_get(body, "name", tname, sizeof(tname));
+            if (strcmp(tname, "safe_mode") == 0) is_rescue_post = 1;
+        } else if (strcmp(target, "/api/action") == 0) {
+            char tact[32];
+            form_get(body, "act", tact, sizeof(tact));
+            if (strcmp(tact, "clear_safe_mode") == 0 ||
+                strcmp(tact, "temp_dev_on") == 0 ||
+                strcmp(tact, "temp_dev_off") == 0) {
+                is_rescue_post = 1;
+            } else if (strcmp(tact, "reboot_hu") == 0) {
+                is_maint_post = 1;
+            }
+        }
+        if (is_rescue_post) {
+            if (driving_lock_state() > 0) {
+                send_json(cfd, 403, 0, "行驶中暂停修改安全与调试开关");
+                return g_conn_keepalive;
+            }
+        } else if (!is_maint_post && settings_locked()) {
             send_json(cfd, 403, 0, "车速未知或行驶中，暂停修改车机设置");
             return g_conn_keepalive;
         }
@@ -3628,6 +3694,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             int is_dash_overlay = (strcmp(name, "dash_overlay") == 0);
             int is_dash_overlay_native = (strcmp(name, "dash_overlay_native") == 0);
             int is_offroad_auto = (strcmp(name, "offroad_auto") == 0);
+            int is_safe_mode = (strcmp(name, "safe_mode") == 0);
+            int was_safe_mode = is_safe_mode &&
+                                (dir_file_exists(base_dir, "safe_mode") || file_exists(get_hmi_safe_mode_path()));
             int auto_enabled_v23 = 0;
             int auto_enabled_overlay = 0;
             mount_app_rw();
@@ -3689,6 +3758,18 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             } else if (ok && is_offroad_auto && want_on && !g_dry_test) {
                 unlink("/tmp/offroad_fused");
                 unlink("/tmp/offroad_dismiss");
+            } else if (ok && is_safe_mode) {
+                if (want_on) {
+                    if (!g_dry_test || getenv("NETD_SAFE_CLEARED_PATH") != NULL) {
+                        unlink(get_safe_cleared_path());
+                    }
+                } else if (was_safe_mode) {
+                    double spd;
+                    read_dash_state(&spd, NULL);
+                    if (spd < 0.0 && (!g_dry_test || getenv("NETD_SAFE_CLEARED_PATH") != NULL)) {
+                        (void)write_tmp_file_inplace(get_safe_cleared_path(), "1\n", 2, 0644);
+                    }
+                }
             }
             if (ok && is_v23_idle) {
                 const char *jb = want_on
@@ -3763,11 +3844,11 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             }
         } else if (strcmp(target, "/api/ota/rollback") == 0) {
             g_conn_keepalive = 0;
-            if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
+            const char *app_root = get_app_root();
+            if (!rollback_allowed(has_confirm_parked(req, hdr_end, body), app_root)) {
                 send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零后再回滚");
                 return 0;
             }
-            const char *app_root = get_app_root();
             char msg[256];
             mount_app_rw();
             int rc = ota_rollback_backup(app_root, msg, sizeof(msg));
@@ -3872,8 +3953,14 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 if (!g_dry_test) run_const_cmd("slay -f dio_manager >/dev/null 2>&1");
                 send_json(cfd, 200, 1, "已重启 CarPlay 进程，几秒后自动重连");
             } else if (strcmp(act, "clear_safe_mode") == 0) {
+                int was_safe = dir_file_exists(get_cluster_dir(), "safe_mode") ||
+                               file_exists(get_hmi_safe_mode_path());
+                char sm_path[384];
+                int sm_n = snprintf(sm_path, sizeof(sm_path), "%s/safe_mode", get_cluster_dir());
+                if (!g_dry_test || getenv("NETD_HMI_SAFE_MODE_PATH") != NULL) {
+                    unlink(get_hmi_safe_mode_path());
+                }
                 if (!g_dry_test) {
-                    unlink("/tmp/vw_hmi_safe_mode");
                     unlink("/tmp/vw_dio_safe_mode");
                     unlink("/tmp/vw_cluster_safe_mode");
                     unlink("/tmp/cl_render_fused");
@@ -3882,12 +3969,21 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     unlink("/tmp/v23_fallback_v22");
                     unlink("/tmp/v23_theme_loading");
                     mount_app_rw();
-                    unlink(CLUSTER_DIR "/safe_mode");
+                    if (sm_n > 0 && (size_t)sm_n < sizeof(sm_path)) unlink(sm_path);
                     run_const_cmd("PATH=/mnt/app/armle/bin:$PATH; [ -d " CLUSTER_DIR " ] && ls /mnt/crashlogs/java/* 2>/dev/null | awk 'END{print NR+0}' > " CLUSTER_DIR "/j9_base_crashes");
                     run_const_cmd("PATH=/mnt/app/armle/bin:$PATH; [ -d " CLUSTER_DIR " ] && ls /mnt/crashlogs/core/dio_manager*.core.gz 2>/dev/null | awk 'END{print NR+0}' > " CLUSTER_DIR "/dio_base_cores");
                     run_const_cmd("PATH=/mnt/app/armle/bin:$PATH; [ -d " CLUSTER_DIR " ] && ls /mnt/crashlogs/core/cl_render*.core.gz /mnt/crashlogs/core/clusterd*.core.gz 2>/dev/null | awk 'END{print NR+0}' > " CLUSTER_DIR "/render_base_cores");
                     run_const_cmd("PATH=/mnt/app/armle/bin:$PATH; [ -d " WIFI_DIR " ] && ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > " WIFI_DIR "/iopkt_base_cores");
                     mount_app_ro();
+                } else {
+                    if (sm_n > 0 && (size_t)sm_n < sizeof(sm_path)) unlink(sm_path);
+                }
+                if (was_safe) {
+                    double spd;
+                    read_dash_state(&spd, NULL);
+                    if (spd < 0.0 && (!g_dry_test || getenv("NETD_SAFE_CLEARED_PATH") != NULL)) {
+                        (void)write_tmp_file_inplace(get_safe_cleared_path(), "1\n", 2, 0644);
+                    }
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
             } else if (strcmp(act, "reboot_hu") == 0) {
@@ -3895,7 +3991,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     send_json(cfd, 403, 0, "上次更新未完成，请先在停车后回滚恢复");
                     return g_conn_keepalive;
                 }
-                if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
+                if (!reboot_allowed(has_confirm_parked(req, hdr_end, body), g_ota_restart_required)) {
                     send_json(cfd, 403, 0, "请确认停车，已装仪表时需等待实时车速恢复为零后再软重启车机");
                     return g_conn_keepalive;
                 }

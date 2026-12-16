@@ -9,7 +9,8 @@ tools/check_qnx_abi.py — QNX 6.6 ARMv7 ELF ABI & 动态符号硬门禁（纯 P
      （vw_homekit 由 QNX 原生 ntoarm-ld 链接，天然仅生成 SysV DT_HASH）；
   4. cl_render 严格禁止链接 libz.so.2（已切除保时捷 canim 死代码），且严禁存在直接未定义 gl* 符号
      （必须经 eglGetProcAddress 动态解析以防撞 SDK 桩崩溃）；
-  5. clusterd 与 vw_homekit 必须链接 libsocket（支撑 127.0.0.1 lo0 通信与 CarPlay 私有链路网络服务）。
+  5. clusterd 与 vw_homekit 必须链接 libsocket（支撑 127.0.0.1 lo0 通信与 CarPlay 私有链路网络服务）；
+  6. 全部原生二进制严禁存在 QNX 6.6 libc.so.3 实车缺失的 __aeabi_* / _LDclass 未定义符号（默认模式与 ad-hoc 模式统一执行）。
 """
 import os
 import struct
@@ -193,6 +194,9 @@ def main():
             errors.append(f"{rel}: missing DT_HASH (required by QNX loader)")
         if require_gnu_hash and not info["has_gnu_hash"]:
             errors.append(f"{rel}: missing DT_GNU_HASH")
+        bad_syms = [s for s in info["undef"] if s in QNX_MISSING_UNDEF_SYMS]
+        if bad_syms:
+            errors.append(f"{rel}: forbidden QNX-missing undefined symbols (include aeabi_shim.h): {bad_syms[:8]}")
         if label == "cl_render":
             if any("libz" in n for n in info["needed"]):
                 errors.append(f"{rel}: must NOT link libz ({info['needed']})")

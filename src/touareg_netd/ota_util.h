@@ -750,7 +750,7 @@ static int ota_pending(const char *root) {
 static int ota_load_set(const char *dir, ota_set_t *set, int recovery);
 
 static int ota_save_set(const char *root, const char *dir, const int *selected) {
-    char path[512], dest[512], manifest[1024], version[64] = "";
+    char path[512], dest[512], manifest[2048], version[64] = "";
     snprintf(path, sizeof(path), "%s/eso/bin/apps/wifi_dev/ota_version", root);
     FILE *fp = fopen(path, "r");
     if (fp) {
@@ -804,8 +804,11 @@ static int ota_load_set(const char *dir, ota_set_t *set, int recovery) {
             } else if (hashed && !strncmp(line,"sha256=",7) && last >= 0 && strlen(line+7)==64) {
                 memcpy(set->digest[last], line+7, 65);
                 last = -1;
-            } else if (hashed && !strncmp(line,"count=",6) && line[6]>='1' && line[6]<='9' && !line[7]) {
-                expected = line[6]-'0';
+            } else if (hashed && !strncmp(line, "count=", 6) && line[6] >= '1' && line[6] <= '9') {
+                char *ep = NULL;
+                long v = strtol(line + 6, &ep, 10);
+                if (!ep || *ep || v < 1 || v > 32) { bad = 1; break; }
+                expected = (int)v;
             } else {
                 int i = 0;
                 while (OTA_ALLOWLIST[i].name && strcmp(line, OTA_ALLOWLIST[i].name)) i++;

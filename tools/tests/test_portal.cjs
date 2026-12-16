@@ -52,3 +52,56 @@ assert.doesNotMatch(html.split('<header>')[1].split('</header>')[0],/ipTxt|procT
 assert.match(html,/async function downloadWithPin[\s\S]*?'X-Pin':PIN[\s\S]*?redirect:'error'/);
 assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
              [...html.matchAll(/\bid="([^"]+)"/g)].length,'duplicate id');
+
+// Verify safe-mode / unknown-speed UI lock separation (Tier-1 escape vs Tier-2 maintenance vs Tier-3 settings).
+{
+  const nodes={}, writeActs=[];
+  const mk=id=>{const n={id,style:{},dataset:{},disabled:false,checked:false,textContent:'',className:'',hidden:false};nodes[id]=n;return n;};
+  const $s=id=>nodes[id]||mk(id);
+  ['btnClearSafe','btnAdvClearSafe','tg_safe_mode','tg_disable','tg_auto_ss_off','tg_turn_360_on','tg_radar_360_on','btnOtaRollback'].forEach(id=>writeActs.push($s(id)));
+  const sctx={
+    $:$s,S:null,PIN:'123456',busy:false,otaCheckBusy:false,otaAwaitRestart:false,otaOffer:null,
+    document:{querySelectorAll(sel){return sel==='.write-act'?writeActs:[];}},
+    setTxt(id,v){$s(id).textContent=v;},
+    updateOffroadUi(){},updateV23IdleHint(){},updateV23NetStatus(){},
+  };
+  const hdrCode=html.slice(html.indexOf('function fmtRemain('),html.indexOf('async function postForm('));
+  const otaHelperCode=html.slice(html.indexOf('function otaCurrent('),html.indexOf('function otaVersionGuard('));
+  const otaCtrlCode=html.slice(html.indexOf('function otaControls('),html.indexOf('function otaShow('));
+  vm.runInNewContext(hdrCode+'\n'+otaHelperCode+'\n'+otaCtrlCode,sctx);
+  const base={ok:true,version:'v25.4.1',ota_ver:'v25.4.1',speed:-1,telemetry_expected:1,has_ota_backup:1,
+    ota_pending:0,ota_restart_required:0,temp_dev_active:1,auto_bcm2:0,safe_mode:{manual:0,hmi:0,cleared_await_reboot:0}};
+
+  // Unknown speed without safe mode: Tier-1 escape controls stay enabled, Tier-2/3 stay locked.
+  sctx.updateHeaderStatus(base);
+  assert.equal($s('btnClearSafe').disabled,false);
+  assert.equal($s('btnAdvClearSafe').disabled,false);
+  assert.equal($s('tg_safe_mode').disabled,false);
+  assert.equal($s('btnTempDevOn').disabled,false);
+  assert.equal($s('btnTempDevOff').disabled,false);
+  assert.equal($s('tg_disable').disabled,true);
+  assert.equal($s('btnAdvReboot').disabled,true);
+  assert.equal($s('btnOtaRollback').disabled,true);
+  assert.equal($s('btnOtaCheck').disabled,true);
+
+  // Manual / HMI / cleared_await_reboot safe mode with speed < 0: Tier-1 & Tier-2 unlocked, Tier-3 stays locked.
+  for(const sm of [{manual:1},{hmi:1},{cleared_await_reboot:1}]){
+    sctx.updateHeaderStatus({...base,safe_mode:{manual:0,hmi:0,cleared_await_reboot:0,...sm}});
+    assert.equal($s('spdBadge').textContent,'安全模式 · 未读车速');
+    assert.equal($s('btnClearSafe').disabled,false);
+    assert.equal($s('btnAdvClearSafe').disabled,false);
+    assert.equal($s('tg_safe_mode').disabled,false);
+    assert.equal($s('btnTempDevOn').disabled,false);
+    assert.equal($s('btnAdvReboot').disabled,false);
+    assert.equal($s('btnOtaRollback').disabled,false);
+    assert.equal($s('btnOtaCheck').disabled,false);
+    assert.equal($s('tg_disable').disabled,true);
+    assert.equal($s('safeBanner').style.display,'block');
+  }
+
+  // Moving (> 3 km/h) even with safe_mode: ALL controls strictly disabled.
+  sctx.updateHeaderStatus({...base,speed:5,safe_mode:{manual:1,hmi:1,cleared_await_reboot:0}});
+  for(const id of ['btnClearSafe','btnAdvClearSafe','tg_safe_mode','btnTempDevOn','btnTempDevOff','tg_disable','btnAdvReboot','btnOtaRollback','btnOtaCheck']){
+    assert.equal($s(id).disabled,true,id);
+  }
+}

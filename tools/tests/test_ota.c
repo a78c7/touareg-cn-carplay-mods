@@ -909,6 +909,50 @@ static void test_ota_cleanup_retired_flags(void) {
     if (system(cmd) != 0) {}
 }
 
+static void test_ota_backup_manifest_count_limits(void) {
+    char root[] = "/tmp/touareg_ota_cnt_XXXXXX";
+    assert(mkdtemp(root) != NULL);
+
+    char man_path[448], fpath[448], sha[65], buf[2048];
+    snprintf(man_path, sizeof(man_path), "%s/backup.manifest", root);
+    ota_set_t set;
+
+    /* Populate valid backed-up files for every slot in OTA_ALLOWLIST */
+    int n_slots = 0;
+    int len = snprintf(buf, sizeof(buf), "prev_version=v25.4\nformat=2\n");
+    for (int i = 0; OTA_ALLOWLIST[i].name; ++i) {
+        snprintf(fpath, sizeof(fpath), "%s/%s", root, OTA_ALLOWLIST[i].name);
+        write_file_str(fpath, "SLOT_DATA", 9);
+        assert(t_sha256_file(fpath, sha) == 0);
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "%s\nsha256=%s\n", OTA_ALLOWLIST[i].name, sha);
+        n_slots++;
+    }
+    len += snprintf(buf + len, sizeof(buf) - (size_t)len, "count=%d\n", n_slots);
+
+    /* 1) Valid full-allowlist manifest (all slots) fits comfortably in 2048 B buffer */
+    write_file_str(man_path, buf, (size_t)len);
+    assert(ota_load_set(root, &set, 1) == n_slots);
+
+    /* 2) Valid 1-slot manifest succeeds */
+    snprintf(buf, sizeof(buf), "prev_version=v25.4\nformat=2\ntouareg_netd\nsha256=%s\ncount=1\n", sha);
+    write_file_str(man_path, buf, strlen(buf));
+    assert(ota_load_set(root, &set, 1) == 1);
+
+    /* 3) Multi-digit count=10..32 parses cleanly (rejected only for mismatched slot count, no overflow)
+     *    and malformed / out-of-range values are strictly rejected. */
+    const char *bad_counts[] = {"0", "01", "-1", "33", "2x", "10", "32", "999999999999999999", ""};
+    for (size_t i = 0; i < sizeof(bad_counts) / sizeof(bad_counts[0]); ++i) {
+        snprintf(buf, sizeof(buf), "prev_version=v25.4\nformat=2\ntouareg_netd\nsha256=%s\ncount=%s\n",
+                 sha, bad_counts[i]);
+        write_file_str(man_path, buf, strlen(buf));
+        assert(ota_load_set(root, &set, 1) == -1);
+    }
+
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", root);
+    if (system(cmd) != 0) {}
+}
+
 int main(void) {
     test_sha256_and_ed25519_vectors();
     test_diag_sanitize();
@@ -917,6 +961,7 @@ int main(void) {
     test_ota_dual_pubkey_and_zero_write();
     test_ota_batch_rollback_and_tx_safety();
     test_ota_cleanup_retired_flags();
+    test_ota_backup_manifest_count_limits();
     puts("test_ota: ALL PASSED");
     return 0;
 }

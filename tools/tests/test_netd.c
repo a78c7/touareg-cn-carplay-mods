@@ -118,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     static char resp[262144];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.4 UI with steering-wheel defaults and optional zoom */
+    /* 1) Landing page "/" does not require PIN and serves v25.4.1 UI with steering-wheel defaults and optional zoom */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.4") != NULL);
+    assert(strstr(resp, "v25.4.1") != NULL);
     assert(strstr(resp, "上下键默认切皮肤，可在电脑「改装设置」里改成缩放") != NULL);
     assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
@@ -400,7 +400,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.4\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.4.1\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -2412,12 +2412,233 @@ static void test_unified_portal_and_dash_overlay_native(void) {
     if (system(rmcmd) != 0) {}
 }
 
+static void test_safe_mode_and_recovery_locks(void) {
+    char tmpdir[] = "/tmp/touareg_netd_safe_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    char pin_path[320], dash_path[320], cl_dir[320], hmi_sm[320], sm_clr[320];
+    char td_on[320], td_off[320], td_rem[320], ota_tmp[320];
+    char jar_dir[320], jar_path[384], wifi_dir[320], live_netd[384], bak_dir[384], bak_netd[448], bak_man[448], pend_path[384];
+    snprintf(pin_path, sizeof(pin_path), "%s/pin", tmpdir);
+    snprintf(dash_path, sizeof(dash_path), "%s/dash.state", tmpdir);
+    snprintf(cl_dir, sizeof(cl_dir), "%s/eso/bin/apps/cluster", tmpdir);
+    snprintf(hmi_sm, sizeof(hmi_sm), "%s/vw_hmi_safe_mode", tmpdir);
+    snprintf(sm_clr, sizeof(sm_clr), "%s/vw_safe_mode_cleared", tmpdir);
+    snprintf(td_on, sizeof(td_on), "%s/temp_on", tmpdir);
+    snprintf(td_off, sizeof(td_off), "%s/temp_off", tmpdir);
+    snprintf(td_rem, sizeof(td_rem), "%s/temp_rem", tmpdir);
+    snprintf(ota_tmp, sizeof(ota_tmp), "%s/ota.tar", tmpdir);
+    snprintf(jar_dir, sizeof(jar_dir), "%s/eso/hmi/lsd/jars", tmpdir);
+    snprintf(jar_path, sizeof(jar_path), "%s/VWClusterNav_v6.jar", jar_dir);
+    snprintf(wifi_dir, sizeof(wifi_dir), "%s/eso/bin/apps/wifi_dev", tmpdir);
+    snprintf(live_netd, sizeof(live_netd), "%s/touareg_netd", wifi_dir);
+    snprintf(bak_dir, sizeof(bak_dir), "%s/eso/bin/apps/.ota_backup", tmpdir);
+    snprintf(bak_netd, sizeof(bak_netd), "%s/touareg_netd", bak_dir);
+    snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_dir);
+    snprintf(pend_path, sizeof(pend_path), "%s/eso/bin/apps/.ota_pending", tmpdir);
+
+    char mkcmd[512];
+    snprintf(mkcmd, sizeof(mkcmd), "mkdir -p %s %s %s %s", cl_dir, jar_dir, wifi_dir, bak_dir);
+    assert(system(mkcmd) == 0);
+    write_pin_file(pin_path, "839201\n");
+    write_pin_file(jar_path, "JAR");
+    write_pin_file(live_netd, "NEW_BIN");
+    write_pin_file(bak_netd, "OLD_BIN");
+    char bak_sha[65];
+    assert(t_sha256_file(bak_netd, bak_sha) == 0);
+    char man_buf[256];
+    snprintf(man_buf, sizeof(man_buf), "prev_version=v25.4\nformat=2\ntouareg_netd\nsha256=%s\ncount=1\n", bak_sha);
+    write_pin_file(bak_man, man_buf);
+
+    g_dry_test = 1;
+    g_ota_restart_required = 0;
+    setenv("NETD_APP_ROOT", tmpdir, 1);
+    setenv("NETD_CLUSTER_DIR", cl_dir, 1);
+    setenv("NETD_PIN_FILE", pin_path, 1);
+    setenv("NETD_DASH_STATE_PATH", dash_path, 1);
+    setenv("NETD_HMI_SAFE_MODE_PATH", hmi_sm, 1);
+    setenv("NETD_SAFE_CLEARED_PATH", sm_clr, 1);
+    setenv("NETD_TEMP_ON_PATH", td_on, 1);
+    setenv("NETD_TEMP_OFF_PATH", td_off, 1);
+    setenv("NETD_TEMP_REM_PATH", td_rem, 1);
+    setenv("NETD_OTA_TMP_PATH", ota_tmp, 1);
+
+    uint32_t ip_owner = htonl(0xC0A82B02u);
+    static char resp[65536];
+
+    const char *req_status = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
+    const char *req_disable_on =
+        "POST /api/toggle HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 18\r\n\r\nname=disable&val=1";
+    const char *req_safe_on =
+        "POST /api/toggle HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 20\r\n\r\nname=safe_mode&val=1";
+    const char *req_safe_off =
+        "POST /api/toggle HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 20\r\n\r\nname=safe_mode&val=0";
+    const char *req_clear_safe =
+        "POST /api/action HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 19\r\n\r\nact=clear_safe_mode";
+    const char *req_temp_on =
+        "POST /api/action HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 15\r\n\r\nact=temp_dev_on";
+    const char *req_temp_off =
+        "POST /api/action HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 16\r\n\r\nact=temp_dev_off";
+    const char *req_reboot_no =
+        "POST /api/action HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 13\r\n\r\nact=reboot_hu";
+    const char *req_reboot_ok =
+        "POST /api/action HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: 13\r\n\r\nact=reboot_hu";
+    const char *req_rb_no =
+        "POST /api/ota/rollback HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 0\r\n\r\n";
+    const char *req_rb_ok =
+        "POST /api/ota/rollback HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: 0\r\n\r\n";
+    const char *req_up_no =
+        "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 4\r\n\r\nJUNK";
+    const char *req_up_ok =
+        "POST /api/ota/upload HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n"
+        "X-Requested-With: touareg-webui\r\nX-Confirm-Parked: 1\r\nContent-Length: 4\r\n\r\nJUNK";
+
+    /* 1) No telemetry (dash.state missing), telemetry_expected()==1, NOT safe mode:
+     *    ordinary settings & maintenance remain 403, while Tier-1 escape controls succeed. */
+    assert(telemetry_expected() == 1);
+    assert(settings_locked() == 1);
+    assert(maintenance_allowed(1) == 0);
+    run_http_req(req_disable_on, strlen(req_disable_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_up_ok, strlen(req_up_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    run_http_req(req_temp_on, strlen(req_temp_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && file_exists(td_on));
+    run_http_req(req_temp_off, strlen(req_temp_off), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(td_on));
+    run_http_req(req_clear_safe, strlen(req_clear_safe), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(sm_clr));
+    run_http_req(req_safe_on, strlen(req_safe_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && dir_file_exists(cl_dir, "safe_mode"));
+
+    /* 2) Manual safe_mode active + speed < 0: Tier-2 requires X-Confirm-Parked, Tier-3 stays 403 */
+    assert(maintenance_allowed(0) == 0 && maintenance_allowed(1) == 1);
+    run_http_req(req_disable_on, strlen(req_disable_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_no, strlen(req_reboot_no), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    run_http_req(req_up_no, strlen(req_up_no), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_up_ok, strlen(req_up_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 400") != NULL); /* passed 403 lock, rejected as bad tar */
+    run_http_req(req_rb_no, strlen(req_rb_no), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    g_ota_restart_required = 0;
+
+    /* 3) clear_safe_mode -> writes cleared_await_reboot -> reboot_hu stays unlocked;
+     *    re-enabling safe_mode clears cleared_await_reboot; disabling safe_mode sets it again. */
+    write_pin_file(hmi_sm, "1\n");
+    run_http_req(req_clear_safe, strlen(req_clear_safe), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    assert(!dir_file_exists(cl_dir, "safe_mode") && !file_exists(hmi_sm) && file_exists(sm_clr));
+    run_http_req(req_status, strlen(req_status), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "\"manual\":0,\"hmi\":0") != NULL);
+    assert(strstr(resp, "\"cleared_await_reboot\":1") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+
+    run_http_req(req_safe_on, strlen(req_safe_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(sm_clr));
+    run_http_req(req_status, strlen(req_status), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "\"manual\":1") != NULL && strstr(resp, "\"cleared_await_reboot\":0") != NULL);
+    run_http_req(req_safe_off, strlen(req_safe_off), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !dir_file_exists(cl_dir, "safe_mode") && file_exists(sm_clr));
+    unlink(sm_clr);
+
+    /* 4) Interrupted OTA (ota_pending) with speed < 0 and NO safe mode:
+     *    reboot blocked while pending, rollback succeeds & sets g_ota_restart_required, then reboot succeeds. */
+    write_pin_file(live_netd, "HALF_WRITTEN");
+    write_pin_file(pend_path, "backup");
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_no, strlen(req_rb_no), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && !file_exists(pend_path) && g_ota_restart_required == 1);
+    run_http_req(req_reboot_no, strlen(req_reboot_no), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+    g_ota_restart_required = 0;
+
+    /* 5) Hard red line: positive speed blocks even with safe_mode + hmi_safe_mode + X-Confirm-Parked */
+    write_pin_file(hmi_sm, "1\n");
+    run_http_req(req_safe_on, strlen(req_safe_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+
+    write_pin_file(dash_path, "n=10 spd=10.0\n");
+    assert(maintenance_allowed(1) == 0);
+    run_http_req(req_safe_off, strlen(req_safe_off), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_clear_safe, strlen(req_clear_safe), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_temp_on, strlen(req_temp_on), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_temp_off, strlen(req_temp_off), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_up_ok, strlen(req_up_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    write_pin_file(dash_path, "n=11 spd=1.5\n");
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_rb_ok, strlen(req_rb_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_up_ok, strlen(req_up_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    write_pin_file(dash_path, "n=12 spd=0 rspd=12\n");
+    run_http_req(req_clear_safe, strlen(req_clear_safe), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+    run_http_req(req_reboot_ok, strlen(req_reboot_ok), ip_owner, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    unsetenv("NETD_OTA_TMP_PATH");
+    unsetenv("NETD_TEMP_REM_PATH");
+    unsetenv("NETD_TEMP_OFF_PATH");
+    unsetenv("NETD_TEMP_ON_PATH");
+    unsetenv("NETD_SAFE_CLEARED_PATH");
+    unsetenv("NETD_HMI_SAFE_MODE_PATH");
+    unsetenv("NETD_DASH_STATE_PATH");
+    unsetenv("NETD_PIN_FILE");
+    unsetenv("NETD_CLUSTER_DIR");
+    unsetenv("NETD_APP_ROOT");
+    char rmcmd[320];
+    snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);
+    if (system(rmcmd) != 0) {}
+}
+
 int main(void) {
     test_dns_read_name();
     test_http_security_and_routing();
     test_unified_portal_and_dash_overlay_native();
     test_diag_bundle_head_tail_and_fold();
     test_wpa_ctrl_zero_kill();
+    test_safe_mode_and_recovery_locks();
     puts("test_netd: ALL PASSED");
     return 0;
 }

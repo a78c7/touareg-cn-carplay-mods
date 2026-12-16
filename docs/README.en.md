@@ -18,17 +18,17 @@ The configurator, phone interface, local voice commands and shortcuts use Chines
 
 ## Choose a download
 
-**First install, adding or removing features, CarLife or desktop tool updates** — choose **touareg-cn-carplay-mods-v25.4.zip**. Check the assets on the release page and skip GitHub’s `Source code` archives.
+**First install, adding or removing features, CarLife or desktop tool updates** — choose **touareg-cn-carplay-mods-v25.4.1.zip**. Check the assets on the release page and skip GitHub’s `Source code` archives.
 
-**Wireless console v22.1–v25.3** — upload the official signed `touareg-ota-v25.4.tar` in 设置 → 无线升级 (OTA) or 运维. Restart manually while parked and check again. The older v25.3 TAR excludes Siri and Apple Home.
+**Wireless console v22.1–v25.3** — upload the official signed `touareg-ota-v25.4.1.tar` in 设置 → 无线升级 (OTA) or 运维. Restart manually while parked and check again. The older v25.3 TAR excludes Siri and Apple Home.
 
-**In v25.4**, open 设置 → 软件更新 (Software update). Stable is the default, beta is optional. After confirmation the phone downloads and transfers the update. Restart manually while parked. If both Siri and Apple Home are fully installed, use `touareg-ota-plus-v25.4.tar` to complete the update. Keep your Siri shortcut for vehicle queries. [Updates and recovery in Chinese](07-无线控制台与SSH开发.md)
+**In v25.4+**, open 设置 → 软件更新 (Software update). Stable is the default, beta is optional. After confirmation the phone downloads and transfers the update. Restart manually while parked. If both Siri and Apple Home are fully installed, use `touareg-ota-plus-v25.4.1.tar` to complete the update. Keep your Siri shortcut for vehicle queries. [Updates and recovery in Chinese](07-无线控制台与SSH开发.md)
 
-Flash prevention and live altitude still need in-car verification. Unavailable altitude appears as “--”.
+**v25.4.1 hotfix**: Fixes an 8080 console lockout in safe mode or when cluster speed telemetry is absent, and fixes direct browser online updates without a proxy in mainland China (now prioritising CORS-enabled jsDelivr nodes with commit-pinned downloads while keeping the manual CNB download link). Updates `touareg_netd` only. Flash prevention and live altitude still need in-car verification; unavailable altitude appears as “--”.
 
 [**Open Releases and expand Assets**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Release notes](RELEASE_NOTES.md)
 
-> **Check the package version.** The [v25.3 ZIP](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) contains `Data` and `Meta` immediately after extraction and can start installation before configuration. The v25.4 package starts with `__PendingData` and `__PendingMeta`. Saving an installation or removal creates `Data` and `Meta`. Never rename them yourself.
+> **Check the package version.** The [v25.3 ZIP](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) contains `Data` and `Meta` immediately after extraction and can start installation before configuration. The v25.4+ package (including v25.4.1) starts with `__PendingData` and `__PendingMeta`. Saving an installation or removal creates `Data` and `Meta`. Never rename them yourself.
 
 ## 4-step install
 
@@ -73,7 +73,7 @@ While parked, connect CarPlay, use the right steering-wheel button to select Nav
 - **Black bars or wireless failure** · Remove pairing on both sides and reconnect. If wired works but wireless fails after P2878, check 升 P2878 无线 5GHz 修复. To hide the round gauges check 设置 → 组合仪表 (Instrument cluster) on the centre screen.
 - **Interrupted installation or missing modules** · Keep the drive and vehicle backup. Avoid repeated installs. Search [existing issues](https://github.com/a78c7/touareg-cn-carplay-mods/issues), then report model year, firmware, package version, connection type, symptoms and time. [Report a problem](https://github.com/a78c7/touareg-cn-carplay-mods/issues/new/choose) · [Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)
 
-**Review before sharing.** Download diagnostics from the top of 设置 (Settings) in v25.4. In v25.3 open 设置 → 高级与排障 (Advanced and troubleshooting). Older versions use 日志 (Logs). Without a console, create only `cluster_logs` at the root of another empty FAT32 drive and insert it for about two minutes to collect logs locally.
+**Review before sharing.** Download diagnostics from the top of 设置 (Settings) in v25.4+. In v25.3 open 设置 → 高级与排障 (Advanced and troubleshooting). Older versions use 日志 (Logs). Without a console, create only `cluster_logs` at the root of another empty FAT32 drive and insert it for about two minutes to collect logs locally.
 
 Remove names, locations, roads, VIN and voice transcripts even from `sanitized` files. Share only relevant excerpts. **Never send private keys, passwords, backups, raw logs or drive contents to forums, chats or AI tools.** In v25.3 a spoken query may be interpreted as a command. Verify the actual vehicle state, especially doors and windows.
 
@@ -120,7 +120,7 @@ If you installed only the control module, use `http://touareg.local:6001/`. [Sta
 <summary>Rollback, removal and logging</summary>
 
 - Use matching signed TAR files from this project. Check each component after updating. Rollback depends on available backups and only covers the updated components.
-- In the full ZIP select 卸载 (Remove), review dependencies, save and repeat installation. Removing HUD affects cluster maps, voice shortcuts and some filters. Removing vehicle controls clears HomeKit pairing in v25.3. Version v25.4 retains pairing, so [unpair before selling the car](09-Siri与家庭控车.md). Removing the console deletes update backups. Save your settings first.
+- In the full ZIP select 卸载 (Remove), review dependencies, save and repeat installation. Removing HUD affects cluster maps, voice shortcuts and some filters. Removing vehicle controls clears HomeKit pairing in v25.3. Version v25.4+ retains pairing, so [unpair before selling the car](09-Siri与家庭控车.md). Removing the console deletes update backups. Save your settings first.
 - Choose ④ U 盘工具 (USB tools) to record [trip data](04-仪表信息框.md). Use a separate logging drive without active `Data` or `Meta` folders.
 
 </details>

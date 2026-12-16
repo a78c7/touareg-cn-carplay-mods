@@ -1,5 +1,39 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.4.1
+
+### 车主速览
+
+- 修复安全模式或仪表无车速信号时 8080 控制台误锁死，退出、回滚、急救 SSH 与软重启恢复可用。
+- 修复国内无代理手机浏览器无法自动在线升级，改优先走 jsDelivr 多节点直连并按提交哈希校验。
+- 本次为 v25.4 紧急热修，仅更新无线控制台程序，其余 9 个核心程序与 v25.4 完全一致。
+- 已装 v25.4 可在「设置 → 软件更新」直接升，或手动上传兼容包/扩展包，装好后停车手动重启。
+
+<details>
+<summary>选包、热修明细、升级与恢复及验证范围</summary>
+
+### 下载和安装
+
+请用本页附件或[备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)，核对同版本 `SHA256SUMS.txt` 中的摘要。不要选 GitHub 的 Source code。操作前备份原版本和配置，停稳挂 P 挡并保持供电稳定。
+
+- **完整包** `touareg-cn-carplay-mods-v25.4.1.zip` 也用于更新 CarLife、安装脚本和电脑工具。全部解压到空白 FAT32 U 盘根目录。初始目录为 `__PendingData` 和 `__PendingMeta`，在电脑上保存安装或卸载项、自检通过后才会生成 `Data` 和 `Meta`。不要手动改名。v25.3 旧包解压后就可能触发安装，切勿混用。
+- **兼容包** `touareg-ota-v25.4.1.tar` 含六项，只更新已装的仪表、导航、控制台及弹窗相关程序。v22.1 至 v25.3 旧控制台在「设置 → 无线升级 (OTA)」或「运维」手动上传签名包。国内无代理且已装 v25.4 的车友，如自动检查受阻也可先通过折叠区外链手动下载本包上传，重启后即可恢复国内直连自动升级。更早版本或未装控制台请用完整 ZIP。
+- **扩展包** `touareg-ota-plus-v25.4.1.tar` 含八项，仅供支持扩展包的新版控制台和已完整安装 Siri、家庭控车的车辆使用。旧版先用兼容包，按提示手动重启后再次检查更新，可补齐同版本控车程序。不会加装未选功能或覆盖配对和配置。
+
+### 两项紧急热修与变更范围
+
+- **修复安全模式或仪表遥测缺失时 8080 控制台自锁**：进入手动安全模式、触发崩溃自动熔断或清除安全模式等待重启期间，不再 403 锁死「退出安全模式 / 安全模式开关 / 临时急救 SSH / 一键回滚 / 软重启 / 安全模式下确认驻车后的 OTA 上传」；在 OTA 中断待恢复或刚完成回滚待重启时同样放行对应恢复与软重启。已知行车（车速 > 0 / > 3 km/h）仍严格硬拦截，非安全模式且缺车速遥测时普通行车敏感设置维持锁定。同步放宽 OTA 回滚备份清单 `count=` 条目上限（解除原 1–9 项单数字限制）。
+- **修复国内无代理手机浏览器在线自动升级失败**：CNB Raw 线路因服务端跨域策略（CORS）无法供手机浏览器自动拉取，现改为优先走国内直连且支持跨域的 jsDelivr 多节点（清单与测速优先 Gcore → Fastly → CDN，大包优先 Fastly → Gcore → CDN），并按不可变提交哈希校验升级包防止缓存错配；保留 GitHub API / Raw 兜底与「设置 → 软件更新」折叠区 CNB 手动外链下载，并放宽弱网冷启动首字节超时。发版渠道保持 `schema: 2` 与既有字段向后兼容，新增发布后缓存刷新及全浏览器源 CORS + SHA-256 自动化门禁。
+- **最小热修范围**：本版仅更新无线控制台 `touareg_netd`（及控制台安装脚本与渠道脚本），其余 9 个核心车机二进制与 JAR（`VWClusterNav_v6.jar`、`cl_render`、`cl_probe.so`、`clusterd`、`carlife_probe.so`、`VWPopupFilter.jar` ×2、`VWVoiceClimate.jar`、`vw_homekit`）与 `v25.4` 逐字节一致。
+
+### 更新恢复与验证范围
+
+- 每次更新后请停稳手动重启并核对实际功能。回滚仅覆盖最近一次操作中有备份的程序，不能一次撤销两次更新；v25.4+ 卸载控车默认保留家庭配对，转让车辆前请先解除配对。
+- 本次两项热修已通过 QNX ARMv7 ABI、QNX Shell、宿主机 ASan+UBSan 单测、前端与多源 OTA 模拟测试、渠道脚本回归测试及无代理直连多源 CORS/完整性实测，尚未进行实车复测。
+- 继承自 `v25.4` 的仪表防闪实际效果、原厂 GPS 持续有效海拔、360 原厂泊车接管、部分改装 CarLife 兼容性及真实断电恢复仍待实车验证；没有可靠高度时显示「--」。
+
+</details>
+
 ## v25.4
 
 ### 车主速览
@@ -139,52 +173,6 @@
 
 </details>
 
-## v25.1
-
-### 车主速览
-
-- **手机传皮肤自动开引擎**：在手机 `8080` 网页保存自定义皮肤时，会自动帮您打开皮肤引擎，重启就能直接生效，不再出现“传完没反应”。
-- **语音控空气悬挂加了车速保护**：降到最低（装载模式）仅限停车或低速可用，升到最高（举升模式）车速超过 30 km/h 自动拦截，防止行车误喊；驾驶模式和启停照常随时可调。
-- **修复地图上移设置超限（[#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)）**：调节仪表地图上移数值时自动限制上限，不会再填超失效，顺手加强了白闪排查日志（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）。
-- **怎么升级**：首次安装或要更新 Siri 控车与电脑工具，下载 **`touareg-cn-carplay-mods-v25.1.zip`** 拷进 U 盘刷一次（老配置和家庭配对自动保留）；已装 `8080` 只升级无线控制台的老车主，直接用 **`touareg-ota-v25.1.tar`** 手机在线升级。
-
-<details>
-<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
-
-> **`8080` 上传皮肤自动开启 `v23_mode` 防呆 + `VW_VoiceClimate` 空气悬挂精准车速护栏（装载 ≤5 km/h 或 P 挡、举升 ≤30 km/h）与 `vw_homekit` 无感配对冷却保护 + `#44` `car_up + acc_up <= 90` 前后端联动与强钳位 + `#14` `sloginfo` 分层白闪关键词 + 公仓全量同源重编 & CI 7 阶段全栈门禁 + 老文档与源码许可头彻底收口**：本次维护与加固版本在不改变任何老用户配置与 HomeKit 配对兼容性的前提下，补齐了多处高频防呆、行车安全护栏、同源可复现编译与自动化回归覆盖。
-
-- **手机 `8080` 上传皮肤自动开启 `v23_mode` 防呆（`src/touareg_netd/touareg_netd.c` + `web_ui.html` + `tools/tests/test_netd.c`）**：
-  - `POST /api/theme/save`：皮肤原子落盘成功后，在同一次 `/mnt/app` 可写挂载窗口内检测 `v23_mode` 标记缺失时自动创建并 `fsync` 落盘，返回 `{"ok":true,"auto_enabled_v23":true,...}`，前端同步勾选 `#tg_v23_mode` 并绿字提示软重启生效；已开启时返回 `auto_enabled_v23:false`；
-  - `POST /api/theme/live`：严格保持 0 次闪存写入，未开启 `v23_mode` 时返回 `{"ok":true,"v23_mode_off":true,...}` 并在前端以醒目橙字提示先开引擎或改点固化保存；顺手修复前端 401 分支未定义回调问题；`test_netd.c` 新增 4 组防呆单测全覆盖。
-- **空气悬挂代码侧精准车速护栏与 `vw_homekit` 配对冷却保护（`src/voice-climate/` + `USB/未选模块/VW_VoiceClimate/`）**：
-  - **`VehicleExtController.java` 精准车速护栏**：通过 `readFreshDashSnapshotForGuard()` 仅采信 5 秒内刷新的实时 `/tmp/dash.state`（不复用过期驻车缓存；单装 99 槽位无 `dash.state` 时交由原车底盘 ECU 互锁兜底）：`setSuspensionLoading(true)` 仅允许 P 挡驻车或车速 `<= 5 km/h` 放行，超速或非 P 挡缺车速直接拦截并返回 `409 Conflict` / HAP `-70402`；`setSuspensionLift(true)` 保留 D 挡越野举升刚需，精准限定车速 `<= 30 km/h` 放行、`> 30 km/h` 代码侧拦截；关闭操作（`false`）随时放行，驾驶模式与启停开关不加驻车锁；`VoiceClimateE2ETest` 扩充至 **259 项全绿**；
-  - **`vw_homekit.c` 无感配对冷却保护**：完整保持固定 `g_device_id = "14:72:A1:C0:71:00"`、固定配对码 `202-61-129` 与 `state.dat` v1/v2/v3 结构 100% 兼容；基于 `CLOCK_MONOTONIC` 为 `/pair-setup` M3 认证新增连续 5 次失败触发 60 秒冷却（`HAP_ERR_BUSY 0x07`，支持 `--pair-lockout-sec`）及累计 100 次上限（`HAP_ERR_MAX_TRIES 0x05`），认证成功立即清零；`test_hap_e2e.py` 扩至 **23/23 全绿**（含纯 Python 标准库 RFC 回退与 `cryptography` 双路径校验）；
-  - **公仓同源重编**：直接经公仓 `src/voice-climate/build.sh all` 重新编译产出同源 `VWVoiceClimate.jar`（`165,934 B`）与自动 strip 瘦身后的 `vw_homekit`（`186,420 B`）。
-- **社区待修项 `#44` 与 `#14` 闭环（`src/touareg_netd/` + `tools/configurator/` + `tools/tests/test_netd.c`）**：
-  - **`#44` `car_up + acc_up <= 90` 联动与强钳位**：`8080` `web_ui.html` 与桌面配置器 `index.html` 均新增大白话实时余量提示及双向防超限联动；`touareg_netd.c` 与 `tools/configurator/package.go` 在读写双端统一强钳位（各自 `[0, 90]`，相加超 90 保留 `car_up`、裁切 `acc_up = 90 - car_up`），补全 Go 与 C 边界单测；
-  - **`#14` `diag_slog_line_match()` 分层白闪排查关键词**：保留既有心跳噪声过滤，新增低风险 `"underrun"` / `"underflow"` 与中风险 `"nvhost"` / `"nvrm"` / `"nvdc"` / `"nvwsi"`（显式暂不纳入 `"lvds"` 防刷屏），并在 `test_netd.c` 补齐正反例测试。
-- **7 阶段云端/本地统一门禁、老文档同步与源码许可卫生收口**：
-  - `tools/tests/pre_release_check.sh` 升级为 7 阶段：新增 `vw_homekit` 宿主机 ASan+UBSan 编译与 23/23 HAP E2E、`cppcheck` 扩至 12 个 C 核心（纳入 `vw_homekit` 5 核心，0 告警）、新增 Java 1.4 `VoiceClimateE2ETest` 门禁（`.github/workflows/{ci,release}.yml` 接入 Temurin JDK 8 与 `python3-cryptography` 强执行）；
-  - 全量清理 `docs/01~08`、`docs/reference/R1~R5`、`CLUSTER_LAYOUT_SPEC.md`、`docs/README.md` 过时架构描述（清除 `gles60`/60fps/EGLImage 零拷贝/旧 `bcm2`/旧 `mkstubs` 误导，补齐 52 项遥测、Seqlock SHM、3 槽纹理池、97/98/99 槽位与真实 DSI 属性名，全量 100+ 站内链接 0 断链）；删除 0 引用孤儿工具 `tools/screen/{scrinfo,winlist}.c`；为 70+ 原创与改编 C/Java/Go 源码严守协议边界补齐标准 SPDX 许可头与清理过时头注释。
-- **本版车机核心产物、可选控车模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、Java `48.0` Foundation 1.1、Host ASan+UBSan、HAP 23/23 E2E、Java 259 项 E2E、Go `-race`、`cppcheck` 12 核与 16 场景商改沙盒全量门禁）**：
-  - `touareg_netd`（`194,500 B`，**本版重编**：自动开 `v23_mode` 防呆 + `#44` 钳位 + `#14` 分层日志词 + `v25.1`）：`e9c32c11656a66b9dcafa20fef000204f346a88c6a1ee0fe8812dd091ae59f95`
-  - `VWVoiceClimate.jar`（`165,934 B`，99 槽，**本版同源重编**：空悬精准车速护栏）：`4aaee2f4a212aa239d5c53fe74ba4a3df17991ab2885c23221a651c7605526d8`
-  - `vw_homekit`（`186,420 B`，QNX ARMv7 HAP-IP，**本版同源重编**：配对冷却保护 + strip 瘦身）：`d71149f4fc72f172939dc7d00e9a9bb701606a1522fa84a15730b57eb600b67f`
-  - `cl_render`（`1,514,060 B`，与 `v25.0` 一致）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
-  - `clusterd`（`26,364 B`，与 `v25.0` 一致）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
-  - `cl_probe.so`（`50,984 B`，与 `v25.0` 一致）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
-  - `vhpatch` / `vhpatch_carlife`（`63,048 B`，与 `v25.0` 一致）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
-  - `carlife_probe.so`（`29,992 B`，与 `v25.0` 一致）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
-  - `VWClusterNav_v6.jar`（`113,657 B`，97 槽，与 `v25.0` 一致）：`3b2ff44723a5a5b19b9c78d7ef46f76ab4e2e4c3e6eee0e02b0f16a3a62420db`
-  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权，与 `v25.0` 一致）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
-  - `ultra_dual_theme.js`（`17,975 B`，与 `v25.0` 一致）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
-  - `vinyl_music_theme.js`（`16,194 B`，与 `v25.0` 一致）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
-  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
-  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
-  - 发布压缩包（`touareg-cn-carplay-mods-v25.1.zip`、`touareg-ota-v25.1.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
-
-</details>
-
 ## 历史版本归档
 
-`v25.0` 及更早（`v18` ～ `v25.0`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。
+`v25.1` 及更早（`v18` ～ `v25.1`）的完整历史更新日志已移至 **[`docs/CHANGELOG_ARCHIVE.md`](CHANGELOG_ARCHIVE.md)**。

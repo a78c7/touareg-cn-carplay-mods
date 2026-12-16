@@ -139,19 +139,25 @@ if f'echo "{ver}"' not in wifi_upd and f"echo '{ver}'" not in wifi_upd and f'ech
 # 6) web_ui_data.h 内容 SHA-256 逐字节校验（不仅比长度）
 expected_html = read('src/touareg_netd/web_ui.html').replace('__TOUAREG_VERSION__', ver).encode('utf-8')
 # CI packages prebuilt QNX binaries. A new header alone cannot update a stale USB payload.
+# For 3-part patch releases (vX.Y.Z), touareg_netd must carry exact ver + exact web_ui.html,
+# while untouched prebuilt modules may carry either exact ver (vX.Y.Z) or base minor (vX.Y).
 from pathlib import Path
 payload = Path('USB/未选模块')
-for module, binary, marker in [
-    ('VW_HUD_3_CarPlayCluster', 'cl_render', ver),
-    ('VW_HUD_3_CarPlayCluster', 'cl_probe.so', ver),
-    ('VW_HUD_3_CarPlayCluster', 'clusterd', f'clusterd {ver} start'),
-    ('VW_FullScreenCarLife', 'carlife_probe.so', ver),
-    ('VW_WiFi_Dev', 'touareg_netd', f'touareg_netd {ver} started '),
+base_ver_m = re.match(r'^(v\d+\.\d+)\.\d+(?:-[A-Za-z0-9.]+)?$', ver)
+accepted_vers = [ver] + ([base_ver_m.group(1)] if base_ver_m else [])
+for module, binary, fmt in [
+    ('VW_HUD_3_CarPlayCluster', 'cl_render', '{v}'),
+    ('VW_HUD_3_CarPlayCluster', 'cl_probe.so', '{v}'),
+    ('VW_HUD_3_CarPlayCluster', 'clusterd', 'clusterd {v} start'),
+    ('VW_FullScreenCarLife', 'carlife_probe.so', '{v}'),
+    ('VW_WiFi_Dev', 'touareg_netd', 'touareg_netd {v} started '),
 ]:
     target = payload / module / 'Update' / binary
     raw = target.read_bytes()
-    if marker.encode() + (b'' if binary == 'touareg_netd' else b'\0') not in raw:
-        errors.append(f'{target}: missing build marker for {ver}')
+    vers_to_check = [ver] if binary == 'touareg_netd' else accepted_vers
+    suffix = b'' if binary == 'touareg_netd' else b'\0'
+    if not any(fmt.format(v=v).encode() + suffix in raw for v in vers_to_check):
+        errors.append(f'{target}: missing build marker for {" or ".join(vers_to_check)}')
     if binary == 'touareg_netd' and expected_html not in raw:
         errors.append(f'{target}: embedded console does not match web_ui.html')
 for module, jar in [
@@ -161,8 +167,9 @@ for module, jar in [
 ]:
     target = payload / module / 'Update' / jar
     with zipfile.ZipFile(target) as archive:
-        if f'Implementation-Version: {ver}'.encode() not in archive.read('META-INF/MANIFEST.MF').splitlines():
-            errors.append(f'{target}: wrong Implementation-Version for {ver}')
+        mf_lines = archive.read('META-INF/MANIFEST.MF').splitlines()
+        if not any(f'Implementation-Version: {v}'.encode() in mf_lines for v in accepted_vers):
+            errors.append(f'{target}: wrong Implementation-Version for {" or ".join(accepted_vers)}')
 
 h_txt = read('src/touareg_netd/web_ui_data.h')
 arr_m = re.search(r'WEB_UI_HTML\[\]\s*=\s*\{(.*?)\};', h_txt, re.S)
