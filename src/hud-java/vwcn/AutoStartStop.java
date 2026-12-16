@@ -19,7 +19,7 @@ import org.dsi.ifc.base.DSIListener;
  * 机制：
  * 1. 反射订阅 org.dsi.ifc.careco.DSICarEco 的 ATTR_EAVIEWOPTIONS 与 ATTR_EASTARTSTOP；
  * 2. 反射订阅 org.dsi.ifc.powermanagement.DSIPowerManagement 的 ATTR_CLAMPSIGNAL (KL15/KL50)，
- *    仅在检测到真实熄火再点火（clamp15: true -> false -> true 且起动机 clamp50 释放）时重置单次状态机；
+ *    熄火再点火（KL15 断开再接通）开始新周期。仅通电时若只收到关闭状态，首次起动后再确认；
  *    等红灯启停机熄火期间 clamp15 始终为 true，绝不误触发，亦不与车主手动重开打架；
  *    若当前车机缺少 DSIPowerManagement，自动优雅退化为开机单次触发；
  * 3. updateEAViewOptions 读取 vo.startStop.state：state == 2 上报 ssok=1，state == 0 上报 ssok=0
@@ -74,6 +74,10 @@ final class AutoStartStop implements InvocationHandler {
     private static long lastPmSubTryMs;
     private static volatile int lastClamp15 = -1; // -1=未知, 0=熄火, 1=点火
     private static volatile boolean pendingReArm;
+    // 仅在本轮只见过“关闭”且从未发过指令时，允许首次真实起动纠正通电阶段的过早完成。
+    private static boolean cranking;
+    private static boolean sawCrank;
+    private static boolean sawEnabled;
     private static volatile long reArmedAtMs;
     private static final Object STATE_LOCK = new Object();
 
@@ -230,7 +234,7 @@ final class AutoStartStop implements InvocationHandler {
                 armedAtMs = 0L;
                 return;
             }
-            if (lastClamp15 == 0) {
+            if (lastClamp15 == 0 || cranking || pendingReArm) {
                 // KL15 熄火态（含 KL-S 开门提前唤醒 / 短时熄火）：既不发控制指令也不提前锁死 doneThisBoot
                 armedAtMs = 0L;
                 return;
@@ -287,10 +291,16 @@ final class AutoStartStop implements InvocationHandler {
             Log.log("autoss: setEAStartStop method unavailable");
             return;
         }
-        try {
+        // A callback may have arrived after stepStateMachine released the lock.
+        // Reserve the attempt under the lock, never hold it across the DSI call.
+        synchronized (STATE_LOCK) {
+            if (!cfgEnabled || doneThisBoot || lastClamp15 == 0 || cranking || pendingReArm
+                    || ssOk != 1 || curStartStop != 1 || (!waitingAck && armedAtMs == 0L)) return;
             attempts++;
             lastSentAtMs = now;
             waitingAck = true;
+        }
+        try {
             mSetEAStartStop.invoke(svcObj, new Object[] { Boolean.FALSE });
             Log.log("autoss: sent setEAStartStop(false) attempt #" + attempts);
         } catch (Throwable t) {
@@ -344,6 +354,7 @@ final class AutoStartStop implements InvocationHandler {
                         synchronized (STATE_LOCK) {
                             changed = (nv != curStartStop);
                             curStartStop = nv;
+                            if (on && lastClamp15 != 0) sawEnabled = true;
                             if (!on && waitingAck) {
                                 waitingAck = false;
                                 doneThisBoot = true;
@@ -375,10 +386,24 @@ final class AutoStartStop implements InvocationHandler {
                                         prev15Log = prev15;
                                     }
                                     pendingReArm = true;
+                                    cranking = false;
+                                    sawCrank = false;
+                                    sawEnabled = false;
                                     curStartStop = -1;
                                     waitingAck = false;
                                     armedAtMs = 0L;
-                                } else if (pendingReArm && c50 != 1) {
+                                } else if (c50 == 1) {
+                                    // 先通电再起动时 KL15 不再跳变。保留已执行或车主手动选择的状态。
+                                    if (!sawCrank && !sawEnabled && attempts == 0
+                                            && curStartStop == 0 && !waitingAck) {
+                                        pendingReArm = true;
+                                        Log.log("autoss: first crank after accessory off sample");
+                                    }
+                                    cranking = true;
+                                    sawCrank = true;
+                                    armedAtMs = 0L;
+                                } else if (pendingReArm && (c50 == 0 || !cranking)) {
+                                    cranking = false;
                                     // KL15 重新接通且起动机 KL50 已释放：保留打火期间刚到达的新周期 true，仅清可能滞后残留的 false，并开启 5s 宽限窗
                                     pendingReArm = false;
                                     doneThisBoot = false;
@@ -389,12 +414,14 @@ final class AutoStartStop implements InvocationHandler {
                                     reArmedAtMs = MonoTick.nowMs();
                                     logOn = true;
                                     ssOkLog = ssOk;
+                                } else if (c50 == 0) {
+                                    cranking = false;
                                 }
                             }
                             if (logOff) {
                                 Log.log("autoss: KL15 off (prev=" + prev15Log + ") -> armed for next ignition cycle");
                             } else if (logOn) {
-                                Log.log("autoss: KL15 on (c50=0) -> re-armed auto disable (ssOk=" + ssOkLog + ")");
+                                Log.log("autoss: KL15 on -> re-armed auto disable (ssOk=" + ssOkLog + ")");
                             }
                         }
                     }

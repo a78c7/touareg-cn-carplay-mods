@@ -1916,8 +1916,12 @@ static void test_diag_bundle_head_tail_and_fold(void) {
             fputs("#!/bin/sh\n"
                   "echo 'Jan 01 00:07:30    2 10208     0 /sbin/screen WFD_COMMIT_ENTIRE_DEVICE early_real_event_marker'\n"
                   "echo 'Jan 01 00:07:31    2 10208     0 displaymanager nvmap early_glitch_marker'\n"
+                  "echo 'Jan 01 00:07:32 LVDS link lost old_marker'\n"
+                  "echo 'Jan 01 00:07:33 LvDs unlock alert_a'\n"
+                  "echo 'Jan 01 00:07:34 LVDS timeout alert_b'\n"
                   "i=1\n"
                   "while [ $i -le 120 ]; do\n"
+                  "  echo \"Jan 01 00:24:43 screen lvds poll_$i\"\n"
                   "  echo \"Jan 01 00:24:43    4 10208     0 [CQNXScreenRenderDM] [operator()]<SCREEN_RENDER> Frames: $i | buffer: 78b96ba0\"\n"
                   "  echo \"Jan 01 00:24:43    4 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: $i / Video Frames: $i) | type= kAirPlayScreenOpCode_VideoFrame, len = 4467\"\n"
                   "  echo \"Jan 01 00:24:44    4 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: $i / Video Frames: $i) | type= kAirPlayScreenOpCode_KeepAliveWithBody, len = 376\"\n"
@@ -1926,7 +1930,8 @@ static void test_diag_bundle_head_tail_and_fold(void) {
                   "  i=$((i + 1))\n"
                   "done\n"
                   "echo 'Jan 01 00:25:00    2 10208     0 [CQNXScreenRenderDM] [operator()]<SCREEN_RENDER> Frames: error=-11 escape_valve_marker'\n"
-                  "echo 'Jan 01 00:25:01    2 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: 999) timeout_escape_marker'\n", hbf);
+                  "echo 'Jan 01 00:25:01    2 10208     0 [AirPlayReceiverSessionScreen] [operator()]<SCREEN> Frames (total: 999) timeout_escape_marker'\n"
+                  "printf 'Jan 01 00:25:02 lvds link down alert_c 00:11:22:33:44:55'", hbf);
             fclose(hbf);
             assert(chmod(mock_hb, 0755) == 0);
 
@@ -1946,6 +1951,11 @@ static void test_diag_bundle_head_tail_and_fold(void) {
             assert(strstr(htxt, "early_glitch_marker") != NULL);
             assert(strstr(htxt, "escape_valve_marker") != NULL);
             assert(strstr(htxt, "timeout_escape_marker") != NULL);
+            assert(strstr(htxt, "LVDS (sanitized samples, total=124 suspect=4)") != NULL);
+            assert(!strstr(htxt, "old_marker") && !strstr(htxt, "poll_119"));
+            assert(strstr(htxt, "poll_120") && strstr(htxt, "alert_a"));
+            assert(strstr(htxt, "alert_b") && strstr(htxt, "alert_c"));
+            assert(!strstr(htxt, "00:11:22:33:44:55"));
             assert(strstr(htxt, "kAirPlayScreenOpCode_VideoFrame") == NULL);
             assert(strstr(htxt, "kAirPlayScreenOpCode_KeepAliveWithBody") == NULL);
             assert(strstr(htxt, "_UpdateEstimatedRate") == NULL);
@@ -1986,7 +1996,7 @@ static void test_diag_bundle_head_tail_and_fold(void) {
         assert(diag_slog_line_match("Dec 09 01:02:03 2 1000 NvRmChannelSubmit rc=0x00000001") == 1);
         assert(diag_slog_line_match("Dec 09 01:02:04 2 1000 nvdc: flip failed head=0") == 1);
         assert(diag_slog_line_match("Dec 09 01:02:05 2 1000 NVWSI swap buffer stalled") == 1);
-        /* 显式暂不纳入 "lvds"：纯 lvds 行（无其他关键词）绝不可误匹配 */
+        /* LVDS 在独立缓冲中限量采样，不占用常规日志环形槽位 */
         assert(diag_slog_line_match("Dec 09 01:02:06 5 1000 lvds link status ok") == 0);
         assert(diag_slog_line_match("Dec 09 01:02:07 5 1000 LVDS serializer periodic poll") == 0);
         /* 普通无关行与常规心跳噪声仍返回 0 */

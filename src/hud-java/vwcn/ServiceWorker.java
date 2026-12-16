@@ -96,6 +96,7 @@ final class ServiceWorker implements Runnable {
             // 5. 每 1s 推进常规 DSI 生命周期
             if (last1sMs == 0L || (now - last1sMs) >= 1000L) {
                 last1sMs = now;
+                try { Bridge.reportHealth(now); } catch (Throwable t) { Log.log("svc hud health err: " + t); }
                 if (now >= 8000L) {
                     try { Dash.pollService(now); } catch (Throwable t) { Log.log("svc dash err: " + t); }
                 }

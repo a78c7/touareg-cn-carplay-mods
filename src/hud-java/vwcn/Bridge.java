@@ -35,7 +35,52 @@ public final class Bridge implements Runnable {
     private static Thread thread = null;
     private static volatile boolean stop = false;
 
+    // #44: distinguish bridge progress, changed input and a returned BAP call.
+    // These timestamps indicate local activity, not an acknowledgement from the HUD.
+    private static volatile long lastReadMs, lastChangeMs, lastBapMs;
+    private static volatile boolean watching;
+    private static long lastHealthMs;
+    private static final long STALE_MOVING_MS = 30000L;
+    private String snapshot;
+    private long movingSince, lastSampleMs;
+    private boolean stale;
     private boolean active = false;
+
+    static void reportHealth(long now) {
+        if (!watching || now - lastHealthMs < 30000L) return;
+        lastHealthMs = now;
+        Log.log("hud: age_ms poll=" + age(now, lastReadMs) + " change=" + age(now, lastChangeMs)
+            + " bap=" + age(now, lastBapMs));
+    }
+
+    private static long age(long now, long tick) {
+        return tick == 0L ? -1L : (now > tick ? now - tick : 0L);
+    }
+
+    private void resetWatch() {
+        notLive = 0;
+        snapshot = null;
+        stale = watching = false;
+        movingSince = lastSampleMs = lastReadMs = lastChangeMs = lastBapMs = 0L;
+    }
+
+    // Never infer motion across a stopped bridge, missing speed or traffic lights.
+    // Once suppressed, a stop alone must not resurrect the same frozen turn.
+    private boolean frozen(String content, long now, float speed) {
+        boolean moving = speed >= 5.0f;
+        if (!content.equals(snapshot)) {
+            snapshot = content;
+            lastChangeMs = now;
+            movingSince = 0L;
+            if (stale) Log.log("hud: navigation input changed, resuming");
+            stale = false;
+        }
+        if (!moving || now - lastSampleMs > 1500L) movingSince = 0L;
+        lastSampleMs = now;
+        if (moving && movingSince == 0L) movingSince = now;
+        if (movingSince != 0L && now - movingSince >= STALE_MOVING_MS) stale = true;
+        return stale;
+    }
     private int lastMain = -999;
     private int lastDir = -999;
     private int lastDist = -999;
@@ -117,6 +162,7 @@ public final class Bridge implements Runnable {
             }
         } catch (Throwable t) {
         }
+        resetWatch();
         Log.log("thread stopped");
     }
 
@@ -141,15 +187,22 @@ public final class Bridge implements Runnable {
 
     private void loopOnce() throws Exception {
         if (disabled()) {
+            resetWatch();
             if (active) {
                 deactivate("disabled by vwcn_off flag");
             }
             return;
         }
-        String content = readFile(STATE);
+        acceptState(readFile(STATE), MonoTick.nowMs(), Dash.currentSpeed());
+    }
+
+    private void acceptState(String content, long now, float speed) throws Exception {
+        lastReadMs = now;
         if (content == null || content.length() == 0 || content.indexOf("current_slot:") < 0) {
-            if (active && ++notLive >= 10) {
-                deactivate("state file empty/missing");
+            movingSince = 0L;
+            if (watching && ++notLive >= 10) {
+                if (active) deactivate("state file empty/missing");
+                resetWatch();
             }
             return;
         }
@@ -262,13 +315,21 @@ public final class Bridge implements Runnable {
             Log.log(stateLine);
         }
         if (!live) {
-            if (active && ++notLive >= 5) {
-                deactivate("route ended");
+            movingSince = 0L;
+            if (watching && ++notLive >= 5) {
+                if (active) deactivate("route ended");
+                resetWatch();
             }
             return;
         }
         notLive = 0;
 
+        watching = true;
+        boolean recovering = stale;
+        if (frozen(content, now, speed)) {
+            if (active) deactivate("hud: unchanged navigation for 30s in motion");
+            return;
+        }
         int main = Mapper.FOLLOW_STREET;
         int dir = 0;
         if (slotCount > 0 && curSlot >= 0 && type >= 0) {
@@ -297,10 +358,9 @@ public final class Bridge implements Runnable {
             sign = street;   // HUD layout test: also send the road name as the sign-post text
         }
 
-        long now = MonoTick.nowMs();
         boolean beat = now - lastHeartbeat >= HEARTBEAT_MS;
         if (!active) {
-            activate();
+            activate(recovering);
             beat = true;
         }
         if (beat || main != lastMain || dir != lastDir) {
@@ -410,12 +470,12 @@ public final class Bridge implements Runnable {
         lastPos = p;
     }
 
-    private void activate() {
+    private void activate(boolean recovering) {
         Log.log("ACTIVATE: routeGuidanceState=1");
         if (ServiceManager.aslPropertyManager != null) {
             ServiceManager.aslPropertyManager.valueChangedInteger(DP_RG_STATE, 1);
         }
-        Rebind.restoreCarPlayOnNavStart();
+        if (!recovering) Rebind.restoreCarPlayOnNavStart();
         active = true;
         lastMain = -999;
         lastDir = -999;
@@ -528,7 +588,10 @@ public final class Bridge implements Runnable {
 
     private void pushTurnTo(String street, String sign) {
         ASLNavBAPAPI api = ASLNavBAPFactory.getNavBAPApi();
-        if (api != null) api.updateBapTurnToInfo(street, sign);
+        if (api != null) {
+            api.updateBapTurnToInfo(street, sign);
+            lastBapMs = MonoTick.nowMs();
+        }
         if (!street.equals(lastStreet)) {
             Log.log("turnTo street=\"" + street + "\" sign=\"" + sign + "\"");
         }
@@ -538,7 +601,10 @@ public final class Bridge implements Runnable {
 
     private void pushDistance(int dist, int barOn, int bar) {
         ASLNavBAPAPI api = ASLNavBAPFactory.getNavBAPApi();
-        if (api != null) api.updateBapDistanceToNextManeuver(dist, 0, barOn == 1, bar);
+        if (api != null) {
+            api.updateBapDistanceToNextManeuver(dist, 0, barOn == 1, bar);
+            lastBapMs = MonoTick.nowMs();
+        }
         lastDist = dist;
         lastBarOn = barOn;
         lastBar = bar;

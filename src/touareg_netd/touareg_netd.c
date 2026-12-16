@@ -2327,7 +2327,7 @@ static int diag_slog_line_match(const char *line) {
      *   - 低风险补充：underrun / underflow（显示管线欠载/下溢异常，噪声极低）
      *   - 中风险补充：nvhost / nvrm / nvdc / nvwsi / tegradc（Tegra K1 显示与同步点驱动层关键词）
      *   - 带严重异常或驱动词逃生留下的 CarPlay/SI/AudioStream/iAP2/Cinemo 标签行直接放行
-     *   - 显式暂不纳入："lvds"（部分车机周期性链路巡检噪音偏高，待实车验证前暂不放开） */
+     *   - LVDS 另存限量样本，避免巡检挤走主日志 */
     static const char *const kws[] = {
         /* 原有核心关键词 */
         "screen", "displaymanager", "nvmap", "wfd", "dio_manager",
@@ -2335,7 +2335,7 @@ static int diag_slog_line_match(const char *line) {
         "dumper", "sigsegv", "segfault", "crash", "timeout", "timed out",
         /* Issue #14 低风险补充 */
         "underrun", "underflow",
-        /* Issue #14 中风险补充（Tegra K1 显示/图形栈；显式暂不纳入 "lvds"） */
+        /* Issue #14 中风险补充（Tegra K1 显示/图形栈） */
         "nvhost", "nvrm", "nvdc", "nvwsi", "tegradc",
         NULL
     };
@@ -2346,6 +2346,46 @@ static int diag_slog_line_match(const char *line) {
     if (diag_contains_word_ci(line, "oom", 1)) return 1;
     if (diag_slog_has_routine_tag(line)) return 1;
     return 0;
+}
+
+/* #14: keep only the last routine sample and last three suspect LVDS lines per export.
+ * Store raw samples only in the request's scratch space. Sanitize before emitting. */
+#define LVDS_ALERT_SLOTS 3u
+struct diag_lvds {
+    unsigned total, alerts;
+    char lines[LVDS_ALERT_SLOTS + 1u][512];
+};
+
+static int diag_capture_lvds(struct diag_lvds *samples, const char *line) {
+    if (!diag_contains_ci(line, "lvds")) return 0;
+    int alert = diag_slog_has_severity(line) || diag_contains_ci(line, "unlock")
+        || diag_contains_ci(line, "lost") || diag_contains_ci(line, "loss")
+        || diag_contains_ci(line, "reset") || diag_contains_ci(line, "down")
+        || diag_contains_ci(line, "disconnect") || diag_contains_ci(line, "retrain");
+    unsigned slot = alert ? samples->alerts++ % LVDS_ALERT_SLOTS : LVDS_ALERT_SLOTS;
+    samples->total++;
+    snprintf(samples->lines[slot], sizeof(samples->lines[slot]), "%s", line);
+    return 1;
+}
+
+static size_t diag_format_lvds(const struct diag_lvds *samples, char *out, size_t cap, char *san) {
+    if (!samples->total) return 0;
+    size_t n = 0;
+    diag_advance_snprintf(&n, cap, snprintf(out, cap,
+        "\n--- LVDS (sanitized samples, total=%u suspect=%u) ---\n", samples->total, samples->alerts));
+    unsigned start = samples->alerts > LVDS_ALERT_SLOTS ? samples->alerts - LVDS_ALERT_SLOTS : 0;
+    for (unsigned i = start; i <= samples->alerts; ++i) {
+        unsigned slot = i == samples->alerts ? LVDS_ALERT_SLOTS : i % LVDS_ALERT_SLOTS;
+        if (!samples->lines[slot][0]) continue;
+        diag_sanitize_line(samples->lines[slot], san, 544u);
+        size_t len = strlen(san);
+        if (len > 254u) {
+            len = diag_utf8_trim_incomplete(san, 254u);
+            san[len++] = '\n';
+        }
+        if (!diag_buf_append(out, &n, cap, san, len)) break;
+    }
+    return n;
 }
 
 /* 脱敏采集 QNX sloginfo 关键尾段（仅匹配 screen/displaymanager/nvmap/WFD/dio_manager 等关键词，
@@ -2410,7 +2450,9 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     char *raw_line = (char *)malloc(512u);
     char *san_line = (char *)malloc(544u);
     char *rbuf = (char *)malloc(4096u);
-    if (!ring || !raw_line || !san_line || !rbuf) {
+    struct diag_lvds *lvds = (struct diag_lvds *)calloc(1, sizeof(*lvds));
+    if (!ring || !raw_line || !san_line || !rbuf || !lvds) {
+        free(lvds);
         free(ring); free(raw_line); free(san_line); free(rbuf);
         close(pfd[0]);
         (void)kill(-pid, SIGKILL);
@@ -2458,7 +2500,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
                 size_t tn = diag_utf8_trim_incomplete(raw_line, rline_n);
                 raw_line[tn] = '\n';
                 raw_line[tn + 1] = '\0';
-                if (diag_slog_line_match(raw_line)) {
+                if (!diag_capture_lvds(lvds, raw_line) && diag_slog_line_match(raw_line)) {
                     matched++;
                     diag_sanitize_line(raw_line, san_line, 544u);
                     size_t sn = strlen(san_line);
@@ -2486,7 +2528,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
         size_t tn = diag_utf8_trim_incomplete(raw_line, rline_n);
         raw_line[tn] = '\n';
         raw_line[tn + 1] = '\0';
-        if (diag_slog_line_match(raw_line)) {
+        if (!diag_capture_lvds(lvds, raw_line) && diag_slog_line_match(raw_line)) {
             matched++;
             diag_sanitize_line(raw_line, san_line, 544u);
             size_t sn = strlen(san_line);
@@ -2510,10 +2552,15 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
 
     /* 从最新行倒推计算能在 12 KB 单块与全局 CAP 内完整容纳的起始槽位，保证保留最新尾段 */
-    if (ring_cnt > 0 || timed_out || read_capped) {
+    /* Pipe closed. Reuse its 4K read buffer and share the original 12K budget. */
+    size_t lvds_len = diag_format_lvds(lvds, rbuf, 4096u, san_line);
+    free(lvds);
+    if (ring_cnt > 0 || timed_out || read_capped || lvds_len) {
         size_t start_idx = (ring_head + SLOG_RING_SLOTS - ring_cnt) % SLOG_RING_SLOTS;
         size_t avail = (cap > *l + 512u) ? (cap - *l - 512u) : 0u;
         size_t budget = (avail < SLOG_MAX_OUT) ? avail : SLOG_MAX_OUT;
+        if (lvds_len > budget) lvds_len = 0;
+        budget -= lvds_len;
         size_t keep = 0, used = 0;
         for (size_t k = 0; k < ring_cnt; k++) {
             size_t idx = (ring_head + SLOG_RING_SLOTS - 1u - k) % SLOG_RING_SLOTS;
@@ -2533,6 +2580,7 @@ static void diag_append_sloginfo(char *buf, size_t *l, size_t cap) {
                 size_t idx = (emit_start + k) % SLOG_RING_SLOTS;
                 if (!diag_buf_append_str(buf, l, cap, ring + idx * SLOG_LINE_CAP)) break;
             }
+            (void)diag_buf_append(buf, l, cap, rbuf, lvds_len);
         }
     }
 

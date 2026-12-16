@@ -222,6 +222,103 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         check(Rebind.resumeDisplay() && shows == 1 && lastDisplay == 33, "latest display only");
         check(!Rebind.resumeDisplay() && shows == 1 && !Rebind.toggleRequested, "no repeat");
     }
+    public int clamp15, clamp50;
+    private int disables;
+    public void updateClampSignal(Object sample, int valid) {}
+    public void updateEAStartStop(boolean enabled, int valid) {}
+    public void disable(boolean enabled) {
+        check(!enabled && clamp15 == 1 && clamp50 == 0, "only disable after cranking");
+        disables++;
+    }
+
+    private void clamp(int ignition, int starter) throws Throwable {
+        clamp15 = ignition;
+        clamp50 = starter;
+        AutoStartStop handler = (AutoStartStop)field(AutoStartStop.class, "INSTANCE").get(null);
+        handler.invoke(null, getClass().getMethod("updateClampSignal", Object.class, int.class),
+                new Object[]{this, 1});
+    }
+
+    private void eco(boolean enabled) throws Throwable {
+        AutoStartStop handler = (AutoStartStop)field(AutoStartStop.class, "INSTANCE").get(null);
+        handler.invoke(null, getClass().getMethod("updateEAStartStop", boolean.class, int.class),
+                new Object[]{enabled, 1});
+    }
+
+    private void pollEco(int periods) throws Exception {
+        Method m = AutoStartStop.class.getDeclaredMethod("stepStateMachine", long.class);
+        m.setAccessible(true);
+        for (int i = 0; i < periods; i++) {
+            MonoTick.ticks += 5;
+            m.invoke(null, MonoTick.nowMs());
+        }
+    }
+
+    private void ignitionCycles() throws Throwable {
+        Class<?> c = AutoStartStop.class;
+        field(c, "svcObj").set(null, this);
+        field(c, "mSetEAStartStop").set(null, getClass().getMethod("disable", boolean.class));
+        field(c, "cfgEnabled").set(null, true);
+        AutoStartStop.ssOk = 1;
+        clamp(0, 0); clamp(1, 0); eco(false); pollEco(30);
+        check(disables == 0, "initially off with ignition on");
+        clamp(1, 1); clamp(1, 0); eco(true); pollEco(4);
+        check(disables == 1, "delayed engine start after early off sample");
+        eco(false); eco(true); pollEco(12);
+        clamp(1, 1); clamp(1, 0); pollEco(12);
+        check(disables == 1, "manual re-enable and traffic stop are respected");
+        clamp(0, 0); clamp(0, 0); clamp(1, 1); eco(true); pollEco(10);
+        check(disables == 1, "no send while cranking");
+        clamp(1, 0); pollEco(4);
+        check(disables == 2, "short stop and restart with early enabled callback");
+        pollEco(20);
+        check(disables == 3, "only one retry when no acknowledgement");
+        clamp(0, 0); clamp(1, 0); eco(true); pollEco(1); eco(false); pollEco(12);
+        clamp(1, 1); clamp(1, 0); eco(true); pollEco(12);
+        check(disables == 3, "manual off before first crank cannot trigger a second automation");
+        field(c, "cfgEnabled").set(null, false);
+        clamp(0, 0); clamp(1, 0); eco(true); pollEco(20);
+        check(disables == 3, "disabled setting");
+    }
+
+    private static void guidance() throws Exception {
+        Bridge b = new Bridge();
+        Method accept = Bridge.class.getDeclaredMethod("acceptState", String.class, long.class, float.class);
+        accept.setAccessible(true);
+        Field active = field(Bridge.class, "active");
+        String nav = "session_active:b:true\nroute_state:n:1\nsource_supports_rg:n:1\n"
+            + "slot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:1\ndist_to_maneuver:n:450\n";
+        for (float speed : new float[]{0f, Float.NaN, 3f, 60f}) {
+            for (int i = 0; i < 100; i++) {
+                MonoTick.ticks += 3;
+                accept.invoke(b, nav, MonoTick.nowMs(), speed);
+            }
+            check(active.getBoolean(b), "keep HUD through stops, unknown speed and short motion");
+        }
+        MonoTick.ticks += 40;
+        accept.invoke(b, nav, MonoTick.nowMs(), 60f);
+        check(active.getBoolean(b), "poll gap is not evidence of motion");
+        for (int i = 0; i < 100; i++) {
+            MonoTick.ticks += 3;
+            accept.invoke(b, nav, MonoTick.nowMs(), 60f);
+        }
+        check(!active.getBoolean(b), "frozen guidance must be cleared");
+        MonoTick.ticks += 3;
+        accept.invoke(b, nav, MonoTick.nowMs(), 0f);
+        check(!active.getBoolean(b), "a stop cannot resurrect a stale turn");
+        Rebind.userNative = true;
+        Rebind.toggleRequested = false;
+        for (int i = 1; i <= 160; i++) {
+            MonoTick.ticks += 3;
+            accept.invoke(b, nav.replace("450", Integer.toString(450 - i)), MonoTick.nowMs(), 60f);
+            check(active.getBoolean(b), "changing distance keeps the same maneuver alive");
+        }
+        check(!Rebind.toggleRequested, "recovered guidance must not take the map back");
+        Rebind.userNative = false;
+        for (int i = 0; i < 5; i++) accept.invoke(b, nav.replace("true", "false"), MonoTick.nowMs(), 0f);
+        check(!active.getBoolean(b), "route ended");
+    }
+
     public interface ZoomApi { void incrementZoomIndex(); }
     public static void main(String[] args) throws Throwable {
         Log.setAsyncMode(true);
@@ -267,6 +364,8 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         Rebind.restoreCarPlayOnNavStart();
         check(Rebind.toggleRequested, "real stream auto restore unchanged");
         Rebind.userNative = Rebind.toggleRequested = false;
+        guidance();
+        fake.ignitionCycles();
         Dash.shutdown();
         check(!UdpBridge.line.contains("spd=") && !UdpBridge.line.contains("gm="), "withdraw on unsubscribe");
         System.out.println("HudReliabilityTest: PASS (" + assertions + " assertions)");
