@@ -146,6 +146,10 @@ final class VehicleExtController {
     private boolean pdcTrunkValid = false;
     private boolean pdcTrunkOpen = false;
     private long vpsTrunkTimestamp, pdcTrunkTimestamp;
+    private int trunkGeneration;
+    private final long[] lastQuery = new long[3];
+    private final boolean[] queryBusy = new boolean[3], queryFault = new boolean[3];
+    private final long createdAt = System.currentTimeMillis();
 
     // 硬件选装自适应探测（基于原厂各模块 ViewOptions / 预设列表掩码；未收到 ViewOptions 前对已绑定服务暂保持兼容，收到后严格按硬件真实选装过滤）
     private boolean lightVoSeen = false;
@@ -350,7 +354,12 @@ final class VehicleExtController {
         clearSub(parkingSvc, parkingCls, parkingAttrs, parkingLsn); parkingSvc = null;
         clearReadOnly(tires); tires = null;
         clearReadOnly(oil); oil = null;
-        synchronized (stateLock) { health = new VehicleHealth(); }
+        synchronized (stateLock) {
+            health = new VehicleHealth();
+            vpsTrunkTimestamp = pdcTrunkTimestamp = 0L;
+            vpsTrunkOpen = pdcTrunkOpen = vpsTrunkValid = pdcTrunkValid = false;
+            trunkGeneration = 0;
+        }
     }
 
     private static void clearReadOnly(DsiAllVoProbe.SharedBinding b) {
@@ -736,6 +745,7 @@ final class VehicleExtController {
                 if (cid >= 0) soundConnId = cid;
                 soundPosition = asInt(args[1]);
             } else if ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name)) {
+                trunkGeneration++;
                 Object open = readObjField(args[0], "trunkOpen");
                 boolean valid = args.length >= 2 && asInt(args[1]) == 1 && open instanceof Boolean;
                 if ("updateVPSVideoInfo".equals(name)) {
@@ -1609,6 +1619,123 @@ final class VehicleExtController {
         return "未关闭提醒：" + sb.toString() + "未关！";
     }
 
+    // DSI can deliver a value once at subscription and then only on changes.
+    // Never touch the long-lived notification or extend a cached timestamp.
+    private static final int TIRE = 0, OIL = 1, TRUNK = 2;
+
+    private String trunkStatus(long now) {
+        if (trunkKnown() || trunkOpen()) return "fresh";
+        if (trunkGeneration == 0) return "missing";
+        if (!vpsTrunkValid && !pdcTrunkValid) return "invalid";
+        if (now < vpsTrunkTimestamp || now < pdcTrunkTimestamp) return "clock";
+        return "expired";
+    }
+
+    private String trunkUnknown() {
+        String state = trunkStatus(System.currentTimeMillis());
+        if ("invalid".equals(state)) return "后备箱状态未知，原车数据无效";
+        if ("expired".equals(state)) return "后备箱状态未知，上次记录已过期，暂未收到新数据";
+        if ("clock".equals(state)) return "后备箱状态未知，时间异常";
+        return "后备箱状态未知，暂未收到原车数据";
+    }
+
+    // Read one response into an isolated object. A service can replay its own
+    // stored state. This answer must never clear a warning or affect HomeKit.
+    private static final class Readback implements InvocationHandler {
+        final int kind;
+        final VehicleHealth data = new VehicleHealth();
+        boolean closed, received, vps, pdc, open, invalid;
+
+        Readback(int kind) { this.kind = kind; }
+
+        public synchronized Object invoke(Object proxy, Method m, Object[] a) {
+            String name = m.getName();
+            if ("equals".equals(name)) return a != null && a.length == 1 && a[0] == proxy ? Boolean.TRUE : Boolean.FALSE;
+            if ("hashCode".equals(name)) return new Integer(System.identityHashCode(proxy));
+            if ("toString".equals(name)) return "vwvc.Readback";
+            if (closed || a == null || a.length == 0) return null;
+            if ((kind == TIRE && "updateRDKTireDisplay".equals(name))
+                || (kind == OIL && "updateOilLevelData".equals(name))) {
+                data.update(name, a, System.currentTimeMillis());
+                received = true;
+            } else if (kind == TRUNK && ("updateVPSVideoInfo".equals(name) || "updatePDCInfo".equals(name))) {
+                Object value = readObjField(a[0], "trunkOpen");
+                if (a.length != 2 || !(a[1] instanceof Integer) || ((Integer)a[1]).intValue() != 1 || !(value instanceof Boolean)) invalid = true;
+                else if (Boolean.TRUE.equals(value)) open = true;
+                if ("updateVPSVideoInfo".equals(name)) vps = true;
+                else pdc = true;
+                received = open || (vps && pdc);
+            }
+            if (received) notifyAll();
+            return null;
+        }
+
+        synchronized String finish() throws InterruptedException {
+            if (!received) wait(180L);
+            closed = true;
+            if (!received) return null;
+            if (kind == TRUNK) {
+                if (open) return "原车反馈后备箱未关，请确认";
+                return invalid ? "后备箱状态未知，原车数据无效" : "原车反馈后备箱已关闭";
+            }
+            long now = System.currentTimeMillis();
+            String report = kind == TIRE ? data.tires(now) : data.oil(now);
+            return "原车返回的记录，非实时测量。" + report;
+        }
+    }
+
+    private String queryOnce(int kind) {
+        long now = System.currentTimeMillis();
+        DsiAllVoProbe.SharedBinding b;
+        VehicleHealth original;
+        String state;
+        int generation;
+        synchronized (stateLock) {
+            original = health;
+            state = kind == TRUNK ? trunkStatus(now) : health.status(kind == TIRE, now);
+            if (!"expired".equals(state) && !("missing".equals(state) && now - createdAt >= 3000L)) return null;
+            if (queryBusy[kind] || queryFault[kind] || (lastQuery[kind] != 0 && now - lastQuery[kind] < 5000L)) return null;
+            generation = kind == TRUNK ? trunkGeneration : health.generation(kind == TIRE);
+            b = kind == TIRE ? tires : kind == OIL ? oil :
+                new DsiAllVoProbe.SharedBinding("DSICarParkingSystem", parkingSvc, parkingCls, parkingLsn, parkingAttrs);
+            if (b == null || b.svc == null || b.listener == null || b.coreAttrs == null || b.coreAttrs.length == 0) return null;
+            queryBusy[kind] = true;
+            lastQuery[kind] = now;
+        }
+        Readback one = new Readback(kind);
+        Method clear = null;
+        Object[] request = null;
+        String result = null;
+        boolean fault = false;
+        try {
+            Method set = findNotifMethod(b.svcCls, "setNotification");
+            clear = findNotifMethod(b.svcCls, "clearNotification");
+            if (set == null || clear == null) return null;
+            Class lc = Class.forName(b.svcCls.getName() + "Listener");
+            Object l = Proxy.newProxyInstance(b.listener.getClass().getClassLoader(), new Class[] { lc }, one);
+            request = new Object[] { b.coreAttrs, l };
+            set.invoke(b.svc, request);
+            result = one.finish();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable unavailable) {
+            result = null;
+        } finally {
+            synchronized (one) { one.closed = true; }
+            if (request != null) {
+                try { clear.invoke(b.svc, request); }
+                catch (Throwable failed) { fault = true; }
+            }
+            synchronized (stateLock) {
+                queryBusy[kind] = false;
+                queryFault[kind] = fault;
+                if (original != health || generation != (kind == TRUNK ? trunkGeneration : health.generation(kind == TIRE))) result = null;
+            }
+            VoiceLog.log("readback " + b.key + " " + state + (fault ? " cleanup failed" : result == null ? " no answer" : " reply"));
+        }
+        return result;
+    }
+
     String formatOpeningsReport(ClimateController climate) {
         return formatOpeningsReport(climate, "");
     }
@@ -1619,21 +1746,28 @@ final class VehicleExtController {
         boolean winOpen = op != null && op[1];
         boolean drOpen = op != null && op[2];
         boolean rfOpen = op != null && op[3];
+        String extra = query.indexOf("后备箱") >= 0 ? queryOnce(TRUNK) : null;
+        String missing;
         boolean trkValid;
         boolean trkOpen;
         synchronized (stateLock) {
             trkValid = trunkKnown();
             trkOpen = trunkOpen();
+            missing = extra == null ? trunkUnknown() : extra;
         }
         String alert = buildForgetAlert(winOpen, rfOpen, drOpen, trkOpen);
         if (alert.length() > 0) {
             // Answer the named closures as well as reporting any other open item.
             StringBuffer result = new StringBuffer();
-            if (!trkOpen && query.indexOf("后备箱") >= 0) result.append(trkValid ? "后备箱已关闭。" : "后备箱状态未知。");
+            if (!trkOpen && query.indexOf("后备箱") >= 0) result.append(trkValid ? "后备箱已关闭。" : missing + "。");
             if (!winOpen && query.indexOf("车窗") >= 0) result.append(airValid ? "车窗已关闭。" : "车窗状态未知。");
             if (!rfOpen && query.indexOf("天窗") >= 0) result.append(airValid ? "天窗已关闭。" : "天窗状态未知。");
             if (!drOpen && query.indexOf("车门") >= 0) result.append(airValid ? "车门已关闭。" : "车门状态未知。");
             return result.append(alert).toString();
+        }
+        if (!trkValid && query.indexOf("后备箱") >= 0) {
+            boolean combined = query.indexOf("车窗") >= 0 || query.indexOf("天窗") >= 0 || query.indexOf("车门") >= 0;
+            return missing + (combined ? (airValid ? "。车窗、天窗和车门均已关闭" : "。车窗、天窗和车门状态未知") : "");
         }
         if (!airValid && !trkValid) {
             return "暂未收到车窗、天窗和后备箱闭锁状态";
@@ -1918,6 +2052,8 @@ final class VehicleExtController {
     /* ======================== 语音播报：胎压/三温/油量 ======================== */
 
     String formatOilLevel() {
+        String reply = queryOnce(OIL);
+        if (reply != null) return reply;
         synchronized (stateLock) { return health.oil(System.currentTimeMillis()); }
     }
 
@@ -1926,6 +2062,8 @@ final class VehicleExtController {
     }
 
     String formatTireReport() {
+        String reply = queryOnce(TIRE);
+        if (reply != null) return reply;
         synchronized (stateLock) {
             String report = health.tires(System.currentTimeMillis());
             if (report != null) return report;

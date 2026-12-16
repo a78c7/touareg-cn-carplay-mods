@@ -14,7 +14,29 @@ final class VehicleHealth {
     private static final long SERVICE_MS = 3600000L;
     private final int[] pressure = new int[4], target = new int[4], state = new int[4];
     private long tireTime, oilTime;
-    private boolean tireSeen;
+    private boolean tireSeen, oilSeen;
+    private boolean oilDisabled;
+    private int tireGeneration, oilGeneration;
+
+    int generation(boolean tire) { return tire ? tireGeneration : oilGeneration; }
+
+    String status(boolean tire, long now) {
+        if (tire ? !tireSeen : !oilSeen) return "missing";
+        long time = tire ? tireTime : oilTime;
+        if (time <= 0) return !tire && oilDisabled ? "unavailable" : "invalid";
+        if (now < time) return "clock";
+        return recent(now, time, SAMPLE_MS) ? "fresh" : "expired";
+    }
+
+    private String unknown(boolean tire, long now) {
+        String reason = status(tire, now);
+        String prefix = tire ? "胎压和原车目标未知，" : "机油液位未知，";
+        if ("missing".equals(reason)) return prefix + "暂未收到原车数据";
+        if ("unavailable".equals(reason)) return prefix + "原车暂不提供液位";
+        if ("clock".equals(reason)) return prefix + "时间异常，请稍后再查";
+        if ("expired".equals(reason)) return prefix + "上次记录已过期，暂未收到新数据";
+        return prefix + "原车数据无效，暂未收到有效新数据";
+    }
     private int warning, level;
     private boolean bargraph;
     private final Service oilChange = new Service(), inspection = new Service();
@@ -63,7 +85,7 @@ final class VehicleHealth {
     void update(String name, Object[] args, long now) {
         Object data = args.length == 2 && args[1] instanceof Integer && ((Integer) args[1]).intValue() == 1 ? args[0] : null;
         if ("updateRDKTireDisplay".equals(name)) {
-            tireSeen = true;
+            tireSeen = true; tireGeneration++;
             tireTime = 0;
             if (data == null) return;
             Object states = VehicleExtController.readObjField(data, "wheelStates");
@@ -77,6 +99,8 @@ final class VehicleHealth {
             tireTime = now;
         } else if ("updateOilLevelData".equals(name)) {
             oilTime = 0;
+            oilSeen = true; oilGeneration++;
+            oilDisabled = data != null && Boolean.FALSE.equals(VehicleExtController.readObjField(data, "oilsystem"));
             if (data == null || !flag(data, "oilsystem")) return;
             warning = value(data, "warnings");
             level = value(data, "level");
@@ -100,7 +124,7 @@ final class VehicleHealth {
 
     String tires(long now) {
         if (!tireSeen) return null; // An older installation may only have dash.state.
-        if (!recent(now, tireTime, SAMPLE_MS)) return "胎压和原车目标未知，暂未收到有效新数据";
+        if (!recent(now, tireTime, SAMPLE_MS)) return unknown(true, now);
         StringBuffer out = new StringBuffer(128);
         boolean stored = true;
         for (int i = 0; i < 4; i++) if (state[i] != 23) stored = false;
@@ -133,7 +157,7 @@ final class VehicleHealth {
     }
 
     String oil(long now) {
-        if (!recent(now, oilTime, SAMPLE_MS)) return "机油液位未知，暂未收到有效新数据";
+        if (!recent(now, oilTime, SAMPLE_MS)) return unknown(false, now);
         // DSICarVehicleStates.OILLEVELWARNINGS_*. Only OILOK permits a
         // normal scale reading. Never infer volume from temperature or refillVolume.
         switch (warning) {

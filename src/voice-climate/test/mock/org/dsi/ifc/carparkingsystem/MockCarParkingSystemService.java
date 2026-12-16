@@ -5,6 +5,7 @@ import vwvc.MockDsiEnv;
 
 public final class MockCarParkingSystemService implements DSICarParkingSystem {
     public void setNotification(int[] attrs, DSIListener l) {
+        if (MockDsiEnv.readback(l, attrs)) return;
         MockDsiEnv.parkingSetCount++;
         if (l instanceof DSICarParkingSystemListener) {
             DSICarParkingSystemListener pl = (DSICarParkingSystemListener) l;
@@ -60,6 +61,7 @@ public final class MockCarParkingSystemService implements DSICarParkingSystem {
     }
 
     public void clearNotification(int[] attrs, DSIListener l) {
+        if (MockDsiEnv.clearReadback(l)) return;
         MockDsiEnv.parkingClearCount++;
     }
 }

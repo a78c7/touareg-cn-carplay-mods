@@ -202,7 +202,8 @@ body.dark{color-scheme:dark}
 #otaManual{border-top:1px solid var(--bd);margin-top:10px}
 #otaManual summary{color:var(--code-tx);font-weight:600;padding:11px 0 3px}
 #otaManual .sub{margin:6px 0}
-#btnOtaTest{flex-shrink:0}
+#btnOtaTest{width:100%;margin-top:6px}
+#otaTestMsg{display:block;white-space:pre-line;overflow-wrap:anywhere}
 #otaManual input{min-width:0;margin-top:6px}
 #advSection>summary:after{content:'展开';color:var(--code-tx);font-size:13px}
 #advSection[open]>summary:after{content:'收起'}
@@ -599,10 +600,8 @@ body.dark{color-scheme:dark}
         <input type="file" id="otaFile" accept=".tar" aria-label="选择 OTA 升级包">
         <button class="btn" type="button" id="btnOtaUpload" disabled>验签并安装本地包</button>
         <div class="sub">若对应版本已提供签名的「途锐一键在线升级」，也可导入后使用。旧测试版请勿使用。</div>
-        <div class="row">
-          <button type="button" class="btn" id="btnOtaTest">测试手机联网</button>
-          <span class="sub" id="otaTestMsg" role="status">只测试 GitHub 连通性，不判断是否有更新。</span>
-        </div>
+        <button type="button" class="btn" id="btnOtaTest">测试手机联网</button>
+        <span class="sub" id="otaTestMsg" role="status">分别测试三条下载线路，不安装更新。</span>
       </details>
     </div>
 
@@ -1381,8 +1380,8 @@ async function doAutoBcm2(val){
 /* OTA: external sources are anonymous GETs only. Never use an address supplied by JSON. */
 const OTA_REPO='a78c7/touareg-cn-carplay-mods';
 const OTA_SOURCES=[
-  {label:'GitHub',root:'https://raw.githubusercontent.com/'+OTA_REPO+'/ota-channels/',release:'https://github.com/'+OTA_REPO+'/releases/download/'},
-  {label:'CNB',root:'https://cnb.cool/'+OTA_REPO+'/-/git/raw/ota-channels/',release:'https://cnb.cool/'+OTA_REPO+'/-/releases/download/'}
+  {label:'GitHub',root:'https://raw.githubusercontent.com/'+OTA_REPO+'/',release:'https://github.com/'+OTA_REPO+'/releases/download/'},
+  {label:'CNB',root:'https://cnb.cool/'+OTA_REPO+'/-/git/raw/',release:'https://cnb.cool/'+OTA_REPO+'/-/releases/download/'}
 ];
 const OTA_LIMIT=6*1024*1024;
 const OTA_BASE=['cl_render','clusterd','cl_probe.so','touareg_netd','VWClusterNav_v6.jar','VWPopupFilter.jar'];
@@ -1431,10 +1430,11 @@ function otaVersionGuard(j,tag,kind){
 function otaPackage(pkg,tag,kind){
   const name='touareg-ota-'+(kind==='plus'?'plus-':'')+tag+'.tar';
   const files=kind==='plus'?OTA_FILES:OTA_BASE;
+  const mirrors=otaMirrors('ota-channels',name);
   if(!pkg||pkg.package!==kind||pkg.asset_name!==name||!Number.isInteger(pkg.size_bytes)||pkg.size_bytes<1||pkg.size_bytes>OTA_LIMIT||
      typeof pkg.sha256!=='string'||!/^[a-f0-9]{64}$/i.test(pkg.sha256)||
      !Array.isArray(pkg.files)||pkg.files.length!==files.length||!files.every(k=>pkg.files.includes(k))||
-     pkg.github_raw_url!==OTA_SOURCES[0].root+name||pkg.cnb_raw_url!==OTA_SOURCES[1].root+name||
+     pkg.github_raw_url!==mirrors[0].url||pkg.cnb_raw_url!==mirrors[1].url||
      pkg.github_url!==OTA_SOURCES[0].release+tag+'/'+name||pkg.cnb_url!==OTA_SOURCES[1].release+tag+'/'+name)
     throw new Error('升级包来源、组件或校验信息不匹配。');
   return {tag,kind,name,files,size:pkg.size_bytes,sha:pkg.sha256.toLowerCase(),releaseCors:pkg.github_release_cors===true};
@@ -1526,31 +1526,41 @@ async function otaReadBytes(resp,limit,progress){
   }
   return out.subarray(0,used);
 }
-// No version comparison here: main/tools/VERSION may differ from both release channels.
+// Probe the same three origins and fetch policy, even before ota-channels exists.
+// The main branch's VERSION only verifies readable content. Never install from it.
+function otaMirrors(ref,name){
+  const routes=OTA_SOURCES.map(s=>({label:s.label,url:s.root+ref+'/'+name}));
+  routes.push({label:'GitHub 备用',api:true,
+    url:'https://api.github.com/repos/'+OTA_REPO+'/contents/'+name+'?ref='+ref});
+  return routes;
+}
 $('btnOtaTest').onclick=async()=>{
   const button=$('btnOtaTest');
   if(button.disabled)return;
   button.disabled=true;
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);
-  const url='https://raw.githubusercontent.com/'+OTA_REPO+'/main/tools/VERSION';
-  setTxt('otaTestMsg','正在从手机测试连接…');
+  setTxt('otaTestMsg','正在测试三条下载线路…');
   try{
-    const r=await fetch(url,{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
-      redirect:'error',cache:'no-store',signal:controller.signal});
-    if(!r.ok||r.redirected||r.url!==url||!(await otaReadBytes(r,128)).length)throw new Error();
-    setTxt('otaTestMsg','手机能访问 GitHub。测试结果不代表有更新。');
-  }catch(_){setTxt('otaTestMsg','手机未能访问 GitHub。请检查蜂窝网络，或改用手动上传。');}
-  finally{clearTimeout(timer);controller.abort();button.disabled=false;}
+    const routes=otaMirrors('main','tools/VERSION');
+    const results=await Promise.all(routes.map(async route=>{
+      try{
+        const bytes=await otaGet(route,128,12000);
+        otaVersion(new TextDecoder('utf-8',{fatal:true}).decode(bytes).trim());
+        return true;
+      }catch(_){return false;}
+    }));
+    const labels=ok=>routes.filter((r,i)=>results[i]===ok).map(r=>r.label).join('、');
+    const good=labels(true),bad=labels(false);
+    setTxt('otaTestMsg',good?'手机能访问 '+good+'。'+(bad?'\n'+bad+' 暂不可用。':'')+
+      '\n请点「检查更新」确认有没有更新清单。':
+      '三条线路都没读到版本文件。请稍后重试，或手动上传升级包。');
+  }finally{button.disabled=false;}
 };
 function otaRoutes(pkg){
-  const name=pkg?pkg.name:'ota_channels.json';
-  const routes=OTA_SOURCES.map(s=>({label:s.label,url:s.root+name}));
+  const routes=otaMirrors('ota-channels',pkg?pkg.name:'ota_channels.json');
   // The channel generator checks CORS on its existing release verification download.
   // Older channels and blocked release CDNs go directly to the verified Raw mirror.
   if(pkg&&pkg.releaseCors)routes.unshift({label:'GitHub 发布附件',asset:true,
-    url:OTA_SOURCES[0].release+pkg.tag+'/'+name});
-  routes.push({label:'GitHub 备用',api:true,
-    url:'https://api.github.com/repos/'+OTA_REPO+'/contents/'+name+'?ref=ota-channels'});
+    url:OTA_SOURCES[0].release+pkg.tag+'/'+pkg.name});
   return routes;
 }
 function otaValidResponse(resp,route){
@@ -1577,14 +1587,18 @@ async function otaGet(route,limit,total){
       redirect:route.asset?'follow':'error',cache:'no-store',signal:controller.signal};
     if(route.api)init.headers={Accept:'application/vnd.github.raw+json'};
     const resp=await fetch(route.url,init);
-    if(!otaValidResponse(resp,route))throw new Error('无法取得文件。');
+    if(!otaValidResponse(resp,route)){
+      const error=new Error('无法取得文件。');
+      error.notFound=resp.status===404;
+      throw error;
+    }
     return otaReadBytes(resp,limit,progress);
   };
   try{return await Promise.race([read(),timeout]);}
   finally{closed=true;clearTimeout(idle);clearTimeout(deadline);controller.abort();}
 }
 async function otaRemote(pkg,select){
-  let reason='',badHash=false,attempt=0;
+  let reason='',badHash=false,missing=false,invalid='',attempt=0;
   const until=Date.now()+(pkg?90000:25000);
   for(const route of otaRoutes(pkg)){
     const left=until-Date.now();
@@ -1592,14 +1606,19 @@ async function otaRemote(pkg,select){
     otaMessage((attempt++?'自动切换下载源':pkg?'正在下载升级包':'正在检查更新')+' · '+route.label);
     try{
       const bytes=await otaGet(route,pkg?pkg.size:65536,Math.min(left,pkg?45000:12000));
-      if(!pkg)return select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
+      if(!pkg){
+        try{return select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}
+        catch(e){invalid=e instanceof TypeError||e instanceof SyntaxError?'更新清单格式有误。':e.message;continue;}
+      }
       if(bytes.length!==pkg.size||otaSHA256(bytes)!==pkg.sha){badHash=true;continue;}
       return bytes;
     }catch(e){
-      reason=e.name==='AbortError'?'请求超时。':e instanceof TypeError?'手机无法连接下载源。':
-        e instanceof SyntaxError?'清单格式有误。':e.message;
+      if(e.notFound)missing=true;
+      reason=e.name==='AbortError'?'请求超时。':e instanceof TypeError?'未能读取下载源。':e.message;
     }
   }
+  if(!pkg&&invalid)throw new Error(invalid+' 未能确认最新版本，请稍后再试。');
+  if(!pkg&&missing)throw new Error('暂未找到可用的更新清单，可能还没有发布。请稍后再试。');
   if(badHash)reason='文件大小或 SHA-256 校验不符。';
   throw new Error(reason+(pkg?'未上传到车机。请稍后重试，或使用下方手动上传。':'请展开下方手动上传，测试手机联网或选择本地包。'));
 }

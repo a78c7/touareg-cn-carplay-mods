@@ -5,6 +5,7 @@ import vwvc.MockDsiEnv;
 
 public final class MockCarComfortService implements DSICarComfort {
     public void setNotification(int[] attrs, DSIListener l) {
+        if (MockDsiEnv.readback(l, attrs)) return;
         MockDsiEnv.comfortSetCount++;
         MockDsiEnv.comfortListener = (DSICarComfortListener) l;
         if (attrs != null && l instanceof DSICarComfortListener) {
@@ -18,6 +19,7 @@ public final class MockCarComfortService implements DSICarComfort {
     }
 
     public void clearNotification(int[] attrs, DSIListener l) {
+        if (MockDsiEnv.clearReadback(l)) return;
         MockDsiEnv.comfortClearCount++;
     }
 

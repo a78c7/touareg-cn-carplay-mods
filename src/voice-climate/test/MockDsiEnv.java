@@ -17,6 +17,36 @@ import org.dsi.ifc.global.CarViewOption;
  * 仅供离线单测使用的 Mock VW DSI 环境辅助类（不打进实车 JAR）。
  */
 public final class MockDsiEnv {
+    public static org.dsi.ifc.carcomfort.RDKTireDisplayData readTires;
+    public static org.dsi.ifc.carvehiclestates.OilLevelData readOil;
+    public static int readValidity = 1, readCount, clearCount;
+    public static boolean readOpen, readClose, failClear;
+    public static org.dsi.ifc.base.DSIListener lateListener;
+    public static boolean readback(org.dsi.ifc.base.DSIListener l, int[] attrs) {
+        if (!"vwvc.Readback".equals(l.toString())) return false;
+        readCount++;
+        lateListener = l;
+        if (l instanceof org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener) {
+            if (attrs.length != 2) throw new AssertionError("parking attrs");
+            org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener pl = (org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener)l;
+            if (readClose) pl.updatePDCInfo(new org.dsi.ifc.carparkingsystem.PDCInfo(false), readValidity);
+            if (readOpen || readClose) pl.updateVPSVideoInfo(new org.dsi.ifc.carparkingsystem.VPSVideoInfo(readOpen), readValidity);
+        } else if (attrs.length != 1) throw new AssertionError("unexpected extra subscription");
+        else if (l instanceof org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener) {
+            if (readOil != null) ((org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener)l).updateOilLevelData(readOil,readValidity);
+        } else if (readTires != null) {
+            if (l instanceof org.dsi.ifc.carcomfort.DSICarComfortListener)
+                ((org.dsi.ifc.carcomfort.DSICarComfortListener)l).updateRDKTireDisplay(readTires, readValidity);
+            else ((de.vw.mib.dsi.carcomfort.DSICarComfortListener)l).updateRDKTireDisplay(readTires,readValidity);
+        }
+        return true;
+    }
+    public static boolean clearReadback(org.dsi.ifc.base.DSIListener l) {
+        if (!"vwvc.Readback".equals(l.toString())) return false;
+        clearCount++;
+        if (failClear) throw new IllegalStateException();
+        return true;
+    }
     public static final Vector calls = new Vector();
     public static DSICarAirConditionListener listener = null;
     public static DSICarLightListener lightListener = null;

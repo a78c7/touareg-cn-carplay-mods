@@ -232,8 +232,81 @@ public final class VoiceClimateE2ETest {
         testProbeAllVo(ctrl, mdns);
 
         testVehicleHealth(ctrl);
+        testReadback();
         System.out.println("=== VWVoiceClimate E2E: PASS=" + passCount + " FAIL=" + failCount + " ===");
         if (failCount > 0) System.exit(1);
+    }
+
+    private static java.lang.reflect.Field fieldOf(Object obj, String key) throws Exception {
+        java.lang.reflect.Field f = obj.getClass().getDeclaredField(key);
+        f.setAccessible(true);
+        return f;
+    }
+
+    private static void testReadback() throws Exception {
+        for (int mib = 0; mib < 2; mib++) {
+            de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory.preferMibCarComfort = mib != 0;
+            ClimateController ctrl = new ClimateController();
+            check("Health readback binding", ctrl.bindForTest(), "bind");
+            VehicleExtController ext = ctrl.getExtController();
+            VehicleHealth h = (VehicleHealth)fieldOf(ext,"health").get(ext);
+            long stale = System.currentTimeMillis() - 62000L;
+            long[] last = (long[])fieldOf(ext,"lastQuery").get(ext);
+            check("Missing vs invalid", h.oil(stale).indexOf("暂未收到原车") >= 0, "missing");
+            RDKTireDisplayData t = new RDKTireDisplayData();
+            t.wheelStates = new RDKWheelStates();
+            t.wheelStates.frontLeft = t.wheelStates.frontRight = t.wheelStates.rearLeft = t.wheelStates.rearRight = 23;
+            t.requiredWheelPressures = new RDKWheelPressures();
+            t.wheelPressures = new RDKWheelPressures();
+            t.wheelPressures.frontLeft = 24;
+            t.requiredWheelPressures.frontLeft = 25;
+            OilLevelData o = new OilLevelData();
+            o.oilsystem = true; o.warnings = 4; o.level = 7; o.bargraph = true;
+            h.update("updateRDKTireDisplay",new Object[]{t,new Integer(1)},stale);
+            h.update("updateOilLevelData",new Object[]{o,new Integer(1)},stale);
+            fieldOf(ext,"pdcTrunkTimestamp").setLong(ext,stale);
+            fieldOf(ext,"vpsTrunkTimestamp").setLong(ext,stale);
+            MockDsiEnv.readTires = t; MockDsiEnv.readOil = o;
+            MockDsiEnv.readClose = MockDsiEnv.readOpen = true;
+            int count = MockDsiEnv.readCount;
+            assertReply("query while driving command ignored",ctrl,"打开空调，胎压正常吗","左前2.4，目标2.5，低0.1",0);
+            assertReply("no cache renewal on repeated request",ctrl,"胎压","过期",0);
+            ((DSICarVehicleStatesListener)binding(ext,"DSICarVehicleStates")).updateOilLevelData(o,1);
+            fieldOf(h,"oilTime").setLong(h,stale);
+            assertReply("read oil",ctrl,"机油量多少","原车刻度7",0);
+            assertReply("open wins on conflict",ctrl,"后备箱关了吗","后备箱未关",0);
+            check("single-use notification released",MockDsiEnv.readCount == count+3
+                    && MockDsiEnv.readCount == MockDsiEnv.clearCount,"all temporary notifications");
+            check("snapshot unaffected",ext.formatFullSnapshotJson(ctrl,"test").indexOf("\"trunkKnown\":false")>=0,"trunk stale");
+            last[2]=0; MockDsiEnv.readOpen=false;
+            assertReply("both closed",ctrl,"后备箱关了吗","原车反馈后备箱已关闭",0);
+            last[2]=0; MockDsiEnv.readClose=false;
+            assertReply("no response",ctrl,"后备箱关了吗","过期",0);
+            ((org.dsi.ifc.carparkingsystem.DSICarParkingSystemListener)MockDsiEnv.lateListener).updateVPSVideoInfo(
+                new org.dsi.ifc.carparkingsystem.VPSVideoInfo(true),1);
+            assertReply("ignore late notification",ctrl,"后备箱关了吗","过期",0);
+            last[1]=0; MockDsiEnv.readValidity=2;
+            assertReply("invalid re-read",ctrl,"机油量多少","无效",0);
+            last[1]=0; MockDsiEnv.readValidity=1; MockDsiEnv.failClear=true;
+            assertReply("isolated failed clear",ctrl,"机油量多少","原车刻度7",0);
+            last[1]=0; MockDsiEnv.failClear=false;
+            assertReply("no listener leak on retry",ctrl,"机油量多少","过期",0);
+            h.update("updateOilLevelData",new Object[]{o,new Integer(2)},System.currentTimeMillis());
+            assertReply("invalid callback supersedes old oil",ctrl,"机油量多少","无效",0);
+            o.oilsystem=false;
+            h.update("updateOilLevelData",new Object[]{o,new Integer(1)},System.currentTimeMillis());
+            assertReply("measurement unavailable",ctrl,"机油量多少","暂不提供",0);
+            check("clock rollback", "clock".equals(h.status(true,stale-1)), "clock");
+            MockDsiEnv.readOil=null; MockDsiEnv.readTires=null;
+            ext.cleanup();
+        }
+        de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory.preferMibCarComfort=false;
+    }
+
+    private static Object binding(VehicleExtController ext,String name) {
+        DsiAllVoProbe.SharedBinding[] all=ext.getExtBindingSnapshots();
+        for(int i=0;i<all.length;i++) if (all[i]!=null && name.equals(all[i].key)) return all[i].listener;
+        return null;
     }
 
     private static void testVehicleHealth(ClimateController ctrl) {

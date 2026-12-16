@@ -43,7 +43,7 @@ function fixture(options={}){
         if(response)return response;
       }
       if(options.offline||(options.fallback&&url.startsWith('https://raw.')))throw new TypeError('offline');
-      if(url.endsWith('/main/tools/VERSION'))return {ok:true,url,headers:{get(){return '6';}},arrayBuffer:async()=>Buffer.from('v99.9\\n')};
+      if(url.includes('/tools/VERSION'))return {ok:true,url,headers:{get(){return '6';}},arrayBuffer:async()=>Buffer.from('v99.9\n')};
       const isJson=url.split('?')[0].endsWith('.json');
       const data=isJson?Buffer.from(JSON.stringify(options.data||manifest)):options.payload||payload;
       const response={ok:true,url,headers:{get(){return String(data.length);}},async arrayBuffer(){return data;}};
@@ -85,12 +85,55 @@ async function main(){
   ]){
     const m=fresh();mutate(m);assert.throws(()=>pick(voice,'stable',m));
   }
-  const probe=fixture();
-  await probe.$('btnOtaTest').onclick();
-  assert.equal(probe.calls.length,1);assert.equal(probe.calls[0].url,'https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/main/tools/VERSION');
-  assert.equal(probe.calls[0].init.headers,undefined);assert.equal(probe.calls[0].init.credentials,'omit');
-  assert.match(probe.$('otaTestMsg').textContent,/手机能访问/);
-  assert.equal(probe.$('otaDetail').hidden,undefined);
+  const probeUrls=['https://raw.githubusercontent.com/a78c7/touareg-cn-carplay-mods/main/tools/VERSION',
+    'https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/git/raw/main/tools/VERSION',
+    'https://api.github.com/repos/a78c7/touareg-cn-carplay-mods/contents/tools/VERSION?ref=main'];
+  for(let mask=0;mask<8;mask++){
+    const probe=fixture({hook(url){if(!(mask&(1<<probeUrls.indexOf(url))))throw new TypeError('no route');}});
+    assert.equal(probe.calls.length,0);
+    await Promise.all([probe.$('btnOtaTest').onclick(),probe.$('btnOtaTest').onclick()]);
+    assert.deepEqual(probe.calls.map(c=>c.url),probeUrls);
+    for(const [i,{init}] of probe.calls.entries()){
+      assert.equal(init.credentials,'omit');assert.equal(init.referrerPolicy,'no-referrer');
+      assert.equal(init.mode,'cors');assert.equal(init.cache,'no-store');assert.equal(init.redirect,'error');
+      assert.equal(init.body,undefined);assert(init.signal.aborted);
+      if(i===2)assert.equal(JSON.stringify(init.headers),'{"Accept":"application/vnd.github.raw+json"}');
+      else assert.equal(init.headers,undefined);
+    }
+    const msg=probe.$('otaTestMsg').textContent;
+    if(mask){
+      const labels=['GitHub','CNB','GitHub 备用'];
+      const group=ok=>labels.filter((x,i)=>!!(mask&(1<<i))===ok).join('、');
+      assert(msg.startsWith('手机能访问 '+group(true)+'。'),msg);
+      if(mask!==7)assert(msg.includes(group(false)+' 暂不可用'),msg);
+      assert.match(msg,/检查更新/);
+    }else assert.match(msg,/三条线路都没读到/);
+    assert(!msg.includes('v99.9'));
+    assert.equal(probe.$('btnOtaTest').disabled,false);
+    assert.equal(probe.$('otaDetail').hidden,undefined);
+  }
+  const invalidProbe=fixture({hook(url){
+    if(url===probeUrls[0])return {ok:true,url,headers:{get:()=>8},arrayBuffer:async()=>Buffer.from('<html/>')};
+    if(url===probeUrls[1])return {ok:true,url,headers:{get:()=>129}};
+    return {ok:true,url,redirected:true};
+  }});
+  await invalidProbe.$('btnOtaTest').onclick();
+  assert.match(invalidProbe.$('otaTestMsg').textContent,/三条线路都没读到/);
+  const unavailable=fixture({hook(url){
+    if(url===probeUrls[2])return;
+    if(url.includes('/ota-channels/'))return {ok:false,status:404,url};
+    throw new TypeError('blocked');
+  }});
+  await unavailable.$('btnOtaTest').onclick();await unavailable.check();
+  assert.match(unavailable.$('otaTestMsg').textContent,/手机能访问 GitHub 备用/);
+  assert.match(unavailable.$('otaMsg').textContent,/暂未找到可用的更新清单/);
+  assert.equal(unavailable.uploads().length,0);
+  const malformed=fixture({hook(url){
+    if(url.includes('raw.githubusercontent.com'))return {ok:true,url,headers:{get:()=>1},arrayBuffer:async()=>Buffer.from('{')};
+    return {ok:false,status:404,url};
+  }});
+  await malformed.check();
+  assert.match(malformed.$('otaMsg').textContent,/更新清单格式有误/);
   const ok=fixture({car:voice,fallback:true});
   assert.equal(ok.calls.length,0);
   await ok.check();await Promise.all([ok.install(),ok.install()]);
@@ -138,6 +181,11 @@ async function main(){
   const waitForAbort=init=>new Promise((_,reject)=>{
     init.signal.addEventListener('abort',()=>reject(new TypeError('aborted')),{once:true});
   });
+  const stalledProbe=fixture({timer:(cb,ms)=>setTimeout(cb,ms===5000?10:500),
+    hook(url,init){if(!url.startsWith(api))return waitForAbort(init);}});
+  await stalledProbe.$('btnOtaTest').onclick();
+  assert.match(stalledProbe.$('otaTestMsg').textContent,/手机能访问 GitHub 备用/);
+  assert(stalledProbe.calls.every(c=>c.init.signal.aborted));
   for(const kind of ['timeout','empty','stall','drop','hash','oversize','redirect','badJSON','headersOnly','total']){
     let triggered=false;
     const f=fixture({
