@@ -25,8 +25,8 @@ function fixture(options={}){
   const $=id=>nodes[id]||(nodes[id]={dataset:{},files:[]});
   const car=options.car||status;
   let n=0;
-  const ctx={$,S:car,PIN:'local-secret',busy:false,TextDecoder,AbortController,
-    setTimeout,clearTimeout,confirm:()=>options.confirm!==false,fmtSz:String,
+  const ctx={$,S:car,PIN:'local-secret',busy:false,TextDecoder,AbortController,URL,
+    setTimeout:options.timer||setTimeout,clearTimeout,confirm:()=>options.confirm!==false,fmtSz:String,
     setTxt(id,v){$(id).textContent=v;},updateHeaderStatus(j){ctx.otaLoaded(j);ctx.otaControls(j);},
     resetPin(){ctx.PIN='';},loadStatus(){},async fetch(url,init){
       calls.push({url,init});
@@ -38,9 +38,13 @@ function fixture(options={}){
         return options.denied?json({need_pin:true},401):json({ok:true});
       }
       if(!url.startsWith('https://'))throw Error(url);
+      if(options.hook){
+        const response=await options.hook(url,init);
+        if(response)return response;
+      }
       if(options.offline||(options.fallback&&url.startsWith('https://raw.')))throw new TypeError('offline');
       if(url.endsWith('/main/tools/VERSION'))return {ok:true,url,headers:{get(){return '6';}},arrayBuffer:async()=>Buffer.from('v99.9\\n')};
-      const isJson=url.endsWith('.json');
+      const isJson=url.split('?')[0].endsWith('.json');
       const data=isJson?Buffer.from(JSON.stringify(options.data||manifest)):options.payload||payload;
       const response={ok:true,url,headers:{get(){return String(data.length);}},async arrayBuffer(){return data;}};
       if(!isJson&&options.redirect)response.redirected=true;
@@ -126,6 +130,79 @@ async function main(){
     const f=fixture(opts);await f.check();await f.install();assert.equal(f.uploads().length,1);
     assert.equal(f.$('btnOtaRestart').hidden,true);
     if(opts.denied)assert.equal(f.ctx.PIN,'');
+  }
+  // Deterministic streams exercise the same first-byte, stall and total timers as the phone.
+  const tar=(url,reader)=>({url,ok:true,headers:{get(){return null;}},body:{getReader:()=>reader}});
+  const gh='https://raw.githubusercontent.com/',cn='https://cnb.cool/',api='https://api.github.com/';
+  const all=f=>f.calls.filter(x=>x.url.startsWith('https://'));
+  const waitForAbort=init=>new Promise((_,reject)=>{
+    init.signal.addEventListener('abort',()=>reject(new TypeError('aborted')),{once:true});
+  });
+  for(const kind of ['timeout','empty','stall','drop','hash','oversize','redirect','badJSON','headersOnly','total']){
+    let triggered=false;
+    const f=fixture({
+      timer:(cb,ms)=>setTimeout(cb,ms===(kind==='stall'?12000:kind==='total'?45000:5000)?8:2000),
+      async hook(url,init){
+        if(!url.startsWith(gh))return;
+        const json=url.endsWith('.json');
+        if(json!==(kind==='badJSON'||kind==='timeout'))return;
+        triggered=true;
+        if(kind==='timeout')return waitForAbort(init);
+        if(kind==='badJSON')return {ok:true,url,headers:{get:()=>1},arrayBuffer:async()=>Buffer.from('{')};
+        if(kind==='redirect')return {ok:true,redirected:true,url:'https://evil.invalid/'};
+        let i=0;
+        return tar(url,{async read(){
+          if(kind==='headersOnly')return waitForAbort(init);
+          if(kind==='empty')return i++?waitForAbort(init):{value:new Uint8Array(0)};
+          if(kind==='total'){if(init.signal.aborted)throw new TypeError('aborted');await new Promise(r=>setTimeout(r,2));return {value:payload.slice(0,1)};}
+          if(kind==='oversize')return {value:Buffer.alloc(payload.length+1)};
+          if(kind==='hash')return i++?{done:true}:{value:Buffer.alloc(payload.length)};
+          if(i++===0)return {value:payload.slice(0,5)};
+          if(kind==='drop')throw new TypeError('stream lost');
+          return waitForAbort(init);
+        }});
+      }});
+    await f.check();await f.install();
+    assert(triggered&&all(f).some(x=>x.url.startsWith(cn)),kind);
+    assert.equal(f.uploads().length,1,kind);
+    assert.equal(digest(f.uploads()[0].init.body),digest(payload));
+    assert(all(f).every(x=>x.init.signal.aborted));
+  }
+  const slow=fixture({timer:(fn,ms)=>setTimeout(fn,ms===5000?15:2000),
+    hook(url){if(!url.endsWith('.tar'))return;
+      let n=0;return tar(url,{async read(){
+        if(!n++)return {value:payload.slice(0,100)};
+        if(n===2){await new Promise(r=>setTimeout(r,35));return {value:payload.slice(100)};}
+        return {done:true};
+      }});}});
+  await slow.check();await slow.install();
+  assert.equal(slow.uploads().length,1);
+  assert.equal(all(slow).length,2);
+  const apiOnly=fixture({hook(url){if(!url.startsWith(api))throw new TypeError('down');}});
+  await apiOnly.check();await apiOnly.install();
+  assert.equal(apiOnly.uploads().length,1);
+  assert.equal(all(apiOnly).length,6);
+  for(const {url,init} of all(apiOnly)){
+    assert.equal(init.credentials,'omit');assert.equal(init.referrerPolicy,'no-referrer');
+    assert(!url.includes('local-secret'));assert(!init.body);
+    if(url.startsWith(api))assert.equal(JSON.stringify(init.headers),'{"Accept":"application/vnd.github.raw+json"}');
+    else assert(!init.headers);
+  }
+  const outage=fixture({hook(url){if(url.includes('.tar'))throw new TypeError('offline');}});
+  await outage.check();await outage.install();assert.equal(outage.uploads().length,0);
+  assert.match(outage.$('otaMsg').textContent,/未上传/);
+  for(const host of ['release-assets.githubusercontent.com','github.com.invalid']){
+    const data=fresh();data.stable.github_release_cors=true;
+    const release=fixture({data,hook(url,init){
+      if(!url.startsWith('https://github.com/'))return;
+      assert.equal(init.redirect,'follow');assert(!init.headers&&init.credentials==='omit');
+      return {ok:true,redirected:true,url:'https://'+host+'/file',headers:{get:()=>payload.length},
+        arrayBuffer:async()=>payload};
+    }});
+    await release.check();await release.install();
+    assert.equal(all(release)[1].url,data.stable.github_url);
+    assert.equal(all(release).length,host==='github.com.invalid'?3:2);
+    assert.equal(release.uploads().length,1);
   }
   const legacy=fixture({car:{...status,ota_protocol:1}});
   await legacy.check();assert.match(legacy.$('otaMsg').textContent,/兼容包/);

@@ -1437,7 +1437,7 @@ function otaPackage(pkg,tag,kind){
      pkg.github_raw_url!==OTA_SOURCES[0].root+name||pkg.cnb_raw_url!==OTA_SOURCES[1].root+name||
      pkg.github_url!==OTA_SOURCES[0].release+tag+'/'+name||pkg.cnb_url!==OTA_SOURCES[1].release+tag+'/'+name)
     throw new Error('升级包来源、组件或校验信息不匹配。');
-  return {tag,kind,name,files,size:pkg.size_bytes,sha:pkg.sha256.toLowerCase()};
+  return {tag,kind,name,files,size:pkg.size_bytes,sha:pkg.sha256.toLowerCase(),releaseCors:pkg.github_release_cors===true};
 }
 function otaModuleNames(files,j){
   const installed=j.ota_components;
@@ -1505,11 +1505,12 @@ function otaSHA256(bytes){
   }
   return Array.from(H,x=>x.toString(16).padStart(8,'0')).join('');
 }
-async function otaReadBytes(resp,limit){
+async function otaReadBytes(resp,limit,progress){
   const size=Number(resp.headers.get('Content-Length'));
   if(size>limit)throw new Error('文件过大。');
   if(!resp.body||!resp.body.getReader){
     if(!Number.isInteger(size)||size<1)throw new Error('无法确认文件大小。');
+    if(progress)progress(); // Browsers without streams only expose the response headers.
     const bytes=new Uint8Array(await resp.arrayBuffer());
     if(bytes.length>limit)throw new Error('文件过大。');
     return bytes;
@@ -1520,6 +1521,7 @@ async function otaReadBytes(resp,limit){
     const {done,value}=await reader.read();
     if(done)break;
     if(used+value.length>limit){await reader.cancel();throw new Error('文件过大。');}
+    if(value.length&&progress)progress();
     out.set(value,used);used+=value.length;
   }
   return out.subarray(0,used);
@@ -1540,26 +1542,65 @@ $('btnOtaTest').onclick=async()=>{
   }catch(_){setTxt('otaTestMsg','手机未能访问 GitHub。请检查蜂窝网络，或改用手动上传。');}
   finally{clearTimeout(timer);controller.abort();button.disabled=false;}
 };
+function otaRoutes(pkg){
+  const name=pkg?pkg.name:'ota_channels.json';
+  const routes=OTA_SOURCES.map(s=>({label:s.label,url:s.root+name}));
+  // The channel generator checks CORS on its existing release verification download.
+  // Older channels and blocked release CDNs go directly to the verified Raw mirror.
+  if(pkg&&pkg.releaseCors)routes.unshift({label:'GitHub 发布附件',asset:true,
+    url:OTA_SOURCES[0].release+pkg.tag+'/'+name});
+  routes.push({label:'GitHub 备用',api:true,
+    url:'https://api.github.com/repos/'+OTA_REPO+'/contents/'+name+'?ref=ota-channels'});
+  return routes;
+}
+function otaValidResponse(resp,route){
+  if(!resp.ok)return false;
+  if(!resp.redirected)return resp.url===route.url;
+  if(!route.asset)return false;
+  const u=new URL(resp.url);
+  return u.protocol==='https:'&&!u.username&&!u.password&&
+    ['release-assets.githubusercontent.com','objects.githubusercontent.com'].includes(u.host);
+}
+async function otaGet(route,limit,total){
+  const controller=new AbortController();
+  let idle,deadline,closed=false,expire;
+  const timeout=new Promise((_,reject)=>{expire=()=>{
+    if(closed)return;
+    reject(new Error('下载超时。'));controller.abort();
+  };});
+  // Bound silence before the first non-empty chunk, pauses after it, and total time independently.
+  const progress=()=>{if(!closed){clearTimeout(idle);idle=setTimeout(expire,12000);}};
+  idle=setTimeout(expire,5000);
+  deadline=setTimeout(expire,total);
+  const read=async()=>{
+    const init={mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
+      redirect:route.asset?'follow':'error',cache:'no-store',signal:controller.signal};
+    if(route.api)init.headers={Accept:'application/vnd.github.raw+json'};
+    const resp=await fetch(route.url,init);
+    if(!otaValidResponse(resp,route))throw new Error('无法取得文件。');
+    return otaReadBytes(resp,limit,progress);
+  };
+  try{return await Promise.race([read(),timeout]);}
+  finally{closed=true;clearTimeout(idle);clearTimeout(deadline);controller.abort();}
+}
 async function otaRemote(pkg,select){
-  let reason='';
-  for(const source of OTA_SOURCES){
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),pkg?45000:9000);
-    const url=source.root+(pkg?pkg.name:'ota_channels.json');
-    otaMessage((pkg?'正在下载升级包':'正在检查更新')+' · '+source.label);
+  let reason='',badHash=false,attempt=0;
+  const until=Date.now()+(pkg?90000:25000);
+  for(const route of otaRoutes(pkg)){
+    const left=until-Date.now();
+    if(left<=0){reason='下载超时。';break;}
+    otaMessage((attempt++?'自动切换下载源':pkg?'正在下载升级包':'正在检查更新')+' · '+route.label);
     try{
-      const resp=await fetch(url,{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',
-        redirect:'error',cache:'no-store',signal:controller.signal});
-      if(!pkg&&resp.status===404)throw new Error('未找到更新清单。');
-      if(!resp.ok||resp.redirected||resp.url!==url)throw new Error('无法取得文件。');
-      const bytes=await otaReadBytes(resp,pkg?pkg.size:65536);
+      const bytes=await otaGet(route,pkg?pkg.size:65536,Math.min(left,pkg?45000:12000));
       if(!pkg)return select(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
-      if(bytes.length!==pkg.size||otaSHA256(bytes)!==pkg.sha)throw new Error('文件大小或 SHA-256 校验不符。');
+      if(bytes.length!==pkg.size||otaSHA256(bytes)!==pkg.sha){badHash=true;continue;}
       return bytes;
     }catch(e){
       reason=e.name==='AbortError'?'请求超时。':e instanceof TypeError?'手机无法连接下载源。':
         e instanceof SyntaxError?'清单格式有误。':e.message;
-    }finally{clearTimeout(timer);controller.abort();}
+    }
   }
+  if(badHash)reason='文件大小或 SHA-256 校验不符。';
   throw new Error(reason+(pkg?'未上传到车机。请稍后重试，或使用下方手动上传。':'请展开下方手动上传，测试手机联网或选择本地包。'));
 }
 

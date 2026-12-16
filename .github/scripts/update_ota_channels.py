@@ -228,13 +228,30 @@ def verify_package(meta, tag, blob):
         raise ValueError("signed manifest mismatch")
 
 
-def fetch_blob(meta):
-    # Public Release URLs are constructed locally. Never pass an API credential to a CDN.
-    with urllib.request.urlopen(meta["github_url"], timeout=60) as resp:
-        url = urlparse(resp.geturl())
-        if url.scheme != "https" or url.hostname not in {
+class ReleaseRedirects(urllib.request.HTTPRedirectHandler):
+    """Observe the existing package verification request. No download just for statistics."""
+    def __init__(self):
+        self.cors = True
+
+    def observe(self, url, headers):
+        dest = urlparse(url)
+        if dest.scheme != "https" or dest.netloc not in {
                 "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}:
             raise ValueError("unexpected release download location")
+        self.cors = self.cors and headers.get("Access-Control-Allow-Origin", "").strip() == "*"
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.observe(newurl, headers)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_blob(meta):
+    # Only enable browser asset downloads when every hop allows anonymous CORS.
+    redirects = ReleaseRedirects()
+    opener = urllib.request.build_opener(redirects)
+    with opener.open(meta["github_url"], timeout=60) as resp:
+        redirects.observe(resp.geturl(), resp.headers)
+        meta["github_release_cors"] = redirects.cors
         return resp.read(meta["size_bytes"] + 1)
 
 
@@ -265,16 +282,19 @@ color:#0857a7;padding:10px 1em 10px 0}h1{font-size:1.55em}h2{font-size:1.2em}</s
 
 def prepare(data, directory):
     # Validate every selected package before publishing either mirror.
-    seen = set()
+    seen = {}
     for key in ("stable", "beta"):
         ch = data[key]
         for meta in (ch, ch["plus"]):
-            if not meta or meta["asset_name"] in seen:
+            if not meta:
+                continue
+            if meta["asset_name"] in seen:
+                meta["github_release_cors"] = seen[meta["asset_name"]]
                 continue
             blob = fetch_blob(meta)
             verify_package(meta, ch["version"], blob)
             (directory / meta["asset_name"]).write_bytes(blob)
-            seen.add(meta["asset_name"])
+            seen[meta["asset_name"]] = meta.get("github_release_cors", False)
     (directory / "ota_channels.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     (directory / "index.html").write_text(render_mobile_html(data))
 

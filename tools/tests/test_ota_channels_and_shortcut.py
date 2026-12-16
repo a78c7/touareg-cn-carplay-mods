@@ -34,6 +34,31 @@ def release(tag, plus=True):
 
 
 class Channels(unittest.TestCase):
+    def test_release_cors_all_hops(self):
+        origin = "https://release-assets.githubusercontent.com/file"
+        allow = {"Access-Control-Allow-Origin": "*"}
+        for first, final, allowed in [(allow, allow, True), ({}, allow, False),
+                                      (allow, {}, False), (allow, {"Access-Control-Allow-Origin": "null"}, False)]:
+            checker = channels.ReleaseRedirects()
+            checker.observe(origin, first)
+            checker.observe(origin, final)
+            self.assertEqual(checker.cors, allowed)
+        for invalid in ["https://github.com.evil.invalid/", "http://github.com/", "https://user@github.com/"]:
+            with self.assertRaises(ValueError):
+                channels.ReleaseRedirects().observe(invalid, allow)
+
+        def verified(meta):
+            meta["github_release_cors"] = True
+            return b"verified"
+        data = channels.compute_channels([release("v25.3")])
+        with tempfile.TemporaryDirectory() as d, patch.object(channels, "fetch_blob", side_effect=verified) as get, \
+                patch.object(channels, "verify_package"):
+            channels.prepare(data, Path(d))
+            self.assertEqual(get.call_count, 2)
+            for channel in ("stable", "beta"):
+                self.assertTrue(data[channel]["github_release_cors"])
+                self.assertTrue(data[channel]["plus"]["github_release_cors"])
+
     def test_version_and_channels(self):
         tags = ["v25.3", "v25.4-alpha", "v25.4-beta2", "v25.4-beta.10", "v25.4-rc1", "v25.4"]
         self.assertEqual(sorted(reversed(tags), key=channels.parse_semver_key), tags)
