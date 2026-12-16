@@ -49,6 +49,7 @@ public class Activator implements BundleActivator {
             Bridge.stopThread();
             Rebind.stopThread();
             ServiceWorker.stopThread();
+            OriginalGps.stop();
             MonoTick.stopThread();
             Log.flushNow();
         } catch (Throwable t) {

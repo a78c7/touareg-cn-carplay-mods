@@ -15,6 +15,10 @@ $CC $SAN_FLAGS -Isrc/cluster-probe/wired \
     -lpthread -o "$TMPDIR_TESTS/test_wired_rg"
 "$TMPDIR_TESTS/test_wired_rg"
 
+echo "Altitude GGA (ASan + UBSan)..."
+$CC $SAN_FLAGS -Isrc/cluster-probe/wired tools/tests/test_altitude.c -lpthread -o "$TMPDIR_TESTS/test_altitude"
+(cd "$TMPDIR_TESTS" && ./test_altitude)
+
 echo "[2/6] test_ota (SHA-256 + Ed25519 + OTA security + diag redaction, ASan + UBSan)..."
 $CC $SAN_FLAGS -I. -Isrc/touareg_netd \
     tools/tests/test_ota.c -o "$TMPDIR_TESTS/test_ota"

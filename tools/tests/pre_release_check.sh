@@ -630,8 +630,9 @@ if [ -n "$JDK8_FOUND" ]; then
     HUD_JAR="USB/未选模块/VW_HUD_2_ClusterNav/Update/VWClusterNav_v6.jar"
     mkdir -p "$VC_TMPDIR/hud-stubs" "$VC_TMPDIR/hud-test"
     "$JAVAC_BIN" -encoding UTF-8 -nowarn -d "$VC_TMPDIR/hud-stubs" $(find src/hud-java/stubs -name '*.java' ! -name '._*' | sort)
-    "$JAVAC_BIN" -encoding UTF-8 -nowarn -cp "$HUD_JAR:$VC_TMPDIR/hud-stubs" -d "$VC_TMPDIR/hud-test" src/hud-java/test/HudReliabilityTest.java
+    "$JAVAC_BIN" -encoding UTF-8 -nowarn -cp "$HUD_JAR:$VC_TMPDIR/hud-stubs" -d "$VC_TMPDIR/hud-test" src/hud-java/test/HudReliabilityTest.java src/hud-java/test/altitude/*.java
     "$JAVA_BIN" -cp "$VC_TMPDIR/hud-test:$HUD_JAR:$VC_TMPDIR/hud-stubs" vwcn.HudReliabilityTest
+    "$JAVA_BIN" -cp "$VC_TMPDIR/hud-test:$HUD_JAR:$VC_TMPDIR/hud-stubs" vwcn.AltitudeTest
     mkdir -p "$VC_TMPDIR/stubs" "$VC_TMPDIR/classes/shortcuts" "$VC_TMPDIR/test"
     STUB_SRCS=$(find src/voice-climate/stubs -name '*.java' ! -name '._*' | sort)
     PROD_SRCS=$(find src/voice-climate/src -name '*.java' ! -name '._*' | sort)

@@ -509,7 +509,7 @@ static void test_http_security_and_routing(void) {
             snprintf(old14_path, sizeof(old14_path), "%s/dash_old14.state", tmpdir);
             sf = fopen(old14_path, "w");
             assert(sf != NULL);
-            fputs("n=100 spd=0.0 rspd=0.0\n", sf);
+            fputs("n=100 spd=0.0 rspd=0.0 alt=120\n", sf);
             fclose(sf);
             ut.actime = time(NULL) - 14;
             ut.modtime = ut.actime;
@@ -517,7 +517,14 @@ static void test_http_security_and_routing(void) {
             setenv("NETD_DASH_STATE_PATH", old14_path, 1);
             run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
             assert(strstr(resp, "\"live\":true") != NULL);
+            assert(strstr(resp, "alt=") == NULL);
             assert(driving_lock_state() == -1);
+            sf = fopen(old14_path, "w");
+            assert(sf != NULL);
+            fputs("n=101 spd=0.0 rspd=0.0 alt=0\n", sf);
+            fclose(sf);
+            run_http_req(req_live_ok, strlen(req_live_ok), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "alt=0") != NULL);
 
             /* 反例 2：先前观测过 n=8 后经历超窗盲区（模拟 SHM 切回或长暂停），遇到停更 60s 的 n=50 必须判离线 */
             setenv("NETD_DASH_STATE_PATH", st_path, 1);

@@ -506,7 +506,15 @@ static void dash_parse(const char *line, dash_vals_t *o) {
         else if (!strcmp(key, "pitch")) o->pitch = (float)d;
         else if (!strcmp(key, "roll"))  o->roll = (float)d;
         else if (!strcmp(key, "hdg"))   o->hdg = (float)d;
-        else if (!strcmp(key, "alt"))   o->alt = di;
+        else if (!strcmp(key, "alt")) {
+            const char *first = eq + 1;
+            if (*first == '-') ++first;
+            const char *end = first;
+            while (*end >= '0' && *end <= '9') ++end;
+            o->alt = (end > first && end - first <= 4 &&
+                      (*end == 0 || *end == ' ' || *end == '\n' || *end == '\r') &&
+                      di > -500 && di < 9000) ? di : -999;
+        }
         else if (!strcmp(key, "rspd"))  o->rspd = (float)d;
         else if (!strcmp(key, "yaw"))   o->yaw = (float)d;
         else if (!strcmp(key, "cab"))   o->cab = (float)d;
@@ -1238,6 +1246,10 @@ static int dash_poll(uint64_t caller_ms) {
         }
         now_ms = dash_mono_ms(now_ms);
         want = last_n >= 0 && dash_elapsed_ms(now_ms, last_new_ms) < (uint64_t)g_dash_conf.stale_ms;
+        if (g_dash_tgt.alt != -999 && dash_elapsed_ms(now_ms, last_new_ms) >= 3000) {
+            g_dash_tgt.alt = g_dash_sm.alt = -999;
+            got_new = 1;
+        }
         if (want && g_dash_sm_inited) {
             if (!g_dash_conf.smooth) {
                 g_dash_animating = 0;

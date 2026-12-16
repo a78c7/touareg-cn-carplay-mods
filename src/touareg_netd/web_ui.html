@@ -1839,7 +1839,7 @@ $('btnAddWifi').onclick=async()=>{
 };
 
 /* ==================== 实时行车副屏 ==================== */
-function parseRawKv(raw){const m={};(raw||'').trim().split(/\s+/).forEach(tok=>{const i=tok.indexOf('=');if(i>0)m[tok.slice(0,i)]=Number(tok.slice(i+1));});return m;}
+function parseRawKv(raw){const m={};(raw||'').trim().split(/\s+/).forEach(tok=>{const i=tok.indexOf('=');if(i>0){const k=tok.slice(0,i),v=tok.slice(i+1);m[k]=(k==='alt'&&!/^-?\d{1,4}$/.test(v))?NaN:Number(v);}});return m;}
 function fmtGear(gm,gc){const mp={1:'P',2:'R',3:'N',4:'D',13:'D',5:'S',11:'S',6:'M',7:'M',10:'M',12:'M',8:'E',9:'B'},c=mp[gm];if(!c)return '-';return gm<=3?c:((gc>=1&&gc<=10)?(c+gc):c);}
 function setFlag(id,active,txt,hot){const el=$(id);el.className='b-flg'+(hot?' hot':(active?' on':''));el.lastElementChild.textContent=txt;}
 function renderLive(kv,tankL,latFlip,isDemo){
@@ -1879,7 +1879,7 @@ function renderLive(kv,tankL,latFlip,isDemo){
   $('lvFuel').textContent=fuelTxt+' · '+(has('rng')?(Math.round(kv.rng)+' km'):'-- km');
   $('lvPit').textContent=(kv.incok!==0&&has('pitch'))?((kv.pitch>=0?'+':'')+kv.pitch.toFixed(1)+'°'):'--°';
   $('lvRol').textContent=(kv.incok!==0&&has('roll'))?((kv.roll>=0?'+':'')+kv.roll.toFixed(1)+'°'):'--°';
-  $('lvAlt').textContent=has('alt')?(Math.round(kv.alt)+' m'):'-- m';
+  $('lvAlt').textContent=has('alt')&&kv.alt>-500&&kv.alt<9000?(Math.round(kv.alt)+' m'):'-- m';
   $('lvHdg').textContent=has('hdg')&&kv.hdg>=0?(Math.round(kv.hdg)%360+'°'):'--°';
   $('lvOil').textContent=has('oil')?(Math.round(kv.oil)+'°C'):'--°C';
   $('lvGbt').textContent=has('gbt')?(Math.round(kv.gbt)+'°C'):'--°C';
@@ -1897,6 +1897,11 @@ function renderLive(kv,tankL,latFlip,isDemo){
   $('lvState').textContent=isDemo?'演示模式':'实车实时';
   $('lvState').className='badge '+(isDemo?'warn':'ok');
 }
+let altitudeSeq=0, appliedSeq=0, altLastFrame=null, altChanged=0, altTimer;
+function clearLiveAltitude(){
+  clearTimeout(altTimer);
+  $('lvAlt').textContent='-- m';
+}
 async function pollLiveOnce(){
   if(document.hidden||busy||otaCheckBusy||$('pinModal').classList.contains('on'))return;
   if(lvDemo){
@@ -1904,18 +1909,28 @@ async function pollLiveOnce(){
     renderLive({spd:s+3,rspd:s,rpm:2400+1400*Math.abs(Math.sin(lvDemoT*0.7)),ped:28+32*Math.abs(Math.sin(lvDemoT*0.7)),brk:0,p:142,tq:368,pok:1,tqok:1,t1:5.88,gm:4,gc:4,str:Math.round(18*Math.sin(lvDemoT*0.5)),tpfl:2.5,tpfr:2.5,tprl:2.5,tprr:2.5,wfl:s-0.2,wfr:s+0.3,wrl:s-0.3,wrr:s+0.1,gx:0.18*Math.sin(lvDemoT*0.9),gy:-0.15*Math.cos(lvDemoT*0.6),gmx:0.64,yaw:6.2*Math.cos(lvDemoT*0.6),cv:8.6,cu:0,tank:78,rng:590,pitch:-1.5,roll:-3.2*Math.cos(lvDemoT*0.6),alt:48,hdg:(284+Math.round(lvDemoT*8))%360,incok:1,oil:94,gbt:73,cool:90,cab:24.5,out:21,acc:1,cf:0},90,0,true);
     return;
   }
+  const req=++altitudeSeq, sent=performance.now();
   try{
-    const r=await fetch('/api/live',{headers:{'X-Pin':PIN}});
-    if(!r.ok)return;
-    const j=await r.json();
+    const r=await fetch('/api/live',{headers:{'X-Pin':PIN},cache:'no-store'});
+    const j=r.ok?await r.json():null;
+    const now=performance.now();
+    if(req<=appliedSeq||lvDemo||now-sent>=3000)return;
+    appliedSeq=req;
     if(j&&j.accent)$('lvGrid').style.setProperty('--lv-acc',j.accent);
-    if(j&&j.live&&j.raw)renderLive(parseRawKv(j.raw),j.tank_l||90,j.lat_flip||0,false);
-    else{$('lvState').textContent='等待数据';$('lvState').className='badge warn';}
-  }catch(_){}
+    if(j&&j.live&&j.raw){
+      const kv=parseRawKv(j.raw);
+      if(Number.isFinite(kv.n)&&kv.n!==altLastFrame){altLastFrame=kv.n;altChanged=sent;}
+      const left=3000-(now-altChanged);
+      clearTimeout(altTimer);
+      if(!Number.isFinite(kv.n)||left<=0)delete kv.alt;
+      else altTimer=setTimeout(clearLiveAltitude,left);
+      renderLive(kv,j.tank_l||90,j.lat_flip||0,false);
+    }else{clearLiveAltitude();$('lvState').textContent='等待数据';$('lvState').className='badge warn';}
+  }catch(_){if(req>appliedSeq&&!lvDemo){appliedSeq=req;clearLiveAltitude();}}
 }
 function startLivePoll(){stopLivePoll();pollLiveOnce();lvTimer=setInterval(pollLiveOnce,280);}
-function stopLivePoll(){if(lvTimer){clearInterval(lvTimer);lvTimer=null;}}
-$('btnLvDemo').onclick=function(){lvDemo=!lvDemo;this.textContent=lvDemo?'切回实车':'模拟演示';pollLiveOnce();};
+function stopLivePoll(){appliedSeq=altitudeSeq;clearLiveAltitude();if(lvTimer){clearInterval(lvTimer);lvTimer=null;}}
+$('btnLvDemo').onclick=function(){appliedSeq=altitudeSeq;clearLiveAltitude();lvDemo=!lvDemo;this.textContent=lvDemo?'切回实车':'模拟演示';pollLiveOnce();};
 $('btnLvFs').onclick=function(){const on=document.body.classList.toggle('live-fs');this.textContent=on?'退出全屏':'全屏副屏';};
 
 /* 日间/夜间切换（同步 PWA 状态栏底色） */

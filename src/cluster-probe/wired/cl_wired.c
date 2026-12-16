@@ -171,6 +171,8 @@ static void kick_start(void) {
     pthread_mutex_unlock(&g_thr_mtx);
 }
 
+#include "altitude.h"
+
 /* ---------------- NmeIAP2Message::Encode (outgoing) ---------------- */
 typedef int (*fn_encode_t)(const void *self, nme_array_t *arr);
 static fn_encode_t real_encode = NULL;
@@ -221,6 +223,7 @@ EXPORT int _ZNK14NmeIAP2Message6EncodeER8NmeArrayIhE(const void *self, nme_array
         int was_fffb = g_saw_fffb;
         g_saw_fffb = 1;
         pthread_mutex_unlock(&g_state_mtx);
+        if (arr->capacity >= arr->count) observe_alt(m, len);
         if (!was_fffb) w_rg_log("first LocationInformation (0xFFFB) sent");
     }
     return rc;

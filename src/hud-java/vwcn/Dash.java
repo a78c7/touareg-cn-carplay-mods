@@ -155,6 +155,7 @@ public final class Dash {
 
     /** 由 vwcn-svc 在开机 >= 8s 后每秒调用：管理订阅生命周期与 ExtraDSI 延迟重连。 */
     static void pollService(long now) {
+        Altitude.poll(now);
         INSTANCE.stepService(now);
     }
 
@@ -398,7 +399,8 @@ public final class Dash {
         if (ExtraDSI.tpWarn != 0) b.append(" tpst=").append(ExtraDSI.tpWarn);
         if (ExtraDSI.inclineOk != 0 && !Float.isNaN(ExtraDSI.pitchDeg)) b.append(" pitch=").append(round1(ExtraDSI.pitchDeg));
         if (ExtraDSI.inclineOk != 0 && !Float.isNaN(ExtraDSI.rollDeg)) b.append(" roll=").append(round1(ExtraDSI.rollDeg));
-        if (ExtraDSI.altM != Integer.MIN_VALUE) b.append(" alt=").append(ExtraDSI.altM);
+        int height = Altitude.current();
+        if (height != Integer.MIN_VALUE) b.append(" alt=").append(height);
         // v25.0 追加：越野罗盘真航向角、无空悬倾角能力、自动启停能力、360 泊车能力
         if (ExtraDSI.headingDeg >= 0 && ExtraDSI.headingDeg < 360) b.append(" hdg=").append(ExtraDSI.headingDeg);
         if (ExtraDSI.headingSym != Integer.MIN_VALUE) b.append(" hdgs=").append(ExtraDSI.headingSym);
@@ -633,7 +635,7 @@ public final class Dash {
          .append(',').append(Float.isNaN(outside) ? "" : String.valueOf(Math.round(outside))).append(',').append(i0(range));
         for (int k = 0; k < 4; k++) b.append(',').append(k < fWheel.length ? f1(getFloatF(fWheel[k], d)) : "");
         b.append(',').append(i0(accOn))
-         .append(',').append(f1(ExtraDSI.pitchDeg)).append(',').append(f1(ExtraDSI.rollDeg)).append(',').append(i0(ExtraDSI.altM))
+         .append(',').append(f1(ExtraDSI.pitchDeg)).append(',').append(f1(ExtraDSI.rollDeg)).append(',').append(i0(Altitude.current()))
          .append(',').append(f2(ExtraDSI.tpFL)).append(',').append(f2(ExtraDSI.tpFR))
          .append(',').append(f2(ExtraDSI.tpRL)).append(',').append(f2(ExtraDSI.tpRR));
         DriveLog.add(b.toString());

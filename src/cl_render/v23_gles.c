@@ -2521,7 +2521,7 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
     static int raw_inited = 0;
     static double rpm_peak = 0.0, rpm_hold = 0.0;
     static double sm_rpm = 0, sm_spd = 0, sm_rspd = 0, sm_pwr = 0, sm_tq = 0, sm_ped = 0, sm_brk = 0, sm_str = 0, sm_yaw = 0;
-    static double sm_g = 0, sm_glong = 0, sm_glat = 0, sm_pitch = 0, sm_roll = 0, sm_oil = 0, sm_gb = 0, sm_alt = 0;
+    static double sm_g = 0, sm_glong = 0, sm_glat = 0, sm_pitch = 0, sm_roll = 0, sm_oil = 0, sm_gb = 0;
     static double sm_hdg = 0.0;
     static int sm_hdg_inited = 0;
 
@@ -2534,9 +2534,12 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
         }
         /* 线程安全共享 Seqlock SHM / dash.state 快照，零 Data Race 且不偷吃 dash_poll() 的版本号 */
         dash_vals_t snap;
-        if (dash_get_latest_snapshot(now_ms, &snap, NULL, NULL, NULL)) {
+        uint64_t last_sample_ms = 0;
+        if (dash_get_latest_snapshot(now_ms, &snap, NULL, &last_sample_ms, NULL)) {
             raw_v = snap;
-        }
+            if (!last_sample_ms || dash_elapsed_ms(dash_mono_ms(now_ms), last_sample_ms) >= 3000)
+                raw_v.alt = -999;
+        } else raw_v.alt = -999;
         if (raw_out) *raw_out = raw_v;
 
         /* 与 nav_poll() 共享单次 /tmp/cluster_cp.state 读取（已内置 >=1000ms 单调时钟防抖，防 O_TRUNC 读空瞬灭） */
@@ -2619,7 +2622,6 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
     sm_roll  += (r_rol - sm_roll)  * a;
     sm_oil  += (r_oil  - sm_oil)  * a;
     sm_gb   += (r_gb   - sm_gb)   * a;
-    sm_alt  += (r_alt  - sm_alt)  * a;
     /* 罗盘真航向角最短圆弧平滑（防 359° -> 0° 反转摆动） */
     if (hdg_has) {
         r_hdg = nav_fmod(r_hdg, 360.0);
@@ -2648,7 +2650,7 @@ static void v23_update_telemetry(v23_bus_t *bus, dash_vals_t *raw_out, float dt,
     bus->real_speed = sm_rspd; bus->real_speed_raw = r_rspd;
     bus->power = sm_pwr; bus->torque = sm_tq; bus->pedal = sm_ped; bus->brake = sm_brk; bus->steer = sm_str; bus->yaw = sm_yaw;
     bus->g = sm_g; bus->glong = sm_glong; bus->glat = sm_glat;
-    bus->oil = sm_oil; bus->gearbox = sm_gb; bus->alt = sm_alt; bus->cabin = r_cab;
+    bus->oil = sm_oil; bus->gearbox = sm_gb; bus->alt = r_alt; bus->cabin = r_cab;
     bus->coolant = v23_sanitize_num((double)raw_v.cool, &dummy);
     bus->outside = v23_sanitize_num((double)raw_v.out, &dummy);
     bus->cons    = v23_sanitize_num((double)raw_v.cv, &dummy);

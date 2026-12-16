@@ -604,7 +604,8 @@ static void reset_dash_mon_state(void) {
  * （对称差值防 QNX 32 位无符号 time_t 下溢，并结合 CLOCK_MONOTONIC 观测帧号 n= 进度免疫 1970->2026 授时跳变；
  *  严格约束观测间隔 <= max_age_ms 且扣除已知墙钟老化，杜绝盲区/SHM 切回后陈旧死文件误判存活或绕过行车锁）。
  * 若测试注入了 NETD_DASH_STATE_PATH，则直读该文件以便单元测试精准控制。 */
-static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
+static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms, int *fresh_alt) {
+    if (fresh_alt) *fresh_alt = 0;
     if (!out || out_cap < 2u) return 0;
     out[0] = '\0';
     const char *env_path = getenv("NETD_DASH_STATE_PATH");
@@ -622,6 +623,7 @@ static int read_dash_state_raw(char *out, size_t out_cap, uint64_t max_age_ms) {
                 if (out[0]) {
                     /* SHM 存活期间清空文件回退基线，防止后续 SHM 失效切回文件时拿过期 n 误判递增 */
                     reset_dash_mon_state();
+                    if (fresh_alt) *fresh_alt = age_ms < 3000ULL;
                     return 1;
                 }
             }
@@ -800,7 +802,7 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
 
 static void read_dash_state_ext(dash_tele_t *t) {
     char buf[2048];
-    if (read_dash_state_raw(buf, sizeof(buf), 5000ULL)) {
+    if (read_dash_state_raw(buf, sizeof(buf), 5000ULL, NULL)) {
         parse_dash_tele(buf, t);
     } else {
         parse_dash_tele(NULL, t);
@@ -2741,7 +2743,24 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
 static void handle_live(int fd) {
     char raw[2048], esc[2400], body[2800];
     raw[0] = '\0';
-    int live = read_dash_state_raw(raw, sizeof(raw), 15000ULL);
+    /* Keep the existing 15 s page and 5 s driving-lock windows independent.
+     * A stalled height is not eligible for the page's longer grace period. */
+    int fresh_alt = 0;
+    int live = read_dash_state_raw(raw, sizeof(raw), 15000ULL, &fresh_alt);
+    if (live && !fresh_alt && g_dash_mon_has_n && g_dash_mon_progress_ok) {
+        uint64_t now = diag_mono_ms();
+        fresh_alt = now >= g_dash_mon_change_ms && now - g_dash_mon_change_ms < 3000ULL;
+    }
+    if (live && !fresh_alt) {
+        char *p = raw;
+        while ((p = strstr(p, "alt=")) != NULL) {
+            if (p == raw || p[-1] == ' ' || p[-1] == '\t') {
+                size_t len = strcspn(p, " \t");
+                memset(p, ' ', len);
+                p += len;
+            } else p += 4;
+        }
+    }
     dash_tele_t tele;
     parse_dash_tele(live ? raw : NULL, &tele);
     dash_cfg_t dc;

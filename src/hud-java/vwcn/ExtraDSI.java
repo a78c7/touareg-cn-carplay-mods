@@ -18,7 +18,7 @@ import org.dsi.ifc.base.DSIListener;
  * 2) DSICarDrivingCharacteristics (ATTR_TADVIEWOPTIONS + ROLL/PITCH)：
  *    越野侧倾角/俯仰角，并在无空悬/未安装车型上自动优雅降级（inclineOk=0 且强置 NaN，不报误导性 0.0°）；
  * 3) DSIPositionInformation (ATTR_SOPOSPOSITION)：
- *    首帧缓存 PosPosition 字段，导出 GNSS 海拔（altM）与越野罗盘真航向角（headingDeg 0..359, headingSym）；
+ *    首帧缓存 PosPosition 字段，导出 GNSS 海拔（Altitude）与越野罗盘真航向角（headingDeg 0..359, headingSym）；
  *    同时根治 MH2p 存在 DSIPositionInformation 类时冷启动早期跌落绑定空壳桩 DSINavigation 的 Bug；
  * 4) DSICarVehicleStates (ATTR_DYNAMICVEHICLEINFOHIGHFREQUENTVIEWOPTIONS)：
  *    高频 ViewOptions 功率/扭矩可用性探测。
@@ -34,7 +34,6 @@ final class ExtraDSI {
     static volatile int inclineOk = -1;
 
     // GNSS 海拔（整米）与越野罗盘真航向角（0..359°）及符号方向
-    static volatile int altM = Integer.MIN_VALUE;
     static volatile int headingDeg = Integer.MIN_VALUE;
     static volatile int headingSym = Integer.MIN_VALUE;
 
@@ -635,7 +634,10 @@ final class ExtraDSI {
                 if ("updateSoPosPosition".equals(name) && args != null && args.length >= 2) {
                     int valid = (args[1] instanceof Number) ? ((Number) args[1]).intValue() : 0;
                     Object pos = args[0];
-                    if (valid != 1 || pos == null) return Reflect.defaultReturn(m);
+                    if (valid != 1 || pos == null) {
+                        Altitude.position(0, 0, 0);
+                        return Reflect.defaultReturn(m);
+                    }
                     navGotData = true;
                     if (!posFieldsBound) bindPosFields(pos.getClass());
 
@@ -645,11 +647,11 @@ final class ExtraDSI {
                     int rawAng = readCachedInt(pos, fPosDirAng, mPosDirAng, Integer.MIN_VALUE);
                     int rawSym = readCachedInt(pos, fPosDirSym, mPosDirSym, Integer.MIN_VALUE);
 
+                    Altitude.position(h, st, sats);
                     // 过滤冷启未定位（state == 0 且无有效卫星）
                     if (st == 0 && sats <= 0) {
                         return Reflect.defaultReturn(m);
                     }
-                    if (h >= -500 && h <= 9000) altM = h;
                     int normHdg = normalizeHeading(rawAng);
                     if (normHdg != Integer.MIN_VALUE) {
                         headingDeg = normHdg;
