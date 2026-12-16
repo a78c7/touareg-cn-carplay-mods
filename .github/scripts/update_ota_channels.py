@@ -493,9 +493,12 @@ def verify_browser_mirrors(data, assets_commit, manifest_bytes, token="", retrie
     packages = [meta for _, meta in iter_unique_packages(data)]
 
     checks = []
+    # purge.jsdelivr.net only invalidates cdn.jsdelivr.net (across both Fastly and Cloudflare);
+    # fastly/gcore sub-hosts keep separate 12h host cache keys for mutable @branch URLs, while
+    # immutable @<assets_commit>/*.tar URLs are verified across all 3 jsDelivr hosts immediately.
+    checks.append((f"https://cdn.jsdelivr.net/gh/{DEFAULT_REPO}@{DEFAULT_BRANCH}/ota_channels.json",
+                   manifest_size, manifest_sha, None, ""))
     for host in JSDELIVR_HOSTS:
-        checks.append((f"https://{host}/gh/{DEFAULT_REPO}@{DEFAULT_BRANCH}/ota_channels.json",
-                       manifest_size, manifest_sha, None, ""))
         for meta in packages:
             checks.append((f"https://{host}/gh/{DEFAULT_REPO}@{assets_commit}/{meta['asset_name']}",
                            meta["size_bytes"], meta["sha256"], None, ""))

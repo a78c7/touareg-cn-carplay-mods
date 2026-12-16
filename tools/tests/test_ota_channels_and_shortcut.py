@@ -338,7 +338,7 @@ class Channels(unittest.TestCase):
                 accept = req.get_header("Accept")
                 seen.append((url, origin, auth, accept))
                 assert origin == channels.BROWSER_ORIGIN
-                if "fastly.jsdelivr.net" in url and "ota_channels.json" in url and state["stale_once"]:
+                if "cdn.jsdelivr.net" in url and "ota_channels.json" in url and state["stale_once"]:
                     state["stale_once"] = False
                     return FakeResp(b"stale-manifest", url)
                 if "api.github.com" in url:
@@ -357,8 +357,15 @@ class Channels(unittest.TestCase):
             data, assets_commit, manifest_bytes, token="gh-test-token",
             retries=2, retry_delay=2.0, sleep=sleeps.append, opener=HappyOpener(),
         )
-        # 5 origins x 3 files = 15 checks; +1 propagation retry + 2 api auth fallbacks = 18 calls.
-        self.assertEqual(len(seen), 18)
+        # 3 fresh manifest origins (cdn/raw/api) + 5 origins x 2 immutable tars = 13 checks;
+        # +1 propagation retry + 2 api auth fallbacks = 16 calls.
+        self.assertEqual(len(seen), 16)
+        checked_urls = [u for u, _, _, _ in seen]
+        self.assertFalse(any(("fastly.jsdelivr.net" in u or "gcore.jsdelivr.net" in u) and "ota_channels.json" in u
+                             for u in checked_urls))
+        for host in channels.JSDELIVR_HOSTS:
+            self.assertIn(f"https://{host}/gh/{channels.DEFAULT_REPO}@{assets_commit}/touareg-ota-v25.4.1.tar",
+                          checked_urls)
         self.assertEqual(sleeps, [2.0])
         auth_urls = [u for u, _, a, _ in seen if a == "Bearer gh-test-token"]
         self.assertEqual(len(auth_urls), 2)
