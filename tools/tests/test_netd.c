@@ -2437,8 +2437,9 @@ static void test_safe_mode_and_recovery_locks(void) {
     snprintf(bak_man, sizeof(bak_man), "%s/backup.manifest", bak_dir);
     snprintf(pend_path, sizeof(pend_path), "%s/eso/bin/apps/.ota_pending", tmpdir);
 
-    char mkcmd[512];
-    snprintf(mkcmd, sizeof(mkcmd), "mkdir -p %s %s %s %s", cl_dir, jar_dir, wifi_dir, bak_dir);
+    char mkcmd[2048];
+    int mkn = snprintf(mkcmd, sizeof(mkcmd), "mkdir -p %s %s %s %s", cl_dir, jar_dir, wifi_dir, bak_dir);
+    assert(mkn > 0 && (size_t)mkn < sizeof(mkcmd));
     assert(system(mkcmd) == 0);
     write_pin_file(pin_path, "839201\n");
     write_pin_file(jar_path, "JAR");
