@@ -1,6 +1,54 @@
-# 历史版本说明归档（v18 ～ v25.1）
+# 历史版本说明归档（v18 ～ v25.2）
 
-[← 返回近期版本说明（v25.2+）](RELEASE_NOTES.md)
+[← 返回近期版本说明（v25.3+）](RELEASE_NOTES.md)
+
+## v25.2
+
+### 车主速览
+
+- **新增雷达近距自动弹原厂 360（默认关闭）**：前进低速靠近前/前侧障碍物、雷达响起并逼近到约 45 厘米时自动弹出 360 全景，驶离或挂 P 挡自动收起；等红灯停着不误弹，手动点关后不再反复弹出，在手机 `8080 → 运维` 或电脑「改装设置」里勾选即可开启。
+- **新增方向盘上下键直接切皮肤（默认关闭）**：装有自定义皮肤时，按方向盘右侧上下键直接切换上/下一套皮肤，不用再双击 `OK` 键；未装皮肤或切回原车地图时自动恢复正常地图缩放。
+- **优化方向盘语音键短按直唤 Siri**：同时装了 Siri 控车时彻底消除新老功能打架，短按一下直接唤出 Siri 且不弹原厂大众语音，再短按一下正常关闭。
+- **修复插线有线 CarPlay 下控车面板打不开（[#14](https://github.com/a78c7/touareg-cn-carplay-mods/issues/14)）**：插线使用有线 CarPlay 时，手机打开控车网页和苹果「家庭」控车全部秒连可用；`8080` 诊断包同步补收控车日志方便排障。
+- **怎么升级**：需要更新 Siri / 家庭有线控车或新版电脑工具的车主，下载 **`touareg-cn-carplay-mods-v25.2.zip`** 拷进 U 盘刷一次（老配置与家庭配对自动保留）；只升级雷达 360 与方向盘上下键切皮肤的老车主，直接上传 **`touareg-ota-v25.2.tar`** 手机在线升级即可。
+
+<details>
+<summary>底层实现细节与校验和（开发者 / 进阶查证展开）</summary>
+
+> **雷达近距红区/45 cm 自动弹原厂 360（`radar_360_on`，7 重防误触 + 实车毫秒级日志标定）+ 方向盘上下键直接切皮肤（`ud_theme`）+ 方向盘语音键短按直唤 Siri 97/99 槽位防双触发让位 + Issue `#14` 有线 CarPlay 纯 IPv6 全链路打通（`vw_homekit` `carplay0` IPv6 mDNS + `touareg.local` `AAAA` 广播 + 单进程 `poll()` `[::]:6001 -> 127.0.0.1:6001` 透明代理 + 403 源 IP 日志 + `8080` 诊断包补收控车日志）**：本版全部核心能力均经途锐 CR7 实车有线 + 无线全链路实测验收。
+
+- **雷达近距自动弹原厂 360（`src/hud-java/vwcn/TurnAssist360.java` + `src/touareg_netd/` + `tools/configurator/` + `USB/未选模块/VW_HUD_3_CarPlayCluster/Update/install.sh`）**：
+  - 与「低速转向联动 360」共享单状态机，新增独立默认关闭开关 `radar_360_on`（未开启时不订阅雷达 16 探头与蜂鸣器回调，零额外总线开销；支持 `/tmp/radar360_probe` 诊断日志）；
+  - **7 重防误触 + 实车毫秒级标定**：仅前进挡行进中（`0.5–12 km/h`，等红灯静止绝不弹）+ 蜂鸣发声（`DSIGeneralVehicleStates.ATTR_ACOUSTICPARKINGSYSTEM=6`）+ 前/前侧 8 探头精确匹配（排除 `11..15` 故障/越界码）：极近红区 `level==3`（`≤29 cm`）`100 ms` 瞬弹、中近橙区 `level==2` 且精确距离 `1..45 cm` 持续 `250 ms` 提前弹出；
+  - 原厂已弹左侧 OPS 小雷达条（`popup=4`）时直接调用 `showParkingPopup(8/3, 2, 2, 15, 0)` 一步升级 360（实车实测 34 cm 触发后 `279 ms` 点亮四路影像，800 ms 未亮自动补发 `setPDCPLASystemState` 兜底）；R 挡/PLA 绝对放手；手动关闭后锁死至车速 `≥20 km/h` 或 60 秒且离开近距区；退场时若仍在黄/橙区优雅降回 OPS 小条，挂 P/N 挡立即收起。
+- **方向盘上下键直接切换自定义皮肤（`src/hud-java/vwcn/NavZoom.java` + `src/touareg_netd/` + `tools/configurator/` + `install.sh`）**：
+  - 新增默认关闭开关 `ud_theme`（持久化 `/mnt/app/eso/bin/apps/cluster/ud_theme` + 临时 `/tmp/vwcn_ud_theme`，`refreshConfig()` 每 2s 刷新，回调线程零 Flash `stat()`）；
+  - 在 `v23` 自定义皮肤激活态下，截获方向盘右侧上下键 `incrementZoomIndex` / `decrementZoomIndex`（300 ms 单调时钟防抖，同步吞掉伴随的 `deactivateAutozoom` 防误计 OK 键），直接写 `"next #seq"` / `"prev #seq"` 至 `/tmp/v23_theme_select`（遵循 `zoom_flip` 方向设置）；开启后 OK 键双击不再占用切皮肤等待窗，未启 `switch_off` 时 0 延迟双击切原车地图；无自定义皮肤或切回原车地图时自动回退正常地图缩放。
+- **方向盘语音键短按直唤 Siri 97/99 槽位协同让位（`src/voice-climate/src/vwvc/PttSiriInterceptor.java` + `src/hud-java/vwcn/SiriShort.java` + `VoiceClimateE2ETest.java`）**：
+  - 槽位 99 `PttSiriInterceptor` 成功 hook `SystemKeyUtil.mapKeyId2Listeners` 拦截原厂大众语音后，设置同 JVM 属性 `vw.ptt.siri.hooked=1`（`restoreAllHooks()` 时置 `"0"`）；
+  - 槽位 97 `SiriShort` 检测到该属性时静默让位，根治双装 97+99 槽位且开启 `siri_short` 时二次触发把 Siri 秒关的冲突；仅装 97 槽位的老用户仍走 `SiriShort` 兜底，100% 向后兼容；`VoiceClimateE2ETest` 扩充至 **273 项全绿**。
+- **Issue `#14` 有线 CarPlay 纯 IPv6 全链路打通与控车诊断补盲（`src/voice-climate/` + `src/touareg_netd/touareg_netd.c` + `tools/tests/`）**：
+  - **实车定位 QNX 6.6 + IBM J9 `foun11` 双重限制**：实车实测有线 CarPlay 私有口 `carplay0` 为纯 IPv6 链路本地接口（`v4=0, v6=1`），且 QNX `net.inet6.ip6.v6only=1` 下原厂 J9 `ServerSocket` 仅支持 IPv4、Java `MdnsResponder` 亦无法发现纯 IPv6 `carplay0`；
+  - **C 层 `vw_homekit` 全栈治本**：`hap_mdns.c` 自动发现纯 IPv6 `carplay0`/`ncm*`（清零 BSD/QNX KAME 嵌入 scope_id）、广播 `AAAA` 并补发 `touareg.local` 别名 `A`/`AAAA` 应答；`vw_homekit.c` 新增独立 `[::]:7100` HAP 监听及单进程非阻塞 `poll()` 透明代理 `[::]:6001 -> 127.0.0.1:6001`（最多 4 路并发、30s 空闲回收，复用 CarPlay IPv6 scope 白名单，非 CarPlay 接口直接回 403 并记源 IP）；实车有线 CarPlay 验证 `fe80::` 直连 `:7100` 与 `:6001` 全部秒通；
+  - **`VoiceHttpServer.java` & `MdnsResponder.java` 同步加固**：兼容 IPv6 链路本地/`::1`/IPv4-mapped 鉴权与 `AAAA` 编码，403 拒绝时精确记录源 IP 与网卡并在响应中提示无线地址；`touareg_netd.c` 的 `SYS_LOG_ALLOW` 纳入 `vw_voice_climate.log` 与 `vw_homekit.log`，随 `8080` 诊断包自动脱敏采集。
+- **本版车机核心产物、可选控车模块与皮肤/快捷指令校验和（全部通过 QNX 6.6 ARMv7 ABI、`ldqnx.so.2`、Java `48.0` Foundation 1.1、Host ASan+UBSan、HAP 23/23 E2E、Java 273 项 E2E、Go `-race`、`cppcheck` 12 核与 16 场景商改沙盒全量门禁）**：
+  - `VWClusterNav_v6.jar`（`122,424 B`，97 槽，**本版重编**：雷达 45 cm 提前弹 360 + 上下键切皮肤 `ud_theme` + `SiriShort` 让位 + `v25.2`）：`ec3de3bfdc0847871d10422da4d2269af8de6a769944dab64a3f216e92809395`
+  - `touareg_netd`（`194,500 B`，**本版重编**：`radar_360_on`/`ud_theme` 开关 + 诊断包补收控车日志 + `v25.2`）：`6ae603fcf9c29d62f5ea023269118511058b3ffd310800b7c0c467b7275dfe96`
+  - `VWVoiceClimate.jar`（`169,733 B`，99 槽，**本版同源重编**：`PttSiriInterceptor` 协同标志 + IPv6/403 源 IP 日志）：`93139176b764cf06060523e6bc8068e8c5b947d8dd13da26013e4d265d642c1f`
+  - `vw_homekit`（`194,620 B`，QNX ARMv7 HAP-IP，**本版同源重编**：纯 IPv6 `carplay0` mDNS + `touareg.local` `AAAA` + `[::]:7100` & `[::]:6001` 透明代理）：`09239361c83f2e23529312fc7bbf20f3df6859e786bbc8a2fd98453df9aa5de8`
+  - `cl_render`（`1,514,060 B`，与 `v25.0` 一致）：`4cdbbe50270b7e80f200df86c1fe5e04e5c29257904d87ac85e80bf97d3ba5be`
+  - `clusterd`（`26,364 B`，与 `v25.0` 一致）：`b56d52d69f58d01052e7636e8118b884485ae80439dc81fc7732c205812027c4`
+  - `cl_probe.so`（`50,984 B`，与 `v25.0` 一致）：`76d440bd26f9f95b07b2ba16882f9ce05eaa36042f2dc83b6baf6a775d047666`
+  - `vhpatch` / `vhpatch_carlife`（`63,048 B`，与 `v25.0` 一致）：`e897a991e3a56e90564fe72214032f8e3318c860f4f69c2470d70b4b092a67ea`
+  - `carlife_probe.so`（`29,992 B`，与 `v25.0` 一致）：`22db73b8e96017da6fdc9d677c62f1b420ec2302d9adad092f405ffe89038963`
+  - `VWPopupFilter.jar`（`6,166 B`，98 槽/让权，与 `v25.0` 一致）：`065c6c6b0f55257ac8bd3bf8c3461479299b6cc33ee89d4e24c61899e3b38db1`
+  - `ultra_dual_theme.js`（`17,975 B`，与 `v25.0` 一致）：`1e7ab13268ad2e617ba220c83ad0cdfd0535205d77a59128fa7cd0bc68a70a2f`
+  - `vinyl_music_theme.js`（`16,194 B`，与 `v25.0` 一致）：`d142ac0abbf4600200c950af310140cc59482cb73b6cd9172dd112e0717e5d1d`
+  - `途锐全车AI控车.shortcut`（`22,404 B`，匿名签名）：`a5966ef6b610a8925c50d0079cf56133fc580e87cd8d34af6e97b2a1ab78b800`
+  - `途锐下车查车快照.shortcut`（`23,239 B`，匿名签名）：`91c297d5cd7afcd607e9b20d1f40533cd05a14d389e84450ae71335ff54e9778`
+  - 发布压缩包（`touareg-cn-carplay-mods-v25.2.zip`、`touareg-ota-v25.2.tar`）的精确 SHA-256 以 GitHub Release 附带的 **`SHA256SUMS.txt`** 与 OTA 包内官方签名清单 **`manifest.sha256`** 为准。
+
+</details>
 
 ## v25.1
 

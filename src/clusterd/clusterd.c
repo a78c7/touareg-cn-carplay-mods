@@ -606,6 +606,9 @@ int main(int argc, char **argv) {
     snprintf(rebind_idle_seq, sizeof rebind_idle_seq, "unhold;33;idle%s,33;%s;st", did, disp_rate);
     char overlay_seq[64];
     snprintf(overlay_seq, sizeof overlay_seq, "unhold;33;vis1;overlay%s,33;rate10;st", did);
+    /* #49/#50: 无 CarPlay 独立越野使用独立无流序列（overlay 不设 streamHold 且补发 vis1），避免误截上下键与切屏竞争 */
+    char offroad_idle_seq[80];
+    snprintf(offroad_idle_seq, sizeof offroad_idle_seq, "unhold;33;vis1;overlay%s,33;%s;st", did, disp_rate);
     char native_overlay_seq[64];
     snprintf(native_overlay_seq, sizeof native_overlay_seq, "nativeoverlay%s,33;rate10;st", did);
     const char *native_unoverlay_seq = "nativeunoverlay;rate10;st";
@@ -874,7 +877,10 @@ int main(int argc, char **argv) {
             } else if (stage == 0) {
                 char rb[32];
                 if (read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child) {
-                    if (strcmp(did, "33") != 0) { rebind(display_held ? rebind_show_seq : show_seq); display_held = 1; }
+                    if (strcmp(did, "33") != 0) {
+                        rebind(active ? (display_held ? rebind_show_seq : show_seq) : offroad_idle_seq);
+                        display_held = 1;
+                    }
                     stage = 2; shown_t = mono_sec();
                     offroad_fail_cnt = 0;
                     logm("offroad window ready", child);

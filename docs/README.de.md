@@ -18,17 +18,17 @@ Konfigurator, Handyoberfläche, lokale Sprachbefehle und Kurzbefehle sind auf Ch
 
 ## Welches Paket brauche ich?
 
-**Erstinstallation, Funktionen hinzufügen oder entfernen, CarLife oder Konfigurator aktualisieren** — wählen Sie **touareg-cn-carplay-mods-v25.4.1.zip** unter den Anhängen der Veröffentlichung. Überspringen Sie die Archive unter `Source code`.
+**Erstinstallation, Funktionen hinzufügen oder entfernen, CarLife oder Konfigurator aktualisieren** — wählen Sie **touareg-cn-carplay-mods-v25.4.2.zip** unter den Anhängen der Veröffentlichung. Überspringen Sie die Archive unter `Source code`.
 
-**Handyoberfläche v22.1 bis v25.3** — laden Sie die offiziell signierte Datei `touareg-ota-v25.4.1.tar` unter 设置 → 无线升级 (OTA) oder 运维 hoch. Im Stand manuell neu starten und erneut prüfen. Das alte TAR-Paket für v25.3 enthält keine Programme für Siri oder Apple Home.
+**Handyoberfläche v22.1 bis v25.3** — laden Sie die offiziell signierte Datei `touareg-ota-v25.4.2.tar` unter 设置 → 无线升级 (OTA) oder 运维 hoch. Im Stand manuell neu starten und erneut prüfen. Das alte TAR-Paket für v25.3 enthält keine Programme für Siri oder Apple Home.
 
-**Ab v25.4** unter 设置 → 软件更新 (Softwareupdate) nach Updates suchen. Stabile Versionen sind voreingestellt, Beta-Versionen optional. Nach Bestätigung lädt das Handy das Paket herunter und überträgt es. Im Stand manuell neu starten. Bei vollständig installiertem Siri und Apple Home ergänzt `touareg-ota-plus-v25.4.1.tar` das Update. Der bisherige Siri-Kurzbefehl bleibt für Abfragen nutzbar. [Updates und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
+**Ab v25.4** unter 设置 → 软件更新 (Softwareupdate) nach Updates suchen. Stabile Versionen sind voreingestellt, Beta-Versionen optional. Nach Bestätigung lädt das Handy das Paket herunter und überträgt es. Im Stand manuell neu starten. Bei vollständig installiertem Siri und Apple Home ergänzt `touareg-ota-plus-v25.4.2.tar` das Update. Der bisherige Siri-Kurzbefehl bleibt für Abfragen nutzbar. [Updates und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
 
-**Hotfix v25.4.1**: Behebt eine Sperre der 8080-Oberfläche im abgesicherten Modus bzw. bei fehlenden Geschwindigkeitssignalen sowie fehlgeschlagene automatische Browser-Updates ohne Proxy in Festlandchina (bevorzugt nun CORS-fähige jsDelivr-Knoten mit unveränderlichem Commit-Hash; der manuelle CNB-Download-Link bleibt erhalten). Aktualisiert ausschließlich `touareg_netd`. Der Schutz vor weißem Aufblitzen und die laufende Höhenanzeige müssen noch im Fahrzeug geprüft werden; bei fehlenden Höhenwerten erscheint „--“.
+**Fehlerbehebung v25.4.2**: Im Fahrzeug verifizierte Korrekturen für vertauschte Steigung/Gefälle, gespiegelten Kompass und fehlende Höhenanzeige („--“) sowie für die eigenständige Geländeansicht ohne CarPlay, Karten-Layout, versehentliche Sprachbefehle und direkte Browser-Updates in Festlandchina. Alle 7 Fahrzeugmodule werden aktualisiert.
 
 [**Zur Veröffentlichung und dort Assets öffnen**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Versionshinweise](RELEASE_NOTES.md)
 
-> **Auf die Version achten.** Bei [v25.3](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) sind `Data` und `Meta` sofort nach dem Entpacken vorhanden. Die Installation kann schon vor der Konfiguration starten. Ab v25.4 (einschließlich v25.4.1) heißen die Ordner zunächst `__PendingData` und `__PendingMeta`. Erst nach Auswahl und Speichern einer Installation oder Deinstallation entstehen `Data` und `Meta`. Nicht von Hand umbenennen.
+> **Auf die Version achten.** Bei [v25.3](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) sind `Data` und `Meta` sofort nach dem Entpacken vorhanden. Die Installation kann schon vor der Konfiguration starten. Ab v25.4 (einschließlich v25.4.2) heißen die Ordner zunächst `__PendingData` und `__PendingMeta`. Erst nach Auswahl und Speichern einer Installation oder Deinstallation entstehen `Data` und `Meta`. Nicht von Hand umbenennen.
 
 ## Installation in 4 Schritten
 

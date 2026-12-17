@@ -118,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     static char resp[262144];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.4.1 UI with steering-wheel defaults and optional zoom */
+    /* 1) Landing page "/" does not require PIN and serves v25.4.2 UI with steering-wheel defaults and optional zoom */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.4.1") != NULL);
+    assert(strstr(resp, "v25.4.2") != NULL);
     assert(strstr(resp, "上下键默认切皮肤，可在电脑「改装设置」里改成缩放") != NULL);
     assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
@@ -400,7 +400,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.4.1\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.4.2\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);

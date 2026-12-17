@@ -21,12 +21,13 @@ const fresh=()=>JSON.parse(JSON.stringify(manifest));
 const status={ok:true,version:'v25.3',ota_ver:'v25.3',ota_protocol:2,ota_components:['cl_render','touareg_netd'],speed:0,telemetry_expected:1};
 const voice={...status,ota_components:manifest.stable.plus.files,ota_voice_current:0};
 function fixture(options={}){
-  const nodes={},calls=[];
+  const nodes={},calls=[],toasts=[];
   const $=id=>nodes[id]||(nodes[id]={dataset:{},files:[]});
   const car=options.car||status;
   let n=0;
   const ctx={$,S:car,PIN:'local-secret',busy:false,TextDecoder,AbortController,URL,
     setTimeout:options.timer||setTimeout,clearTimeout,confirm:()=>options.confirm!==false,fmtSz:String,
+    toast(m){toasts.push(m);},
     setTxt(id,v){$(id).textContent=v;},updateHeaderStatus(j){ctx.otaLoaded(j);ctx.otaControls(j);},
     resetPin(){ctx.PIN='';},loadStatus(){},async fetch(url,init){
       calls.push({url,init});
@@ -52,7 +53,7 @@ function fixture(options={}){
       return response;
     }};
   vm.runInNewContext(code,ctx);
-  return {ctx,$,calls,check:()=>$('btnOtaCheck').onclick(),install:()=>$('btnOtaInstall').onclick(),
+  return {ctx,$,calls,toasts,check:()=>$('btnOtaCheck').onclick(),install:()=>$('btnOtaInstall').onclick(),
     uploads:()=>calls.filter(x=>x.url==='/api/ota/upload')};
 }
 async function main(){
@@ -138,6 +139,7 @@ async function main(){
   await unavailable.$('btnOtaTest').onclick();await unavailable.check();
   assert.match(unavailable.$('otaTestMsg').textContent,/手机能访问 GitHub API/);
   assert.match(unavailable.$('otaMsg').textContent,/暂未找到可用的更新清单/);
+  assert.ok(unavailable.toasts.some(m=>/暂未找到可用的更新清单/.test(m)));
   assert.equal(unavailable.uploads().length,0);
   const malformed=fixture({hook(url){
     if(url.startsWith('https://cdn.jsdelivr.net/'))return {ok:true,url,headers:{get:()=>1},arrayBuffer:async()=>Buffer.from('{')};

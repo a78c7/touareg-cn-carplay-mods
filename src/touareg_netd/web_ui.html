@@ -1737,7 +1737,7 @@ $('btnOtaCheck').onclick=async()=>{
     const pkg=await otaRemote(null,data=>otaSelect(data,j,channel));
     if(otaBlocked(S)||otaCurrent(S)!==pkg.from||otaVoice(S)!==pkg.voice)throw new Error('车机状态已变化，请重新检查。');
     otaShow(pkg);
-  }catch(e){otaMessage(e.message||'检查失败，请稍后重试。','error');}
+  }catch(e){const msg=e.message||'检查失败，请稍后重试。';otaMessage(msg,'error');if(typeof toast==='function')toast(msg);}
   finally{otaCheckBusy=false;otaControls(S);}
 };
 function otaManualPackage(file){

@@ -18,17 +18,17 @@
 
 ## 选包下载
 
-**首次安装、增删功能、更新 CarLife 或电脑工具**，下载 **touareg-cn-carplay-mods-v25.4.1.zip**，不要选 GitHub 的 `Source code`。请以发布页实际附件为准。
+**首次安装、增删功能、更新 CarLife 或电脑工具**，下载 **touareg-cn-carplay-mods-v25.4.2.zip**，不要选 GitHub 的 `Source code`。请以发布页实际附件为准。
 
-**已装 v22.1 至 v25.3 无线控制台**，先在「设置 → 无线升级 (OTA)」或「运维」上传官方签名的 `touareg-ota-v25.4.1.tar`。停车手动重启，再检查更新。v25.3 旧包不含 Siri 和家庭控车程序。
+**已装 v22.1 至 v25.3 无线控制台**，先在「设置 → 无线升级 (OTA)」或「运维」上传官方签名的 `touareg-ota-v25.4.2.tar`。停车手动重启，再检查更新。v25.3 旧包不含 Siri 和家庭控车程序。
 
-**v25.4+ 手机升级**，打开「设置 → 软件更新」。默认正式版，测试版自选。确认后手机自动下载并传给车机，完成后停车手动重启。完整装有 Siri 和家庭控车的车可用 `touareg-ota-plus-v25.4.1.tar` 补齐更新，原快捷指令可继续查车。[升级和恢复](docs/07-无线控制台与SSH开发.md)
+**v25.4+ 手机升级**，打开「设置 → 软件更新」。默认正式版，测试版自选。确认后手机自动下载并传给车机，完成后停车手动重启。完整装有 Siri 和家庭控车的车可用 `touareg-ota-plus-v25.4.2.tar` 补齐更新，原快捷指令可继续查车。[升级和恢复](docs/07-无线控制台与SSH开发.md)
 
-**v25.4.1 热修**：修复安全模式或仪表无车速信号时 8080 控制台误锁死，以及国内无代理手机浏览器自动在线升级受阻问题（改优先走 jsDelivr 多节点直连，保留 CNB 手动外链下载）；仅更新 `touareg_netd`。仪表防闪效果和海拔刷新仍待实车验证，没有可靠高度时显示「--」。
+**v25.4.2 修复版**：实车修复越野仪表上下坡反了、罗盘指向反了、海拔一直显示「--」三大老毛病；修好不连 CarPlay 时独立越野仪表被误切回与主题卡片错位，补齐手机控车防误触发与国内免代理一键更新体验。本次 7 个车机核心程序全部同步更新。
 
 [**打开发布页，展开 Assets 下载**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [版本说明](docs/RELEASE_NOTES.md)
 
-> **先看手里是哪一版。** [v25.3 完整包](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) 解压就有 `Data` 和 `Meta`，**未配置也可能触发安装**。v25.4+（含 v25.4.1）先显示 `__PendingData` 和 `__PendingMeta`，选好安装或卸载项并保存后才生成 `Data` 和 `Meta`。请勿手动改名。
+> **先看手里是哪一版。** [v25.3 完整包](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) 解压就有 `Data` 和 `Meta`，**未配置也可能触发安装**。v25.4+（含 v25.4.2）先显示 `__PendingData` 和 `__PendingMeta`，选好安装或卸载项并保存后才生成 `Data` 和 `Meta`。请勿手动改名。
 
 ## 4 步安装
 

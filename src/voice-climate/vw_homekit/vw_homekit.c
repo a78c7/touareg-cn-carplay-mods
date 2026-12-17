@@ -289,7 +289,7 @@ static int64_t g_pair_lockout_until_ms = 0;
 static hap_mdns_t g_mdns;
 static car_state_t g_car;
 static hap_conn_t g_conns[MAX_CONNS];
-static void conn_close(hap_conn_t *c);
+static void conn_close_reason(hap_conn_t *c, const char *reason);
 
 static void on_sig(int sig) { (void)sig; g_stop = 1; }
 
@@ -1583,7 +1583,7 @@ static void hap_broadcast_events(
             printf("[HAP_EVENT] Push %d chars to %s\n", matched, tc->peer_ip);
             if (conn_send_hap_event(tc, (const uint8_t *)db.data, db.len) != 0 || tc->write_failed) {
                 printf("[HAP_EVENT] Write timeout/error to %s, closing slow client\n", tc->peer_ip);
-                conn_close(tc);
+                conn_close_reason(tc, "event_write_err");
             }
         }
         db_free(&db);
@@ -2240,8 +2240,11 @@ static int process_encrypted_frames(hap_conn_t *c) {
     return 0;
 }
 
-static void conn_close(hap_conn_t *c) {
+static void conn_close_reason(hap_conn_t *c, const char *reason) {
     if (c->fd >= 0) {
+        printf("[HAP] Closed %s (enc=%d ev=%d reason=%s)\n",
+               c->peer_ip[0] ? c->peer_ip : "-", c->encrypted, c->ev_sub_count,
+               reason ? reason : "close");
         close(c->fd);
         c->fd = -1;
     }
@@ -2430,7 +2433,7 @@ static void accept_into_slot(int cfd, const char *ipbuf, int64_t now, const char
         for (int s = 1; s < MAX_CONNS; s++) {
             if (g_conns[s].last_active < g_conns[oldest].last_active) oldest = s;
         }
-        conn_close(&g_conns[oldest]);
+        conn_close_reason(&g_conns[oldest], "evict_oldest");
         slot = oldest;
     }
     memset(&g_conns[slot], 0, sizeof(g_conns[slot]));
@@ -2442,13 +2445,13 @@ static void accept_into_slot(int cfd, const char *ipbuf, int64_t now, const char
 
 static void handle_conn_read(hap_conn_t *c) {
     if (c->raw_len >= CONN_BUF_CAP - 1) {
-        conn_close(c);
+        conn_close_reason(c, "buf_full");
         return;
     }
     ssize_t n = recv(c->fd, c->raw_buf + c->raw_len, CONN_BUF_CAP - 1 - c->raw_len, 0);
     if (n <= 0) {
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return;
-        conn_close(c);
+        conn_close_reason(c, n == 0 ? "peer_eof" : "recv_err");
         return;
     }
     c->raw_len += (size_t)n;
@@ -2456,12 +2459,12 @@ static void handle_conn_read(hap_conn_t *c) {
 
     if (!c->encrypted) {
         int rc = process_http_buffer(c, c->raw_buf, &c->raw_len);
-        if (rc < 0) { conn_close(c); return; }
+        if (rc < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "http_err"); return; }
         if (rc == 1 && c->raw_len > 0) {
-            if (process_encrypted_frames(c) < 0) { conn_close(c); return; }
+            if (process_encrypted_frames(c) < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "decrypt_err"); return; }
         }
     } else {
-        if (process_encrypted_frames(c) < 0) { conn_close(c); return; }
+        if (process_encrypted_frames(c) < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "decrypt_err"); return; }
     }
 }
 
@@ -2793,7 +2796,7 @@ int main(int argc, char **argv) {
     }
 
     for (int i = 0; i < MAX_V6_PROXIES; i++) v6p_close(&g_v6p[i]);
-    for (int i = 0; i < MAX_CONNS; i++) conn_close(&g_conns[i]);
+    for (int i = 0; i < MAX_CONNS; i++) conn_close_reason(&g_conns[i], "shutdown");
     hap_mdns_close(&g_mdns);
     if (lfd_v6p >= 0) close(lfd_v6p);
     if (lfd6 >= 0) close(lfd6);

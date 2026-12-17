@@ -147,7 +147,7 @@
 ### 3.5 配对安全、自定义配对码与多车使用注意
 
 - **装完尽快完成本人首次配对**：`vw_homekit` 默认使用配对码 `202-61-129`（支持启动参数 `--pin <XXX-XX-XXX>` 自定义）。首次初始化 `/mnt/persist_new/vw_homekit/state.dat` 会通过 `/dev/urandom` 为本车生成独立的随机 Ed25519 身份密钥对；**一旦首位管理员 iPhone 完成配对，车机会立即锁定 `/pair-setup`（拒绝任何后续新配对请求，同时将 mDNS 状态位 `sf` 置 `0`）**。因此安装后请尽快用本人 iPhone 完成配对，避免未配对空窗期被同车他人抢配。
-- **如需重新配对**：先在 iPhone「家庭」App 移除 `TouaregAC` 桥接器（或通过 SSH 删除 `/mnt/persist_new/vw_homekit/state.dat` 后长按音量旋钮 10 秒重启车机），即可恢复待配对状态。
+- **如需重新配对（含离车误删「家庭」场景）**：请在连接 CarPlay 时在 iPhone「家庭」App 移除 `TouaregAC` 桥接器即可重置配对；若离车离线时误删了「家庭」或重装控车后因 `v25.4+` 默认保留 `/mnt/persist_new/vw_homekit/state.dat` 导致无法重新添加，通过 SSH 执行 `mount -uw /mnt/persist_new && rm -f /mnt/persist_new/vw_homekit/state.dat && sync` 后长按音量旋钮 10 秒重启车机，即可恢复待配对状态。
 - **单车 vs 多车说明**：
   - **单车（绝大多数车主）**：每台车各自生成独立随机 Ed25519 密钥对，不同车主之间互不影响；
   - **同一台 iPhone / 同一个 Apple ID 同时配对 ≥2 台装本模块的途锐**：由于 `vw_homekit.c` 默认固定了桥接器标识 `g_device_id = "14:72:A1:C0:71:00"`，两台车标识相同但公钥不同会导致 Apple HomeKit 身份冲突、`Pair-Verify` 校验失败。多车用户如需同时接入同一账号，请修改 `src/voice-climate/vw_homekit/vw_homekit.c` 中的 `g_device_id`（并可同步修改 `--pin`）自行交叉编译，或仅在主力车上配对 HomeKit。

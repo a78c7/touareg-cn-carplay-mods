@@ -18,17 +18,17 @@ The configurator, phone interface, local voice commands and shortcuts use Chines
 
 ## Choose a download
 
-**First install, adding or removing features, CarLife or desktop tool updates** — choose **touareg-cn-carplay-mods-v25.4.1.zip**. Check the assets on the release page and skip GitHub’s `Source code` archives.
+**First install, adding or removing features, CarLife or desktop tool updates** — choose **touareg-cn-carplay-mods-v25.4.2.zip**. Check the assets on the release page and skip GitHub’s `Source code` archives.
 
-**Wireless console v22.1–v25.3** — upload the official signed `touareg-ota-v25.4.1.tar` in 设置 → 无线升级 (OTA) or 运维. Restart manually while parked and check again. The older v25.3 TAR excludes Siri and Apple Home.
+**Wireless console v22.1–v25.3** — upload the official signed `touareg-ota-v25.4.2.tar` in 设置 → 无线升级 (OTA) or 运维. Restart manually while parked and check again. The older v25.3 TAR excludes Siri and Apple Home.
 
-**In v25.4+**, open 设置 → 软件更新 (Software update). Stable is the default, beta is optional. After confirmation the phone downloads and transfers the update. Restart manually while parked. If both Siri and Apple Home are fully installed, use `touareg-ota-plus-v25.4.1.tar` to complete the update. Keep your Siri shortcut for vehicle queries. [Updates and recovery in Chinese](07-无线控制台与SSH开发.md)
+**In v25.4+**, open 设置 → 软件更新 (Software update). Stable is the default, beta is optional. After confirmation the phone downloads and transfers the update. Restart manually while parked. If both Siri and Apple Home are fully installed, use `touareg-ota-plus-v25.4.2.tar` to complete the update. Keep your Siri shortcut for vehicle queries. [Updates and recovery in Chinese](07-无线控制台与SSH开发.md)
 
-**v25.4.1 hotfix**: Fixes an 8080 console lockout in safe mode or when cluster speed telemetry is absent, and fixes direct browser online updates without a proxy in mainland China (now prioritising CORS-enabled jsDelivr nodes with commit-pinned downloads while keeping the manual CNB download link). Updates `touareg_netd` only. Flash prevention and live altitude still need in-car verification; unavailable altitude appears as “--”.
+**v25.4.2 bugfix release**: Verified in-car fixes for inverted uphill/downhill pitch, inverted compass heading and missing live altitude (“--”), plus fixes for standalone off-road cluster exit without CarPlay, theme card clipping, accidental voice triggers and direct browser updates in mainland China. All 7 head-unit components are updated.
 
 [**Open Releases and expand Assets**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Release notes](RELEASE_NOTES.md)
 
-> **Check the package version.** The [v25.3 ZIP](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) contains `Data` and `Meta` immediately after extraction and can start installation before configuration. The v25.4+ package (including v25.4.1) starts with `__PendingData` and `__PendingMeta`. Saving an installation or removal creates `Data` and `Meta`. Never rename them yourself.
+> **Check the package version.** The [v25.3 ZIP](https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3) contains `Data` and `Meta` immediately after extraction and can start installation before configuration. The v25.4+ package (including v25.4.2) starts with `__PendingData` and `__PendingMeta`. Saving an installation or removal creates `Data` and `Meta`. Never rename them yourself.
 
 ## 4-step install
 
