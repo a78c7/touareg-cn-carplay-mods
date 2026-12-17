@@ -25,6 +25,10 @@
   <sub>Layout-Vorschau im 12" Digital Cockpit: zentrierte CarPlay-Karte mit symmetrischer Live-Telemetrie und Abbiegekarte.</sub>
 </div>
 
+> [!TIP]
+> **Android- & Huawei-Projektion ohne Zusatzbox (Community Open-Source · Koexistiert mit diesem Paket)**  
+> Dieses Paket konzentriert sich auf Apple CarPlay, Cockpit & Fahrzeugsteuerung. Für **Xiaomi, OPPO, vivo, Samsung, Honor** und weitere Android-Smartphones empfiehlt sich **[touareg-iccoa (Natives ICCOA CarLink)](https://github.com/luanqibazao0123-bot/touareg-iccoa)** von Community-Entwickler [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot) (per USB sofort nutzbar, mit RTL8761B-Bluetooth-Dongle auch kabellos); für **Huawei-/Honor-HarmonyOS-Geräte** gibt es **[touareg-hicar-wired (Natives USB-HiCar)](https://github.com/luanqibazao0123-bot/touareg-hicar-wired)** (native 60fps-Hardwaredekodierung direkt am vorderen USB-Port). Beide funktionieren ohne externe Box per USB-Stick-Installation/Deinstallation und laufen konfliktfrei neben diesem Paket und Serien-CarPlay (eigenständige Drittprojekte – Fragen bitte direkt dort melden).
+
 ---
 
 ## [Highlight] Siri / Apple HomeKit Sprachsteuerung (35 Zubehörteile)

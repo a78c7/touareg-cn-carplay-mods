@@ -25,6 +25,10 @@
   <sub>12" Digital Cockpit layout preview: centered CarPlay map with symmetrical live telemetry and turn-by-turn navigation card.</sub>
 </div>
 
+> [!TIP]
+> **Dongle-Free Android / Huawei Projection (Community Open-Source · Coexists with This Suite)**  
+> This suite focuses on Apple CarPlay, Digital Cockpit & vehicle control. If you use **Xiaomi, OPPO, vivo, Samsung, Honor**, or other Android phones, check out community developer [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot)'s **[touareg-iccoa (Native ICCOA CarLink)](https://github.com/luanqibazao0123-bot/touareg-iccoa)** (wired plug-and-play, plus wireless via an RTL8761B USB Bluetooth dongle); for **Huawei / Honor HarmonyOS** phones, check out **[touareg-hicar-wired (Native Wired HUAWEI HiCar)](https://github.com/luanqibazao0123-bot/touareg-hicar-wired)** (native 60fps hardware-decoded projection over the front USB port). Both require no external adapter box, support single-USB install/uninstall, and coexist cleanly with this suite and factory CarPlay (independent third-party projects — please open issues in their respective repos).
+
 ---
 
 ## [Flagship] Siri / Apple HomeKit 35-Accessory Voice Control

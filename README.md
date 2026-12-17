@@ -25,6 +25,10 @@
   <sub>12 寸全液晶仪表布局效果预览：CarPlay 地图自动居中，左右对称显示实时行车数据与路口导航卡。</sub>
 </div>
 
+> [!TIP]
+> **华为 / 安卓车主免盒子投屏推荐（车友独立开源 · 与本套件共存）**  
+> 本套件主打苹果 CarPlay 与全车仪表/控车增强；如果你用**小米、OPPO、vivo、三星、荣耀**等安卓机，可以直接刷车友 [luanqibazao0123-bot](https://github.com/luanqibazao0123-bot) 开源的 **[touareg-iccoa（原生 ICCOA CarLink）](https://github.com/luanqibazao0123-bot/touareg-iccoa)**（插线即用，加一根 RTL8761B 蓝牙棒就能无线投屏），用**华为 / 荣耀鸿蒙手机**的可以刷他的 **[touareg-hicar-wired（原生有线华为 HiCar）](https://github.com/luanqibazao0123-bot/touareg-hicar-wired)**（插前排 USB 口直接 60 帧硬解投屏）。两套都免买外接盒子、支持单 U 盘直刷和一键卸载，和本套件及原厂 CarPlay 互不冲突（属第三方独立项目，安装与问题反馈请前往对应仓库）。
+
 ---
 
 ## 【最新主打】Siri / Apple「家庭」35 配件语音控车
