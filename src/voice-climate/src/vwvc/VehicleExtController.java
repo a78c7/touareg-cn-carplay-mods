@@ -2257,6 +2257,9 @@ final class VehicleExtController {
               .append("\",\"position\":").append(soundPosition)
               .append(",\"positionLabel\":\"").append(escapeJson(soundPosLabel(soundPosition))).append("\"}");
 
+            long healthNow = MonoTick.ms();
+            health.appendSnapshotJson(sb, healthNow);
+
             // 供「途锐下车查车快照」薄壳快捷指令直接展示的格式化摘要（忘关告警置顶，后续增减字段只改车机端，免重装快捷指令）
             StringBuffer sum = new StringBuffer(320);
             if (forgetAlert.length() > 0) {
@@ -2280,6 +2283,10 @@ final class VehicleExtController {
                 if (ds.hasCoolant) { if (!firstT) sum.append(" · "); sum.append("水温 ").append(ds.coolantTempC).append("°C"); firstT = false; }
                 if (ds.hasGearbox) { if (!firstT) sum.append(" · "); sum.append("波箱 ").append(ds.gearboxTempC).append("°C"); }
             }
+            String oilSum = health.oilSummary(healthNow);
+            if (oilSum != null) sum.append("\n机油液位：").append(oilSum);
+            String svcSum = health.serviceSummary(healthNow);
+            if (svcSum != null) sum.append("\n保养：").append(svcSum);
             sum.append("\n车内外：车内 ")
                .append(ds.hasCabin ? formatOneDecimal(ds.cabinTempC) + "°C" : "未知")
                .append(" / 车外 ")

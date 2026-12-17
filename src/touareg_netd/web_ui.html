@@ -57,9 +57,9 @@ body.dark .btn.dan{background:rgba(248,113,113,.13);border-color:rgba(248,113,11
 .c-alert{background:#fef2f2;border:1px solid #fecaca;color:var(--err);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:13px;font-weight:700;display:none}
 body.dark .c-alert{background:rgba(239,68,68,.18);border-color:rgba(248,113,113,.45);color:#fecaca}
 .c-snap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:6px}
-@media(min-width:560px){.c-snap{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(min-width:560px){.c-snap{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .c-stat{background:var(--card2);border:1px solid var(--bd);border-radius:11px;padding:8px 10px}
-.c-stat .k{font-size:11px;color:var(--mut)}.c-stat .v{font-size:15px;font-weight:750;margin-top:2px;color:var(--tx);font-variant-numeric:tabular-nums}
+.c-stat .k{font-size:11px;color:var(--mut)}.c-stat .v{font-size:15px;font-weight:750;margin-top:2px;color:var(--tx);font-variant-numeric:tabular-nums}.c-stat .s{font-size:11px;color:var(--mut);margin-top:2px;line-height:1.25;display:none}
 .c-stat.warn{border-color:#f59e0b;background:#fefce8}.c-stat.warn .v{color:var(--warn)}
 body.dark .c-stat.warn{background:rgba(245,158,11,.15)}
 .c-res{margin-top:8px;padding:8px 11px;border-radius:10px;background:var(--card2);border:1px solid var(--bd);font-size:12.5px;color:var(--mut)}
@@ -280,6 +280,8 @@ body.dark{color-scheme:dark}
           <div class="c-stat"><div class="k">油量 · 续航</div><div class="v" id="csFuel">--</div></div>
           <div class="c-stat"><div class="k">车内 / 车外温度</div><div class="v" id="csTemp">--</div></div>
           <div class="c-stat" id="csTireBox"><div class="k">四轮胎压</div><div class="v" id="csTire">--</div></div>
+          <div class="c-stat" id="csOilBox"><div class="k">机油液位</div><div class="v" id="csOil">--</div></div>
+          <div class="c-stat" id="csSvcBox"><div class="k">保养里程 / 天数</div><div class="v" id="csSvc">--</div><div class="s" id="csSvcSub"></div></div>
         </div>
         <div id="carOut" class="c-res">就绪：点击下方按钮即可控车（支持行车中副驾便捷操作）</div>
       </div>
@@ -358,16 +360,20 @@ body.dark{color-scheme:dark}
       </div>
 
       <details class="opt-card">
-        <summary><span>一键导入 2 条 iPhone 快捷指令（Siri 控车 · 下车查车）</span><span class="sub" style="margin:0">展开</span></summary>
-        <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/ai','途锐全车AI控车.shortcut',this)">
-          <b>1. 途锐全车 AI 控车</b>
-          <span>一句话同时调温、按摩、氛围灯、空悬、报胎压</span>
+        <summary><span>一键导入 3 条 iPhone 快捷指令（查车况 · 途锐控车 · 下车快照）</span><span class="sub" style="margin:0">展开</span></summary>
+        <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/check','查车况.shortcut',this)">
+          <b>1. 查车况（喊 3 字一步播报）</b>
+          <span>按方向盘语音键喊「查车况」，免二次对话，直接播报胎压/保养/机油/门窗后备箱</span>
+        </button>
+        <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/ai','途锐控车.shortcut',this)">
+          <b>2. 途锐控车（自由语音控车）</b>
+          <span>一句话同时调温、按摩、氛围灯、空悬或单查某一项（原「途锐全车AI控车」仍兼容）</span>
         </button>
         <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/snapshot','途锐下车查车快照.shortcut',this)">
-          <b>2. 途锐下车查车快照</b>
+          <b>3. 途锐下车查车快照</b>
           <span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压并强提醒忘关窗/天窗/后备箱</span>
         </button>
-        <div class="sub" style="margin-top:8px">点击下载后，在 Safari 地址栏蓝箭头点文件名 →「添加快捷指令」即可。既有 <code>:6001</code> 快捷指令地址依然完全兼容。</div>
+        <div class="sub" style="margin-top:8px">点击下载后，在 Safari 地址栏蓝箭头点文件名 →「添加快捷指令」即可。老车友已装的「途锐全车AI控车」与既有 <code>:6001</code> 入口依然完全兼容。</div>
       </details>
     </div>
   </section>
@@ -858,6 +864,34 @@ function renderSnapshot(snap){
   const min=Math.min(...vals),max=Math.max(...vals);
   setTxt('csTire',vals.length?(min===max?min.toFixed(1):(min.toFixed(1)+'–'+max.toFixed(1)))+' bar'+(t.warn?' !':''):'--');
   $('csTireBox').classList.toggle('warn',!!(vals.length&&t.warn));
+  const oil=snap&&snap.oilLevel&&snap.oilLevel.fresh===true?snap.oilLevel:null;
+  setTxt('csOil',oil&&oil.label?oil.label:'--');
+  $('csOilBox').classList.toggle('warn',!!(oil&&oil.warn));
+  const fmtSvc=s=>{
+    if(!s||s.fresh!==true)return null;
+    const parts=[];
+    const over=!!(s.distOverdue||s.daysOverdue);
+    if(Number.isFinite(s.dist)&&s.dist>=0&&(s.unit==='km'||s.unit==='mi'))
+      parts.push((s.distOverdue?'超':'')+s.dist+' '+s.unit);
+    if(Number.isFinite(s.days)&&s.days>=0)
+      parts.push((s.daysOverdue?'超':'')+s.days+'天');
+    return parts.length?{txt:parts.join(' · '),over}:null;
+  };
+  const svc=snap&&snap.service||{};
+  const oc=fmtSvc(svc.oilChange),ins=fmtSvc(svc.inspection);
+  let svcMain='--',svcSub='',svcWarn=false;
+  if(oc){
+    svcMain=oc.txt;
+    svcWarn=oc.over;
+    if(ins){svcSub='检查 '+ins.txt;if(ins.over)svcWarn=true;}
+  }else if(ins){
+    svcMain='检查 '+ins.txt;
+    svcWarn=ins.over;
+  }
+  setTxt('csSvc',svcMain);
+  setTxt('csSvcSub',svcSub);
+  $('csSvcSub').style.display=svcSub?'block':'none';
+  $('csSvcBox').classList.toggle('warn',svcWarn);
 }
 
 let carRequest=null,carExpiry=null;

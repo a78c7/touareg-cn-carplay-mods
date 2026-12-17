@@ -3,9 +3,9 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const html = require('node:fs').readFileSync('src/touareg_netd/web_ui.html','utf8');
-const elements = {}, text = {};
+const elements = {}, text = {}, warnState = {};
 function $(id) {
-  if (!elements[id]) elements[id]={classList:{toggle(){}},style:{}};
+  if (!elements[id]) elements[id]={classList:{toggle(cls,on){if(cls==='warn')warnState[id]=!!on;}},style:{}};
   return elements[id];
 }
 const context = {$,setTxt(id,value){text[id]=value;}};
@@ -31,10 +31,55 @@ assert.equal(text.csTemp,'-- / --');
 render({...good,dashValid:false});
 assert.equal(text.csTire,'--');
 assert.equal(text.csTemp,'-- / --');
+// Oil level & service cards (independent of dashValid, gated strictly by fresh)
+render({
+  ...good, dashValid:false,
+  oilLevel:{fresh:true,status:'fresh',warning:4,level:6,max:8,warn:false,label:'正常 6/8'},
+  service:{
+    oilChange:{fresh:true,dist:8800,distOverdue:false,unit:'km',days:210,daysOverdue:false},
+    inspection:{fresh:true,dist:18800,distOverdue:false,unit:'km',days:365,daysOverdue:false},
+  }
+});
+assert.equal(text.csOil,'正常 6/8');
+assert.equal(warnState.csOilBox,false);
+assert.equal(text.csSvc,'8800 km · 210天');
+assert.equal(text.csSvcSub,'检查 18800 km · 365天');
+assert.equal($('csSvcSub').style.display,'block');
+assert.equal(warnState.csSvcBox,false);
+// Warning & overdue & inspection-only miles fallback
+render({
+  ...good,
+  oilLevel:{fresh:true,status:'fresh',warning:1,level:-1,max:8,warn:true,label:'机油不足'},
+  service:{
+    oilChange:{fresh:false,dist:-1,distOverdue:false,unit:'',days:-1,daysOverdue:false},
+    inspection:{fresh:true,dist:300,distOverdue:true,unit:'mi',days:15,daysOverdue:true},
+  }
+});
+assert.equal(text.csOil,'机油不足');
+assert.equal(warnState.csOilBox,true);
+assert.equal(text.csSvc,'检查 超300 mi · 超15天');
+assert.equal(text.csSvcSub,'');
+assert.equal($('csSvcSub').style.display,'none');
+assert.equal(warnState.csSvcBox,true);
+// Stale oil/service gracefully degrade to --
+render({
+  ...good,
+  oilLevel:{fresh:false,status:'expired',warning:-1,level:-1,max:8,warn:false,label:''},
+  service:{oilChange:{fresh:false},inspection:{fresh:false}}
+});
+assert.equal(text.csOil,'--');
+assert.equal(warnState.csOilBox,false);
+assert.equal(text.csSvc,'--');
+assert.equal(warnState.csSvcBox,false);
 render(null);
 assert.equal(text.csOpen,'状态未知');
 assert.equal(text.csFuel,'--');
+assert.equal(text.csOil,'--');
+assert.equal(text.csSvc,'--');
 assert.equal($('carForgetAlert').style.display,'none');
+assert.match(html,/downloadWithPin\('\/api\/car\/shortcut\/check','查车况\.shortcut'/);
+assert.match(html,/downloadWithPin\('\/api\/car\/shortcut\/ai','途锐控车\.shortcut'/);
+assert.match(html,/downloadWithPin\('\/api\/car\/shortcut\/snapshot','途锐下车查车快照\.shortcut'/);
 assert.equal(html.split('id="btnDiagDl"').length,2);
 assert.match(html,/<section id="p-set"[^>]*>\s*<div class="card diag-row">/);
 assert.match(html,/downloadWithPin\('\/api\/diag'/);

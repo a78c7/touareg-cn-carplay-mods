@@ -6,7 +6,7 @@
 
 - **彻底修好海拔显示、上下坡方向与罗盘东西方向（实车验证通过）**：对照原厂固件修正了俯仰角上下坡反转、罗盘东西镜像与海拔读取卡死，实车已稳定显示真实海拔、正确坡度与准确朝向。
 - **全面修复仪表与越野体验**：统一方向盘转向进度条左右方向（实车确认），修复切到原车地图后越野弹不出、无流独立越野抢键、重连自动跳皮肤、待机圆环越顶遮挡与限滑/刹车高温误报，提升多处提示字号。
-- **全面修复 Siri 语音、苹果「家庭」与在线升级**：修复开机校时后查保养总答未知、喊「切换 ECO 模式」误开节能空调、语音切仪表地图第二次失灵、单路后备箱查询漏报、慢设备拖死「家庭」响应；优化手机在线检查更新镜像顺序并补全失败弹窗提示。
+- **全面修复 Siri 语音、苹果「家庭」并升级查车顺手度**：新增 3 字「查车况」快捷指令（按方向盘语音键喊「查车况」一步播报胎压、保养、机油液位和门窗后备箱，免二次对话），原「途锐全车AI控车」改短为「途锐控车」（老快捷指令仍兼容）；手机控制台「控车」页补齐**机油液位**与**保养里程/天数**状态卡片，打开一眼看全车况；同步修好开机校时后查保养总答未知、喊「切换 ECO 模式」误开节能空调、语音切仪表地图第二次失灵、慢设备拖死「家庭」响应及在线更新检查弹窗。
 - **怎么升级**：已装新版控制台的车友，在手机「设置 → 软件更新」直接在线升级并停车重启；旧版控制台请先手动上传**兼容包**（重启后再用**扩展包**补齐控车）；首次安装或更新电脑工具与 CarLife 下载**完整包**。
 
 <details>
@@ -36,6 +36,7 @@
   - **单调时钟防 1970→2026 校时炸穿**：新增 `vwvc.MonoTick`，彻底解决开机校时后保养整趟永久“未知”、门窗/后备箱瞬时过期及回拨锁死按需刷新；
   - **DSI 容错、语音词表与并发修复**：补齐全部 DSI 回调 `validFlag == 1` 检查、`ClimateController.isVoAvailable()` 放行 `state == 1`、语音切仪表地图改递增序号+时间戳、修正「ECO/节能模式」误开节能空调与含「当前/不/没」自然控车句误拦（同步保留「没开/未开」等纯状态零写入护栏）、后备箱复查放宽为单路有效即返回、`VehicleExtController` 补齐 9..13 挡位、`VoiceHttpServer` 提至 12 并发且满载速返 `503` 不阻塞 `accept()`；
   - **HomeKit 与有线 CarPlay 底层加固**：`vw_homekit.c` 为 `send_all()` 增加 1500 ms 超时防慢客户端冻结单线程事件循环、补齐 32 位 `Content-Length` 溢出校验、精准解析 JSON `"r"` 标志、`state_save()` 补 `fsync`、`conn_close()` 补断开原因日志、`hap_mdns.c` 补 `off < 0` 防护；`cl_wired.c` 持有 COM `AddRef`/`Release` 引用防快拔 UAF，`cl_probe.c` 为 `g_cluster_url` 加锁。
+  - **快捷指令顺手化与 8080 车况卡片补齐（`build_shortcuts.py` + `VoiceParser.java` + `VehicleHealth.java` + `VehicleExtController.java` + `VoiceHttpServer.java` + `touareg_netd.c` + `web_ui.html`）**：新增 1 步直达的 `查车况.shortcut`（直接 `POST /voice` `{"q":"车况"}` 一步播报胎压/保养/机油液位/门窗后备箱，新增 `/shortcut/check` 与 `/api/car/shortcut/check`）；原 `途锐全车AI控车.shortcut` 改短为 `途锐控车.shortcut`（保留 `/shortcut/ai`、`/api/car/shortcut/ai` 与老快捷指令 100% 兼容）；`/snapshot` JSON 新增结构化 `oilLevel` 与 `service`（`oilChange`/`inspection`）字段，8080「控车」页补齐机油液位与保养里程/天数两张双主题状态卡片（无有效数据时优雅显示 `--`）。
 - **8080 控制台、OTA 与 USB 安装脚本（`src/touareg_netd/` + `USB/` + `tools/`）**：
   - `web_ui.html` 将支持实时刷新缓存的 `cdn.jsdelivr.net` 置顶为 OTA 首选清单源（并对不可刷新缓存源返回的“已是当前版本”继续穿透核验），检查更新失败时同步弹顶部 `toast` 提示；`touareg_netd.c` 诊断包新增 LVDS 限量采样与安全模式文案澄清；
   - `VW_VoiceClimate` 装卸脚本补 `.ota_pending` 事务互斥检查；`VW_WiFi_Dev/Persist/install.sh` 修正 `pf` 快照 `queue`/`nat` 段顺序；`VW_FullScreenCarLife/Update/install.sh` 将 `info.txt` 预检提前到修改 `viewhandler.zip` 之前；补强 `check_qnx_sh.py` 与 `check_qnx_abi.py`。
@@ -43,7 +44,7 @@
 ### 实车验证与恢复说明
 
 - **本版实车已验证**：途锐 CR7（P2878）实车通过有线调试与无线 CarPlay 验证——原厂 `EsoPosProviderFull` 海拔稳定出数（实测 27～33 m 符合当地高程）、俯仰角上下坡翻正、罗盘航向角与原车方位码一致、方向盘转向极性肉眼核对正确、8080 免梯子在线检查与升级链路通畅、mDNS 与单处语音键挂钩运行正常。
-- **全量自动化门禁**：全套 7 个重编产物（`VWClusterNav_v6.jar`、`VWVoiceClimate.jar`、`vw_homekit`、`cl_probe.so`、`clusterd`、`cl_render`、`touareg_netd`）均通过 Go `-race`、6 套 C ASan+UBSan、`vw_homekit` 26/26 HAP R2 E2E、`VWVoiceClimate` 476/476 Java 1.4 E2E、HUD 382 + 海拔 75 单测、`cppcheck` 12 核、QNX ARMv7 ABI 8/8、QNX Shell 46/46、J9 字节码 4/4 与 16 场景商改沙盒门禁。
+- **全量自动化门禁**：全套 7 个重编产物（`VWClusterNav_v6.jar`、`VWVoiceClimate.jar`、`vw_homekit`、`cl_probe.so`、`clusterd`、`cl_render`、`touareg_netd`）均通过 Go `-race`、6 套 C ASan+UBSan、`vw_homekit` 26/26 HAP R2 E2E、`VWVoiceClimate` 480/480 Java 1.4 E2E、HUD 382 + 海拔 75 单测、`cppcheck` 12 核、QNX ARMv7 ABI 8/8、QNX Shell 46/46、J9 字节码 4/4 与 16 场景商改沙盒门禁。
 - **卸载重配提示**：`v25.4+` 卸载控车默认保留 Apple「家庭」配对状态；若离车离线时误删了「家庭」导致无法重配，可按《09-Siri与家庭控车》在车机连接状态移除桥接器或清理配对状态文件后重启。
 
 </details>

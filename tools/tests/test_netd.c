@@ -2150,6 +2150,13 @@ static void *mock_car_thread(void *arg) {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                 "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(tb), tb);
             out = out_buf;
+        } else if (strncmp(buf, "GET /shortcut/check ", 20) == 0) {
+            const char *bin = "AEA1MOCKCHECKSC";
+            snprintf(out_buf, sizeof(out_buf),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-apple-shortcut\r\n"
+                "Content-Disposition: attachment; filename=\"touareg_check_car.shortcut\"\r\n"
+                "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(bin), bin);
+            out = out_buf;
         } else if (strncmp(buf, "GET /shortcut/ai ", 17) == 0) {
             const char *bin = "AEA1MOCKSHORTCUT";
             snprintf(out_buf, sizeof(out_buf),
@@ -2344,6 +2351,12 @@ static void test_unified_portal_and_dash_overlay_native(void) {
         run_http_req(req_snap, strlen(req_snap), ip_owner, resp, rcap);
         assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
         assert(strstr(resp, "\"fuelPct\":72") != NULL);
+
+        const char *req_sc_chk = "GET /api/car/shortcut/check HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
+        run_http_req(req_sc_chk, strlen(req_sc_chk), ip_owner, resp, rcap);
+        assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
+        assert(strstr(resp, "Content-Disposition: attachment; filename=\"touareg_check_car.shortcut\"") != NULL);
+        assert(strstr(resp, "AEA1MOCKCHECKSC") != NULL);
 
         const char *req_sc = "GET /api/car/shortcut/ai HTTP/1.1\r\nHost: touareg.local:8080\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_sc, strlen(req_sc), ip_owner, resp, rcap);

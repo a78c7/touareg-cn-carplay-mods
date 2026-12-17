@@ -196,7 +196,8 @@ for binary, macro in [('VWVoiceClimate.jar', 'OTA_VOICE_SHA'), ('vw_homekit', 'O
     if f'#define {macro} "{expected_sha}"' not in h_txt or expected_sha.encode() not in open('USB/未选模块/VW_WiFi_Dev/Update/touareg_netd', 'rb').read():
         errors.append(f'console and {binary} hashes do not agree; regenerate header and rebuild touareg_netd')
 sc_checks = [
-    ('src/voice-climate/shortcuts/途锐全车AI控车.shortcut', 'shortcuts/ai_control.shortcut'),
+    ('src/voice-climate/shortcuts/查车况.shortcut', 'shortcuts/check_car.shortcut'),
+    ('src/voice-climate/shortcuts/途锐控车.shortcut', 'shortcuts/ai_control.shortcut'),
     ('src/voice-climate/shortcuts/途锐下车查车快照.shortcut', 'shortcuts/parked_snapshot.shortcut'),
 ]
 for sc_p, jar_entry in sc_checks:
@@ -673,7 +674,8 @@ if [ -n "$JDK8_FOUND" ]; then
     TEST_SRCS=$(find src/voice-climate/test -name '*.java' ! -name '._*' | sort)
     "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -d "$VC_TMPDIR/stubs" $STUB_SRCS
     "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -cp "$VC_TMPDIR/stubs" -d "$VC_TMPDIR/classes" $PROD_SRCS
-    cp "src/voice-climate/shortcuts/途锐全车AI控车.shortcut" "$VC_TMPDIR/classes/shortcuts/ai_control.shortcut"
+    cp "src/voice-climate/shortcuts/查车况.shortcut" "$VC_TMPDIR/classes/shortcuts/check_car.shortcut"
+    cp "src/voice-climate/shortcuts/途锐控车.shortcut" "$VC_TMPDIR/classes/shortcuts/ai_control.shortcut"
     cp "src/voice-climate/shortcuts/途锐下车查车快照.shortcut" "$VC_TMPDIR/classes/shortcuts/parked_snapshot.shortcut"
     "$JAVAC_BIN" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -cp "$VC_TMPDIR/stubs:$VC_TMPDIR/classes" -d "$VC_TMPDIR/test" $TEST_SRCS
     "$JAVA_BIN" -cp "$VC_TMPDIR/stubs:$VC_TMPDIR/classes:$VC_TMPDIR/test" vwvc.VoiceClimateE2ETest

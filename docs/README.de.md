@@ -24,7 +24,7 @@ Konfigurator, Handyoberfläche, lokale Sprachbefehle und Kurzbefehle sind auf Ch
 
 **Ab v25.4** unter 设置 → 软件更新 (Softwareupdate) nach Updates suchen. Stabile Versionen sind voreingestellt, Beta-Versionen optional. Nach Bestätigung lädt das Handy das Paket herunter und überträgt es. Im Stand manuell neu starten. Bei vollständig installiertem Siri und Apple Home ergänzt `touareg-ota-plus-v25.4.2.tar` das Update. Der bisherige Siri-Kurzbefehl bleibt für Abfragen nutzbar. [Updates und Wiederherstellung auf Chinesisch](07-无线控制台与SSH开发.md)
 
-**Fehlerbehebung v25.4.2**: Im Fahrzeug verifizierte Korrekturen für vertauschte Steigung/Gefälle, gespiegelten Kompass und fehlende Höhenanzeige („--“) sowie für die eigenständige Geländeansicht ohne CarPlay, Karten-Layout, versehentliche Sprachbefehle und direkte Browser-Updates in Festlandchina. Alle 7 Fahrzeugmodule werden aktualisiert.
+**Fehlerbehebung v25.4.2**: Im Fahrzeug verifizierte Korrekturen für vertauschte Steigung/Gefälle, gespiegelten Kompass und fehlende Höhenanzeige („--“) sowie für die eigenständige Geländeansicht ohne CarPlay, Karten-Layout, versehentliche Sprachbefehle und direkte Browser-Updates in Festlandchina. Ergänzt zudem den direkten Siri-Kurzbefehl „查车况“ (Sprachsteuerung verkürzt auf „途锐控车“, ältere Kurzbefehle bleiben kompatibel) sowie Statuskarten für Ölstand und Serviceintervall in der 8080-Steuerungsansicht. Alle 7 Fahrzeugmodule werden aktualisiert.
 
 [**Zur Veröffentlichung und dort Assets öffnen**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Versionshinweise](RELEASE_NOTES.md)
 
@@ -101,7 +101,7 @@ Die Geländeansicht erscheint im Kombiinstrument. Aktivieren Sie 设置 → 越�
 2. Wählen Sie dort + → Gerät hinzufügen → Weitere Optionen. Prüfen Sie die Zuordnung zum Fahrzeug, wählen Sie `TouaregAC` und geben Sie `202-61-129` ein.
 3. Testen Sie etwa 22 °C für die Fahrerseite. Sitzlüftung, Massage, Lenkradheizung und Ambientebeleuchtung hängen von der Ausstattung ab. Die Zahl 35 umfasst die Bridge und bis zu 34 Geräte, darunter reine Sensoren.
 
-Der Umfang unterscheidet sich zwischen 控车 (Fahrzeug), Apple Home und den beiden chinesischen Kurzbefehlen in `iPhone快捷指令` für Bedienung und Parkstatus. Siehe [Funktionsübersicht](09-Siri与家庭控车.md). Hinweise zu Türen, Fenstern, Dach und Heckklappe können unvollständig sein. Entriegeln und Fensterbetätigung sind nicht vorgesehen.
+Der Umfang unterscheidet sich zwischen 控车 (Fahrzeug), Apple Home und den drei chinesischen Kurzbefehlen in `iPhone快捷指令` für direkte Statusabfrage, Sprachsteuerung und Parkstatus. Siehe [Funktionsübersicht](09-Siri与家庭控车.md). Hinweise zu Türen, Fenstern, Dach und Heckklappe können unvollständig sein. Entriegeln und Fensterbetätigung sind nicht vorgesehen.
 
 Bei alleiniger Installation der Fahrzeugsteuerung verwenden Sie `http://touareg.local:6001/`. [Einzelansicht](img/voice_console.png)
 

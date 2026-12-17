@@ -2975,7 +2975,7 @@ static void handle_car_proxy(int cfd, const char *method, const char *target,
     if (is_get && (strcmp(sub, "/caps") == 0 || strcmp(sub, "/snapshot") == 0 || strcmp(sub, "/status") == 0)) {
         is_soft_offline = 1;
         snprintf(up_path, sizeof(up_path), "%s", sub);
-    } else if (is_get && (strcmp(sub, "/shortcut/ai") == 0 || strcmp(sub, "/shortcut/snapshot") == 0)) {
+    } else if (is_get && (strcmp(sub, "/shortcut/check") == 0 || strcmp(sub, "/shortcut/ai") == 0 || strcmp(sub, "/shortcut/snapshot") == 0)) {
         is_shortcut = 1;
         g_conn_keepalive = 0;
         snprintf(up_path, sizeof(up_path), "%s", sub);

@@ -836,13 +836,51 @@ public final class VoiceClimateE2ETest {
                     && snap.indexOf("\"windowsOpen\":false") >= 0 && snap.indexOf("\"trunkOpen\":false") >= 0
                     && snap.indexOf("\"openingsKnown\":true") >= 0
                     && snap.indexOf("\"forgetAlert\":\"\"") >= 0
+                    && snap.indexOf("\"oilLevel\":{") >= 0 && snap.indexOf("\"service\":{\"oilChange\":") >= 0
                     && snap.indexOf("闭锁检查：车窗/天窗/车门/后备箱已关闭") >= 0
                     && snap.indexOf("\"ambient\":{") >= 0 && snap.indexOf("\"drive\":{") >= 0
                     && snap.indexOf("\"summary\":\"") >= 0 && snap.indexOf("68%") >= 0, snap);
 
-                // 验证 :6001 首页清爽浅色大按钮遥控面板 + 折叠区 2 条已签名 .shortcut 文件直下（无废弃 btnBoot 与 /shortcut/sync）
+                // 验证机油液位 + 保养数据在 /snapshot 结构化输出与「车况」一步全量语音播报（胎压+保养+机油+门窗后备箱）
+                org.dsi.ifc.carvehiclestates.OilLevelData oilSnap = new org.dsi.ifc.carvehiclestates.OilLevelData();
+                oilSnap.oilsystem = true; oilSnap.bargraph = true; oilSnap.warnings = 4; oilSnap.level = 6;
+                ((org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener) binding(ext, "DSICarVehicleStates"))
+                    .updateOilLevelData(oilSnap, 1);
+                org.dsi.ifc.carkombi.SIAOilInspection siaOil = new org.dsi.ifc.carkombi.SIAOilInspection();
+                siaOil.distanceStatus = 2; siaOil.distance = 8800; siaOil.distanceUnit = 0; siaOil.timeStatus = 2; siaOil.time = 210;
+                MockDsiEnv.kombiListener.updateSIAOilInspection(siaOil, 1);
+                org.dsi.ifc.carkombi.SIAServiceData siaChk = new org.dsi.ifc.carkombi.SIAServiceData();
+                siaChk.distanceStatus = 2; siaChk.distance = 18800; siaChk.distanceUnit = 0; siaChk.timeStatus = 2; siaChk.time = 365;
+                MockDsiEnv.kombiListener.updateSIAServiceData(siaChk, 1);
+                String snapHealth = httpReq(port2, "GET", "/snapshot", null, null);
+                check("HTTP GET /snapshot emits fresh oilLevel & service fields",
+                    snapHealth.indexOf("\"oilLevel\":{\"fresh\":true,\"status\":\"fresh\",\"warning\":4,\"level\":6,\"max\":8,\"warn\":false,\"label\":\"正常 6/8\"}") >= 0
+                    && snapHealth.indexOf("\"oilChange\":{\"fresh\":true,\"dist\":8800,\"distOverdue\":false,\"unit\":\"km\",\"days\":210,\"daysOverdue\":false}") >= 0
+                    && snapHealth.indexOf("\"inspection\":{\"fresh\":true,\"dist\":18800,\"distOverdue\":false,\"unit\":\"km\",\"days\":365,\"daysOverdue\":false}") >= 0,
+                    snapHealth);
+                String checkCarVoice = httpReq(port2, "POST", "/voice", "application/json", "{\"q\":\"车况\"}");
+                check("HTTP POST /voice 车况 reads tires + service + oil + openings in 1 step",
+                    checkCarVoice.indexOf("200 OK") >= 0
+                    && checkCarVoice.indexOf("胎压") >= 0
+                    && checkCarVoice.indexOf("还剩8800公里") >= 0
+                    && checkCarVoice.indexOf("原车刻度6") >= 0
+                    && checkCarVoice.indexOf("车窗、天窗、车门和后备箱均已关闭") >= 0,
+                    checkCarVoice);
+                // 清理临时注入的机油/保养帧并验证 /snapshot 回退 fresh:false，不污染后续测试
+                ((org.dsi.ifc.carvehiclestates.DSICarVehicleStatesListener) binding(ext, "DSICarVehicleStates"))
+                    .updateOilLevelData(null, 2);
+                MockDsiEnv.kombiListener.updateSIAOilInspection(null, 2);
+                MockDsiEnv.kombiListener.updateSIAServiceData(null, 2);
+                String snapCleared = httpReq(port2, "GET", "/snapshot", null, null);
+                check("HTTP GET /snapshot degrades oilLevel & service to fresh:false after clear",
+                    snapCleared.indexOf("\"oilLevel\":{\"fresh\":false") >= 0
+                    && snapCleared.indexOf("\"oilChange\":{\"fresh\":false") >= 0
+                    && snapCleared.indexOf("\"inspection\":{\"fresh\":false") >= 0,
+                    snapCleared);
+
+                // 验证 :6001 首页清爽浅色大按钮遥控面板 + 折叠区 3 条已签名 .shortcut 文件直下（无废弃 btnBoot 与 /shortcut/sync）
                 String homeHtml = httpReq(port2, "GET", "/", null, null);
-                check("HTTP GET / contains light big-button remote panel & folded 2 shortcuts (no boot/sync)",
+                check("HTTP GET / contains light big-button remote panel & folded 3 shortcuts (no boot/sync)",
                     homeHtml.indexOf("200 OK") >= 0
                     && homeHtml.indexOf("drive_mode_next") >= 0
                     && homeHtml.indexOf("toggle_map") >= 0
@@ -850,6 +888,7 @@ public final class VoiceClimateE2ETest {
                     && homeHtml.indexOf("Math.min(28") >= 0
                     && homeHtml.indexOf("ambient_brightness_delta") >= 0
                     && homeHtml.indexOf("<details>") >= 0
+                    && homeHtml.indexOf("/shortcut/check") >= 0
                     && homeHtml.indexOf("/shortcut/ai") >= 0
                     && homeHtml.indexOf("/shortcut/snapshot") >= 0
                     && homeHtml.indexOf("/shortcut/sync") < 0
@@ -974,7 +1013,7 @@ public final class VoiceClimateE2ETest {
                     tmpToggle.delete();
                     VehicleExtController.clusterTogglePath = "/tmp/vwcn_toggle";
                 }
-                String[] scUrls = new String[] { "/shortcut/ai", "/shortcut/snapshot" };
+                String[] scUrls = new String[] { "/shortcut/check", "/shortcut/ai", "/shortcut/snapshot" };
                 for (int si = 0; si < scUrls.length; si++) {
                     String scResp = httpReq(port2, "GET", scUrls[si], null, null);
                     check("HTTP GET " + scUrls[si] + " returns signed AEA1 shortcut",

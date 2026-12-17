@@ -69,16 +69,41 @@ final class VehicleHealth {
             stamp = now;
         }
 
+        boolean isFresh(long now) { return recent(now, stamp, SERVICE_MS); }
+
+        boolean hasDist(long now) {
+            return isFresh(now) && (distanceStatus == 2 || distanceStatus == 3) && (unit == 0 || unit == 1)
+                && distance >= 0 && distance < 100000 && distance != 32767 && distance != 32768 && distance != 65535;
+        }
+
+        boolean hasTime(long now) {
+            return isFresh(now) && (timeStatus == 2 || timeStatus == 3) && days >= 0 && days <= 3650;
+        }
+
+        boolean hasAny(long now) { return hasDist(now) || hasTime(now); }
+
         // DSICarKombi SIADISTANCESTATUS / SIATIMESTATUS: 2 SERVICE_IN, 3 SERVICE_AGO.
         // Never interpret an uncalculated value as due or silently convert miles to km.
         String report(long now) {
-            if (!recent(now, stamp, SERVICE_MS)) return "剩余里程和时间未知";
-            boolean dist = (distanceStatus == 2 || distanceStatus == 3) && (unit == 0 || unit == 1)
-                && distance >= 0 && distance < 100000 && distance != 32767 && distance != 32768 && distance != 65535;
-            boolean time = (timeStatus == 2 || timeStatus == 3) && days >= 0 && days <= 3650;
+            if (!isFresh(now)) return "剩余里程和时间未知";
+            boolean dist = hasDist(now);
+            boolean time = hasTime(now);
             String d = dist ? (distanceStatus == 2 ? "还剩" : "已超出") + distance + (unit == 0 ? "公里" : "英里") : "里程未知";
             String t = time ? (timeStatus == 2 ? "还剩" : "已超期") + days + "天" : "时间未知";
             return d + "，" + t;
+        }
+
+        void appendJson(StringBuffer sb, long now) {
+            boolean dist = hasDist(now);
+            boolean time = hasTime(now);
+            boolean fresh = dist || time;
+            sb.append("{\"fresh\":").append(fresh)
+              .append(",\"dist\":").append(dist ? distance : -1)
+              .append(",\"distOverdue\":").append(dist && distanceStatus == 3)
+              .append(",\"unit\":\"").append(dist ? (unit == 0 ? "km" : "mi") : "")
+              .append("\",\"days\":").append(time ? days : -1)
+              .append(",\"daysOverdue\":").append(time && timeStatus == 3)
+              .append("}");
         }
     }
 
@@ -175,5 +200,54 @@ final class VehicleHealth {
         case 11: return "机油液位未知，原车提示系统异常";
         default: return "机油液位未知，请查看原车显示";
         }
+    }
+
+    private String oilShortLabel() {
+        switch (warning) {
+        case 0: return "最低液位";
+        case 1: return "机油不足";
+        case 2: return "机油过多";
+        case 3: return "传感器异常";
+        case 4: return (bargraph && level >= 0 && level <= 8) ? ("正常 " + level + "/8") : "正常";
+        case 5: return "请检查机油";
+        case 6: return "车辆倾斜";
+        case 7: return "未达热车条件";
+        case 8: return "运转中暂不可测";
+        case 11: return "系统异常";
+        default: return "请看仪表";
+        }
+    }
+
+    String oilSummary(long now) {
+        return recent(now, oilTime, SAMPLE_MS) ? oilShortLabel() : null;
+    }
+
+    String serviceSummary(long now) {
+        boolean oc = oilChange.hasAny(now);
+        boolean ins = inspection.hasAny(now);
+        if (!oc && !ins) return null;
+        return service(now, oc, ins);
+    }
+
+    void appendSnapshotJson(StringBuffer sb, long now) {
+        String st = status(false, now);
+        boolean oilFresh = recent(now, oilTime, SAMPLE_MS);
+        int oilWarnCode = oilFresh ? warning : -1;
+        int oilLvl = (oilFresh && warning == 4 && bargraph && level >= 0 && level <= 8) ? level : -1;
+        boolean oilWarn = oilFresh && (warning == 0 || warning == 1 || warning == 2
+            || warning == 3 || warning == 5 || warning == 11);
+        String oilLabel = oilFresh ? oilShortLabel() : "";
+        sb.append(",\"oilLevel\":{\"fresh\":").append(oilFresh)
+          .append(",\"status\":\"").append(VehicleExtController.escapeJson(st))
+          .append("\",\"warning\":").append(oilWarnCode)
+          .append(",\"level\":").append(oilLvl)
+          .append(",\"max\":8,\"warn\":").append(oilWarn)
+          .append(",\"label\":\"").append(VehicleExtController.escapeJson(oilLabel))
+          .append("\"}");
+        sb.append(",\"service\":{\"oilChange\":");
+        oilChange.appendJson(sb, now);
+        sb.append(",\"inspection\":");
+        inspection.appendJson(sb, now);
+        sb.append("}");
     }
 }

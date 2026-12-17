@@ -290,9 +290,12 @@ final class VoiceHttpServer implements Runnable {
 
                 if ("/".equals(path) || "/index.html".equals(path) || "/shortcuts".equals(path)) {
                     sendResponse(out, "200 OK", "text/html; charset=utf-8", buildLightTestPageHtml(), keepAlive);
+                } else if ("/shortcut/check".equals(path) || "/shortcuts/check".equals(path)) {
+                    serveEmbeddedShortcut(out, "/shortcuts/check_car.shortcut", "touareg_check_car.shortcut",
+                        "%E6%9F%A5%E8%BD%A6%E5%86%B5.shortcut", keepAlive);
                 } else if ("/shortcut/ai".equals(path) || "/shortcuts/ai".equals(path)) {
                     serveEmbeddedShortcut(out, "/shortcuts/ai_control.shortcut", "touareg_ai_control.shortcut",
-                        "%E9%80%94%E9%94%90%E5%85%A8%E8%BD%A6AI%E6%8E%A7%E8%BD%A6.shortcut", keepAlive);
+                        "%E9%80%94%E9%94%90%E6%8E%A7%E8%BD%A6.shortcut", keepAlive);
                 } else if ("/shortcut/snapshot".equals(path) || "/shortcuts/snapshot".equals(path)) {
                     serveEmbeddedShortcut(out, "/shortcuts/parked_snapshot.shortcut", "touareg_parked_snapshot.shortcut",
                         "%E9%80%94%E9%94%90%E4%B8%8B%E8%BD%A6%E6%9F%A5%E8%BD%A6%E5%BF%AB%E7%85%A7.shortcut", keepAlive);
@@ -737,12 +740,13 @@ final class VoiceHttpServer implements Runnable {
         h.append("<div class='card'><div class='sec-t'><span>一句话语音指令测试</span></div>");
         h.append("<div class='vrow'><input id='q' placeholder='例如：主驾24度、把氛围灯换成暖橙色、报胎压' onkeydown=\"if(event.key==='Enter')send()\"><button class='btn pri' style='padding:10px 16px' onclick='send()'>执行</button></div></div>");
 
-        // 6. 折叠区：2 条精简已签名快捷指令下载
-        h.append("<details><summary>▸ 展开：一键安装 2 条 iPhone 快捷指令</summary>");
+        // 6. 折叠区：3 条精简已签名快捷指令下载
+        h.append("<details><summary>▸ 展开：一键安装 3 条 iPhone 快捷指令</summary>");
         h.append("<div class='sc-list'>");
-        h.append("<a class='sc-btn' id='dl_ai' href='/shortcut/ai'><b>1. 安装：途锐全车 AI 控车</b><span>一句话同时调温、按摩、氛围灯、空悬、报胎压</span></a>");
-        h.append("<a class='sc-btn' id='dl_snap' href='/shortcut/snapshot'><b>2. 安装：途锐下车查车快照</b><span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压/车窗天窗后备箱忘关提醒</span></a>");
-        h.append("</div><div class='sc-tip'>用法：点上方按钮选「下载」→ 点 Safari 地址栏蓝箭头里的文件名 → 点「添加快捷指令」。<br>装完后去快捷指令「自动化」里给第 2 条绑上「CarPlay 车载 · 断开（立即运行）」。断连可能导致读取失败，请在停车后断开前主动核实。</div></details>");
+        h.append("<a class='sc-btn' id='dl_check' href='/shortcut/check'><b>1. 安装：查车况（喊 3 字一步播报）</b><span>按方向盘语音键喊「查车况」，免二次对话，直接播报胎压/保养/机油/门窗后备箱</span></a>");
+        h.append("<a class='sc-btn' id='dl_ai' href='/shortcut/ai'><b>2. 安装：途锐控车（自由语音控车）</b><span>一句话同时调温、按摩、氛围灯、空悬或单查某一项（原「途锐全车AI控车」仍兼容）</span></a>");
+        h.append("<a class='sc-btn' id='dl_snap' href='/shortcut/snapshot'><b>3. 安装：途锐下车查车快照</b><span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压/车窗天窗后备箱忘关提醒</span></a>");
+        h.append("</div><div class='sc-tip'>用法：点上方按钮选「下载」→ 点 Safari 地址栏蓝箭头里的文件名 → 点「添加快捷指令」。<br>装完后去快捷指令「自动化」里给第 3 条绑上「CarPlay 车载 · 断开（立即运行）」。断连可能导致读取失败，请在停车后断开前主动核实。</div></details>");
 
         h.append("</div><script>");
         h.append("var tok=new URLSearchParams(location.search).get('t'),C={};");

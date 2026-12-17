@@ -878,7 +878,7 @@ function featNotes(id){
   if (notes[id]) out.push(notes[id]);
   if (id === 'fullscreen' && sel.fullscreen === 'uninstall') out.push(['info', '卸载会核对补丁状态，无法识别时请查看安装日志。']);
   if (id === 'carlife' && sel.carlife === 'install') out.push(['info', '可与 CarPlay 共存。如需风挡 HUD 转向箭头可同时安装「导航上 HUD」。']);
-  if (id === 'voice' && sel.voice === 'install') out.push(['info', '需要 99 号槽位，若已被其他插件占用会停止安装。重装时保留已有配对资料。配对步骤：连 CarPlay 后打开 iPhone「家庭」App → 强烈建议先新建独立家庭「途锐」（避免下车后 35 个配件显示「未响应」污染「我的家」，Siri 原生支持跨家庭控车）→「+」→「添加配件」→「更多选项...」→ 选「TouaregAC」→「仍然添加」→ 输入配对码 202-61-129。网页控车面板与 2 条免 App 快捷指令一键下载见 http://touareg.local:6001/。']);
+  if (id === 'voice' && sel.voice === 'install') out.push(['info', '需要 99 号槽位，若已被其他插件占用会停止安装。重装时保留已有配对资料。配对步骤：连 CarPlay 后打开 iPhone「家庭」App → 强烈建议先新建独立家庭「途锐」（避免下车后 35 个配件显示「未响应」污染「我的家」，Siri 原生支持跨家庭控车）→「+」→「添加配件」→「更多选项...」→ 选「TouaregAC」→「仍然添加」→ 输入配对码 202-61-129。网页控车面板与 3 条免 App 快捷指令一键下载见 http://touareg.local:8080（「控车」页）或 http://touareg.local:6001/。']);
   if (id === 'voice' && sel.voice === 'uninstall') out.push(['info', '卸载控车程序后会保留家庭配对。转让车辆前，请先在 Apple 家庭中移除桥接器并确认解除配对，再卸载。']);
   if (id === 'carplay' && sel.carplay === 'uninstall' && sel.aa !== 'uninstall') out.push(['warn', '无线 CarPlay 与 Android Auto 共用部分授权，只卸载 CarPlay 可能影响 AA。']);
   if (id === 'aa' && sel.aa === 'uninstall' && sel.carplay === 'skip') out.push(['warn', '只卸载 Android Auto 可能影响 CarPlay，建议同时将无线 CarPlay 设为安装以重写入授权。']);

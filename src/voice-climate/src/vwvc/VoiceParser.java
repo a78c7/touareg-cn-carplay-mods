@@ -135,7 +135,7 @@ final class VoiceParser {
         VehicleExtController ext = ctrl.getExtController();
         if (ext != null && containsAny(c, OPENING_NOUNS)
             && !containsAny(c, new String[] { "除雾", "加热", "吹" })) return ext.formatOpeningsReport(ctrl, c);
-        String report = telemetryReport(c, ext);
+        String report = telemetryReport(c, ctrl, ext);
         if (report != null) return report;
         if (containsAny(c, new String[] { "空调", "温度", "风量", "风速", "座椅加热", "座椅通风", "除雾", "几度", "多少度" })) {
             return ctrl.formatStatusSummary();
@@ -143,7 +143,7 @@ final class VoiceParser {
         return "没听懂这个查询，未执行操作";
     }
 
-    private static String telemetryReport(String c, VehicleExtController ext) {
+    private static String telemetryReport(String c, ClimateController ctrl, VehicleExtController ext) {
         if (ext == null) return null;
         if (containsAny(c, HEALTH_MARKERS) || c.indexOf("胎压") >= 0) {
             boolean all = containsAny(c, new String[] { "车况", "车辆健康" })
@@ -153,7 +153,7 @@ final class VoiceParser {
             boolean inspection = containsAny(c, new String[] { "整车检查", "车辆检查" });
             boolean service = c.indexOf("保养") >= 0 && !change;
             boolean thermal = c.indexOf("机油温") >= 0;
-            StringBuffer answer = new StringBuffer(192);
+            StringBuffer answer = new StringBuffer(256);
             if (all || c.indexOf("胎压") >= 0) answer.append(ext.formatTireReport());
             if (all || service || change || inspection) {
                 if (answer.length() > 0) answer.append("。");
@@ -164,6 +164,10 @@ final class VoiceParser {
                 if (answer.length() > 0) answer.append("。");
                 answer.append(ext.formatOilLevel());
                 if (containsAny(c, new String[] { "升", "补加", "加多少" })) answer.append("，具体油量未知");
+            }
+            if (all) {
+                if (answer.length() > 0) answer.append("。");
+                answer.append(ext.formatOpeningsReport(ctrl));
             }
             if (thermal) {
                 if (answer.length() > 0) answer.append("。");
@@ -478,7 +482,7 @@ final class VoiceParser {
 
         // 0) 全车扩展控车与遥测查询（氛围灯/按摩/驾驶模式/空悬/启停/HUD/丹拿/尾门/胎压/油量/三温）
         if (ext != null) {
-            String report = telemetryReport(c, ext);
+            String report = telemetryReport(c, ctrl, ext);
             if (report != null) return report;
 
             // 0.2 30 色氛围灯

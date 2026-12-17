@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-途锐 Siri / Apple HomeKit 控车 — 2 份精简、可匿名签名导入 iPhone 的原生中文快捷指令生成器。
+途锐 Siri / Apple HomeKit 控车 — 3 份精简、可匿名签名导入 iPhone 的原生中文快捷指令生成器。
 
 输出到：
   1. src/voice-climate/shortcuts/（中文名，供直接 AirDrop / Release 打包或构建脚本嵌入 JAR）
-  2. 可选同步至 resources/shortcuts/（ASCII 副本，随 VWVoiceClimate.jar 打包供 :6001 内网一键下载）
+  2. 可选同步至 resources/shortcuts/（ASCII 副本，随 VWVoiceClimate.jar 打包供 :6001 / :8080 内网一键下载）
 
-包含 2 份快捷指令：
-  1. 途锐全车AI控车.shortcut
+包含 3 份快捷指令：
+  1. 查车况.shortcut
+     - 喊 3 个字免二次对话，直接 POST JSON http://touareg.local:6001/voice {"q":"车况"}
+     - 一步朗读胎压/保养/机油液位/门窗后备箱并显示通知
+  2. 途锐控车.shortcut（原「途锐全车AI控车」改短顺口名，旧快捷指令仍完全兼容）
      - 听写/输入一句话（支持一句多控） -> POST JSON http://touareg.local:6001/voice
      - 朗读中文执行结果并显示通知
-  2. 途锐下车查车快照.shortcut
+  3. 途锐下车查车快照.shortcut
      - GET http://touareg.local:6001/snapshot + 获取当前位置
      - 读取车机拼好的 summary 与 forgetAlert（车窗/天窗/车门/后备箱只读未关提醒）
      - 保存至本机「途锐离车快照.txt」，若存在未关项则弹出带声音的「⚠️ 途锐忘关提醒！」强提醒，否则静默通知
@@ -88,8 +91,53 @@ def wrap_workflow(actions, glyph=59446, color=463140863):
     }
 
 
+def build_check_car(host=CAR_HOST, port=6001):
+    """1. 查车况.shortcut（喊 3 字一步直达：固定发 {"q":"车况"}，免二次对话）"""
+    u_http = new_uuid()
+    u_speak = new_uuid()
+    u_notify = new_uuid()
+
+    actions = [
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
+            "WFWorkflowActionParameters": {
+                "UUID": u_http,
+                "CustomOutputName": "车况播报",
+                "WFURL": f"http://{host}:{port}/voice",
+                "WFHTTPMethod": "POST",
+                "WFHTTPBodyType": "JSON",
+                "WFJSONValues": {
+                    "WFSerializationType": "WFDictionaryFieldValue",
+                    "Value": {
+                        "WFDictionaryFieldValueItems": [
+                            dict_field_item("q", token_string(["车况"])),
+                        ]
+                    },
+                },
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.speaktext",
+            "WFWorkflowActionParameters": {
+                "UUID": u_speak,
+                "WFText": token_string([action_output(u_http, "车况播报")]),
+            },
+        },
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
+            "WFWorkflowActionParameters": {
+                "UUID": u_notify,
+                "WFNotificationActionTitle": "途锐查车况",
+                "WFNotificationActionBody": token_string([action_output(u_http, "车况播报")]),
+                "WFNotificationActionSound": False,
+            },
+        },
+    ]
+    return wrap_workflow(actions, glyph=59771, color=4274264319)
+
+
 def build_ai_voice_control(host=CAR_HOST, port=6001):
-    """1. 途锐全车AI控车.shortcut"""
+    """2. 途锐控车.shortcut（原「途锐全车AI控车」改短顺口名）"""
     u_ask = new_uuid()
     u_http = new_uuid()
     u_speak = new_uuid()
@@ -134,7 +182,7 @@ def build_ai_voice_control(host=CAR_HOST, port=6001):
             "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
             "WFWorkflowActionParameters": {
                 "UUID": u_notify,
-                "WFNotificationActionTitle": "途锐全车 AI 控车",
+                "WFNotificationActionTitle": "途锐控车",
                 "WFNotificationActionBody": token_string([action_output(u_http, "执行结果")]),
                 "WFNotificationActionSound": False,
             },
@@ -338,7 +386,8 @@ def main():
     root = os.path.dirname(os.path.abspath(__file__))
     out_dir = os.path.join(root, "shortcuts")
     out_dirs = [out_dir]
-    emit_and_sign("途锐全车AI控车.shortcut", build_ai_voice_control(), out_dirs)
+    emit_and_sign("查车况.shortcut", build_check_car(), out_dirs)
+    emit_and_sign("途锐控车.shortcut", build_ai_voice_control(), out_dirs)
     emit_and_sign("途锐下车查车快照.shortcut", build_parked_snapshot(), out_dirs)
     print(f"OK [signed shortcuts ready]: {out_dir}")
 

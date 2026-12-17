@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 # 构建途锐 Siri / Apple HomeKit 控车核心产物：
 #   1) out/VWVoiceClimate.jar —— 纯 Java 1.4 字节码（major=48.0，适配 MH2p IBM J9 Foundation 1.1），
-#      零原厂 JAR 依赖（仅用内置 stubs/ 编译期桩），内嵌 2 条已匿名签名快捷指令并执行 J9 字节码门禁与 E2E 回归；
+#      零原厂 JAR 依赖（仅用内置 stubs/ 编译期桩），内嵌 3 条已匿名签名快捷指令并执行 J9 字节码门禁与 E2E 回归；
 #   2) out/vw_homekit —— QNX 6.6 ARMv7 原生 HAP-IP R2 桥接守护进程（依赖 QNX_TARGET + clang + QNX/ARM ld）。
 #
 # 用法：
@@ -46,10 +46,11 @@ build_jar() {
         "$JDK_DIR/bin/javac" -encoding UTF-8 -nowarn -source 1.4 -target 1.4 -cp out/stubs -d out/classes $PROD_SRCS
     fi
 
-    # 嵌入 2 条已匿名签名快捷指令供 :6001 内网一键下载
-    if [ -f "shortcuts/途锐全车AI控车.shortcut" ] && [ -f "shortcuts/途锐下车查车快照.shortcut" ]; then
+    # 嵌入 3 条已匿名签名快捷指令供 :6001 / :8080 内网一键下载
+    if [ -f "shortcuts/查车况.shortcut" ] && [ -f "shortcuts/途锐控车.shortcut" ] && [ -f "shortcuts/途锐下车查车快照.shortcut" ]; then
         mkdir -p out/classes/shortcuts
-        cp "shortcuts/途锐全车AI控车.shortcut" out/classes/shortcuts/ai_control.shortcut
+        cp "shortcuts/查车况.shortcut" out/classes/shortcuts/check_car.shortcut
+        cp "shortcuts/途锐控车.shortcut" out/classes/shortcuts/ai_control.shortcut
         cp "shortcuts/途锐下车查车快照.shortcut" out/classes/shortcuts/parked_snapshot.shortcut
     else
         echo "WARN: shortcuts/*.shortcut 缺失，JAR 将不包含内嵌快捷指令下载资源" >&2

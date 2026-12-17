@@ -24,7 +24,7 @@ The configurator, phone interface, local voice commands and shortcuts use Chines
 
 **In v25.4+**, open 设置 → 软件更新 (Software update). Stable is the default, beta is optional. After confirmation the phone downloads and transfers the update. Restart manually while parked. If both Siri and Apple Home are fully installed, use `touareg-ota-plus-v25.4.2.tar` to complete the update. Keep your Siri shortcut for vehicle queries. [Updates and recovery in Chinese](07-无线控制台与SSH开发.md)
 
-**v25.4.2 bugfix release**: Verified in-car fixes for inverted uphill/downhill pitch, inverted compass heading and missing live altitude (“--”), plus fixes for standalone off-road cluster exit without CarPlay, theme card clipping, accidental voice triggers and direct browser updates in mainland China. All 7 head-unit components are updated.
+**v25.4.2 bugfix release**: Verified in-car fixes for inverted uphill/downhill pitch, inverted compass heading and missing live altitude (“--”), plus fixes for standalone off-road cluster exit without CarPlay, theme card clipping, accidental voice triggers and direct browser updates in mainland China. Also adds a one-step “查车况” Siri shortcut (with the voice shortcut shortened to “途锐控车”, keeping older shortcuts compatible) and oil-level & service-interval status cards on the 8080 Control tab. All 7 head-unit components are updated.
 
 [**Open Releases and expand Assets**](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) · [Release notes](RELEASE_NOTES.md)
 
@@ -101,7 +101,7 @@ The off-road display appears in the instrument cluster. Enable 设置 → 越野
 2. In that home choose + → Add Accessory → More Options. Verify the vehicle, select `TouaregAC` and enter `202-61-129`.
 3. Try setting the driver’s temperature to 22°C. Seat ventilation, massage, heated steering wheel and ambient lighting depend on equipment. The count of 35 includes one bridge and up to 34 accessories, including read-only sensors.
 
-Availability varies between 控车 (Vehicle), Apple Home and the two Chinese shortcuts in `iPhone快捷指令` for controls and parking snapshots. See the [feature guide](09-Siri与家庭控车.md). Door, window, roof and tailgate reminders may be incomplete. They cannot unlock the car or move windows.
+Availability varies between 控车 (Vehicle), Apple Home and the three Chinese shortcuts in `iPhone快捷指令` for one-step status checks, voice controls and parking snapshots. See the [feature guide](09-Siri与家庭控车.md). Door, window, roof and tailgate reminders may be incomplete. They cannot unlock the car or move windows.
 
 If you installed only the control module, use `http://touareg.local:6001/`. [Standalone controls](img/voice_console.png)
 
