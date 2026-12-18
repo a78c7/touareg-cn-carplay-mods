@@ -1,0 +1,48 @@
+name: 安装排障与 Bug 反馈
+description: 安装失败、仪表不出图、闪屏或车机异常排查（请先说明版本和现象；两边仓库均会定期巡检回复）
+title: "[排障] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 先说明现象，附件可选
+        请写明系统号、安装包版本、U 盘或无线升级、手机和连接方式，以及问题发生时间。升级过 Siri 控车时，请说明上次用完整 U 盘包更新的版本。
+
+        > 访问不便的车友直接在此提交即可（与 GitHub 主仓同样会定期巡检回复）；后续发版日志与图文说明也会同步发在**微信公众号搜 `a78c7`**。
+
+        **这是公开页面。** 不要上传私钥、密码、原始日志、备份、整包或完整 U 盘，也不要把这些资料发送给 AI。诊断包仍需自行检查，请只提供已去掉姓名、位置、道路、语音原话和车辆识别码的必要片段。
+
+  - type: input
+    id: car_model
+    attributes:
+      label: 1. 车型年份与屏幕配置
+      placeholder: "例如：2021 款中规途锐 3.0T（15 寸中控 + 12 寸液晶仪表）"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_and_ver
+    attributes:
+      label: 2. 车机系统版本与改装包版本
+      description: 车机系统号可在「设置 → 系统信息」或 U 盘 Logs 里查看（如 P2878 / P2838）
+      placeholder: "例如：系统 P2838，改装包 v25.4.2，手机 iPhone 15 Pro (iOS 18.2)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 3. 遇到了什么现象？
+      description: 请说明之前是否去改装店刷过车、勾选了哪些功能、以及实车表现
+      placeholder: "例如：刷完重启无报错，中控已全屏无线 CarPlay，但仪表导航页仍是原车地图……"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 4. 检查过的诊断片段（选填）
+      description: v25.4+ 在途锐中控「设置」首行下载，v25.3 在「设置 → 高级与排障」，更早版本在「日志」。未装控制台可在本地查看 U 盘 Logs。
+      placeholder: 只粘贴与问题时间相符、已检查隐私的几行文字。
+    validations:
+      required: false

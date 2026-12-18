@@ -6,10 +6,12 @@
 
 <p>
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>下载最新版 (v25.4.2)</b></a> ·
+  <a href="https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases"><b>国内镜像 (CNB)</b></a> ·
   <a href="#能不能装">能不能装</a> ·
   <a href="#4-步安装">4 步安装</a> ·
   <a href="#常见问题与进阶说明">常见问题</a> ·
   <a href="https://github.com/a78c7/touareg-cn-carplay-mods/discussions">车友讨论</a> ·
+  <a href="#关注与镜像">公众号 a78c7</a> ·
   <a href="docs/README.en.md">English</a> / <a href="docs/README.de.md">Deutsch</a>
 </p>
 
@@ -134,7 +136,14 @@
 >
 > `请先看这个项目：https://github.com/a78c7/touareg-cn-carplay-mods ，直接帮我解决：[这里写你的问题]`
 >
-> （如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再来 GitHub 提 Issue 并附上脱敏诊断片段。）
+> （如果用电脑 AI 工具，直接把解压后的文件夹丢给它问就行；AI 搞不定再来 GitHub 或 [CNB 国内镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/issues) 提 Issue 并附上脱敏诊断片段。）
+
+<a id="关注与镜像"></a>
+
+> [!NOTE]
+> **国内高速镜像与微信公众号**  
+> - **国内直连镜像**：访问 GitHub 不便的车友，可直接从 **[CNB 国内镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods)** 浏览文档、下载 **[Releases 安装包](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)** 或直接提交 **[CNB Issue](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/issues)**（代码与发版包自动同步，两边 Issue 均会定期巡检回复）。  
+> - **微信公众号 `a78c7`**：后续发版日志、功能演示和图文使用说明也会同步发布在微信公众号搜索 **`a78c7`**，用着顺手欢迎转给身边途锐车友。
 
 ---
 

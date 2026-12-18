@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub 主仓讨论区（皮肤分享与日常交流）
+    url: https://github.com/a78c7/touareg-cn-carplay-mods/discussions
+    about: 能访问 GitHub 时可优先前往 Discussions 查看历史解答与车友皮肤分享
+  - name: CNB 国内高速下载（Releases）
+    url: https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases
+    about: 国内直连下载最新版 U 盘完整包、OTA 升级包与 SHA256SUMS.txt
