@@ -150,3 +150,145 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     assert.equal($s(id).disabled,true,id);
   }
 }
+
+// Massage 5 modes x 3 intensities & keys_zoom / hide_offroad markup guard.
+{
+  assert.ok(html.includes('id="tg_keys_zoom"'), 'keys_zoom toggle present');
+  assert.ok(html.includes('id="tg_hide_offroad"'), 'hide_offroad toggle present');
+  assert.ok(html.includes('id="secMassage"') && html.includes('data-mp="5"') && html.includes('data-mi="3"'), 'massage 5x3 UI present');
+
+  const els = {}, txts = {}, calls = [];
+  const makeEl = (attrs={}) => {
+    const classes = new Set();
+    return {
+      style:{},
+      classList:{
+        toggle(c,on){if(on)classes.add(c);else classes.delete(c);},
+        contains(c){return classes.has(c);}
+      },
+      getAttribute(k){return attrs[k];}
+    };
+  };
+  const progBtns = [1,2,3,4,5].map(p=>makeEl({'data-mp':String(p)}));
+  const intenBtns = [1,2,3].map(i=>makeEl({'data-mi':String(i)}));
+  const $m = id => (els[id] || (els[id] = makeEl()));
+  const mctx = {
+    $: $m,
+    vis(id,show){$m(id).classList.toggle('hide',!show);},
+    onCls(id,yes){$m(id).classList.toggle('on',!!yes);},
+    setTxt(id,v){txts[id]=v;},
+    carExt(k,v){calls.push([k,v]);},
+    document:{
+      querySelectorAll(sel){
+        if(sel==='#msgProgBar button')return progBtns;
+        if(sel==='#msgIntenBar button[data-mi]')return intenBtns;
+        return [];
+      }
+    },
+    CAR:{}
+  };
+  const mStart = html.indexOf("const MSG_PROGS=");
+  const mEnd = html.indexOf("let S=null");
+  const fnStart = html.indexOf("function fmtMsgBrief(");
+  const fnEnd = html.indexOf("function renderCarUi(");
+  vm.runInNewContext(html.slice(mStart, mEnd) + "\n" + html.slice(fnStart, fnEnd), mctx);
+
+  // Without massage hardware: section stays hidden.
+  mctx.CAR = {hasDrvMassage:false, hasPsgMassage:false};
+  mctx.renderMassageUi();
+  assert.equal($m('secMassage').classList.contains('hide'), true);
+
+  // With both driver & passenger massage: mode/intensity sends "prog,inten", stop sends "0".
+  mctx.CAR = {hasDrvMassage:true, hasPsgMassage:true};
+  mctx.renderMassageUi();
+  assert.equal($m('secMassage').classList.contains('hide'), false);
+  assert.equal($m('msgZoneBar').classList.contains('hide'), false);
+  mctx.carSetMassageProg(3);
+  assert.deepEqual(calls.pop(), ['drv_massage', '3,2']);
+  assert.equal(txts.msgCur, '主驾：舒展 · 2档');
+  mctx.setMsgZone('psg');
+  mctx.carSetMassageInten(3);
+  assert.deepEqual(calls.pop(), ['psg_massage', '1,3']);
+  assert.equal(txts.msgCur, '副驾：波浪 · 3档');
+  mctx.carStopMassage();
+  assert.deepEqual(calls.pop(), ['psg_massage', '0']);
+}
+
+// Zero-overhead maintenance countdown card (BC2 hours/km + localStorage thresholds).
+{
+  assert.ok(html.includes('id="maintCard"') && html.includes('id="btnResetBc2"') && html.includes('confirmResetBc2()'), 'maintCard markup present');
+  const store = {}, els = {}, txts = {}, toasts = [];
+  const makeEl = () => {
+    const classes = new Set();
+    return {
+      value: '',
+      className: '',
+      textContent: '',
+      style: {},
+      classList: {
+        toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); }
+      }
+    };
+  };
+  const $b = id => (els[id] || (els[id] = makeEl()));
+  const bctx = {
+    $: $b,
+    vis(id, show) { $b(id).classList.toggle('hide', !show); },
+    setTxt(id, v) { txts[id] = v; },
+    toast(m) { toasts.push(m); },
+    S: null,
+    localStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem(k, v) { store[k] = String(v); },
+      removeItem(k) { delete store[k]; }
+    }
+  };
+  const s0 = html.indexOf('function getMaintCfg()');
+  const s1 = html.indexOf('async function confirmResetBc2()');
+  vm.runInNewContext(html.slice(s0, s1), bctx);
+
+  // Normal range: 100h / 200h, 3500km / 10000km
+  bctx.S = {has_cluster_mod: 1, bc2: {min: 6000, dist: 3500.4, spd: 42.5, cons: 9.6, cu: 0}};
+  bctx.renderMaintCard(bctx.S);
+  assert.equal($b('maintCard').classList.contains('hide'), false);
+  assert.equal(txts.mHrVal, '剩 100.0 h');
+  assert.equal(txts.mKmVal, '剩 6500 km');
+  assert.equal($b('mHrBox').classList.contains('warn'), false);
+  assert.equal($b('mKmBox').classList.contains('err'), false);
+  assert.equal($b('mBadge').textContent, '复用原车累计');
+
+  // Approaching threshold (<= 15% remaining -> warn)
+  bctx.renderMaintCard({has_cluster_mod: 1, bc2: {min: 10800, dist: 5000, spd: 35, cons: 10.1, cu: 0}});
+  assert.equal($b('mHrBox').classList.contains('warn'), true);
+  assert.equal($b('mBadge').textContent, '临近保养');
+
+  // Overdue (> target -> err)
+  bctx.renderMaintCard({has_cluster_mod: 1, bc2: {min: 12300, dist: 10320, spd: 40, cons: 9.2, cu: 0}});
+  assert.equal(txts.mHrVal, '已超 5.0 h');
+  assert.equal(txts.mKmVal, '已超 320 km');
+  assert.equal($b('mHrBox').classList.contains('err'), true);
+  assert.equal($b('mKmBox').classList.contains('err'), true);
+  assert.equal($b('mBadge').textContent, '已到期建议保养');
+
+  // Custom localStorage thresholds & reset
+  $b('mCfgHr').value = '150';
+  $b('mCfgKm').value = '8000';
+  bctx.saveMaintCfg();
+  assert.equal(store.touareg_maint_hr, '150');
+  assert.equal(store.touareg_maint_km, '8000');
+  assert.equal(txts.mHrVal, '剩 50.0 h');
+  bctx.resetMaintCfg();
+  assert.equal(store.touareg_maint_hr, undefined);
+  assert.equal(txts.mHrVal, '剩 100.0 h');
+
+  // Standalone WiFi without cluster module hides card
+  bctx.renderMaintCard({has_cluster_mod: 0, bc2: {min: -1, dist: -1, spd: -1, cons: -1, cu: 0}});
+  assert.equal($b('maintCard').classList.contains('hide'), true);
+}
+
+// Wired CarLife cluster mirror 8080 settings UI guard.
+{
+  assert.ok(html.includes('id="ctrlCarLife"') && html.includes('id="tg_carlife_mirror"') && html.includes('id="carlife_crop"'), 'CarLife mirror settings UI present');
+  assert.ok(html.includes('VWClusterNav_v6.jar') && html.includes('300,154 · 1320×485'), 'CarLife mirror dependency & default size notice present');
+}

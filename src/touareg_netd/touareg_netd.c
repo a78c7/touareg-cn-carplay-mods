@@ -55,6 +55,7 @@
 #define MDNS_HOST_LABEL   "touareg"
 
 #define CLUSTER_DIR       "/mnt/app/eso/bin/apps/cluster"
+#define CARLIFE_DIR       "/mnt/app/eso/bin/apps/carlife_mod"
 #define POPUP_FILTER_DIR  "/mnt/app/eso/hmi/lsd/config/popup_filter"
 #define POPUP_FILTER_JAR  "/mnt/app/eso/hmi/lsd/jars/VWPopupFilter.jar"
 #define CLUSTER_NAV_JAR   "/mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar"
@@ -73,7 +74,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.4.2"
+#define NETD_VERSION "v25.4.3"
 #endif
 
 static int g_dry_test = 0;
@@ -426,6 +427,39 @@ static const char *get_popup_filter_dir(void) {
     return (p && p[0]) ? p : POPUP_FILTER_DIR;
 }
 
+static const char *get_carlife_dir(void) {
+    const char *p = getenv("NETD_CARLIFE_DIR");
+    return (p && p[0]) ? p : CARLIFE_DIR;
+}
+
+static int valid_carlife_crop(const char *s) {
+    if (!s || !s[0]) return 0;
+    return strcmp(s, "center") == 0 ||
+           strcmp(s, "center_fit") == 0 ||
+           strcmp(s, "center_nodock") == 0 ||
+           strcmp(s, "center_wide") == 0 ||
+           strcmp(s, "wide") == 0 ||
+           strcmp(s, "full") == 0;
+}
+
+static void read_carlife_crop(char *out, size_t sz) {
+    snprintf(out, sz, "center");
+    char p[384];
+    int n = snprintf(p, sizeof(p), "%s/mirror_crop", get_carlife_dir());
+    if (n <= 0 || (size_t)n >= sizeof(p)) return;
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    char buf[64];
+    size_t r = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[r] = '\0';
+    char *s = buf;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n')) s[--len] = '\0';
+    if (valid_carlife_crop(s)) snprintf(out, sz, "%s", s);
+}
+
 static const char *get_media_state_path(void) {
     const char *p = getenv("NETD_MEDIA_STATE_PATH");
     return (p && p[0]) ? p : "/tmp/media.state";
@@ -465,6 +499,25 @@ static uint64_t get_car_backend_timeout_ms(void) {
     long v = strtol(p, NULL, 10);
     if (v < 150L) v = 150L;
     if (v > 3000L) v = 3000L;
+    return (uint64_t)v;
+}
+
+static const char *get_cluster_cp_state_path(void) {
+    const char *p = getenv("NETD_CLUSTER_CP_STATE_PATH");
+    return (p && p[0]) ? p : "/tmp/cluster_cp.state";
+}
+
+static const char *get_oem_nav_path(void) {
+    const char *p = getenv("NETD_OEM_NAV_PATH");
+    return (p && p[0]) ? p : "/tmp/vwcn_oem_nav";
+}
+
+static uint64_t get_nav_watchdog_ms(void) {
+    const char *p = getenv("NETD_NAV_WATCHDOG_MS");
+    if (!p || !p[0]) return 15000ULL;
+    long v = strtol(p, NULL, 10);
+    if (v < 100L) v = 100L;
+    if (v > 60000L) v = 60000L;
     return (uint64_t)v;
 }
 
@@ -541,12 +594,17 @@ static int get_temp_dev_remain_sec(void) {
 }
 
 typedef struct {
-    double spd;    /* 限速判断取两路有效车速较大值 km/h，无表显=-1.0 */
-    double odo;    /* 总里程 km，无遥测=-1.0 */
-    double hdg;    /* 真航向角 0..359°，无遥测=-1.0 */
-    int    ssok;   /* 1=配备自动启停，0=未配备，-1=未上报 */
-    int    p360ok; /* 1=配备原厂 360 全景，0=未配备，-1=未上报 */
-    int    incok;  /* 1=配备空悬倾角传感器，0=未配备，-1=未上报 */
+    double spd;      /* 限速判断取两路有效车速较大值 km/h，无表显=-1.0 */
+    double odo;      /* 总里程 km，无遥测=-1.0 */
+    double hdg;      /* 真航向角 0..359°，无遥测=-1.0 */
+    int    ssok;     /* 1=配备自动启停，0=未配备，-1=未上报 */
+    int    p360ok;   /* 1=配备原厂 360 全景，0=未配备，-1=未上报 */
+    int    incok;    /* 1=配备空悬倾角传感器，0=未配备，-1=未上报 */
+    double bc2_dist; /* 原车累计(BC2)里程 km，未上报=-1.0 */
+    int    bc2_min;  /* 原车累计(BC2)驾驶时长 分钟，未上报=-1 */
+    double bc2_spd;  /* 原车累计(BC2)均速 km/h，未上报=-1.0 */
+    double bc2_cons; /* 原车累计(BC2)平均油耗，未上报=-1.0 */
+    int    bc2_cu;   /* 原车累计(BC2)油耗单位 0=L/100km, 1=km/L */
 } dash_tele_t;
 
 static const touareg_state_shm_t *g_dash_shm = NULL;
@@ -770,6 +828,11 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
     t->ssok = -1;
     t->p360ok = -1;
     t->incok = -1;
+    t->bc2_dist = -1.0;
+    t->bc2_min = -1;
+    t->bc2_spd = -1.0;
+    t->bc2_cons = -1.0;
+    t->bc2_cu = 0;
     if (!buf || !buf[0]) return;
     int seen_spd = 0;
     double real = -1.0;
@@ -794,6 +857,25 @@ static void parse_dash_tele(const char *buf, dash_tele_t *t) {
         else if (kl == 4 && memcmp(s, "ssok", 4) == 0) t->ssok = atoi(eq + 1) ? 1 : 0;
         else if (kl == 6 && memcmp(s, "p360ok", 6) == 0) t->p360ok = atoi(eq + 1) ? 1 : 0;
         else if (kl == 5 && memcmp(s, "incok", 5) == 0) t->incok = atoi(eq + 1) ? 1 : 0;
+        else if (kl == 2 && memcmp(s, "ld", 2) == 0) {
+            double v = strtod(eq + 1, NULL);
+            if (v >= 0.0 && v <= 1e7) t->bc2_dist = v;
+        }
+        else if (kl == 2 && memcmp(s, "lt", 2) == 0) {
+            int v = atoi(eq + 1);
+            if (v >= 0 && v < 65532) t->bc2_min = v;
+        }
+        else if (kl == 2 && memcmp(s, "ls", 2) == 0) {
+            double v = strtod(eq + 1, NULL);
+            if (v >= 0.0 && v <= 400.0) t->bc2_spd = v;
+        }
+        else if (kl == 2 && memcmp(s, "cl", 2) == 0) {
+            double v = strtod(eq + 1, NULL);
+            if (v >= 0.0 && v <= 200.0) t->bc2_cons = v;
+        }
+        else if (kl == 3 && memcmp(s, "clu", 3) == 0) {
+            t->bc2_cu = atoi(eq + 1);
+        }
         while (*s && *s != ' ' && *s != '\n' && *s != '\r' && *s != '\t') s++;
     }
     /* A moving wheel-speed sample may veto zero, never invent a parked reading. */
@@ -832,6 +914,16 @@ static const char *get_hmi_safe_mode_path(void) {
 static const char *get_safe_cleared_path(void) {
     const char *p = getenv("NETD_SAFE_CLEARED_PATH");
     return (p && p[0]) ? p : "/tmp/vw_safe_mode_cleared";
+}
+
+static const char *get_bc2_reset_req_path(void) {
+    const char *p = getenv("NETD_BC2_RESET_REQ_PATH");
+    return (p && p[0]) ? p : "/tmp/vwcn_bc2_reset";
+}
+
+static const char *get_bc2_reset_res_path(void) {
+    const char *p = getenv("NETD_BC2_RESET_RES_PATH");
+    return (p && p[0]) ? p : "/tmp/vwcn_bc2_res";
 }
 
 /* HMI 插件在手动安全模式、连续崩溃自动熔断，或刚清除安全模式待重启期间不会启动，
@@ -2602,14 +2694,18 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
     else snprintf(bcm0_str, sizeof(bcm0_str), "10.174.189.1");
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
+    const char *clife_dir = get_carlife_dir();
+    char clife_crop[24];
+    read_carlife_crop(clife_crop, sizeof(clife_crop));
     diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l,
         "=== Touareg MH2p Sanitized Diagnostic Bundle ===\n"
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d overlay_fused=%d offroad_fused=%d\n"
-        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d\n"
-        "offroad: preview=%d shown=%d\n",
+        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d keys_zoom=%d hide_offroad=%d\n"
+        "offroad: preview=%d shown=%d\n"
+        "carlife: installed=%d mirror_on=%d mirror_crop=%s mirror_active=%d mirror_fused=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
         dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
@@ -2622,7 +2718,13 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "turn_360_on"), dir_file_exists(cl_dir, "radar_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user"), dir_file_exists(cl_dir, "offroad_auto"),
         dir_file_exists(cl_dir, "dash_overlay_native"),
-        file_exists(get_offroad_force_path()), file_exists("/tmp/v23_offroad_shown")));
+        dir_file_exists(cl_dir, "keys_zoom"), dir_file_exists(cl_dir, "hide_offroad"),
+        file_exists(get_offroad_force_path()), file_exists("/tmp/v23_offroad_shown"),
+        dir_file_exists(clife_dir, "carlife_probe.so"),
+        dir_file_exists(clife_dir, "mirror_on"),
+        clife_crop,
+        file_exists("/tmp/carlife_mirror_active"),
+        file_exists("/tmp/carlife_mirror_fused")));
     if (l + 256 < CAP) {
         l += append_media_state_summary(buf + l, CAP - l);
         diag_advance_snprintf(&l, CAP, snprintf(buf + l, CAP - l, "\n"));
@@ -2728,13 +2830,19 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
 
     const char *cl_dir = get_cluster_dir();
     const char *pf_dir = get_popup_filter_dir();
+    const char *clife_dir = get_carlife_dir();
+    int has_carlife = dir_file_exists(clife_dir, "carlife_probe.so");
+    char clife_crop[24];
+    read_carlife_crop(clife_crop, sizeof(clife_crop));
     advance_snprintf(&l, 32768, snprintf(j + l, 32768 - l,
         "{\"ok\":true,\"version\":\"" NETD_VERSION "\",\"ota_ver\":\"%s\",\"has_ota_backup\":%d,\"ota_pending\":%d,\"telemetry_expected\":%d,"
         "\"ota_protocol\":2,\"ota_components\":[%s],\"ota_voice_current\":%d,\"ota_restart_required\":%d,"
         "\"bcm0_ip\":\"%s\",\"bcm2_ip\":\"%s\","
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
-        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"ssh_enabled\":%d,"
+        "\"bc2\":{\"dist\":%.1f,\"min\":%d,\"spd\":%.1f,\"cons\":%.1f,\"cu\":%d},"
+        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"has_carlife_mod\":%d,\"ssh_enabled\":%d,"
+        "\"carlife\":{\"mirror_on\":%d,\"mirror_crop\":\"%s\",\"mirror_active\":%d,\"mirror_fused\":%d},"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d,\"cleared_await_reboot\":%d},"
         "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d,\"offroad_preview\":%d,\"offroad_shown\":%d},"
@@ -2742,13 +2850,16 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"keys_zoom\":%d,\"hide_offroad\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"carlife_mirror\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(), ota_pending(get_app_root()), telemetry_expected(),
         inventory, ota_voice_current(get_app_root()), g_ota_restart_required,
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
-        has_cl, has_pf, has_vc, ssh_on,
+        tele.bc2_dist, tele.bc2_min, tele.bc2_spd, tele.bc2_cons, tele.bc2_cu,
+        has_cl, has_pf, has_vc, has_carlife, ssh_on,
+        dir_file_exists(clife_dir, "mirror_on"), clife_crop,
+        file_exists("/tmp/carlife_mirror_active"), file_exists("/tmp/carlife_mirror_fused"),
         p_cld, p_ren, p_dio,
         count_wifi_networks(),
         dir_file_exists(cl_dir, "safe_mode"),
@@ -2775,12 +2886,15 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "dash_overlay"),
         dir_file_exists(cl_dir, "dash_overlay_native"),
         dir_file_exists(cl_dir, "offroad_auto"),
+        dir_file_exists(cl_dir, "keys_zoom"),
+        dir_file_exists(cl_dir, "hide_offroad"),
         dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
         dir_file_exists(cl_dir, "auto_ss_off"),
         dir_file_exists(cl_dir, "turn_360_on"),
         dir_file_exists(cl_dir, "radar_360_on"),
         dir_file_exists(pf_dir, "no_online_main_user"),
+        dir_file_exists(clife_dir, "mirror_on"),
         dir_file_exists(cl_dir, "safe_mode")));
 
     /* 扫描 U 盘 drive_logs CSV 文件 */
@@ -3193,6 +3307,885 @@ static void handle_car_proxy(int cfd, const char *method, const char *target,
         send_resp(cfd, up_code, http_status_reason(up_code), resp_ct, rbody, rblen);
     }
     free(rbuf);
+}
+
+/* ==================== 免 SSH 外部导航注入接口（POST /api/nav/push，Discussion #35） ====================
+ * - 复用 web.pin 鉴权 + X-Requested-With: touareg-webui 防 CSRF，显式豁免 spd > 3 km/h 行车锁；
+ * - 严格 JSON 语法与字段白名单（顶层 + slots[0..1] + lanes[0..7]），零 shell 调用，防换行符字段注入；
+ * - 原地单次完整写 /tmp/cluster_cp.state（禁 O_TRUNC 防读端空文件撕裂，禁 rename 兼容 QNX /dev/shmem），0666；
+ * - 写侧原生导航让权：检测到原厂自带导航（/tmp/vwcn_oem_nav）或原生 CarPlay/CarLife 正在活跃导航时绝不覆写，
+ *   返回 409 {"ok":false,"yielded":true,"owner":"carplay"|"carlife"|"oem_nav"}；
+ * - 看门狗（默认 15s，基于 CLOCK_MONOTONIC）：断流超时后若文件仍带 @ext_nav 归属头则自动写标准停导清屏帧。 */
+
+#define NAV_MAX_SLOTS   2
+#define NAV_MAX_LANES   8
+#define NAV_MAX_ANGLES  12
+#define NAV_STR_CAP     128
+
+typedef struct {
+    int  type;
+    int  driving_side;
+    int  junction_type;
+    int  exit_angle;
+    int  has_distance;
+    int  distance;
+    int  has_iap_idx;
+    int  iap_idx;
+    char road[NAV_STR_CAP];
+    char description[NAV_STR_CAP];
+    char exit_info[NAV_STR_CAP];
+} ext_nav_slot_t;
+
+typedef struct {
+    int pos;
+    int dir;
+    int status;
+    int angles[NAV_MAX_ANGLES];
+    int nangles;
+} ext_nav_lane_t;
+
+typedef struct {
+    int  has_session_active;
+    int  session_active;
+    int  has_route_state;
+    int  route_state;
+    int  has_source_supports_rg;
+    int  source_supports_rg;
+    char source_name[NAV_STR_CAP];
+    int  has_destination;
+    char destination[NAV_STR_CAP];
+    char current_road[NAV_STR_CAP];
+    int  has_dist_to_maneuver;
+    int  dist_to_maneuver;
+    int  has_distance_remaining;
+    int  distance_remaining;
+    int  has_time_remaining;
+    int  time_remaining;
+    int  has_eta;
+    uint32_t eta;
+    int  lane_active;
+    int  has_lane_count;
+    int  lane_count;
+    ext_nav_lane_t lanes[NAV_MAX_LANES];
+    int  parsed_lanes;
+    int  has_slot_count;
+    int  slot_count;
+    int  has_current_slot;
+    int  current_slot;
+    ext_nav_slot_t slots[NAV_MAX_SLOTS];
+    int  parsed_slots;
+    int  has_ts;
+    int64_t ts;
+    char session_id[68];
+} ext_nav_frame_t;
+
+static int      g_ext_nav_active = 0;
+static uint64_t g_ext_nav_last_ms = 0;
+
+#ifdef TOUAREG_NETD_NO_MAIN
+static void ext_nav_reset_state(void) {
+    g_ext_nav_active = 0;
+    g_ext_nav_last_ms = 0;
+}
+#endif
+
+static void nav_send_error(int cfd, int code, const char *err_code) {
+    char esc[192], body[320];
+    json_escape(err_code ? err_code : "invalid_request", esc, sizeof(esc));
+    size_t n = clamp_snprintf(snprintf(body, sizeof(body),
+        "{\"ok\":false,\"error\":\"%s\"}", esc), sizeof(body));
+    send_resp(cfd, code, http_status_reason(code), "application/json; charset=utf-8", body, n);
+}
+
+static void nav_j_skip_ws(const char **pp, const char *end) {
+    const char *p = *pp;
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    *pp = p;
+}
+
+static int nav_utf8_encode(uint32_t cp, char *out, size_t *io, size_t osz) {
+    size_t o = *io;
+    if (cp <= 0x7Fu) {
+        if (o + 1u < osz) out[o++] = (char)cp;
+    } else if (cp <= 0x7FFu) {
+        if (o + 2u < osz) {
+            out[o++] = (char)(0xC0u | (cp >> 6));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    } else if (cp <= 0xFFFFu) {
+        if (o + 3u < osz) {
+            out[o++] = (char)(0xE0u | (cp >> 12));
+            out[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    } else if (cp <= 0x10FFFFu) {
+        if (o + 4u < osz) {
+            out[o++] = (char)(0xF0u | (cp >> 18));
+            out[o++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            out[o++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[o++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    } else {
+        return -1;
+    }
+    *io = o;
+    return 0;
+}
+
+static int nav_j_hex4(const char *p, const char *end, uint32_t *out) {
+    if (p + 4 > end) return -1;
+    uint32_t v = 0;
+    for (int i = 0; i < 4; i++) {
+        int h = hex_val(p[i]);
+        if (h < 0) return -1;
+        v = (v << 4) | (uint32_t)h;
+    }
+    *out = v;
+    return 0;
+}
+
+/* 解析 RFC 8259 JSON 字符串，解码转义序列，并自动过滤 <0x20 / 0x7f 控制字符防换行符伪造行 */
+static int nav_j_parse_string(const char **pp, const char *end, char *out, size_t osz, int allow_ctrl_drop) {
+    nav_j_skip_ws(pp, end);
+    const char *p = *pp;
+    if (p >= end || *p != '"') return -1;
+    p++;
+    size_t o = 0;
+    if (osz > 0) out[0] = '\0';
+    while (p < end) {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '"') {
+            if (osz > 0) out[o] = '\0';
+            *pp = p;
+            return 0;
+        }
+        if (c < 0x20u) return -1; /* RFC 8259 禁止未转义控制字符 */
+        if (c == '\\') {
+            if (p >= end) return -1;
+            char esc = *p++;
+            uint32_t cp = 0;
+            if (esc == '"' || esc == '\\' || esc == '/') cp = (uint32_t)(unsigned char)esc;
+            else if (esc == 'b') cp = '\b';
+            else if (esc == 'f') cp = '\f';
+            else if (esc == 'n') cp = '\n';
+            else if (esc == 'r') cp = '\r';
+            else if (esc == 't') cp = '\t';
+            else if (esc == 'u') {
+                if (nav_j_hex4(p, end, &cp) != 0) return -1;
+                p += 4;
+                if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                    if (p + 6 <= end && p[0] == '\\' && p[1] == 'u') {
+                        uint32_t lo = 0;
+                        if (nav_j_hex4(p + 2, end, &lo) == 0 && lo >= 0xDC00u && lo <= 0xDFFFu) {
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                            p += 6;
+                        } else {
+                            return -1;
+                        }
+                    } else {
+                        return -1;
+                    }
+                } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                    return -1;
+                }
+            } else {
+                return -1;
+            }
+            if (cp < 0x20u || cp == 0x7Fu) {
+                if (!allow_ctrl_drop) return -1;
+                continue;
+            }
+            if (nav_utf8_encode(cp, out, &o, osz) != 0) return -1;
+        } else {
+            if (c == 0x7Fu) {
+                if (!allow_ctrl_drop) return -1;
+                continue;
+            }
+            if (o + 1u < osz) out[o++] = (char)c;
+        }
+    }
+    return -1;
+}
+
+static int nav_j_parse_bool(const char **pp, const char *end, int *out) {
+    nav_j_skip_ws(pp, end);
+    const char *p = *pp;
+    if (p + 4 <= end && memcmp(p, "true", 4) == 0) {
+        *out = 1;
+        *pp = p + 4;
+        return 0;
+    }
+    if (p + 5 <= end && memcmp(p, "false", 5) == 0) {
+        *out = 0;
+        *pp = p + 5;
+        return 0;
+    }
+    return -1;
+}
+
+static int nav_j_parse_i64(const char **pp, const char *end, int64_t *out) {
+    nav_j_skip_ws(pp, end);
+    const char *p = *pp;
+    if (p >= end) return -1;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    if (p >= end || *p < '0' || *p > '9') return -1;
+    if (*p == '0' && p + 1 < end && p[1] >= '0' && p[1] <= '9') return -1; /* JSON 禁止前导零 */
+    uint64_t acc = 0;
+    uint64_t lim = neg ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)INT64_MAX;
+    while (p < end && *p >= '0' && *p <= '9') {
+        uint64_t d = (uint64_t)(*p - '0');
+        if (acc > (lim - d) / 10ULL) return -1;
+        acc = acc * 10ULL + d;
+        p++;
+    }
+    /* 拒绝小数/指数或紧跟数字的垃圾字母 */
+    if (p < end && (*p == '.' || *p == 'e' || *p == 'E' ||
+        (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_')) {
+        return -1;
+    }
+    if (neg) {
+        *out = (acc == ((uint64_t)INT64_MAX + 1ULL)) ? INT64_MIN : -(int64_t)acc;
+    } else {
+        *out = (int64_t)acc;
+    }
+    *pp = p;
+    return 0;
+}
+
+static int nav_j_parse_int_range(const char **pp, const char *end, int lo, int hi, int *out) {
+    int64_t v = 0;
+    if (nav_j_parse_i64(pp, end, &v) != 0) return -1;
+    if (v < (int64_t)lo || v > (int64_t)hi) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+static int nav_parse_angles_csv(const char *csv, int *out, int *cnt) {
+    int n = 0;
+    const char *p = csv;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        const char *tok = p;
+        const char *comma = strchr(p, ',');
+        const char *tend = comma ? comma : (p + strlen(p));
+        while (tend > tok && (tend[-1] == ' ' || tend[-1] == '\t')) tend--;
+        int64_t v = 0;
+        const char *tp = tok;
+        if (nav_j_parse_i64(&tp, tend, &v) != 0 || tp != tend) return -1;
+        if (v != 1000) {
+            if (v < -360 || v > 360) return -1;
+            if (n >= NAV_MAX_ANGLES) return -1;
+            out[n++] = (int)v;
+        }
+        if (!comma) break;
+        p = comma + 1;
+    }
+    *cnt = n;
+    return 0;
+}
+
+static int nav_j_parse_slot(const char **pp, const char *end, ext_nav_slot_t *sl, char *err, size_t esz) {
+    memset(sl, 0, sizeof(*sl));
+    sl->distance = -1;
+    sl->iap_idx = -1;
+    nav_j_skip_ws(pp, end);
+    const char *p = *pp;
+    if (p >= end || *p != '{') { snprintf(err, esz, "invalid_slot_object"); return -1; }
+    p++;
+    nav_j_skip_ws(&p, end);
+    if (p < end && *p == '}') { *pp = p + 1; return 0; }
+    for (;;) {
+        char key[48];
+        if (nav_j_parse_string(&p, end, key, sizeof(key), 0) != 0) {
+            snprintf(err, esz, "invalid_slot_key");
+            return -1;
+        }
+        nav_j_skip_ws(&p, end);
+        if (p >= end || *p != ':') { snprintf(err, esz, "expected_colon"); return -1; }
+        p++;
+
+        if (strcmp(key, "type") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 255, &sl->type) != 0) { snprintf(err, esz, "invalid_field:slots.type"); return -1; }
+        } else if (strcmp(key, "road") == 0) {
+            if (nav_j_parse_string(&p, end, sl->road, sizeof(sl->road), 1) != 0) { snprintf(err, esz, "invalid_field:slots.road"); return -1; }
+        } else if (strcmp(key, "description") == 0) {
+            if (nav_j_parse_string(&p, end, sl->description, sizeof(sl->description), 1) != 0) { snprintf(err, esz, "invalid_field:slots.description"); return -1; }
+        } else if (strcmp(key, "driving_side") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 1, &sl->driving_side) != 0) { snprintf(err, esz, "invalid_field:slots.driving_side"); return -1; }
+        } else if (strcmp(key, "junction_type") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 15, &sl->junction_type) != 0) { snprintf(err, esz, "invalid_field:slots.junction_type"); return -1; }
+        } else if (strcmp(key, "exit_angle") == 0) {
+            int64_t av = 0;
+            if (nav_j_parse_i64(&p, end, &av) != 0 || (av != 1000 && (av < -360 || av > 360))) {
+                snprintf(err, esz, "invalid_field:slots.exit_angle");
+                return -1;
+            }
+            /* 对齐 D#35 C11 回复：环岛缺省出口角传 1000 时归一为 0，避免 Mapper 钳位成 180° 误画掉头 */
+            sl->exit_angle = (av == 1000) ? 0 : (int)av;
+        } else if (strcmp(key, "exit_info") == 0) {
+            if (nav_j_parse_string(&p, end, sl->exit_info, sizeof(sl->exit_info), 1) != 0) { snprintf(err, esz, "invalid_field:slots.exit_info"); return -1; }
+        } else if (strcmp(key, "distance") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, 20000000, &sl->distance) != 0) { snprintf(err, esz, "invalid_field:slots.distance"); return -1; }
+            sl->has_distance = (sl->distance >= 0);
+        } else if (strcmp(key, "iap_idx") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, 65535, &sl->iap_idx) != 0) { snprintf(err, esz, "invalid_field:slots.iap_idx"); return -1; }
+            sl->has_iap_idx = (sl->iap_idx >= 0);
+        } else {
+            snprintf(err, esz, "unknown_field:%s", key);
+            return -1;
+        }
+
+        nav_j_skip_ws(&p, end);
+        if (p < end && *p == ',') { p++; continue; }
+        if (p < end && *p == '}') { *pp = p + 1; return 0; }
+        snprintf(err, esz, "invalid_slot_syntax");
+        return -1;
+    }
+}
+
+static int nav_j_parse_lane(const char **pp, const char *end, int def_pos, ext_nav_lane_t *ln, char *err, size_t esz) {
+    memset(ln, 0, sizeof(*ln));
+    ln->pos = def_pos;
+    ln->dir = 1000;
+    nav_j_skip_ws(pp, end);
+    const char *p = *pp;
+    if (p >= end || *p != '{') { snprintf(err, esz, "invalid_lane_object"); return -1; }
+    p++;
+    nav_j_skip_ws(&p, end);
+    if (p < end && *p == '}') { *pp = p + 1; return 0; }
+    for (;;) {
+        char key[48];
+        if (nav_j_parse_string(&p, end, key, sizeof(key), 0) != 0) {
+            snprintf(err, esz, "invalid_lane_key");
+            return -1;
+        }
+        nav_j_skip_ws(&p, end);
+        if (p >= end || *p != ':') { snprintf(err, esz, "expected_colon"); return -1; }
+        p++;
+
+        if (strcmp(key, "pos") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 15, &ln->pos) != 0) { snprintf(err, esz, "invalid_field:lanes.pos"); return -1; }
+        } else if (strcmp(key, "dir") == 0) {
+            int64_t dv = 0;
+            if (nav_j_parse_i64(&p, end, &dv) != 0 || (dv != 1000 && (dv < -360 || dv > 360))) {
+                snprintf(err, esz, "invalid_field:lanes.dir");
+                return -1;
+            }
+            ln->dir = (int)dv;
+        } else if (strcmp(key, "status") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 2, &ln->status) != 0) { snprintf(err, esz, "invalid_field:lanes.status"); return -1; }
+        } else if (strcmp(key, "angles") == 0) {
+            nav_j_skip_ws(&p, end);
+            if (p < end && *p == '[') {
+                p++;
+                ln->nangles = 0;
+                nav_j_skip_ws(&p, end);
+                if (p < end && *p == ']') {
+                    p++;
+                } else {
+                    for (;;) {
+                        int64_t av = 0;
+                        if (nav_j_parse_i64(&p, end, &av) != 0 || (av != 1000 && (av < -360 || av > 360))) {
+                            snprintf(err, esz, "invalid_field:lanes.angles");
+                            return -1;
+                        }
+                        if (av != 1000) {
+                            if (ln->nangles >= NAV_MAX_ANGLES) { snprintf(err, esz, "too_many_lane_angles"); return -1; }
+                            ln->angles[ln->nangles++] = (int)av;
+                        }
+                        nav_j_skip_ws(&p, end);
+                        if (p < end && *p == ',') { p++; continue; }
+                        if (p < end && *p == ']') { p++; break; }
+                        snprintf(err, esz, "invalid_field:lanes.angles");
+                        return -1;
+                    }
+                }
+            } else if (p < end && *p == '"') {
+                char csv[128];
+                if (nav_j_parse_string(&p, end, csv, sizeof(csv), 0) != 0 ||
+                    nav_parse_angles_csv(csv, ln->angles, &ln->nangles) != 0) {
+                    snprintf(err, esz, "invalid_field:lanes.angles");
+                    return -1;
+                }
+            } else {
+                snprintf(err, esz, "invalid_field:lanes.angles");
+                return -1;
+            }
+        } else {
+            snprintf(err, esz, "unknown_field:%s", key);
+            return -1;
+        }
+
+        nav_j_skip_ws(&p, end);
+        if (p < end && *p == ',') { p++; continue; }
+        if (p < end && *p == '}') { *pp = p + 1; return 0; }
+        snprintf(err, esz, "invalid_lane_syntax");
+        return -1;
+    }
+}
+
+static int parse_ext_nav_json(const char *body, size_t body_len, ext_nav_frame_t *f, char *err, size_t esz) {
+    memset(f, 0, sizeof(*f));
+    f->dist_to_maneuver = -1;
+    f->distance_remaining = -1;
+    f->time_remaining = -1;
+    f->current_slot = -1;
+    f->ts = -1;
+
+    const char *p = body;
+    const char *end = body + body_len;
+    nav_j_skip_ws(&p, end);
+    if (p >= end || *p != '{') { snprintf(err, esz, "invalid_json"); return -1; }
+    p++;
+    nav_j_skip_ws(&p, end);
+    if (p < end && *p == '}') {
+        snprintf(err, esz, "missing_field:session_active");
+        return -1;
+    }
+
+    for (;;) {
+        char key[48];
+        if (nav_j_parse_string(&p, end, key, sizeof(key), 0) != 0) {
+            snprintf(err, esz, "invalid_json_key");
+            return -1;
+        }
+        nav_j_skip_ws(&p, end);
+        if (p >= end || *p != ':') { snprintf(err, esz, "expected_colon"); return -1; }
+        p++;
+
+        if (strcmp(key, "session_active") == 0) {
+            if (nav_j_parse_bool(&p, end, &f->session_active) != 0) { snprintf(err, esz, "invalid_field:session_active"); return -1; }
+            f->has_session_active = 1;
+        } else if (strcmp(key, "route_state") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, 255, &f->route_state) != 0) { snprintf(err, esz, "invalid_field:route_state"); return -1; }
+            f->has_route_state = 1;
+        } else if (strcmp(key, "source_supports_rg") == 0) {
+            nav_j_skip_ws(&p, end);
+            if (p < end && (*p == 't' || *p == 'f')) {
+                if (nav_j_parse_bool(&p, end, &f->source_supports_rg) != 0) { snprintf(err, esz, "invalid_field:source_supports_rg"); return -1; }
+            } else {
+                if (nav_j_parse_int_range(&p, end, 0, 1, &f->source_supports_rg) != 0) { snprintf(err, esz, "invalid_field:source_supports_rg"); return -1; }
+            }
+            f->has_source_supports_rg = 1;
+        } else if (strcmp(key, "source_name") == 0) {
+            if (nav_j_parse_string(&p, end, f->source_name, sizeof(f->source_name), 1) != 0) { snprintf(err, esz, "invalid_field:source_name"); return -1; }
+        } else if (strcmp(key, "destination") == 0) {
+            if (nav_j_parse_string(&p, end, f->destination, sizeof(f->destination), 1) != 0) { snprintf(err, esz, "invalid_field:destination"); return -1; }
+            f->has_destination = 1;
+        } else if (strcmp(key, "current_road") == 0) {
+            if (nav_j_parse_string(&p, end, f->current_road, sizeof(f->current_road), 1) != 0) { snprintf(err, esz, "invalid_field:current_road"); return -1; }
+        } else if (strcmp(key, "dist_to_maneuver") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, 20000000, &f->dist_to_maneuver) != 0) { snprintf(err, esz, "invalid_field:dist_to_maneuver"); return -1; }
+            f->has_dist_to_maneuver = (f->dist_to_maneuver >= 0);
+        } else if (strcmp(key, "distance_remaining") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, 20000000, &f->distance_remaining) != 0) { snprintf(err, esz, "invalid_field:distance_remaining"); return -1; }
+            f->has_distance_remaining = (f->distance_remaining >= 0);
+        } else if (strcmp(key, "time_remaining") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, 8640000, &f->time_remaining) != 0) { snprintf(err, esz, "invalid_field:time_remaining"); return -1; }
+            f->has_time_remaining = (f->time_remaining >= 0);
+        } else if (strcmp(key, "eta") == 0) {
+            int64_t ev = 0;
+            if (nav_j_parse_i64(&p, end, &ev) != 0 || ev < 0 || ev > (int64_t)UINT32_MAX) { snprintf(err, esz, "invalid_field:eta"); return -1; }
+            f->eta = (uint32_t)ev;
+            f->has_eta = 1;
+        } else if (strcmp(key, "lane_active") == 0) {
+            if (nav_j_parse_bool(&p, end, &f->lane_active) != 0) { snprintf(err, esz, "invalid_field:lane_active"); return -1; }
+        } else if (strcmp(key, "lane_count") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, NAV_MAX_LANES, &f->lane_count) != 0) { snprintf(err, esz, "invalid_field:lane_count"); return -1; }
+            f->has_lane_count = 1;
+        } else if (strcmp(key, "lanes") == 0) {
+            nav_j_skip_ws(&p, end);
+            if (p >= end || *p != '[') { snprintf(err, esz, "invalid_field:lanes"); return -1; }
+            p++;
+            f->parsed_lanes = 0;
+            nav_j_skip_ws(&p, end);
+            if (p < end && *p == ']') {
+                p++;
+            } else {
+                for (;;) {
+                    if (f->parsed_lanes >= NAV_MAX_LANES) { snprintf(err, esz, "too_many_lanes"); return -1; }
+                    if (nav_j_parse_lane(&p, end, f->parsed_lanes, &f->lanes[f->parsed_lanes], err, esz) != 0) return -1;
+                    f->parsed_lanes++;
+                    nav_j_skip_ws(&p, end);
+                    if (p < end && *p == ',') { p++; continue; }
+                    if (p < end && *p == ']') { p++; break; }
+                    snprintf(err, esz, "invalid_field:lanes");
+                    return -1;
+                }
+            }
+        } else if (strcmp(key, "slot_count") == 0) {
+            if (nav_j_parse_int_range(&p, end, 0, NAV_MAX_SLOTS, &f->slot_count) != 0) { snprintf(err, esz, "invalid_field:slot_count"); return -1; }
+            f->has_slot_count = 1;
+        } else if (strcmp(key, "current_slot") == 0) {
+            if (nav_j_parse_int_range(&p, end, -1, NAV_MAX_SLOTS - 1, &f->current_slot) != 0) { snprintf(err, esz, "invalid_field:current_slot"); return -1; }
+            f->has_current_slot = 1;
+        } else if (strcmp(key, "slots") == 0) {
+            nav_j_skip_ws(&p, end);
+            if (p >= end || *p != '[') { snprintf(err, esz, "invalid_field:slots"); return -1; }
+            p++;
+            f->parsed_slots = 0;
+            nav_j_skip_ws(&p, end);
+            if (p < end && *p == ']') {
+                p++;
+            } else {
+                for (;;) {
+                    if (f->parsed_slots >= NAV_MAX_SLOTS) { snprintf(err, esz, "too_many_slots"); return -1; }
+                    if (nav_j_parse_slot(&p, end, &f->slots[f->parsed_slots], err, esz) != 0) return -1;
+                    f->parsed_slots++;
+                    nav_j_skip_ws(&p, end);
+                    if (p < end && *p == ',') { p++; continue; }
+                    if (p < end && *p == ']') { p++; break; }
+                    snprintf(err, esz, "invalid_field:slots");
+                    return -1;
+                }
+            }
+        } else if (strcmp(key, "ts") == 0) {
+            int64_t tv = 0;
+            if (nav_j_parse_i64(&p, end, &tv) != 0 || tv < 0) { snprintf(err, esz, "invalid_field:ts"); return -1; }
+            f->ts = tv;
+            f->has_ts = 1;
+        } else if (strcmp(key, "session_id") == 0) {
+            if (nav_j_parse_string(&p, end, f->session_id, sizeof(f->session_id), 0) != 0) { snprintf(err, esz, "invalid_field:session_id"); return -1; }
+        } else {
+            snprintf(err, esz, "unknown_field:%s", key);
+            return -1;
+        }
+
+        nav_j_skip_ws(&p, end);
+        if (p < end && *p == ',') { p++; continue; }
+        if (p < end && *p == '}') { p++; break; }
+        snprintf(err, esz, "invalid_json");
+        return -1;
+    }
+
+    nav_j_skip_ws(&p, end);
+    if (p != end) { snprintf(err, esz, "trailing_garbage"); return -1; }
+    if (!f->has_session_active) { snprintf(err, esz, "missing_field:session_active"); return -1; }
+
+    if (!f->has_route_state) f->route_state = f->session_active ? 1 : 0;
+    if (!f->has_source_supports_rg) f->source_supports_rg = f->session_active ? 1 : 0;
+    if (!f->has_slot_count) f->slot_count = f->parsed_slots;
+    if (f->slot_count > f->parsed_slots) { snprintf(err, esz, "invalid_field:slot_count"); return -1; }
+    if (!f->has_current_slot) f->current_slot = (f->slot_count > 0) ? 0 : -1;
+    if (f->current_slot >= f->slot_count) { snprintf(err, esz, "invalid_field:current_slot"); return -1; }
+    if (!f->has_lane_count) f->lane_count = f->parsed_lanes;
+    if (f->lane_count > f->parsed_lanes) { snprintf(err, esz, "invalid_field:lane_count"); return -1; }
+    return 0;
+}
+
+/* 原地整块覆盖 /tmp/cluster_cp.state（严禁先 O_TRUNC 撕裂、严禁 rename 兼容 QNX /dev/shmem） */
+static int write_cluster_cp_state_inplace(const char *path, const char *data, size_t len) {
+    if (!path || !path[0] || !data || len == 0) { errno = EINVAL; return -1; }
+    int fd = open(path, O_WRONLY | O_CREAT, 0666);
+    if (fd < 0) return -1;
+    (void)fchmod(fd, 0666);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, data + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (w == 0) { close(fd); errno = EIO; return -1; }
+        off += (size_t)w;
+    }
+    if (ftruncate(fd, (off_t)len) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (close(fd) != 0) return -1;
+    return 0;
+}
+
+static int file_starts_with_ext_nav(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    char head[16];
+    ssize_t n = read(fd, head, sizeof(head) - 1);
+    close(fd);
+    if (n < 8) return 0;
+    head[n] = '\0';
+    return (strncmp(head, "@ext_nav", 8) == 0 && (head[8] == '\n' || head[8] == '\r' || head[8] == '\0'));
+}
+
+/* 检查原生导航是否活跃：
+ *   1) 原车自带车机导航：/tmp/vwcn_oem_nav 首字节为 '1' -> owner = "oem_nav"
+ *   2) 原生 CarPlay / 百度 CarLife：/tmp/cluster_cp.state 不带 @ext_nav 头且处于活跃导航态 -> "carplay" / "carlife"
+ * 返回 1 表示应自动让权（绝不覆写），0 表示允许外部导航写入。 */
+static int check_native_nav_owner(const char *cp_state_path, char *owner_out, size_t osz) {
+    if (owner_out && osz > 0) owner_out[0] = '\0';
+    {
+        int ofd = open(get_oem_nav_path(), O_RDONLY);
+        if (ofd >= 0) {
+            char ob[16];
+            ssize_t on = read(ofd, ob, sizeof(ob) - 1);
+            close(ofd);
+            if (on > 0) {
+                ob[on] = '\0';
+                const char *op = ob;
+                while (*op == ' ' || *op == '\t' || *op == '\r' || *op == '\n') op++;
+                if (*op == '1') {
+                    snprintf(owner_out, osz, "oem_nav");
+                    return 1;
+                }
+            }
+        }
+    }
+
+    int fd = open(cp_state_path, O_RDONLY);
+    if (fd < 0) return 0;
+    char buf[4096];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+
+    if (strncmp(buf, "@ext_nav", 8) == 0 && (buf[8] == '\n' || buf[8] == '\r' || buf[8] == '\0')) {
+        return 0; /* 本接口自有归属，允许覆写 */
+    }
+
+    int sess = 0, rs = -1, rg = -1;
+    char src[64];
+    src[0] = '\0';
+    const char *p = buf;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t ll = eol ? (size_t)(eol - p) : strlen(p);
+        if (ll > 0 && p[ll - 1] == '\r') ll--;
+        if (ll > 0 && p[0] != '@') {
+            if (ll > 17 && strncmp(p, "session_active:b:", 17) == 0) {
+                sess = (strncmp(p + 17, "true", 4) == 0 || p[17] == '1');
+            } else if (ll > 14 && strncmp(p, "route_state:n:", 14) == 0) {
+                rs = atoi(p + 14);
+            } else if (ll > 21 && strncmp(p, "source_supports_rg:n:", 21) == 0) {
+                rg = atoi(p + 21);
+            } else if (ll > 14 && strncmp(p, "source_name:s:", 14) == 0) {
+                size_t vl = ll - 14;
+                if (vl >= sizeof(src)) vl = sizeof(src) - 1;
+                memcpy(src, p + 14, vl);
+                src[vl] = '\0';
+            }
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+
+    if (sess && rs >= 1 && rs != 2 && rg != 0) {
+        if (strstr(src, "CarLife") != NULL || strstr(src, "carlife") != NULL || strstr(src, "Carlife") != NULL) {
+            snprintf(owner_out, osz, "carlife");
+        } else {
+            snprintf(owner_out, osz, "carplay");
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static size_t format_ext_nav_clear_frame(char *out, size_t cap, int64_t ts_val, int is_watchdog) {
+    size_t l = 0;
+    advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+        "@ext_nav\n"
+        "@ts=%lld\n"
+        "%s"
+        "session_active:b:false\n"
+        "route_state:n:0\n"
+        "source_supports_rg:n:0\n"
+        "source_name:s:\n"
+        "slot_count:n:0\n"
+        "current_slot:n:-1\n"
+        "lane_active:b:false\n"
+        "lane_count:n:0\n",
+        (long long)ts_val,
+        is_watchdog ? "@watchdog_clear\n" : ""));
+    return l;
+}
+
+static size_t format_ext_nav_state(const ext_nav_frame_t *f, int64_t ts_val, char *out, size_t cap) {
+    int is_live = (f->session_active && f->route_state >= 1 && f->route_state != 2 && f->source_supports_rg != 0);
+    if (!is_live) {
+        return format_ext_nav_clear_frame(out, cap, ts_val, 0);
+    }
+
+    size_t l = 0;
+    /* 严格保证 session_active:b:true 落在前 256 字节内，且末尾必含 current_slot: 与 \n */
+    advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+        "@ext_nav\n"
+        "@ts=%lld\n"
+        "session_active:b:true\n"
+        "route_state:n:%d\n"
+        "source_supports_rg:n:%d\n"
+        "source_name:s:%s\n",
+        (long long)ts_val, f->route_state, f->source_supports_rg, f->source_name));
+
+    if (f->has_destination) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "destination:s:%s\n", f->destination));
+    }
+    if (f->current_road[0]) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "current_road:s:%s\n", f->current_road));
+    }
+    if (f->has_dist_to_maneuver) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "dist_to_maneuver:n:%d\n", f->dist_to_maneuver));
+    }
+    if (f->has_distance_remaining) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "distance_remaining:n:%d\n", f->distance_remaining));
+    }
+    if (f->has_time_remaining) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "time_remaining:n:%d\n", f->time_remaining));
+    }
+    if (f->has_eta) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l, "eta:n:%u\n", (unsigned)f->eta));
+    }
+
+    for (int i = 0; i < f->slot_count && i < NAV_MAX_SLOTS; i++) {
+        const ext_nav_slot_t *s = &f->slots[i];
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+            "slot_%d_type:n:%d\n"
+            "slot_%d_road:s:%s\n"
+            "slot_%d_description:s:%s\n"
+            "slot_%d_driving_side:n:%d\n"
+            "slot_%d_junction_type:n:%d\n"
+            "slot_%d_exit_angle:n:%d\n",
+            i, s->type,
+            i, s->road,
+            i, s->description[0] ? s->description : s->road,
+            i, s->driving_side,
+            i, s->junction_type,
+            i, s->exit_angle));
+        if (s->exit_info[0]) {
+            advance_snprintf(&l, cap, snprintf(out + l, cap - l, "slot_%d_exit_info:s:%s\n", i, s->exit_info));
+        }
+        if (s->has_distance) {
+            advance_snprintf(&l, cap, snprintf(out + l, cap - l, "slot_%d_distance:n:%d\n", i, s->distance));
+        }
+        if (s->has_iap_idx) {
+            advance_snprintf(&l, cap, snprintf(out + l, cap - l, "slot_%d_iap_idx:n:%d\n", i, s->iap_idx));
+        }
+    }
+
+    advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+        "slot_count:n:%d\n"
+        "current_slot:n:%d\n",
+        f->slot_count, f->current_slot));
+
+    if (f->lane_active && f->lane_count > 0) {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+            "lane_active:b:true\n"
+            "lane_count:n:%d\n",
+            f->lane_count));
+        for (int i = 0; i < f->lane_count && i < NAV_MAX_LANES; i++) {
+            const ext_nav_lane_t *ln = &f->lanes[i];
+            /* 对齐 D#35 C11 回复：dir==1000 且有合法 angles 时自动用 angles[0] 兜底，防旧版消费端出非法角 57 */
+            int out_dir = (ln->dir == 1000 && ln->nangles > 0) ? ln->angles[0] : ln->dir;
+            char acsv[128];
+            size_t ao = 0;
+            acsv[0] = '\0';
+            for (int a = 0; a < ln->nangles && ao + 8 < sizeof(acsv); a++) {
+                advance_snprintf(&ao, sizeof(acsv), snprintf(acsv + ao, sizeof(acsv) - ao,
+                    "%s%d", a > 0 ? "," : "", ln->angles[a]));
+            }
+            advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+                "lane_%d_pos:n:%d\n"
+                "lane_%d_dir:n:%d\n"
+                "lane_%d_status:n:%d\n"
+                "lane_%d_angles:s:%s\n",
+                i, ln->pos,
+                i, out_dir,
+                i, ln->status,
+                i, acsv));
+        }
+    } else {
+        advance_snprintf(&l, cap, snprintf(out + l, cap - l,
+            "lane_active:b:false\n"
+            "lane_count:n:0\n"));
+    }
+    return l;
+}
+
+/* 超时看门狗：若外部导航处于活跃态且超过窗口未收到新心跳，仅在文件仍归属 @ext_nav 时写停导清屏帧 */
+static int ext_nav_watchdog_tick(uint64_t now_ms) {
+    if (!g_ext_nav_active) return 0;
+    uint64_t wd_ms = get_nav_watchdog_ms();
+    if (now_ms < g_ext_nav_last_ms || (now_ms - g_ext_nav_last_ms) < wd_ms) return 0;
+
+    const char *sp = get_cluster_cp_state_path();
+    g_ext_nav_active = 0;
+    if (!file_starts_with_ext_nav(sp)) {
+        nlog("ext_nav watchdog: state no longer owned by @ext_nav, skip clear");
+        return 0;
+    }
+    char clear_buf[512];
+    size_t clen = format_ext_nav_clear_frame(clear_buf, sizeof(clear_buf), (int64_t)now_ms, 1);
+    if (write_cluster_cp_state_inplace(sp, clear_buf, clen) == 0) {
+        nlog("ext_nav watchdog: timeout (%lums) -> cleared %s (%lu B)",
+             (unsigned long)wd_ms, sp, (unsigned long)clen);
+        return 1;
+    }
+    return -1;
+}
+
+static void handle_nav_push(int cfd, const char *req, const char *hdr_end,
+                            const char *body, size_t body_len) {
+    char xrw[64];
+    header_get(req, hdr_end, "X-Requested-With", xrw, sizeof(xrw));
+    if (strcmp(xrw, "touareg-webui") != 0) {
+        send_json(cfd, 403, 0, "非法跨站请求（缺少安全头）");
+        return;
+    }
+    if (!body || body_len == 0) {
+        nav_send_error(cfd, 400, "empty_body");
+        return;
+    }
+
+    ext_nav_frame_t frame;
+    char err[96];
+    err[0] = '\0';
+    if (parse_ext_nav_json(body, body_len, &frame, err, sizeof(err)) != 0) {
+        nav_send_error(cfd, 400, err[0] ? err : "invalid_json");
+        return;
+    }
+
+    const char *sp = get_cluster_cp_state_path();
+    char owner[32];
+    if (check_native_nav_owner(sp, owner, sizeof(owner))) {
+        g_ext_nav_active = 0;
+        char resp[256];
+        size_t rn = clamp_snprintf(snprintf(resp, sizeof(resp),
+            "{\"ok\":false,\"yielded\":true,\"owner\":\"%s\",\"msg\":\"原生导航活跃，外部注入已自动让权\"}",
+            owner), sizeof(resp));
+        send_resp(cfd, 409, "Conflict", "application/json; charset=utf-8", resp, rn);
+        return;
+    }
+
+    uint64_t now_ms = diag_mono_ms();
+    int64_t ts_val = frame.has_ts ? frame.ts : (int64_t)now_ms;
+    char state_buf[4096];
+    size_t slen = format_ext_nav_state(&frame, ts_val, state_buf, sizeof(state_buf));
+    if (slen == 0 || slen + 1 >= sizeof(state_buf)) {
+        nav_send_error(cfd, 400, "state_overflow");
+        return;
+    }
+    if (write_cluster_cp_state_inplace(sp, state_buf, slen) != 0) {
+        nav_send_error(cfd, 500, "write_failed");
+        return;
+    }
+
+    int is_live = (frame.session_active && frame.route_state >= 1 &&
+                   frame.route_state != 2 && frame.source_supports_rg != 0);
+    if (is_live) {
+        g_ext_nav_active = 1;
+        g_ext_nav_last_ms = now_ms;
+    } else {
+        g_ext_nav_active = 0;
+    }
+
+    char resp[192];
+    size_t rn = clamp_snprintf(snprintf(resp, sizeof(resp),
+        "{\"ok\":true,\"written_bytes\":%lu,\"ts\":%lld,\"active\":%s}",
+        (unsigned long)slen, (long long)ts_val, is_live ? "true" : "false"), sizeof(resp));
+    send_resp(cfd, 200, "OK", "application/json; charset=utf-8", resp, rn);
 }
 
 static int has_confirm_parked(const char *req, const char *hdr_end, const char *form_or_query) {
@@ -3637,6 +4630,16 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         return g_conn_keepalive;
     }
 
+    /* 外部导航免 SSH 注入接口（Discussion #35）：复用 web.pin + X-Requested-With，显式豁免 spd > 3 km/h 行车锁 */
+    if (strcmp(target, "/api/nav/push") == 0) {
+        if (strcmp(method, "POST") != 0) {
+            send_json(cfd, 405, 0, "Method Not Allowed");
+            return g_conn_keepalive;
+        }
+        handle_nav_push(cfd, req, hdr_end, body, clen);
+        return g_conn_keepalive;
+    }
+
     if (strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0) {
         if (strcmp(target, "/api/status") == 0) handle_status(cfd, bcm2_ip);
         else if (strcmp(target, "/api/ota/plan") == 0) handle_ota_plan(cfd,req,hdr_end);
@@ -3715,24 +4718,29 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             form_get(body, "name", name, sizeof(name));
             form_get(body, "val", val, sizeof(val));
             int is_popup = (strcmp(name, "no_online_main_user") == 0);
+            int is_carlife_mirror = (strcmp(name, "carlife_mirror") == 0);
             int is_flash_ab = (strcmp(name, "v23_rate10") == 0 ||
                                strcmp(name, "v23_fps20") == 0);
             int is_assist = (strcmp(name, "auto_ss_off") == 0 ||
                              strcmp(name, "turn_360_on") == 0 ||
                              strcmp(name, "radar_360_on") == 0);
-            if (!is_popup && !is_flash_ab && !is_assist &&
+            if (!is_popup && !is_carlife_mirror && !is_flash_ab && !is_assist &&
                 strcmp(name, "disable") != 0 &&
                 strcmp(name, "siri_short") != 0 &&
                 strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_idle") != 0 &&
                 strcmp(name, "dash_overlay") != 0 && strcmp(name, "dash_overlay_native") != 0 &&
                 strcmp(name, "offroad_auto") != 0 &&
+                strcmp(name, "keys_zoom") != 0 &&
+                strcmp(name, "hide_offroad") != 0 &&
                 strcmp(name, "safe_mode") != 0) {
                 send_json(cfd, 400, 0, "不支持的开关");
                 return g_conn_keepalive;
             }
-            const char *base_dir = is_popup ? get_popup_filter_dir() : get_cluster_dir();
+            const char *base_dir = is_popup ? get_popup_filter_dir()
+                                 : (is_carlife_mirror ? get_carlife_dir() : get_cluster_dir());
+            const char *fname = is_carlife_mirror ? "mirror_on" : name;
             char path[384];
-            int pn = snprintf(path, sizeof(path), "%s/%s", base_dir, name);
+            int pn = snprintf(path, sizeof(path), "%s/%s", base_dir, fname);
             if (pn <= 0 || (size_t)pn >= sizeof(path)) {
                 send_json(cfd, 500, 0, "开关路径过长");
                 return g_conn_keepalive;
@@ -3803,6 +4811,13 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 unlink("/tmp/v23_theme_loading");
             } else if (ok && (is_dash_overlay || is_dash_overlay_native) && want_on && !g_dry_test) {
                 unlink("/tmp/dash_overlay_fused");
+            } else if (ok && is_carlife_mirror && !g_dry_test) {
+                if (want_on) {
+                    unlink("/tmp/carlife_mirror_off");
+                    unlink("/tmp/carlife_mirror_fused");
+                } else {
+                    unlink("/tmp/carlife_mirror_on");
+                }
             } else if (ok && is_offroad_auto && want_on && !g_dry_test) {
                 unlink("/tmp/offroad_fused");
                 unlink("/tmp/offroad_dismiss");
@@ -3837,6 +4852,11 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 const char *msg = want_on
                     ? "开关已更新（未连 CarPlay 且未开待机皮肤时约 2 秒在原车地图上叠加左右信息框）"
                     : "开关已更新（未连 CarPlay 时约 1 秒恢复纯原车地图）";
+                send_json(cfd, 200, 1, msg);
+            } else if (ok && is_carlife_mirror) {
+                const char *msg = want_on
+                    ? "已开启有线 CarLife 仪表投屏（20 fps，约 1 秒生效；依赖 VWClusterNav_v6.jar，两侧使用原厂仪表信息，断连自动恢复透明框）"
+                    : "已关闭有线 CarLife 仪表投屏（约 1 秒退回原厂仪表并自动恢复原透明信息框）";
                 send_json(cfd, 200, 1, msg);
             } else if (ok && is_offroad_auto) {
                 const char *msg = want_on
@@ -4034,6 +5054,75 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     }
                 }
                 send_json(cfd, 200, 1, "已清除安全模式锁并刷新崩溃基线，建议重启车机生效");
+            } else if (strcmp(act, "reset_bc2") == 0) {
+                char cfm[16];
+                form_get(body, "confirm", cfm, sizeof(cfm));
+                if (strcmp(cfm, "1") != 0) {
+                    send_json(cfd, 400, 0, "请确认后再清零原车累计（BC2）");
+                    return g_conn_keepalive;
+                }
+                const char *req_p = get_bc2_reset_req_path();
+                const char *res_p = get_bc2_reset_res_path();
+                int use_real_handshake = !g_dry_test ||
+                    getenv("NETD_BC2_RESET_REQ_PATH") != NULL ||
+                    getenv("NETD_BC2_RESET_RES_PATH") != NULL;
+                if (!use_real_handshake) {
+                    send_json(cfd, 200, 1, "已模拟发送原车累计（BC2）清零指令");
+                    return g_conn_keepalive;
+                }
+                char tok[32], req_line[48];
+                snprintf(tok, sizeof(tok), "%llu", (unsigned long long)diag_mono_ms());
+                int rl = snprintf(req_line, sizeof(req_line), "%s\n", tok);
+                if (rl <= 0 || (size_t)rl >= sizeof(req_line)) {
+                    send_json(cfd, 500, 0, "构造清零指令失败");
+                    return g_conn_keepalive;
+                }
+                unlink(res_p);
+                if (write_tmp_file_inplace(req_p, req_line, (size_t)rl, 0666) != 0) {
+                    nlog("reset_bc2: write %s failed errno=%d", req_p, errno);
+                    send_json(cfd, 500, 0, "写入清零触发请求失败");
+                    return g_conn_keepalive;
+                }
+                (void)chmod(req_p, 0666);
+                unsigned long wait_ms = 2500UL;
+                const char *t_env = getenv("NETD_BC2_RESET_TIMEOUT_MS");
+                if (t_env && t_env[0]) {
+                    unsigned long tv = strtoul(t_env, NULL, 10);
+                    if (tv >= 50UL && tv <= 10000UL) wait_ms = tv;
+                }
+                size_t tok_len = strlen(tok);
+                int got_res = 0, res_ok = 0;
+                char res_msg[256];
+                res_msg[0] = '\0';
+                for (unsigned long waited = 0; waited < wait_ms; waited += 50UL) {
+                    FILE *rf = fopen(res_p, "r");
+                    if (rf) {
+                        char rbuf[320];
+                        size_t rn = fread(rbuf, 1, sizeof(rbuf) - 1, rf);
+                        fclose(rf);
+                        rbuf[rn] = '\0';
+                        char *nl = strchr(rbuf, '\n');
+                        if (nl && strncmp(rbuf, tok, tok_len) == 0 && rbuf[tok_len] == '|') {
+                            *nl = '\0';
+                            const char *p = rbuf + tok_len + 1;
+                            res_ok = (p[0] == '1' && p[1] == '|') ? 1 : 0;
+                            const char *mstart = (p[0] && p[1] == '|') ? (p + 2) : p;
+                            snprintf(res_msg, sizeof(res_msg), "%s", mstart);
+                            got_res = 1;
+                            unlink(res_p);
+                            break;
+                        }
+                    }
+                    usleep(50000);
+                }
+                if (!got_res) {
+                    unlink(req_p);
+                    nlog("reset_bc2: timeout after %lums (tok=%s)", wait_ms, tok);
+                    send_json(cfd, 503, 0, "仪表插件未响应清零指令（请确认已安装仪表模块且车机开机超过 10 秒）");
+                } else {
+                    nlog("reset_bc2: ok=%d tok=%s msg=%s", res_ok, tok, res_msg);
+                    send_json(cfd, res_ok ? 200 : 500, res_ok, res_msg[0] ? res_msg : (res_ok ? "已发送原车累计（BC2）清零指令" : "原车累计（BC2）清零失败"));
+                }
             } else if (strcmp(act, "reboot_hu") == 0) {
                 if (ota_pending(get_app_root())) {
                     send_json(cfd, 403, 0, "上次更新未完成，请先在停车后回滚恢复");
@@ -4052,6 +5141,34 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 }
                 return 0;
             } else send_json(cfd, 400, 0, "未知操作");
+        } else if (strcmp(target, "/api/carlife") == 0) {
+            char crop[32];
+            form_get(body, "mirror_crop", crop, sizeof(crop));
+            if (!valid_carlife_crop(crop)) {
+                send_json(cfd, 400, 0, "不支持的 CarLife 投屏尺寸档位");
+                return g_conn_keepalive;
+            }
+            const char *cdir = get_carlife_dir();
+            char cpath[384];
+            int cn = snprintf(cpath, sizeof(cpath), "%s/mirror_crop", cdir);
+            if (cn <= 0 || (size_t)cn >= sizeof(cpath)) {
+                send_json(cfd, 500, 0, "配置路径过长");
+                return g_conn_keepalive;
+            }
+            char line[40];
+            int ln = snprintf(line, sizeof(line), "%s\n", crop);
+            mount_app_rw();
+            (void)mkdir(cdir, 0755);
+            int ok = 0;
+            int fd = open(cpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) {
+                if (ln > 0 && write(fd, line, (size_t)ln) == ln) ok = 1;
+                close(fd);
+            }
+            mount_app_ro();
+            if (ok && !g_dry_test) unlink("/tmp/carlife_mirror_crop");
+            send_json(cfd, ok ? 200 : 500, ok,
+                      ok ? "已保存 CarLife 仪表投屏尺寸（约 1 秒热切生效，永久保留）" : "写入 mirror_crop 失败");
         } else if (strcmp(target, "/api/wifi") == 0) {
             int rc = append_wifi_conf(body);
             if (rc == 0) send_json(cfd, 200, 1, "热点已追加并备份原配置，点击上方「临时开启热点 / SSH」即可连入");
@@ -4601,7 +5718,16 @@ static void bcm2_ctrl_tick(uint64_t now, uint32_t cur_ip2, uint64_t unassoc_sinc
     int has_sock = (find_wpa_ctrl_path(IFACE_HOTSPOT, ctrl_sock, sizeof(ctrl_sock)) == 0);
 
     if (!want_temp) {
-        if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
+        if (g_ext_nav_active) {
+        const char *sp = get_cluster_cp_state_path();
+        if (file_starts_with_ext_nav(sp)) {
+            char clear_buf[512];
+            size_t clen = format_ext_nav_clear_frame(clear_buf, sizeof(clear_buf), (int64_t)diag_mono_ms(), 1);
+            (void)write_cluster_cp_state_inplace(sp, clear_buf, clen);
+        }
+        g_ext_nav_active = 0;
+    }
+    if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
             nlog("wpa_ctrl: temp_dev ended -> cleaning up %d injected network(s) (stock wpa kept alive)", g_ctrl_injected_cnt);
             wpa_ctrl_cleanup(has_sock ? ctrl_sock : NULL, "/var/run", WPA_CTRL_IDS_PATH, WPA_CTRL_STATE_PATH);
         } else if (g_ctrl_connected || file_exists(WPA_CTRL_STATE_PATH)) {
@@ -4826,6 +5952,7 @@ int main(void) {
 
     while (!g_stop) {
         uint64_t now = monotonic_sec();
+        (void)ext_nav_watchdog_tick(diag_mono_ms());
         if (last_check == 0 || now >= last_check + 3ULL) {
             last_check = now;
 
@@ -4897,6 +6024,17 @@ int main(void) {
                 if (cur_ip0 != 0) send_mdns_reply(mdns_fd, cur_ip0, 0, NULL);
                 if (cur_ip2 != 0) send_mdns_reply(mdns_fd, cur_ip2, 0, NULL);
                 last_ann = now;
+            }
+
+            /* 文件回退路径（无 SHM 时）：每 2s 轻量锚定 /tmp/dash.state 的帧号推进，
+             * 解决 10s 状态轮询与 5s 行车锁 obs_fresh 窗口在冷启墙钟跳变下的错配（零放宽 5s 锁车期限） */
+            static uint64_t last_dash_obs = 0;
+            if (get_dash_shm() == NULL && (now >= last_dash_obs + 2ULL)) {
+                last_dash_obs = now;
+                if (file_exists(DASH_STATE_PATH)) {
+                    char obs_buf[2048];
+                    (void)read_dash_state_raw(obs_buf, sizeof(obs_buf), 5000ULL, NULL);
+                }
             }
 
             /* 清理空闲超过 25s 的 HTTP Keep-Alive 连接 */

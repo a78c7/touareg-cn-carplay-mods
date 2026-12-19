@@ -673,6 +673,9 @@ int main(int argc, char **argv) {
             if (!stall_logged) { logm("shm stall timeout (s*2)", stall); stall_logged = 1; }
         }
         int vwcn_user_native = (access("/tmp/vwcn_user_native", F_OK) == 0);
+        /* 有线 CarLife 零二次硬解投仪表互锁：活跃时由 carlife_probe 独占 58 号窗，
+         * clusterd 必须退让 v23_idle 与 dash_overlay 且绝不发 unhold 抢回，断连后自动恢复。 */
+        int carlife_mirror = (access("/tmp/carlife_mirror_active", F_OK) == 0);
         /* 无流待机与连 CarPlay 切原车地图叠框策略（必须在 shm stall timeout 判定之后计算）：
          *   优先级 1：v23_idle（无流时全屏自定义待机皮肤，需 v23_mode 启用）；
          *   优先级 2：dash_overlay（无流时原车地图 33 透明叠加左右信息框）；
@@ -680,9 +683,9 @@ int main(int argc, char **argv) {
          *         停 CarPlay 渲染器改拉透明 dash_overlay（保留 streamHold，切回 CarPlay 约 1.5~2s）。 */
         int want_native_overlay = (active && dash_overlay_cfg && dash_overlay_native_cfg &&
                                    vwcn_user_native && access("/tmp/dash_overlay_fused", F_OK) != 0);
-        int want_v23_idle = (!active && want_v23 &&
+        int want_v23_idle = (!active && !carlife_mirror && want_v23 &&
                              access("/mnt/app/eso/bin/apps/cluster/v23_idle", F_OK) == 0);
-        int want_dash_overlay = (((!active && !want_v23_idle) || want_native_overlay) && dash_overlay_cfg &&
+        int want_dash_overlay = (((!active && !want_v23_idle && !carlife_mirror) || want_native_overlay) && dash_overlay_cfg &&
                                  access("/tmp/dash_overlay_fused", F_OK) != 0);
         /* 全屏越野仪表在所有配置下的全覆盖判定：
          *   - 当 CarPlay+v23（未切原生叠框）或 无流+v23_idle 时，由运行中的 v23 GLES 引擎帧内 0ms 无缝切换；
@@ -759,7 +762,8 @@ int main(int argc, char **argv) {
                             want_offroad_standalone = 0;
                             offroad_from_native = 0;
                             if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
-                                rebind(back_seq); display_held = 0;
+                                if (!carlife_mirror) rebind(back_seq);
+                                display_held = 0;
                             }
                         } else {
                             logs("offroad renderer exited during cold start (1/2), retrying once");
@@ -768,7 +772,7 @@ int main(int argc, char **argv) {
                         offroad_fail_cnt = 0;
                     }
                     if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
-                        rebind(back_seq);
+                        if (!carlife_mirror) rebind(back_seq);
                         display_held = 0;
                     }
                     continue;
@@ -789,7 +793,7 @@ int main(int argc, char **argv) {
                                 if (was_native_ov && active && vwcn_user_native) {
                                     rebind(native_unoverlay_seq);
                                 } else {
-                                    rebind(back_seq);
+                                    if (!carlife_mirror) rebind(back_seq);
                                     display_held = 0;
                                 }
                             }
@@ -800,7 +804,7 @@ int main(int argc, char **argv) {
                         overlay_fail_cnt = 0;
                     }
                     if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
-                        rebind(back_seq);
+                        if (!carlife_mirror) rebind(back_seq);
                         display_held = 0;
                     }
                     continue;
@@ -813,15 +817,16 @@ int main(int argc, char **argv) {
                         int ffd = open("/tmp/v23_fallback_v22", O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         if (ffd >= 0) { const char *msg = "v23 rapid exit\n"; (void)write(ffd, msg, strlen(msg)); close(ffd); }
                         logs("LAYER-2 FUSE: v23 renderer exited abnormally -> auto fallback to v22 classic renderer");
-                        if (was_mode == CHILD_V23_IDLE && display_held) { rebind(back_seq); display_held = 0; }
+                        if (was_mode == CHILD_V23_IDLE && display_held) { if (!carlife_mirror) rebind(back_seq); display_held = 0; }
                     } else {
                         logs("v23 renderer exited during cold start (1/2), retrying once before v22 fallback");
                     }
                     continue;
                 }
-                /* 若无任何后续渲染需求且仪表仍停留在窗口 58，立即切回原车 [33] 防止空窗黑屏 */
+                /* 若无任何后续渲染需求且仪表仍停留在窗口 58，立即切回原车 [33] 防止空窗黑屏（CarLife 投仪表接管时让位不发 unhold） */
                 if (!active && !want_v23_idle && !want_dash_overlay && !want_offroad_standalone && display_held) {
-                    rebind(back_seq);
+                    if (!carlife_mirror) rebind(back_seq);
+                    else logs("yielded window 58 to CarLife cluster mirror");
                     display_held = 0;
                     continue;
                 }
@@ -894,7 +899,8 @@ int main(int argc, char **argv) {
                         logs("OFFROAD FUSE: offroad window ready timeout (15s x2) -> yielding back");
                         offroad_from_native = 0;
                         if (!active && !want_v23_idle && !want_dash_overlay && display_held) {
-                            rebind(back_seq); display_held = 0;
+                            if (!carlife_mirror) rebind(back_seq);
+                            display_held = 0;
                         }
                     } else {
                         logs("offroad window ready timeout (15s, 1/2), retrying once");
@@ -1160,20 +1166,28 @@ int main(int argc, char **argv) {
                     native_inactive = 0;
                 }
             }
-        } else if (child > 0 && (child_mode != CHILD_CARPLAY || ++inactive >= 6)) {   /* CarPlay ~3s 缓冲；待机/透明框关开关后立即优雅退回原车 33 */
+        } else if (child > 0 && (child_mode != CHILD_CARPLAY || ++inactive >= 6)) {   /* CarPlay ~3s 缓冲；待机/透明框关开关或 CarLife 投仪表接管后立即优雅释放窗口 58 */
             kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
             waitpid(child, NULL, 0);
             if (child_mode == CHILD_OFFROAD) unlink("/tmp/v23_offroad_shown");
             logm("renderer stopped", child); child = 0; child_mode = CHILD_NONE; v23_child = 0;
             new_stream = 1;
             usleep(500000);
-            rebind(back_seq);                 /* back to native map 33, same steps as the VIEW key */
+            if (!carlife_mirror) {
+                rebind(back_seq);                 /* back to native map 33, same steps as the VIEW key */
+                logm("rebind requested", 0);
+            } else {
+                logs("yielded window 58 to CarLife cluster mirror");
+            }
             display_held = 0;
-            logm("rebind requested", 0);
         } else if (child <= 0 && display_held) {
-            rebind(back_seq);
+            if (!carlife_mirror) {
+                rebind(back_seq);
+                logm("rebind requested (idle recover)", 0);
+            } else {
+                logs("yielded window 58 to CarLife cluster mirror (idle)");
+            }
             display_held = 0;
-            logm("rebind requested (idle recover)", 0);
         }
         udp_bridge_wait(udp_fd, 500);
     }

@@ -254,11 +254,19 @@ function renderUltraVinylMusic(ctx, bus, state) {
     return;
   }
 
-  // 过滤音乐前奏无意义占位词条（作词：/ 作曲：/）并兼容各主流音乐 App
-  var trackKey = rawArtist + "|" + rawAlbum + "|" + Math.round(durMs / 1000);
-  if (state.musicTrackKey !== trackKey) {
-    state.musicTrackKey = trackKey;
+  // 过滤音乐前奏无意义占位词条（作词：/ 作曲：/），兼容 ±3s 时长抖动与滚动歌词副行「歌名 — 歌手」
+  var durSec = durMs > 0 ? Math.round(durMs / 1000) : 0;
+  var baseKey = rawArtist + "|" + rawAlbum;
+  var sameTrack = (state.musicBaseKey === baseKey) &&
+    (durSec === 0 || state.musicDurSec === 0 || Math.abs(durSec - state.musicDurSec) <= 3);
+  if (!sameTrack) {
+    state.musicBaseKey = baseKey;
+    state.musicDurSec = durSec;
+    state.musicSongName = "";
     state.musicLastGoodTitle = "";
+    state.musicLyricMode = false;
+  } else if (durSec > 0 && state.musicDurSec === 0) {
+    state.musicDurSec = durSec;
   }
 
   var priStr = rawTitle;
@@ -266,6 +274,8 @@ function renderUltraVinylMusic(ctx, bus, state) {
   if (isJunkLyric(priStr)) {
     if (state.musicLastGoodTitle) {
       priStr = state.musicLastGoodTitle;
+    } else if (state.musicSongName) {
+      priStr = state.musicSongName;
     } else if (rawArtist) {
       var dotIdx = rawArtist.indexOf(" · ");
       if (dotIdx > 0) {
@@ -285,10 +295,21 @@ function renderUltraVinylMusic(ctx, bus, state) {
       priStr = rawApp || "正在播放";
     }
   } else {
+    if (!state.musicSongName) {
+      state.musicSongName = priStr;
+    } else if (priStr !== state.musicSongName) {
+      state.musicLyricMode = true;
+    }
     state.musicLastGoodTitle = priStr;
   }
 
-  if (rawAlbum && secStr && secStr.indexOf("·") < 0 && rawAlbum !== priStr && secStr.indexOf(rawAlbum) < 0) {
+  if (state.musicLyricMode && state.musicSongName && priStr !== state.musicSongName) {
+    if (rawArtist && state.musicSongName.indexOf(rawArtist) < 0) {
+      secStr = state.musicSongName + " — " + rawArtist;
+    } else {
+      secStr = state.musicSongName;
+    }
+  } else if (rawAlbum && secStr && secStr.indexOf("·") < 0 && rawAlbum !== priStr && secStr.indexOf(rawAlbum) < 0) {
     secStr = secStr + " · " + rawAlbum;
   } else if (!secStr && rawAlbum && rawAlbum !== priStr) {
     secStr = rawAlbum;

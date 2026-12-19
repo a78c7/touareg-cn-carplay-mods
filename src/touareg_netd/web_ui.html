@@ -62,6 +62,11 @@ body.dark .c-alert{background:rgba(239,68,68,.18);border-color:rgba(248,113,113,
 .c-stat .k{font-size:11px;color:var(--mut)}.c-stat .v{font-size:15px;font-weight:750;margin-top:2px;color:var(--tx);font-variant-numeric:tabular-nums}.c-stat .s{font-size:11px;color:var(--mut);margin-top:2px;line-height:1.25;display:none}
 .c-stat.warn{border-color:#f59e0b;background:#fefce8}.c-stat.warn .v{color:var(--warn)}
 body.dark .c-stat.warn{background:rgba(245,158,11,.15)}
+.c-stat.err{border-color:#ef4444;background:#fef2f2}.c-stat.err .v{color:var(--err)}
+body.dark .c-stat.err{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.5)}
+.m-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.m-cfg{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:9px;padding:8px 10px;border-radius:10px;background:var(--card2);border:1px solid var(--bd);font-size:12px;color:var(--mut)}
+.m-cfg input{width:76px;padding:5px 7px;font-size:12.5px}
 .c-res{margin-top:8px;padding:8px 11px;border-radius:10px;background:var(--card2);border:1px solid var(--bd);font-size:12.5px;color:var(--mut)}
 .c-res.ok{background:#ecfdf3;border-color:#bbf7d0;color:var(--ok)}
 body.dark .c-res.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35)}
@@ -76,12 +81,17 @@ body.dark .c-res.err{background:rgba(248,113,113,.15);border-color:rgba(248,113,
 .c-g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .c-g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .c-g4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.c-g5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 .c-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:48px;padding:8px 6px;border-radius:11px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);font-size:13px;font-weight:650;cursor:pointer;text-align:center}
+.c-btn.sm{min-height:40px;padding:6px 4px;font-size:12.5px}
 .c-btn small{font-size:11px;color:var(--mut);font-weight:500}
 .c-btn.on{background:var(--sub-bg);border-color:var(--acc);color:var(--acc)}
 .c-btn.on small{color:var(--acc)}
 .c-btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
 .c-btn.pri small{color:rgba(255,255,255,.85)}
+.msg-box{margin-top:10px;padding-top:10px;border-top:1px solid var(--bd)}
+.msg-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:13px;font-weight:700;color:var(--tx)}
+.msg-row{margin-top:7px}
 .hide{display:none!important}
 .amb-dots{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
 .amb-dot{width:34px;height:34px;border-radius:50%;border:2px solid var(--bd);cursor:pointer;padding:0}
@@ -285,7 +295,34 @@ body.dark{color-scheme:dark}
         </div>
         <div id="carOut" class="c-res">就绪：点击下方按钮即可控车（支持行车中副驾便捷操作）</div>
       </div>
+    </div>
 
+    <div class="card" id="maintCard">
+      <h2>
+        <span>我保养了 · 保养倒计时</span>
+        <span class="badge" id="mBadge">复用原车累计</span>
+      </h2>
+      <div class="m-grid">
+        <div class="c-stat" id="mHrBox"><div class="k">驾驶小时倒计时</div><div class="v" id="mHrVal">--</div><div class="s" id="mHrSub" style="display:block">等待原车累计时长</div></div>
+        <div class="c-stat" id="mKmBox"><div class="k">保养里程倒计时</div><div class="v" id="mKmVal">--</div><div class="s" id="mKmSub" style="display:block">等待原车累计里程</div></div>
+      </div>
+      <div id="mBc2Sub" class="sub" style="margin:7px 0 0">直接复用原车行车电脑「累计（BC2）」数据，无后台计时、车机 0 存盘。</div>
+      <div id="maintCfgRow" class="m-cfg hide">
+        <span>目标</span>
+        <input type="number" id="mCfgHr" min="10" max="2000" step="10" value="200"><span>小时</span>
+        <input type="number" id="mCfgKm" min="500" max="50000" step="500" value="10000"><span>km</span>
+        <button type="button" class="btn sm pri" onclick="saveMaintCfg()">保存</button>
+        <button type="button" class="btn sm" onclick="resetMaintCfg()">默认</button>
+        <span style="flex-basis:100%;font-size:11px">仅存在本机浏览器，不写车机配置。</span>
+      </div>
+      <div class="actions" style="margin-top:9px">
+        <button type="button" class="btn sm pri write-act" id="btnResetBc2" onclick="confirmResetBc2()">我保养了（清零原车累计）</button>
+        <button type="button" class="btn sm" id="btnMaintCfg" onclick="toggleMaintCfg()">调周期</button>
+      </div>
+      <div id="mBc2Msg" class="sub" style="margin:6px 0 0;display:none"></div>
+    </div>
+
+    <div id="carOnlineRest">
       <div class="card">
         <h2><span>空调与座椅</span><span id="carAcCur" class="sub" style="margin:0"></span></h2>
         <div class="t-row">
@@ -301,8 +338,31 @@ body.dark{color-scheme:dark}
           <button type="button" class="c-btn hide" id="btnSwh" onclick="carCycSeat('swh',CAR.swhLevel)">方向盘加热<small id="sSwh">关</small></button>
           <button type="button" class="c-btn hide" id="btnDVent" onclick="carCycSeat('drv_seat_vent',CAR.drvSeatVent)">主驾通风<small id="sDVent">关</small></button>
           <button type="button" class="c-btn hide" id="btnPVent" onclick="carCycSeat('psg_seat_vent',CAR.psgSeatVent)">副驾通风<small id="sPVent">关</small></button>
-          <button type="button" class="c-btn hide" id="btnDMsg" onclick="carExt('drv_massage',CAR.drvMassageOn?'0':'2')">主驾按摩<small id="sDMsg">关</small></button>
-          <button type="button" class="c-btn hide" id="btnPMsg" onclick="carExt('psg_massage',CAR.psgMassageOn?'0':'2')">副驾按摩<small id="sPMsg">关</small></button>
+          <button type="button" class="c-btn hide" id="btnDMsg" onclick="carToggleMassage('drv')">主驾按摩<small id="sDMsg">关</small></button>
+          <button type="button" class="c-btn hide" id="btnPMsg" onclick="carToggleMassage('psg')">副驾按摩<small id="sPMsg">关</small></button>
+        </div>
+        <div class="msg-box hide" id="secMassage">
+          <div class="msg-hd">
+            <span>座椅按摩 · 5 模式 × 3 档力度</span>
+            <span id="msgCur" class="sub" style="margin:0">已关闭</span>
+          </div>
+          <div class="c-g2 hide" id="msgZoneBar" style="margin-bottom:8px">
+            <button type="button" class="c-btn sm on" id="btnMsgZoneDrv" onclick="setMsgZone('drv')">主驾座椅<small id="sMsgZoneDrv">关</small></button>
+            <button type="button" class="c-btn sm" id="btnMsgZonePsg" onclick="setMsgZone('psg')">副驾座椅<small id="sMsgZonePsg">关</small></button>
+          </div>
+          <div class="c-g5" id="msgProgBar">
+            <button type="button" class="c-btn sm" data-mp="1" onclick="carSetMassageProg(1)">波浪</button>
+            <button type="button" class="c-btn sm" data-mp="2" onclick="carSetMassageProg(2)">敲击</button>
+            <button type="button" class="c-btn sm" data-mp="3" onclick="carSetMassageProg(3)">舒展</button>
+            <button type="button" class="c-btn sm" data-mp="4" onclick="carSetMassageProg(4)">腰部</button>
+            <button type="button" class="c-btn sm" data-mp="5" onclick="carSetMassageProg(5)">肩部</button>
+          </div>
+          <div class="c-g4 msg-row" id="msgIntenBar">
+            <button type="button" class="c-btn sm" data-mi="1" onclick="carSetMassageInten(1)">1 档</button>
+            <button type="button" class="c-btn sm" data-mi="2" onclick="carSetMassageInten(2)">2 档</button>
+            <button type="button" class="c-btn sm" data-mi="3" onclick="carSetMassageInten(3)">3 档</button>
+            <button type="button" class="c-btn sm" id="btnMsgOff" onclick="carStopMassage()">关闭</button>
+          </div>
         </div>
       </div>
 
@@ -371,7 +431,7 @@ body.dark{color-scheme:dark}
         </button>
         <button type="button" class="sc-btn" onclick="downloadWithPin('/api/car/shortcut/snapshot','途锐下车查车快照.shortcut',this)">
           <b>3. 途锐下车查车快照</b>
-          <span>绑「断开 CarPlay」自动化，熄火自动存油量/胎压并强提醒忘关窗/天窗/后备箱</span>
+          <span>推荐挂 P 挡停稳、熄火断联前手动点一下或喊「查车况」，一键存油量/胎压/停车位置并提醒忘关门窗后备箱（熄火断开 CarPlay 瞬间手机会同时断开车机局域网，绑自动化可能来不及抓包）</span>
         </button>
         <div class="sub" style="margin-top:8px">点击下载后，在 Safari 地址栏蓝箭头点文件名 →「添加快捷指令」即可。老车友已装的「途锐全车AI控车」与既有 <code>:6001</code> 入口依然完全兼容。</div>
       </details>
@@ -620,12 +680,27 @@ body.dark{color-scheme:dark}
 
     <div id="ctrlToggles" class="card">
       <h2>仪表显示</h2>
-      <div class="sub">上下键默认切皮肤，可在电脑「改装设置」里改成缩放。双击 OK 切换原车地图。自动越野页双击 OK 退出，原车地图用上下键缩放。</div>
+      <div class="sub">上下键默认切皮肤，可在下方改为缩放 CarPlay 地图。双击 OK 切换原车地图。自动越野页双击 OK 退出，原车地图用上下键缩放。</div>
+      <div class="row cl-only" id="row_keys_zoom"><label>方向盘上下键改为缩放 CarPlay 地图<span class="sub">仅 CarPlay 实况投屏态生效（关闭时上下键直接切皮肤；切皮肤仍可在待机页或仪表页点选）</span></label><input type="checkbox" id="tg_keys_zoom" class="write-act" onchange="doToggle('keys_zoom',this.checked)"></div>
+      <div class="row cl-only" id="row_hide_offroad"><label>手动切皮肤时跳过越野仪表<span class="sub">上下键轮切皮肤时跳过内置越野仪表（驾驶模式切越野/雪地仍可自动弹出）</span></label><input type="checkbox" id="tg_hide_offroad" class="write-act" onchange="doToggle('hide_offroad',this.checked)"></div>
       <div class="row cl-only" id="row_offroad_auto"><label>越野模式自动展开越野仪表<span class="sub" id="offroadHint">切到越野、雪地或沙地模式时自动展开。</span></label><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" class="btn sm write-act" id="btnOffroadPreview" onclick="toggleOffroadPreview()">预览</button><input type="checkbox" id="tg_offroad_auto" class="write-act" onchange="doToggle('offroad_auto',this.checked)"></div></div>
       <div class="row cl-only"><label>v23 皮肤引擎<span class="sub">使用内置越野仪表和自定义皮肤。</span></label><input type="checkbox" id="tg_v23_mode" class="write-act" onchange="doToggle('v23_mode',this.checked)"></div>
       <div class="row cl-only" id="row_v23_idle"><label>无地图流 / 断联待机皮肤<span class="sub" id="v23IdleHint">未连 CarPlay 时显示待机皮肤；开启自动联动启用 v23 皮肤引擎</span></label><input type="checkbox" id="tg_v23_idle" class="write-act" onchange="doToggle('v23_idle',this.checked)"></div>
       <div class="row cl-only" id="row_dash_overlay"><label>原车地图透明叠加信息框<span class="sub" id="dashOverlayHint">未连 CarPlay 时在原车仪表地图上透明浮显左右信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常）</span></label><input type="checkbox" id="tg_dash_overlay" class="write-act" onchange="doToggle('dash_overlay',this.checked)"></div>
       <div class="row cl-only" id="row_dash_overlay_native"><label>连 CarPlay 双击切原车也叠信息框<span class="sub" id="dashOverlayNativeHint">连 CarPlay 时双击 OK 切原车地图也透明叠加左右信息框（默认关闭，开启自动联动启用上方透明信息框；<b>开启后双击切换会有约 1.5～2 秒延迟</b>）</span></label><input type="checkbox" id="tg_dash_overlay_native" class="write-act" onchange="doToggle('dash_overlay_native',this.checked)"></div>
+    </div>
+
+    <div id="ctrlCarLife" class="card" style="display:none">
+      <h2><span>有线 CarLife 仪表投屏</span><span class="badge" id="clifeBadge">20 fps</span></h2>
+      <div class="row" id="row_carlife_mirror"><label>开启有线 CarLife 仪表投屏<span class="sub" id="carlifeMirrorHint">默认关闭；依赖 <code>VWClusterNav_v6.jar</code>，开启后两侧自动使用原厂仪表信息（不可叠加自定义透明信息框，断连后自动恢复）；帧率稳守 20 fps 最跟手。</span></label><input type="checkbox" id="tg_carlife_mirror" class="write-act" onchange="doToggle('carlife_mirror',this.checked)"></div>
+      <div class="row" id="row_carlife_crop"><label>投屏窗口尺寸<span class="sub">居中黄金框（300,154 · 1320×485）为实车默认推荐，零裁切对齐原厂两侧仪表</span></label><select id="carlife_crop" class="write-act" style="max-width:210px" onchange="saveCarLifeCrop(this.value)">
+        <option value="center">居中黄金框（推荐）</option>
+        <option value="center_fit">原比例居中框</option>
+        <option value="center_nodock">居中去 Dock</option>
+        <option value="center_wide">居中去 Dock 加宽</option>
+        <option value="wide">全宽去 Dock 铺满</option>
+        <option value="full">全宽含 Dock 铺满</option>
+      </select></div>
     </div>
 
     <div id="ctrlPersonal" class="card">
@@ -745,6 +820,9 @@ const ITEMS=[
 ];
 const IMAP={};ITEMS.forEach(x=>IMAP[x[0]]=x);
 const DM_NAME={eco:'经济',comfort:'舒适',normal:'标准',sport:'运动',offroad:'越野',snow:'雪地',individual:'个性'};
+const MSG_PROGS=['','波浪','敲击','舒展','腰部','肩部'];
+const MSG_ST={drv:{on:false,prog:1,inten:2},psg:{on:false,prog:1,inten:2}};
+let msgZone='drv';
 let S=null,CAR={},carLoaded=false,carTabAutoSwitched=false,L=[],R=[],lOn=true,rOn=false,curSide='l',PIN=localStorage.getItem('mh2p_pin')||'',busy=false,curAcc='#22d3ee',lvTimer=null,lvDemo=false,lvDemoT=0;
 
 function $(id){return document.getElementById(id);}
@@ -800,10 +878,79 @@ function showCarRes(msg,ok){
   e.textContent=msg;
   e.className='c-res'+(ok===false?' err':(ok===true?' ok':''));
 }
+function fmtMsgBrief(st){
+  if(!st||!st.on)return '关';
+  const pn=MSG_PROGS[st.prog]||'波浪';
+  const iv=(st.inten>=1&&st.inten<=3)?st.inten:2;
+  return pn+' '+iv+'档';
+}
+function renderMassageUi(){
+  const hasD=!!CAR.hasDrvMassage,hasP=!!CAR.hasPsgMassage;
+  vis('secMassage',hasD||hasP);
+  if(!hasD&&!hasP)return;
+  if(msgZone==='drv'&&!hasD&&hasP)msgZone='psg';
+  if(msgZone==='psg'&&!hasP&&hasD)msgZone='drv';
+  vis('msgZoneBar',hasD&&hasP);
+  onCls('btnMsgZoneDrv',msgZone==='drv');
+  onCls('btnMsgZonePsg',msgZone==='psg');
+  setTxt('sMsgZoneDrv',fmtMsgBrief(MSG_ST.drv));
+  setTxt('sMsgZonePsg',fmtMsgBrief(MSG_ST.psg));
+  setTxt('sDMsg',fmtMsgBrief(MSG_ST.drv));onCls('btnDMsg',MSG_ST.drv.on);
+  setTxt('sPMsg',fmtMsgBrief(MSG_ST.psg));onCls('btnPMsg',MSG_ST.psg.on);
+  const st=MSG_ST[msgZone];
+  const who=msgZone==='psg'?'副驾':'主驾';
+  setTxt('msgCur',st.on?(who+'：'+(MSG_PROGS[st.prog]||'波浪')+' · '+st.inten+'档'):(who+'：已关闭'));
+  document.querySelectorAll('#msgProgBar button').forEach(b=>{
+    const p=parseInt(b.getAttribute('data-mp'),10);
+    b.classList.toggle('on',st.on&&st.prog===p);
+  });
+  document.querySelectorAll('#msgIntenBar button[data-mi]').forEach(b=>{
+    const iv=parseInt(b.getAttribute('data-mi'),10);
+    b.classList.toggle('on',st.on&&st.inten===iv);
+  });
+  onCls('btnMsgOff',!st.on);
+}
+function setMsgZone(z){msgZone=(z==='psg')?'psg':'drv';renderMassageUi();}
+function carToggleMassage(z){
+  msgZone=(z==='psg')?'psg':'drv';
+  const st=MSG_ST[msgZone];
+  const key=msgZone==='psg'?'psg_massage':'drv_massage';
+  if(st.on){
+    st.on=false;
+    renderMassageUi();
+    carExt(key,'0');
+  }else{
+    const p=(st.prog>=1&&st.prog<=5)?st.prog:1;
+    const iv=(st.inten>=1&&st.inten<=3)?st.inten:2;
+    st.on=true;st.prog=p;st.inten=iv;
+    renderMassageUi();
+    carExt(key,p+','+iv);
+  }
+}
+function carSetMassageProg(p){
+  const st=MSG_ST[msgZone];
+  const iv=(st.inten>=1&&st.inten<=3)?st.inten:2;
+  st.on=true;st.prog=p;st.inten=iv;
+  renderMassageUi();
+  carExt(msgZone==='psg'?'psg_massage':'drv_massage',p+','+iv);
+}
+function carSetMassageInten(iv){
+  const st=MSG_ST[msgZone];
+  const p=(st.prog>=1&&st.prog<=5)?st.prog:1;
+  st.on=true;st.prog=p;st.inten=iv;
+  renderMassageUi();
+  carExt(msgZone==='psg'?'psg_massage':'drv_massage',p+','+iv);
+}
+function carStopMassage(){
+  MSG_ST[msgZone].on=false;
+  renderMassageUi();
+  carExt(msgZone==='psg'?'psg_massage':'drv_massage','0');
+}
 function renderCarUi(caps,snap){
   CAR=caps||{};
   vis('carOfflineBox',false);
   vis('carOnlineBox',true);
+  vis('carOnlineRest',true);
   vis('btnDmNext',CAR.hasDriveMode!==false);vis('dmBar',CAR.hasDriveMode!==false);
   setTxt('dmCur',CAR.driveMode?('当前：'+(DM_NAME[CAR.driveMode]||CAR.driveMode)):'');
   document.querySelectorAll('#dmBar button').forEach(b=>{
@@ -831,8 +978,28 @@ function renderCarUi(caps,snap){
   setTxt('sSwh',CAR.swhLevel?(CAR.swhLevel+'档'):'关');onCls('btnSwh',CAR.swhLevel>0);
   setTxt('sDVent',CAR.drvSeatVent?(CAR.drvSeatVent+'档'):'关');onCls('btnDVent',CAR.drvSeatVent>0);
   setTxt('sPVent',CAR.psgSeatVent?(CAR.psgSeatVent+'档'):'关');onCls('btnPVent',CAR.psgSeatVent>0);
-  setTxt('sDMsg',CAR.drvMassageOn?'已开':'关');onCls('btnDMsg',CAR.drvMassageOn);
-  setTxt('sPMsg',CAR.psgMassageOn?'已开':'关');onCls('btnPMsg',CAR.psgMassageOn);
+  MSG_ST.drv.on=!!CAR.drvMassageOn;
+  MSG_ST.psg.on=!!CAR.psgMassageOn;
+  if(CAR.drvMassageProgram>=1&&CAR.drvMassageProgram<=5)MSG_ST.drv.prog=CAR.drvMassageProgram;
+  if(CAR.drvMassageIntensity>=1&&CAR.drvMassageIntensity<=3)MSG_ST.drv.inten=CAR.drvMassageIntensity;
+  if(CAR.psgMassageProgram>=1&&CAR.psgMassageProgram<=5)MSG_ST.psg.prog=CAR.psgMassageProgram;
+  if(CAR.psgMassageIntensity>=1&&CAR.psgMassageIntensity<=3)MSG_ST.psg.inten=CAR.psgMassageIntensity;
+  if(snap&&typeof snap==='object'){
+    const mg=snap.massage||{};
+    if(snap.drvMassageOn!==undefined)MSG_ST.drv.on=!!snap.drvMassageOn;
+    else if(mg.drvOn!==undefined)MSG_ST.drv.on=!!mg.drvOn;
+    if(snap.psgMassageOn!==undefined)MSG_ST.psg.on=!!snap.psgMassageOn;
+    else if(mg.psgOn!==undefined)MSG_ST.psg.on=!!mg.psgOn;
+    const dp=Number(snap.drvMassageProgram!==undefined?snap.drvMassageProgram:mg.drvProgram);
+    const di=Number(snap.drvMassageIntensity!==undefined?snap.drvMassageIntensity:mg.drvIntensity);
+    const pp=Number(snap.psgMassageProgram!==undefined?snap.psgMassageProgram:mg.psgProgram);
+    const pi=Number(snap.psgMassageIntensity!==undefined?snap.psgMassageIntensity:mg.psgIntensity);
+    if(dp>=1&&dp<=5)MSG_ST.drv.prog=dp;
+    if(di>=1&&di<=3)MSG_ST.drv.inten=di;
+    if(pp>=1&&pp<=5)MSG_ST.psg.prog=pp;
+    if(pi>=1&&pi<=3)MSG_ST.psg.inten=pi;
+  }
+  renderMassageUi();
   vis('secAmb',!!CAR.hasAmbient);onCls('btnAmbOn',CAR.ambientOn);
   setTxt('ambCur',CAR.ambientOn?('已开 · '+(CAR.ambientBrightness||0)+'%'):'已关');
   vis('btnSusp',!!CAR.hasAirSuspension);onCls('btnSusp',CAR.suspensionLiftOn);setTxt('sSusp',CAR.suspensionLiftOn?'最高举升中':'标准高度');
@@ -899,6 +1066,7 @@ function expireCar(){
   clearTimeout(carExpiry);
   renderSnapshot(null);
   vis('carOnlineBox',false);
+  vis('carOnlineRest',false);
   vis('carOfflineBox',true);
   setTxt('carOfflineMsg','未收到最新车况，请重新检测。');
 }
@@ -1204,6 +1372,117 @@ function updateHeaderStatus(j){
     updateV23IdleHint(!!j.toggles.v23_mode,!!j.toggles.v23_idle,!!j.toggles.dash_overlay,!!j.toggles.dash_overlay_native);
     updateV23NetStatus();
   }
+  renderMaintCard(j);
+}
+
+/* ==================== 我保养了（复用原车累计 BC2，零后台、零车机存盘） ==================== */
+function getMaintCfg(){
+  let hr=200,km=10000;
+  try{
+    const sh=Number(localStorage.getItem('touareg_maint_hr'));
+    const sk=Number(localStorage.getItem('touareg_maint_km'));
+    if(Number.isFinite(sh)&&sh>=10&&sh<=2000)hr=Math.round(sh);
+    if(Number.isFinite(sk)&&sk>=500&&sk<=50000)km=Math.round(sk);
+  }catch(_){}
+  return {hr,km};
+}
+function toggleMaintCfg(){
+  const row=$('maintCfgRow');
+  if(!row)return;
+  const open=row.classList.contains('hide');
+  if(open){
+    const c=getMaintCfg();
+    if($('mCfgHr'))$('mCfgHr').value=c.hr;
+    if($('mCfgKm'))$('mCfgKm').value=c.km;
+  }
+  row.classList.toggle('hide',!open);
+}
+function saveMaintCfg(){
+  const hr=Math.max(10,Math.min(2000,Math.round(Number(($('mCfgHr')||{}).value)||200)));
+  const km=Math.max(500,Math.min(50000,Math.round(Number(($('mCfgKm')||{}).value)||10000)));
+  try{localStorage.setItem('touareg_maint_hr',String(hr));localStorage.setItem('touareg_maint_km',String(km));}catch(_){}
+  if($('mCfgHr'))$('mCfgHr').value=hr;
+  if($('mCfgKm'))$('mCfgKm').value=km;
+  vis('maintCfgRow',false);
+  if(S)renderMaintCard(S);
+  toast('保养周期已更新（'+hr+' 小时 / '+km+' km，仅存本机浏览器）');
+}
+function resetMaintCfg(){
+  try{localStorage.removeItem('touareg_maint_hr');localStorage.removeItem('touareg_maint_km');}catch(_){}
+  if($('mCfgHr'))$('mCfgHr').value=200;
+  if($('mCfgKm'))$('mCfgKm').value=10000;
+  vis('maintCfgRow',false);
+  if(S)renderMaintCard(S);
+  toast('已恢复默认周期（200 小时 / 10000 km）');
+}
+function renderMaintCard(j){
+  const card=$('maintCard');
+  if(!card)return;
+  const bc2=j&&j.bc2?j.bc2:null;
+  const hasMin=!!(bc2&&Number.isFinite(bc2.min)&&bc2.min>=0);
+  const hasDist=!!(bc2&&Number.isFinite(bc2.dist)&&bc2.dist>=0);
+  const hideCard=!!(j&&j.has_cluster_mod===0&&!hasMin&&!hasDist);
+  if(card.classList)card.classList.toggle('hide',hideCard);
+  if(hideCard)return;
+  const cfg=getMaintCfg();
+  let hrSt='ok',kmSt='ok';
+  if(hasMin){
+    const usedH=bc2.min/60.0,remH=cfg.hr-usedH;
+    if(remH<=0)hrSt='err';
+    else if(remH<=cfg.hr*0.15)hrSt='warn';
+    setTxt('mHrVal',remH>=0?('剩 '+remH.toFixed(1)+' h'):('已超 '+(-remH).toFixed(1)+' h'));
+    setTxt('mHrSub','已开 '+usedH.toFixed(1)+' / '+cfg.hr+' h');
+  }else{
+    hrSt='none';
+    setTxt('mHrVal','--');
+    setTxt('mHrSub','等待原车累计时长（目标 '+cfg.hr+' h）');
+  }
+  if(hasDist){
+    const usedK=bc2.dist,remK=cfg.km-usedK;
+    if(remK<=0)kmSt='err';
+    else if(remK<=cfg.km*0.15)kmSt='warn';
+    setTxt('mKmVal',remK>=0?('剩 '+Math.round(remK)+' km'):('已超 '+Math.round(-remK)+' km'));
+    setTxt('mKmSub','已跑 '+Math.round(usedK)+' / '+cfg.km+' km');
+  }else{
+    kmSt='none';
+    setTxt('mKmVal','--');
+    setTxt('mKmSub','等待原车累计里程（目标 '+cfg.km+' km）');
+  }
+  const hb=$('mHrBox'),kb=$('mKmBox');
+  if(hb&&hb.classList){hb.classList.toggle('warn',hrSt==='warn');hb.classList.toggle('err',hrSt==='err');}
+  if(kb&&kb.classList){kb.classList.toggle('warn',kmSt==='warn');kb.classList.toggle('err',kmSt==='err');}
+  const bg=$('mBadge');
+  if(bg){
+    if(hrSt==='err'||kmSt==='err'){bg.textContent='已到期建议保养';bg.className='badge err';}
+    else if(hrSt==='warn'||kmSt==='warn'){bg.textContent='临近保养';bg.className='badge warn';}
+    else if(hasMin||hasDist){bg.textContent='复用原车累计';bg.className='badge ok';}
+    else{bg.textContent='等待累计数据';bg.className='badge';}
+  }
+  const parts=[];
+  if(bc2&&Number.isFinite(bc2.spd)&&bc2.spd>=0)parts.push('均速 '+bc2.spd.toFixed(1)+' km/h');
+  if(bc2&&Number.isFinite(bc2.cons)&&bc2.cons>=0)parts.push('均油 '+bc2.cons.toFixed(1)+(bc2.cu===1?' km/L':' L/100km'));
+  setTxt('mBc2Sub',parts.length?('原车累计：'+parts.join(' · ')+'（仅本机计算，车机 0 存盘）'):'直接复用原车行车电脑「累计（BC2）」数据，无后台计时、车机 0 存盘。');
+}
+async function confirmResetBc2(){
+  if(busy||otaCheckBusy)return;
+  const cfg=getMaintCfg();
+  const ok=confirm('确认已完成保养，并向原车发送清零「累计（BC2）」指令？\n\n将清零原车行车电脑「累计」中的里程、驾驶时间、均速与平均油耗，并重新开始 '+cfg.hr+' 小时 / '+cfg.km+' km 保养倒计时。（仅驻车可用）');
+  if(!ok)return;
+  busy=true;if(S)updateHeaderStatus(S);
+  const msgEl=$('mBc2Msg');
+  try{
+    const j=await postForm('/api/action',{act:'reset_bc2',confirm:'1'});
+    const m=j.msg||'已发送原车累计（BC2）清零指令';
+    if(msgEl){msgEl.style.display='block';msgEl.style.color='var(--ok)';msgEl.textContent=m;}
+    toast(m);
+    setTimeout(()=>loadStatus(),800);
+  }catch(e){
+    const em='清零失败：'+e.message;
+    if(msgEl){msgEl.style.display='block';msgEl.style.color='var(--err)';msgEl.textContent=em;}
+    toast(em);
+  }finally{
+    busy=false;if(S)updateHeaderStatus(S);
+  }
 }
 
 async function postForm(url,obj,extraHeaders){
@@ -1288,6 +1567,8 @@ async function loadStatus(){
     $('tg_dash_overlay').checked=!!tg.dash_overlay;
     $('tg_dash_overlay_native').checked=!!tg.dash_overlay_native;
     $('tg_offroad_auto').checked=!!tg.offroad_auto;
+    $('tg_keys_zoom').checked=!!tg.keys_zoom;
+    $('tg_hide_offroad').checked=!!tg.hide_offroad;
     updateV23IdleHint(!!tg.v23_mode,!!tg.v23_idle,!!tg.dash_overlay,!!tg.dash_overlay_native);
     updateOffroadUi(S);
     $('tg_no_online_main_user').checked=!!tg.no_online_main_user;
@@ -1297,6 +1578,7 @@ async function loadStatus(){
     $('pfOnlineHint').textContent=S.has_popup_filter===0
       ?'未安装仪表/弹窗屏蔽模块，请先通过 U 盘「改装设置」安装'
       :'连手机热点通外网时自动拦截众行家主用户提示框（勾上约 5 秒生效）';
+    updateCarLifeUi(S);
     updateV23NetStatus();
     renderFileList('driveList',S.drive_logs,'drive','暂无 U 盘行车记录 CSV');
     renderFileList('logList',S.sys_logs,'log','暂无日志');
@@ -1356,6 +1638,28 @@ function updateOffroadUi(j){
 }
 function toggleOffroadPreview(){const prevOn=!!(S&&S.v23&&S.v23.offroad_preview);doAct(prevOn?'offroad_preview_off':'offroad_preview_on');}
 
+function updateCarLifeUi(j){
+  const blk=$('ctrlCarLife');if(!blk)return;
+  const has=!!(j&&j.has_carlife_mod);
+  blk.style.display=has?'block':'none';
+  if(!has)return;
+  const cl=(j&&j.carlife)||{};
+  if($('tg_carlife_mirror'))$('tg_carlife_mirror').checked=!!cl.mirror_on;
+  if($('carlife_crop'))$('carlife_crop').value=cl.mirror_crop||'center';
+  const bg=$('clifeBadge');
+  if(bg){
+    if(cl.mirror_fused){bg.textContent='已熔断保护';bg.className='badge warn';}
+    else if(cl.mirror_active){bg.textContent='投屏活跃 · 20 fps';bg.className='badge ok';}
+    else{bg.textContent='20 fps';bg.className='badge';}
+  }
+}
+async function saveCarLifeCrop(val){
+  try{
+    const j=await postForm('/api/carlife',{mirror_crop:val});
+    if(S&&S.carlife)S.carlife.mirror_crop=val;
+    toast(j.msg||'已更新 CarLife 投屏尺寸');
+  }catch(e){toast('保存失败: '+e.message);if(S)updateCarLifeUi(S);}
+}
 function updateV23NetStatus(){
   const el=$('v23NetStatus');if(!S)return;
   const tg=S.toggles||{},v23s=S.v23||{},sm=S.safe_mode||{};

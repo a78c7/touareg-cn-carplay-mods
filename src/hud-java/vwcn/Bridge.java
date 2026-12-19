@@ -13,10 +13,14 @@ import generated.de.vw.mib.asl.internal.ListManager;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileWriter;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
 import java.util.StringTokenizer;
 
 public final class Bridge implements Runnable {
     private static final String STATE = "/tmp/cluster_cp.state";
+    private static final String OEM_NAV_FLAG = "/tmp/vwcn_oem_nav";
     private static final String OFF_FLAG = "/tmp/vwcn_off";
     private static final String[] USB_OFF = new String[] {
         "/fs/usb0_0/vwcn_off", "/fs/usb1_0/vwcn_off", "/fs/sda0/vwcn_off", "/fs/sdb0/vwcn_off" };
@@ -101,6 +105,17 @@ public final class Bridge implements Runnable {
     private boolean cachedUsbOff = false;
     private static final int MAX_LANES = 8;
 
+    // 原厂自带车机导航活跃态监测（纯反射挂接 ASLNavigationServicesListener，回调零文件 I/O）
+    private static volatile boolean oemNavActive = false;
+    private Object oemNavSvc = null;
+    private Method oemNavIsActiveMethod = null;
+    private boolean oemNavHookTried = false;
+    private int oemNavHookAttempts = 0;
+    private long lastOemNavHookMs = 0L;
+    private long lastOemNavPollMs = 0L;
+    private int lastOemNavWritten = -1;
+    private boolean extNavYieldLogged = false;
+
     static synchronized void startThread() {
         if (thread != null && thread.isAlive()) {
             return;
@@ -160,10 +175,127 @@ public final class Bridge implements Runnable {
             if (active) {
                 deactivate("thread stop");
             }
+            writeOemNavFlag(false);
         } catch (Throwable t) {
         }
         resetWatch();
         Log.log("thread stopped");
+    }
+
+    /** 懒挂接原厂 ASLNavigationServices，监测车机自带导航引导状态（绝不依赖易被自写污染的 DP 732）。 */
+    private void pollOemNavWatch() {
+        long now = MonoTick.nowMs();
+        if (!oemNavHookTried && (lastOemNavHookMs == 0L || (now - lastOemNavHookMs) >= 5000L)) {
+            lastOemNavHookMs = now;
+            oemNavHookAttempts++;
+            try {
+                Class facCls = Class.forName("de.vw.mib.asl.api.navigation.ASLNavigationFactory");
+                Class apiIface = Class.forName("de.vw.mib.asl.api.navigation.ASLNavigationAPI");
+                Class lsnIface = Class.forName("de.vw.mib.asl.api.navigation.ASLNavigationServicesListener");
+                Class svcIface = Class.forName("de.vw.mib.asl.api.navigation.ASLNavigationServices");
+                Object navApi = facCls.getMethod("getNavigationApi", new Class[0]).invoke(null, new Object[0]);
+                if (navApi != null) {
+                    Object lsnProxy = Reflect.newProxy(lsnIface, new InvocationHandler() {
+                        public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
+                            String mn = m.getName();
+                            if (Reflect.isObjectMethod(mn)) {
+                                return Reflect.handleObjectMethod(proxy, mn, args, "vwcn.Bridge.NavSvcLsn");
+                            }
+                            if ("updateGuidanceActive".equals(mn) && args != null && args.length >= 1
+                                && args[0] instanceof Boolean) {
+                                oemNavActive = ((Boolean) args[0]).booleanValue();
+                            }
+                            return Reflect.defaultReturn(m);
+                        }
+                    });
+                    Method mGetSvc = apiIface.getMethod("getASLNavigationServices", new Class[] { lsnIface });
+                    Object svc = mGetSvc.invoke(navApi, new Object[] { lsnProxy });
+                    if (svc != null) {
+                        oemNavSvc = svc;
+                        oemNavIsActiveMethod = Reflect.findPublicMethod(svcIface, "isGuidanceActive", new Class[0]);
+                        if (oemNavIsActiveMethod == null) {
+                            oemNavIsActiveMethod = Reflect.findPublicMethod(svc.getClass(), "isGuidanceActive", new Class[0]);
+                        }
+                        if (oemNavIsActiveMethod != null) {
+                            try {
+                                Object r = oemNavIsActiveMethod.invoke(svc, new Object[0]);
+                                if (r instanceof Boolean) {
+                                    oemNavActive = ((Boolean) r).booleanValue();
+                                }
+                            } catch (Throwable ig) {
+                            }
+                        }
+                        oemNavHookTried = true;
+                        Log.log("oem-nav watcher ready (active=" + (oemNavActive ? 1 : 0) + ")");
+                    }
+                }
+            } catch (Throwable t) {
+                if (oemNavHookAttempts >= 6) {
+                    oemNavHookTried = true;
+                    Log.log("oem-nav watcher unavailable, giving up: " + t);
+                }
+            }
+            if (!oemNavHookTried && oemNavHookAttempts >= 12) {
+                oemNavHookTried = true;
+                Log.log("oem-nav watcher never ready after 12 attempts");
+            }
+        }
+        if (oemNavSvc != null && oemNavIsActiveMethod != null
+            && (lastOemNavPollMs == 0L || (now - lastOemNavPollMs) >= 1500L)) {
+            lastOemNavPollMs = now;
+            try {
+                Object r = oemNavIsActiveMethod.invoke(oemNavSvc, new Object[0]);
+                if (r instanceof Boolean) {
+                    oemNavActive = ((Boolean) r).booleanValue();
+                } else {
+                    oemNavIsActiveMethod = null;
+                }
+            } catch (Throwable ig) {
+                oemNavIsActiveMethod = null;
+            }
+        }
+        int cur = oemNavActive ? 1 : 0;
+        if (cur != lastOemNavWritten) {
+            writeOemNavFlag(cur == 1);
+            lastOemNavWritten = cur;
+            Log.log("oem-nav state changed: active=" + cur);
+        }
+    }
+
+    private static void writeOemNavFlag(boolean on) {
+        FileWriter fw = null;
+        try {
+            fw = new FileWriter(OEM_NAV_FLAG, false);
+            fw.write(on ? "1\n" : "0\n");
+            fw.close();
+            fw = null;
+        } catch (Throwable ig) {
+        } finally {
+            if (fw != null) {
+                try { fw.close(); } catch (Throwable ig2) {}
+            }
+        }
+    }
+
+    private void yieldToOemNav() {
+        if (!active) {
+            return;
+        }
+        Log.log("YIELD: OEM native nav active -> releasing @ext_nav without clearing DP_RG_STATE");
+        active = false;
+        lastMain = -999;
+        lastDir = -999;
+        lastDist = -999;
+        lastBarOn = -1;
+        lastBar = -1;
+        lastStreet = null;
+        lastSign = null;
+        lastIapIdx = -1;
+        lastLaneKey = "";
+        lastTripDist = -2;
+        lastTripMin = -2;
+        lastPos = null;
+        resetWatch();
     }
 
     private boolean disabled() {
@@ -186,6 +318,7 @@ public final class Bridge implements Runnable {
     }
 
     private void loopOnce() throws Exception {
+        pollOemNavWatch();
         if (disabled()) {
             resetWatch();
             if (active) {
@@ -207,20 +340,21 @@ public final class Bridge implements Runnable {
             return;
         }
 
+        boolean extNav = false;
         boolean session = false;
         int routeState = -1;
         int srcRg = -1;
         int dist = -1;
         int slotCount = 0;
         int curSlot = -1;
-        int type = -1;
-        int drivingSide = 0;
-        int junction = 0;
-        int exitAngle = 0;
-        int iapIdx = -1;
-        String road = "";
-        String desc = "";
-        String exitInfo = "";
+        int[] slotType = new int[] { -1, -1 };
+        int[] slotDrivingSide = new int[] { 0, 0 };
+        int[] slotJunction = new int[] { 0, 0 };
+        int[] slotExitAngle = new int[] { 0, 0 };
+        int[] slotIapIdx = new int[] { -1, -1 };
+        String[] slotRoad = new String[] { "", "" };
+        String[] slotDesc = new String[] { "", "" };
+        String[] slotExitInfo = new String[] { "", "" };
         String curRoad = "";
         long distRem = -1;
         long timeRem = -1;
@@ -234,8 +368,14 @@ public final class Bridge implements Runnable {
 
         StringTokenizer st = new StringTokenizer(content, "\n");
         while (st.hasMoreTokens()) {
-            String line = st.nextToken();
-            if (line.length() == 0 || line.charAt(0) == '@') {
+            String line = st.nextToken().trim();
+            if (line.length() == 0) {
+                continue;
+            }
+            if (line.charAt(0) == '@') {
+                if (line.equals("@ext_nav")) {
+                    extNav = true;
+                }
                 continue;
             }
             // format: key:type:value
@@ -267,22 +407,22 @@ public final class Bridge implements Runnable {
                 distRem = toLong(val, -1);
             } else if (key.equals("time_remaining")) {
                 timeRem = toLong(val, -1);
-            } else if (key.equals("slot_0_type")) {
-                type = toInt(val, -1);
-            } else if (key.equals("slot_0_iap_idx")) {
-                iapIdx = toInt(val, -1);
-            } else if (key.equals("slot_0_driving_side")) {
-                drivingSide = toInt(val, 0);
-            } else if (key.equals("slot_0_junction_type")) {
-                junction = toInt(val, 0);
-            } else if (key.equals("slot_0_exit_angle")) {
-                exitAngle = toInt(val, 0);
-            } else if (key.equals("slot_0_road")) {
-                road = val;
-            } else if (key.equals("slot_0_description")) {
-                desc = val;
-            } else if (key.equals("slot_0_exit_info")) {
-                exitInfo = val;
+            } else if (key.startsWith("slot_") && key.length() > 7) {
+                int us = key.indexOf('_', 5);
+                if (us > 5) {
+                    int si = toInt(key.substring(5, us), -1);
+                    String sf = key.substring(us + 1);
+                    if (si >= 0 && si < 2) {
+                        if (sf.equals("type")) slotType[si] = toInt(val, -1);
+                        else if (sf.equals("iap_idx")) slotIapIdx[si] = toInt(val, -1);
+                        else if (sf.equals("driving_side")) slotDrivingSide[si] = toInt(val, 0);
+                        else if (sf.equals("junction_type")) slotJunction[si] = toInt(val, 0);
+                        else if (sf.equals("exit_angle")) slotExitAngle[si] = toInt(val, 0);
+                        else if (sf.equals("road")) slotRoad[si] = val;
+                        else if (sf.equals("description")) slotDesc[si] = val;
+                        else if (sf.equals("exit_info")) slotExitInfo[si] = val;
+                    }
+                }
             } else if (key.equals("lane_active")) {
                 laneActive = val.startsWith("true") || val.equals("1");
             } else if (key.equals("lane_count")) {
@@ -307,9 +447,32 @@ public final class Bridge implements Runnable {
             }
         }
 
+        int useSlot = (curSlot == 1 && slotType[1] >= 0) ? 1 : 0;
+        int type = slotType[useSlot];
+        int drivingSide = slotDrivingSide[useSlot];
+        int junction = slotJunction[useSlot];
+        int exitAngle = slotExitAngle[useSlot];
+        int iapIdx = slotIapIdx[useSlot];
+        String road = slotRoad[useSlot];
+        String desc = slotDesc[useSlot];
+        String exitInfo = slotExitInfo[useSlot];
+
+        // @ext_nav 原生导航让权：车机自带导航正在活跃引导时，严禁外部注入覆盖 HUD/BAP
+        if (extNav && oemNavActive) {
+            if (active) {
+                yieldToOemNav();
+            } else if (!extNavYieldLogged) {
+                Log.log("YIELD: OEM native nav active, ignoring @ext_nav frame");
+            }
+            extNavYieldLogged = true;
+            return;
+        }
+        extNavYieldLogged = false;
+
         boolean live = session && routeState >= 1 && routeState != 2 && srcRg != 0;
         String stateLine = "state session=" + session + " route=" + routeState + " srcRg=" + srcRg
-            + " slots=" + slotCount + " cur=" + curSlot + " type=" + type + " live=" + live;
+            + " slots=" + slotCount + " cur=" + curSlot + " type=" + type + " live=" + live
+            + (extNav ? " ext=1" : "");
         if (!stateLine.equals(lastStateLine)) {
             lastStateLine = stateLine;
             Log.log(stateLine);
@@ -360,7 +523,7 @@ public final class Bridge implements Runnable {
 
         boolean beat = now - lastHeartbeat >= HEARTBEAT_MS;
         if (!active) {
-            activate(recovering);
+            activate(recovering, extNav);
             beat = true;
         }
         if (beat || main != lastMain || dir != lastDir) {
@@ -470,12 +633,13 @@ public final class Bridge implements Runnable {
         lastPos = p;
     }
 
-    private void activate(boolean recovering) {
-        Log.log("ACTIVATE: routeGuidanceState=1");
+    private void activate(boolean recovering, boolean extNav) {
+        Log.log("ACTIVATE: routeGuidanceState=1" + (extNav ? " (ext_nav)" : ""));
         if (ServiceManager.aslPropertyManager != null) {
             ServiceManager.aslPropertyManager.valueChangedInteger(DP_RG_STATE, 1);
         }
-        if (!recovering) Rebind.restoreCarPlayOnNavStart();
+        // 仅原生 CarPlay 新起导航时自动恢复 CarPlay 仪表地图；僵死恢复与外部 @ext_nav 不强切用户当前原车地图
+        if (!recovering && !extNav) Rebind.restoreCarPlayOnNavStart();
         active = true;
         lastMain = -999;
         lastDir = -999;

@@ -1,5 +1,64 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.4.3
+
+### 车主速览
+
+- **根治车不熄火下车再上车，无线 CarPlay 反复卡「未解锁」连不上**：开着车机自带移动热点时，原厂程序容易误认热点网卡并直接放弃连接；现已在底层过滤原车热点干扰，不关热点、不影响手机控制台与乘客上网也能顺畅重连。
+- **修好停车怠速 8080 偶发「车速未知 · 设置只读」反复锁死（`#44`/`#53`）**：修正原车 P 挡静止时高频车速静默超过 2 秒以及 GPS 授时跳变误判失速的问题，挂 P 挡停稳后不再来回闪「车速未知」，一挂出 P 挡立刻恢复 2 秒严格行车锁。
+- **修好冷启无流待机皮肤不显屏（含连发空列表场景），补齐黑胶/双主题歌词副行（`#32`/`#56`）**：车机刚通电原车地图还没就绪时，待机皮肤会在 60 秒冷启窗口内扛住原厂连续空屏抖动并在地图上线后自动补顶（仍保留手动切原车让权）；Ultra 双主题与黑胶皮肤在滚动歌词时，副行自动切为「歌名 — 歌手」并兼容时长小抖动。
+- **新增有线 CarLife 零二次硬解仪表投屏（实车验证通过，默认关闭）**：基于 Tegra K1 硬件 VIC 直贴仪表 58 号窗，帧率稳守最跟手的 **20 fps**、默认**居中黄金框（`300,154 · 1320×485`）**零裁切对齐原厂两侧仪表；手机 8080 设置页直接提供开关与 6 档尺寸热切（依赖 `VWClusterNav_v6.jar`，投屏活跃时自动退让透明信息框/待机皮肤，断连后自动恢复）。
+- **手机控制台新增多项实用功能**：控车页新增极简**「我保养了」保养倒计时卡片**（直接复用原车「累计」数据算出 200 小时 & 10,000 km 倒计时，无后台计时、车机零存盘，支持驻车一键清零原车「累计」），并补齐**主/副驾座椅按摩 5 种模式 × 3 档力度**快捷按钮（无按摩车型自动隐藏）；设置页直接开放「方向盘上下键改缩放 CarPlay 地图」与「手动切皮肤跳过越野仪表」在线开关，免再插电脑 U 盘；同步开放免 SSH 外部导航推送接口（原车与 CarPlay 导航保持最高优先让权）。
+- **实车验证与已知问题**：P 挡怠速与通电未打火 8080 车速锁定、有线 CarLife 仪表投屏核心链路、冷启恢复 `[58,33]` 与无按摩硬件识别已实车验证；无线 CarPlay 热点防误报（带手机走远重连）、8080「我保养了」点击清零、新开关交互及歌词副行待车友实测反馈。**已知问题**：偶发整屏 0.1 秒瞬闪仍在定位共用显示合成底座，本版未改渲染底层。
+- **怎么升级**：已装新版控制台的车友，在手机「设置 → 软件更新」直接在线升级并停车重启；旧版控制台请先手动上传**兼容包**（重启后再用**扩展包**补齐控车）；首次安装或更新电脑工具与 CarLife 下载**完整包**。
+
+<details>
+<summary>选包、全量修复与功能明细、门禁验证说明</summary>
+
+### 下载和安装
+
+请用本页附件或[备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)，核对同版本 `SHA256SUMS.txt` 中的摘要。不要选 GitHub 的 Source code。操作前备份原版本和配置，停稳挂 P 挡并保持供电稳定。
+
+- **完整包** `touareg-cn-carplay-mods-v25.4.3.zip` 用于首次安装，或更新皮肤模板、安装脚本和电脑工具。全部解压到空白 FAT32 U 盘根目录，在电脑上运行「改装设置」保存并自检通过后再插车。
+- **兼容包** `touareg-ota-v25.4.3.tar` 含六项，只更新已装的仪表、导航、控制台及弹窗相关程序。
+- **扩展包** `touareg-ota-plus-v25.4.3.tar` 含八项，供新版控制台且已完整安装 Siri、家庭控车的车辆使用。
+
+### 本版修复与增强明细
+
+- **无线 CarPlay `bcm1` 竞态假报「未解锁」根治（`src/cluster-probe/cl_bonjour_filter.h` + `cl_probe.c`）**：
+  - 在 `cl_probe.so` 中拦截 `DNSServiceBrowse` / `DNSServiceRefDeallocate`（仅针对 `_carplay-ctrl` 控制服务浏览），在回调包装层屏蔽原车移动热点 `bcm1`（`10.173.189.1`）的正常事件，放行无线 CarPlay `bcm0`、有线 CarPlay `carplay*`/`ncm*` 与错误恢复事件（`errorCode != 0`）；
+  - 彻底阻断 `libairplay` `BonjourDevice_MergeInfo` 将 `bcm1` 覆盖至 `services[0]` 导致原厂 `dio_manager` 校验 `ifname == "bcm0"` 失败弃连并误报 `FAILED_DEVICE_LOCKED`；保留 `safe_mode` 旁路与 `/mnt/app/eso/bin/apps/cluster/bcm1_filter_off` 应急开关，日志不记录设备名，零影响 8080 控制台、HomeKit 或原车移动热点本身。
+- **停车怠速 8080 偶发「车速未知 · 设置只读」反复锁死修复（`#44`/`#53`，`src/hud-java/vwcn/Dash.java` + `src/touareg_netd/touareg_netd.c`）**：
+  - 移除 `Dash.freshSpeed()` 中违背 `MonoTick` 原则的墙钟（`System.currentTimeMillis()`）硬否决，杜绝 GPS/NTP 跳变或回拨误杀车速；
+  - 实行分层有效期：`TurnAssist360`（`currentSpeed()`）与所有非 P 挡/行车态维持严格 2s 过期；仅在已确认挂 P 挡（`gm=1`）且表显/真速/四轮速全为 0 且订阅正常时允许遥测保持 `0.0`，一旦切出 P 挡、轮速起动或 `valid!=1` 立即切回严格锁定（并由 SHM 5s 单调时钟兜底）；新增 60s 限频掉速原因诊断日志（`reason=ttl|valid|state`）；
+  - `touareg_netd` 主循环在无 SHM 文件回退态新增 2s 轻量帧号锚定，消除冷启墙钟跳变时 10s 状态轮询与 5s `obs_fresh` 窗口错配。
+- **冷启无流待机皮肤 `v23_idle` 竞态修复与皮肤歌词状态机（`#32`/`#56`，`src/hud-java/vwcn/Rebind.java` + `tools/{preview,configurator/web}/{ultra_dual_theme,vinyl_music_theme}.js`）**：
+  - `Rebind.java` 冷启补发窗口放宽至 60s，针对 `#56` 冷启 0.7s 内原厂连发多次空列表 `[]` 的场景保留有界重试额度（最多 5 次）不误写 `userNative=true`，原厂 `[33]` 首次就绪仍为单次补发，收到完整 `[58,33]` 确认或切非 `[33]` 原车页即刻解除；`vis1`/`st` 异常日志自动展开 `InvocationTargetException` 根因；
+  - `ultra_dual_theme.js` 与 `vinyl_music_theme.js` 补齐切歌首帧歌名记忆、`±3s` 时长抖动容错及滚动歌词后副行自动切「歌名 — 歌手」状态机。
+- **有线 CarLife 零二次硬解仪表投屏与 `clusterd` 窗口 58 互锁（`src/carlife/carlife_probe.c` + `src/clusterd/clusterd.c` + `src/touareg_netd/`）**：
+  - 合并经实车验证的零二次硬解（Zero-Double-Decode）硬件 VIC `screen_blit` 仪表同屏能力，同时完整保留 `49b26d4` / `fd8d3f2` 全部 CarLife 修复（`keep_view` 兼容与未知转向码 `255` 区分）；
+  - 默认关闭；开启后默认尺寸采用实车定案 `center`（`300,154, 1320×485` 整屏零裁切对齐原厂侧翼），帧率稳守 20 fps；新增持久化开关 `mirror_on` 与持久化尺寸 `mirror_crop`；
+  - `clusterd.c` 中 `want_v23_idle` 与 `want_dash_overlay` 监测 `/tmp/carlife_mirror_active`，CarLife 投仪表活跃时自动退让 58 号窗且不发 `unhold` 抢屏，断连后自动恢复原有透明信息框/待机皮肤；
+  - `8080` 设置页新增有线 CarLife 仪表投屏开关与 6 档尺寸热切（`POST /api/carlife` + `POST /api/toggle` `carlife_mirror`），注明依赖 `VWClusterNav_v6.jar` 且投屏时两侧使用原厂仪表信息、不可叠加自定义透明信息框。
+- **8080 控车与在线开关升级 + 免 SSH 外部导航推送（`src/touareg_netd/` + `src/hud-java/vwcn/{Bridge.java,SiriShort.java}` + `tools/configurator/web/index.html`）**：
+  - 控车页新增**「我保养了」保养倒计时与一键清零原车累计（BC2）**：零常驻后台线程、零车机持久存盘，直接复用原车「累计」遥测（`ld`/`lt`/`ls`/`cl`）经 `/api/status` 现场计算 200 小时 & 10,000 km 倒计时（自定义周期仅存手机浏览器 `localStorage`，临近变黄、超限变红）；驻车二次确认后经 `POST /api/action`（`act=reset_bc2`，受 `X-Pin` + `X-Requested-With` + 驻车锁保护）通知 `Dash.java` 反射读取 `DSICarKombi.BCMENUE_TWO` 常量调用 `resetBCMenue(int)`，兼容仅装仪表模块与双装车友；
+  - 控车页补充主/副驾座椅按摩 5 模式（波浪/敲击/舒展/腰部/肩部）× 3 档力度快捷按钮，无按摩车型自动隐藏；
+  - 设置页同步开放 `keys_zoom`（方向盘上下键改缩放 CarPlay 地图，D 挡低速弹出 360 期间照常缩放、挂 R 挡仍屏蔽）与 `hide_offroad`（手动切皮肤跳过越野仪表）在线开关并同步输出至 `/api/status` 与脱敏诊断包；
+  - 开放 `POST /api/nav/push` 免 SSH 外部导航注入接口（复用 `X-Pin` + `X-Requested-With`、豁免行车锁、严格 JSON 白名单、原生 CarPlay/CarLife 与原车自带导航 409/读侧自动让权、15s 看门狗超时清屏、`SiriShort` 跳过 `@ext_nav` 防误判）；
+  - 清理 `tools/configurator/web/index.html` 进阶折叠区残留的旧「三击 OK」文案。
+
+### 实车验证、待反馈项与已知问题
+
+- **已实车验证**：通电未打火（KL15=1）与 P 挡着车怠速 `8080` 车速稳为 `0.0` 且零 `speed dropped`；有线 CarLife 零二次硬解投仪表核心链路（20 fps、`center 300,154 · 1320×485`、释放回退）；冷启 `rebind` 恢复 `[58,33]`；无按摩硬件识别（`hasDrvMassage=false, hasPsgMassage=false`）。
+- **待车友反馈**：开着原车热点带手机走远再回来重连（验证 `bonjour: filtered bcm1` 日志）；挂出 D 挡行车锁/回 P 挡解锁；`8080`「我保养了」点击清零原车累计（BC2）、按摩区隐藏、CarLife 开关热切与 `dash_overlay` 自动退让恢复、`keys_zoom`/`hide_offroad` 开关手感、`v23_idle` 冷启与歌词副行显示。
+- **已知问题**：偶发整屏 0.1 秒瞬闪仍在定位共用显示合成底座（`58` 号窗），本版未改渲染底层。
+
+### 自动化门禁验证
+
+- 本地与交叉构建全量通过：Go `-race`、6 套 C ASan+UBSan（含新增 Bonjour `bcm1` 过滤、Ultra/Vinyl 歌词副行、`POST /api/nav/push` 与 `keys_zoom`/`hide_offroad` 回归测试）、`vw_homekit` 26/26 HAP R2 E2E、HUD 401 项单测、`cppcheck` 12 核、Node 控车/OTA 单测、QNX ARMv7 ABI、QNX Shell 与 J9 1.4 字节码门禁。
+
+</details>
+
 ## v25.4.2
 
 ### 车主速览
@@ -7,6 +66,7 @@
 - **彻底修好海拔显示、上下坡方向与罗盘东西方向（实车验证通过）**：对照原厂固件修正了俯仰角上下坡反转、罗盘东西镜像与海拔读取卡死，实车已稳定显示真实海拔、正确坡度与准确朝向。
 - **全面修复仪表与越野体验**：统一方向盘转向进度条左右方向（实车确认），修复切到原车地图后越野弹不出、无流独立越野抢键、重连自动跳皮肤、待机圆环越顶遮挡与限滑/刹车高温误报，提升多处提示字号。
 - **全面修复 Siri 语音、苹果「家庭」并升级查车顺手度**：新增 3 字「查车况」快捷指令（按方向盘语音键喊「查车况」一步播报胎压、保养、机油液位和门窗后备箱，免二次对话），原「途锐全车AI控车」改短为「途锐控车」（老快捷指令仍兼容）；手机控制台「控车」页补齐**机油液位**与**保养里程/天数**状态卡片，打开一眼看全车况；同步修好开机校时后查保养总答未知、喊「切换 ECO 模式」误开节能空调、语音切仪表地图第二次失灵、慢设备拖死「家庭」响应及在线更新检查弹窗。
+- **实车验证与已知问题**：P 挡怠速与通电未打火 8080 车速锁定、有线 CarLife 仪表投屏核心链路、冷启恢复 `[58,33]` 与无按摩硬件识别已实车验证；无线 CarPlay 热点防误报（带手机走远重连）、8080「我保养了」点击清零、新开关交互及歌词副行待车友实测反馈。**已知问题**：偶发整屏 0.1 秒瞬闪仍在定位共用显示合成底座，本版未改渲染底层。
 - **怎么升级**：已装新版控制台的车友，在手机「设置 → 软件更新」直接在线升级并停车重启；旧版控制台请先手动上传**兼容包**（重启后再用**扩展包**补齐控车）；首次安装或更新电脑工具与 CarLife 下载**完整包**。
 
 <details>

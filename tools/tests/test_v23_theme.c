@@ -34,6 +34,7 @@ typedef struct {
     int   cover_rot_n;
     char last_text[128];
     char last_arrow[32];
+    char last_media_text[2][128];
 } mock_rec_t;
 
 static void m_clear(void *u, float r, float g, float b, float a) {
@@ -104,9 +105,10 @@ static void m_cover(void *u, float x, float y, float w, float h, const v23_cover
     }
 }
 static void m_media_text(void *u, int slot, const char *s, float x, float y, const v23_media_text_opts_t *o) {
-    (void)slot; (void)s; (void)x; (void)y;
+    (void)x; (void)y;
     mock_rec_t *m = (mock_rec_t *)u;
     m->media_text_n++;
+    if (slot >= 0 && slot < 2) snprintf(m->last_media_text[slot], sizeof(m->last_media_text[slot]), "%s", s ? s : "");
     if (o && o->size > 0.0f && (m->min_font_size <= 0.0f || o->size < m->min_font_size)) m->min_font_size = o->size;
 }
 
@@ -972,11 +974,93 @@ int main(void) {
                                 rec.last_blur_darken, rec.last_blur_vignette, rec.last_cover_alpha);
                         fails++;
                     }
+
+                    /* #32: 切歌首帧记忆歌名 + ±3s 时长抖动容错 + 滚动歌词副行切「歌名 — 歌手」 */
+                    bus.media_playing = 1;
+                    bus.media_dur_ms = 212000; /* +2s 抖动仍属同一首歌，不应清掉歌名记忆 */
+                    snprintf(bus.media_title, sizeof(bus.media_title), "故事的小黄花 从出生那年就飘着");
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        strcmp(rec.last_media_text[0], "故事的小黄花 从出生那年就飘着") != 0 ||
+                        strcmp(rec.last_media_text[1], "晴天 — 周杰伦") != 0) {
+                        fprintf(stderr, "FAIL #32 ultra_vinyl lyric subtitle: slot0='%s' slot1='%s' err='%s'\n",
+                                rec.last_media_text[0], rec.last_media_text[1], sb.last_err);
+                        fails++;
+                    }
+                    /* 切新歌（时长差 >3s）：重置歌名记忆，首帧副行回退歌手 · 专辑 */
+                    bus.media_dur_ms = 260000;
+                    snprintf(bus.media_title, sizeof(bus.media_title), "稻香");
+                    snprintf(bus.media_album, sizeof(bus.media_album), "魔杰座");
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        strcmp(rec.last_media_text[0], "稻香") != 0 ||
+                        strcmp(rec.last_media_text[1], "周杰伦 · 魔杰座") != 0) {
+                        fprintf(stderr, "FAIL #32 ultra_vinyl new-track reset: slot0='%s' slot1='%s'\n",
+                                rec.last_media_text[0], rec.last_media_text[1]);
+                        fails++;
+                    }
+                    /* 新歌随后进滚动歌词：副行切为「稻香 — 周杰伦」 */
+                    bus.media_dur_ms = 258000; /* -2s 抖动容错 */
+                    snprintf(bus.media_title, sizeof(bus.media_title), "对这个世界如果你有太多的抱怨");
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        strcmp(rec.last_media_text[1], "稻香 — 周杰伦") != 0) {
+                        fprintf(stderr, "FAIL #32 ultra_vinyl new-track lyric subtitle: slot1='%s'\n",
+                                rec.last_media_text[1]);
+                        fails++;
+                    }
                 }
                 v23_sandbox_destroy(&sb);
             }
             free(ucode);
             fclose(uf);
+        }
+
+        /* 同步核验独立 vinyl_music_theme.js 滚动歌词副行「歌名 — 歌手」与 ±3s 时长抖动容错 */
+        FILE *vf = fopen("tools/preview/vinyl_music_theme.js", "rb");
+        if (!vf) {
+            fprintf(stderr, "FAIL missing tools/preview/vinyl_music_theme.js\n");
+            fails++;
+        } else {
+            fseek(vf, 0, SEEK_END);
+            long vsz = ftell(vf);
+            fseek(vf, 0, SEEK_SET);
+            char *vcode = (char *)malloc((size_t)vsz + 1);
+            if (vcode && vsz > 0 && fread(vcode, 1, (size_t)vsz, vf) == (size_t)vsz) {
+                vcode[vsz] = '\0';
+                mock_rec_t rec;
+                memset(&rec, 0, sizeof(rec));
+                v23_draw_ops_t ops = make_ops(&rec);
+                v23_sandbox_t sb;
+                v23_sandbox_init(&sb, &ops);
+                if (v23_sandbox_load_code(&sb, "vinyl_music_theme.js", vcode, (size_t)vsz) != 0) {
+                    fprintf(stderr, "FAIL load vinyl_music_theme.js: %s\n", sb.last_err);
+                    fails++;
+                } else {
+                    v23_bus_t bus = make_bus(0, 0);
+                    sb.active_idx = 1; /* vinyl_music */
+                    bus.sys_dt = 0.033; bus.media_active = 1; bus.media_playing = 1; bus.media_has_cover = 1;
+                    bus.media_pos_ms = 5000; bus.media_dur_ms = 240000;
+                    snprintf(bus.media_title, sizeof(bus.media_title), "七里香");
+                    snprintf(bus.media_artist, sizeof(bus.media_artist), "周杰伦");
+                    snprintf(bus.media_album, sizeof(bus.media_album), "七里香");
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        strcmp(rec.last_media_text[0], "七里香") != 0) {
+                        fprintf(stderr, "FAIL #32 vinyl first frame: slot0='%s' err='%s'\n",
+                                rec.last_media_text[0], sb.last_err);
+                        fails++;
+                    }
+                    bus.media_dur_ms = 242500; /* +2.5s 抖动 */
+                    snprintf(bus.media_title, sizeof(bus.media_title), "窗外的麻雀 在电线杆上多嘴");
+                    if (v23_sandbox_render_frame(&sb, &bus, NULL, NULL) != 0 ||
+                        strcmp(rec.last_media_text[0], "窗外的麻雀 在电线杆上多嘴") != 0 ||
+                        strcmp(rec.last_media_text[1], "七里香 — 周杰伦") != 0) {
+                        fprintf(stderr, "FAIL #32 vinyl lyric subtitle: slot0='%s' slot1='%s'\n",
+                                rec.last_media_text[0], rec.last_media_text[1]);
+                        fails++;
+                    }
+                }
+                v23_sandbox_destroy(&sb);
+            }
+            free(vcode);
+            fclose(vf);
         }
     }
 

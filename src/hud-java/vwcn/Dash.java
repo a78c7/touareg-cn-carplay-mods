@@ -7,9 +7,13 @@ package vwcn;
 
 import de.vw.mib.asl.framework.api.dsiproxy.DSIProxy;
 import de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import org.dsi.ifc.base.DSIListener;
 
@@ -27,6 +31,8 @@ public final class Dash {
     static final String STATE = "/tmp/dash.state";
     static final String OFF = "/tmp/vwcn_dash_off";
     static final String LOG_ON = "/tmp/vwcn_log_on";
+    static File bc2ResetReqFile = new File("/tmp/vwcn_bc2_reset");
+    static File bc2ResetResFile = new File("/tmp/vwcn_bc2_res");
     static final int[] VS_ATTRS = new int[] { 14, 15 };
     static final int[] KO_ATTRS = new int[] { 4, 6, 8, 10, 11, 13, 14, 16, 17, 19, 23, 63, 64, 65 };
     static final String[][] BK = new String[][] {
@@ -62,32 +68,64 @@ public final class Dash {
     private Field[] fWheel = new Field[0];
     private Field fSpeedVal, fSpeedState;
 
-    // R3 属性 14 实测着车 8–10 Hz、熄火约 3 Hz。仅接受最近 2 秒的原始高频回调，
-    // 遥测心跳不能续期。墙钟只用于否决停顿/跳时，不能延长 MonoTick 期限。
+    // R3 属性 14 实测行车 8–10 Hz，但 P 挡怠速/通电未打火(KL15=1)时原厂按变化节流，静默间隔常超过 2s。
+    // 严格遵守 MonoTick 单调时钟原则（绝不用墙钟否决，免疫 GPS/NTP 跳变或回拨）：
+    //   - TurnAssist360 (currentSpeed) 与非 P 挡/行车态始终严格 2s 过期；
+    //   - 仅在已确认挂 P 挡(gm=1) + 表显/真速/四轮速全为 0 且订阅正常时，允许写遥测保持 0.0，
+    //     一旦切出 P 挡、任意轮速 >0、收到 valid!=1 或 Java 假死(SHM 5s 单调时钟兜底)立即回退严格锁定。
     static final long SPEED_TTL_MS = 2000L;
+    private static final long SPEED_DROP_LOG_COOLDOWN_MS = 60000L;
     private static final class SpeedSample {
         final float displayed, real;
-        final long tick, wall;
-        SpeedSample(float displayed, float real, long tick, long wall) {
+        final long tick;
+        SpeedSample(float displayed, float real, long tick) {
             this.displayed = displayed;
             this.real = real;
             this.tick = tick;
-            this.wall = wall;
         }
     }
     private volatile SpeedSample speedSample;
     private volatile boolean gearProtected;
+    private volatile boolean hadValidSpeed;
+    private volatile int lastVehSpdState = Integer.MIN_VALUE;
+    private volatile int lastRealSpdState = Integer.MIN_VALUE;
+    private long lastSpdDropLogMono;
 
-    private SpeedSample freshSpeed() {
+    private boolean isParkedStandstill(SpeedSample v) {
+        if (!subscribed || lever != 1 || v == null) return false;
+        if (Float.isNaN(v.displayed) || v.displayed != 0f) return false;
+        if (!Float.isNaN(v.real) && v.real > 0f) return false;
+        if (!Float.isNaN(wFL) && wFL > 0f) return false;
+        if (!Float.isNaN(wFR) && wFR > 0f) return false;
+        if (!Float.isNaN(wRL) && wRL > 0f) return false;
+        if (!Float.isNaN(wRR) && wRR > 0f) return false;
+        return true;
+    }
+
+    private void logSpeedDropped(String reason, long ageMs) {
+        if (!hadValidSpeed) return;
+        hadValidSpeed = false;
+        long now = MonoTick.nowMs();
+        if (lastSpdDropLogMono == 0L || (now - lastSpdDropLogMono) >= SPEED_DROP_LOG_COOLDOWN_MS) {
+            lastSpdDropLogMono = now;
+            Log.log("dash: speed dropped reason=" + reason + " age=" + ageMs
+                + " vsSt=" + i0(lastVehSpdState) + " rsSt=" + i0(lastRealSpdState)
+                + " gm=" + i0(lever) + " rpm=" + i0(rpm));
+        }
+    }
+
+    private SpeedSample freshSpeed(boolean allowParkedHold) {
         SpeedSample v = speedSample;
         if (v == null) return null;
         long age = MonoTick.nowMs() - v.tick;
-        long elapsed = System.currentTimeMillis() - v.wall;
-        return age >= 0L && age < SPEED_TTL_MS && elapsed >= 0L && elapsed < SPEED_TTL_MS ? v : null;
+        if (age >= 0L && age < SPEED_TTL_MS) return v;
+        if (allowParkedHold && age >= 0L && isParkedStandstill(v)) return v;
+        if (allowParkedHold) logSpeedDropped("ttl", age);
+        return null;
     }
 
     static float currentSpeed() {
-        SpeedSample v = INSTANCE.freshSpeed();
+        SpeedSample v = INSTANCE.freshSpeed(false);
         // TurnAssist360 consumes this limit check. Keep raw readings separate on the wire.
         if (v == null || Float.isNaN(v.displayed)) return Float.NaN;
         return v.real > v.displayed ? v.real : v.displayed;
@@ -157,6 +195,129 @@ public final class Dash {
     static void pollService(long now) {
         Altitude.poll(now);
         INSTANCE.stepService(now);
+    }
+
+    /** 仅用于主机单测注入模拟 DSICarKombi 服务。 */
+    static void setTestKombi(Class cls, Object svc) {
+        INSTANCE.koCls = cls;
+        INSTANCE.koSvc = svc;
+    }
+
+    /** 由 vwcn-svc 每 250ms 轮询：响应 8080「我保养了」一键清零原车累计（BC2）临时请求，零常驻线程、零闪存写入。 */
+    static void pollResetRequest() {
+        File req = bc2ResetReqFile;
+        if (req == null || !req.exists()) return;
+        String token = "0";
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new FileReader(req));
+            String line = br.readLine();
+            if (line != null) {
+                line = line.trim();
+                if (line.length() > 0) token = line;
+            }
+        } catch (Throwable ig) {
+        } finally {
+            if (br != null) {
+                try { br.close(); } catch (Throwable ig) {}
+            }
+            try { req.delete(); } catch (Throwable ig) {}
+        }
+        INSTANCE.executeBc2Reset(token);
+    }
+
+    private void executeBc2Reset(String token) {
+        Class cls = koCls;
+        Object svc = koSvc;
+        try {
+            if (cls == null) cls = Class.forName("org.dsi.ifc.carkombi.DSICarKombi");
+            if (svc == null) {
+                DSIProxy p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
+                if (p != null) svc = p.getService(null, cls);
+            }
+        } catch (Throwable t) {
+            Log.log("dash: resetBCMenue bind err: " + t);
+        }
+        if (cls == null || svc == null) {
+            Log.log("dash: resetBCMenue failed: DSICarKombi not ready");
+            writeBc2ResetResult(token, false, "原车仪表服务尚未就绪，请点火几秒后再试");
+            return;
+        }
+        int bc2Val;
+        try {
+            Field f = cls.getField("BCMENUE_TWO");
+            bc2Val = f.getInt(null);
+        } catch (Throwable tf) {
+            String found = listBcMenueFields(cls);
+            Log.log("dash: resetBCMenue aborted: missing BCMENUE_TWO (" + tf + ") fields=[" + found + "]");
+            writeBc2ResetResult(token, false, "未找到原车 BCMENUE_TWO 常量（已记日志，未猜测调用）");
+            return;
+        }
+        try {
+            Method m = cls.getMethod("resetBCMenue", new Class[] { Integer.TYPE });
+            m.invoke(svc, new Object[] { new Integer(bc2Val) });
+            Log.log("dash: resetBCMenue(BCMENUE_TWO=" + bc2Val + ") invoked ok");
+            writeBc2ResetResult(token, true, "已发送原车累计（BC2）清零指令（BCMENUE_TWO=" + bc2Val + "）");
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getTargetException();
+            if (cause == null) cause = ite;
+            Log.log("dash: resetBCMenue(BCMENUE_TWO=" + bc2Val + ") target err: " + cause);
+            String cmsg = cause.getMessage();
+            writeBc2ResetResult(token, false, "原车清零调用异常：" + (cmsg != null && cmsg.length() > 0 ? cmsg : cause.getClass().getName()));
+        } catch (Throwable t) {
+            Log.log("dash: resetBCMenue(BCMENUE_TWO=" + bc2Val + ") err: " + t);
+            writeBc2ResetResult(token, false, "发送清零指令失败：" + t);
+        }
+    }
+
+    private static String listBcMenueFields(Class cls) {
+        StringBuffer sb = new StringBuffer();
+        try {
+            Field[] fs = cls.getFields();
+            for (int i = 0; i < fs.length; i++) {
+                String n = fs[i].getName();
+                if (n != null && n.indexOf("BCMENUE") >= 0) {
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(n);
+                    try {
+                        sb.append('=').append(fs[i].getInt(null));
+                    } catch (Throwable ig) {}
+                }
+            }
+        } catch (Throwable ig) {}
+        return sb.toString();
+    }
+
+    private static boolean writeUtf8File(File target, String content) {
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(target, false);
+            fos.write(content.getBytes("UTF-8"));
+            fos.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (fos != null) {
+                try { fos.close(); } catch (Throwable ig) {}
+            }
+        }
+    }
+
+    private static void writeBc2ResetResult(String token, boolean ok, String msg) {
+        File res = bc2ResetResFile;
+        if (res == null) return;
+        String clean = (msg == null) ? "" : msg.replace('\r', ' ').replace('\n', ' ');
+        String payload = token + "|" + (ok ? "1" : "0") + "|" + clean + "\n";
+        File tmp = new File(res.getPath() + ".tmp");
+        if (writeUtf8File(tmp, payload)) {
+            if (!tmp.renameTo(res)) {
+                writeUtf8File(res, payload);
+                try { tmp.delete(); } catch (Throwable ig) {}
+            }
+        } else {
+            writeUtf8File(res, payload);
+        }
     }
 
     /** 由 vwcn-io 每 100ms 调用：发送最新遥测并刷新 DriveLog。 */
@@ -347,7 +508,7 @@ public final class Dash {
         if (pOk && !Float.isNaN(power)) b.append(" p=").append(round1(power));
         if (tOk && torque != Integer.MIN_VALUE) b.append(" tq=").append(torque);
         if (rpm != Integer.MIN_VALUE) b.append(" rpm=").append(rpm);
-        SpeedSample sample = freshSpeed();
+        SpeedSample sample = freshSpeed(true);
         if (sample != null) {
             if (!Float.isNaN(sample.displayed)) b.append(" spd=").append(round1(sample.displayed));
             if (!Float.isNaN(sample.real)) b.append(" rspd=").append(round1(sample.real));
@@ -509,13 +670,14 @@ public final class Dash {
         return Integer.MIN_VALUE;
     }
 
-    private float readSpeed(Field source, Object d) {
+    private float readSpeed(Field source, Object d, boolean isReal) {
         if (source == null) return Float.NaN;
         try {
             Object obj = source.get(d);
             if (obj == null) return Float.NaN;
             float value;
             if (obj instanceof Number) {
+                if (isReal) lastRealSpdState = 1; else lastVehSpdState = 1;
                 value = ((Number) obj).floatValue();
             } else {
                 if (fSpeedVal == null || fSpeedVal.getDeclaringClass() != obj.getClass()) {
@@ -523,7 +685,13 @@ public final class Dash {
                     fSpeedState = Reflect.findField(obj.getClass(), "speedValueState");
                 }
                 // MH2p CarBCSpeed 的 speedValueState=1 有效；兼容旧接口仅提供数值。
-                if (fSpeedState != null && fSpeedState.getInt(obj) != 1) return Float.NaN;
+                if (fSpeedState != null) {
+                    int st = fSpeedState.getInt(obj);
+                    if (isReal) lastRealSpdState = st; else lastVehSpdState = st;
+                    if (st != 1) return Float.NaN;
+                } else {
+                    if (isReal) lastRealSpdState = 1; else lastVehSpdState = 1;
+                }
                 value = fSpeedVal.getFloat(obj);
             }
             return value >= 0f && value <= 400f ? value : Float.NaN;
@@ -535,6 +703,7 @@ public final class Dash {
     private void invalidateSpeed() {
         speedSample = null;
         speed = realSpeed = Float.NaN;
+        hadValidSpeed = false;
         estGear = candGear = candHits = 0;
     }
 
@@ -643,6 +812,7 @@ public final class Dash {
 
     private void onHf(Object d, int valid) {
         if (d == null || valid != 1) {
+            logSpeedDropped("valid", 0L);
             invalidateSpeed();
             return;
         }
@@ -652,9 +822,14 @@ public final class Dash {
         power = getFloatF(fPower, d);
         torque = getIntF(fTorque, d, Integer.MIN_VALUE);
         rpm = getIntF(fRpm, d, Integer.MIN_VALUE);
-        speed = readSpeed(fVehSpd, d);
-        realSpeed = readSpeed(fReal, d);
-        speedSample = new SpeedSample(speed, realSpeed, nowTick, nowWall);
+        speed = readSpeed(fVehSpd, d, false);
+        realSpeed = readSpeed(fReal, d, true);
+        if (!Float.isNaN(speed)) {
+            hadValidSpeed = true;
+        } else {
+            logSpeedDropped("state", 0L);
+        }
+        speedSample = new SpeedSample(speed, realSpeed, nowTick);
         pedal = getIntF(fPedal, d, Integer.MIN_VALUE);
         brake = getFloatF(fBrake, d);
         steer = getIntF(fSteer, d, Integer.MIN_VALUE);
@@ -852,6 +1027,13 @@ public final class Dash {
             String name = m.getName();
             if (Reflect.isObjectMethod(name)) {
                 return Reflect.handleObjectMethod(proxy, name, args, "vwcn.Dash.Ko");
+            }
+            if ("asyncException".equals(name)) {
+                String code = (args != null && args.length >= 1) ? String.valueOf(args[0]) : "?";
+                String msg = (args != null && args.length >= 2) ? String.valueOf(args[1]) : "";
+                String rt = (args != null && args.length >= 3) ? String.valueOf(args[2]) : "?";
+                Log.log("dash: ko asyncException code=" + code + " rt=" + rt + " msg=" + msg);
+                return Reflect.defaultReturn(m);
             }
             try {
                 if (args != null && args.length >= 2) {

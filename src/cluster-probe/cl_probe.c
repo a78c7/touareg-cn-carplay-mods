@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/mman.h>
 #include <sys/select.h>
@@ -29,6 +30,7 @@
 #include "aeabi_shim.h"
 #include "cl_conf_parse.h"
 #include "cl_nal_pack.h"
+#include "cl_bonjour_filter.h"
 #include "../cl_render/cluster_h264_shm.h"
 
 #define EXPORT __attribute__((visibility("default")))
@@ -989,6 +991,42 @@ EXPORT int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv) {
 }
 typedef void *(*fn4_t)(void *, void *, void *, void *);
 static void *resolve(const char *name) { return dlsym(RTLD_NEXT, name); }
+
+/* 过滤原车移动热点 bcm1 混入 _carplay-ctrl Bonjour 浏览的竞态缺陷：
+ * 车机同时开启 bcm0 (CarPlay) 与 bcm1 (原车移动热点) 且手机曾加入过 bcm1 时，
+ * 不熄火下车再上车会在 mDNS 缓存残留 bcm1 记录；libairplay BonjourDevice_MergeInfo 将 bcm1
+ * 置于 services[0]，原厂 dio_manager 校验 ifname=="bcm0" 失败后静默弃连并超时误报「未解锁」。
+ * 应急开关：存在 /mnt/app/eso/bin/apps/cluster/bcm1_filter_off 或进入 safe_mode 时全透传。 */
+static void on_bonjour_bcm1_drop(const char *ifname, uint32_t if_idx, cl_dnssd_flags_t flags,
+                                 const char *regtype, uint32_t cnt) {
+    plog("bonjour: filtered %s (if=%u flags=0x%x reg=%s drops=%u) to prevent OEM bcm1 race",
+         ifname, if_idx, flags, regtype, cnt);
+}
+static cl_bonjour_filter_t g_bonjour_filter = CL_BONJOUR_FILTER_INIT(if_indextoname, on_bonjour_bcm1_drop);
+
+EXPORT cl_dnssd_err_t DNSServiceBrowse(
+    cl_dnssd_ref_t          *sdRef,
+    cl_dnssd_flags_t         flags,
+    uint32_t                 interfaceIndex,
+    const char              *regtype,
+    const char              *domain,
+    cl_dnssd_browse_reply_t  callBack,
+    void                    *context)
+{
+    INIT();
+    static cl_dnssd_browse_fn real;
+    if (!real) real = (cl_dnssd_browse_fn)resolve("DNSServiceBrowse");
+    int enabled = (!g_safe_mode && !g_shutting_down &&
+                   access("/mnt/app/eso/bin/apps/cluster/bcm1_filter_off", F_OK) != 0);
+    return cl_bonjour_wrap_browse(&g_bonjour_filter, real, enabled,
+                                  sdRef, flags, interfaceIndex, regtype, domain, callBack, context);
+}
+
+EXPORT void DNSServiceRefDeallocate(cl_dnssd_ref_t sdRef) {
+    static cl_dnssd_dealloc_fn real;
+    if (!real) real = (cl_dnssd_dealloc_fn)resolve("DNSServiceRefDeallocate");
+    cl_bonjour_wrap_deallocate(&g_bonjour_filter, real, sdRef);
+}
 
 EXPORT void *AirPlayCopyServerInfo(void *a, void *b, void *c, void *d) {
     INIT();

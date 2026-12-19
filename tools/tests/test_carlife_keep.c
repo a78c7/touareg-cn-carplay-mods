@@ -72,6 +72,22 @@ int main(void) {
     g_keep_view = 0;
     scale_touch_xy("D", &x, &y);
     assert(x == 400 && y == 200 && is_bt_audio_locked());
+
+    /* Verify zero-copy mirror defaults (OFF + center 300,154,1320x485) and persistent MIRROR_CROP_PERM */
+    mirror_conf_t mc;
+    mirror_conf_defaults(&mc);
+    assert(mc.mode == MIRROR_MODE_OFF && mc.crop_mode == MIRROR_CROP_CENTER);
+    mirror_rect_t sr, dr;
+    assert(mirror_compute_crop_rect(1664, 736, 1920, 639, &mc, &sr, &dr) == 0);
+    assert(dr.x == 300 && dr.y == 154 && dr.w == 1320 && dr.h == 485);
+    FILE *cf = fopen(MIRROR_CROP_PERM, "w");
+    assert(cf);
+    fputs("center_wide\n", cf);
+    fclose(cf);
+    mirror_load_conf_cached(10000ULL);
+    assert(g_mirror.conf.mode == MIRROR_MODE_OFF && g_mirror.conf.crop_mode == MIRROR_CROP_CENTER_WIDE);
+    unlink(MIRROR_CROP_PERM);
+
     puts("CarLife host SDK: passthrough, touch, audio lock, navigation, unknown and stop passed");
     return 0;
 }

@@ -65,9 +65,10 @@ final class ServiceWorker implements Runnable {
         while (!stop) {
             long now = MonoTick.nowMs();
 
-            // 1. 最高优先级：立即响应异步动作（Siri 触发 / 360 泊车拉起或关闭）
+            // 1. 最高优先级：立即响应异步动作（Siri 触发 / 360 泊车拉起或关闭 / 8080 清零原车累计 BC2）
             try { SiriShort.executePendingAction(); } catch (Throwable t) { Log.log("svc siri act err: " + t); }
             try { TurnAssist360.executePendingAction(); } catch (Throwable t) { Log.log("svc turn360 act err: " + t); }
+            try { Dash.pollResetRequest(); } catch (Throwable t) { Log.log("svc bc2 reset err: " + t); }
 
             // 2. 弹窗过滤挂接守护（未挂接前每 500ms，挂接后每 2s 巡检）
             long popupInterval = popupHooked ? 2000L : 500L;

@@ -601,6 +601,89 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         check(contains("tank=75"), "tank valid");
     }
 
+    public interface KombiWithConst {
+        int BCMENUE_ONE = 1;
+        int BCMENUE_TWO = 2;
+        void resetBCMenue(int menue);
+    }
+
+    public interface KombiMissingConst {
+        int BCMENUE_ONE = 1;
+        void resetBCMenue(int menue);
+    }
+
+    private static void bc2ResetReflection() throws Exception {
+        File origReq = Dash.bc2ResetReqFile;
+        File origRes = Dash.bc2ResetResFile;
+        File tmpDir = new File(System.getProperty("java.io.tmpdir"), "vwcn_bc2_test_" + System.nanoTime());
+        tmpDir.mkdirs();
+        File req = new File(tmpDir, "req");
+        File res = new File(tmpDir, "res");
+        Dash.bc2ResetReqFile = req;
+        Dash.bc2ResetResFile = res;
+        try {
+            final int[] calledVal = new int[] { -1 };
+            final int[] callCount = new int[] { 0 };
+            KombiWithConst okKombi = new KombiWithConst() {
+                public void resetBCMenue(int menue) {
+                    calledVal[0] = menue;
+                    callCount[0]++;
+                }
+            };
+            Dash.setTestKombi(KombiWithConst.class, okKombi);
+            writeText(req, "tok101\n");
+            Dash.pollResetRequest();
+            check(!req.exists(), "bc2 req deleted after poll");
+            check(callCount[0] == 1 && calledVal[0] == 2, "bc2 reset invokes BCMENUE_TWO=2 via reflection");
+            String r1 = readText(res);
+            check(r1.startsWith("tok101|1|") && r1.indexOf("BCMENUE_TWO=2") >= 0, "bc2 ok result format");
+
+            // Missing BCMENUE_TWO constant: must NOT guess and must NOT invoke resetBCMenue
+            final int[] badCalls = new int[] { 0 };
+            KombiMissingConst badKombi = new KombiMissingConst() {
+                public void resetBCMenue(int menue) { badCalls[0]++; }
+            };
+            Dash.setTestKombi(KombiMissingConst.class, badKombi);
+            res.delete();
+            writeText(req, "tok102\n");
+            Dash.pollResetRequest();
+            check(badCalls[0] == 0, "bc2 missing constant never guesses");
+            String r2 = readText(res);
+            check(r2.startsWith("tok102|0|"), "bc2 missing constant reports error");
+
+            // Target exception propagated cleanly
+            KombiWithConst errKombi = new KombiWithConst() {
+                public void resetBCMenue(int menue) { throw new RuntimeException("bus busy"); }
+            };
+            Dash.setTestKombi(KombiWithConst.class, errKombi);
+            res.delete();
+            writeText(req, "tok103\n");
+            Dash.pollResetRequest();
+            String r3 = readText(res);
+            check(r3.startsWith("tok103|0|") && r3.indexOf("bus busy") >= 0, "bc2 target exception logged & returned");
+        } finally {
+            Dash.setTestKombi(null, null);
+            Dash.bc2ResetReqFile = origReq;
+            Dash.bc2ResetResFile = origRes;
+            req.delete();
+            res.delete();
+            tmpDir.delete();
+        }
+    }
+
+    private static void writeText(File f, String s) throws Exception {
+        java.io.FileOutputStream out = new java.io.FileOutputStream(f);
+        try { out.write(s.getBytes("UTF-8")); } finally { out.close(); }
+    }
+
+    private static String readText(File f) throws Exception {
+        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f));
+        try {
+            String line = br.readLine();
+            return line == null ? "" : line;
+        } finally { br.close(); }
+    }
+
     private static void rebindIdleNativeFlag() throws Exception {
         File tmpFlag = File.createTempFile("vwcn_user_native_test_", ".flag");
         tmpFlag.delete();
@@ -640,11 +723,95 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
             Rebind.handleClusterDisplayables(new int[] { 33 });
             check(Rebind.hold != null && !Rebind.userNative && Rebind.restoreNeeded && !tmpFlag.exists(),
                 "live hold requests restore instead of userNative");
+
+            // 5. #32 冷启待机皮肤竞态单次补发：vis1 失败后进入 idle58,33 -> 置 idleBootPending=true；
+            //    窗口内原厂 33 首次上线推 [33] 时调度一次补发且不置 userNative，补发消费后再次 [33] 立刻让权
+            Rebind.userNative = false;
+            check(Rebind.rebind("unhold;33;vis1;idle58,33;st") && Rebind.idleMode && Rebind.idleBootPending,
+                "cold-boot vis1/st failure arms idleBootPending");
+            Rebind.handleClusterDisplayables(new int[] { 58 });
+            check(Rebind.idleBootPending && !Rebind.userNative && Rebind.hold != null,
+                "[58] alone keeps idleBootPending armed");
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(!Rebind.idleBootPending && Rebind.idleBootReassertOnce && Rebind.restoreNeeded
+                && !Rebind.userNative && Rebind.hold != null && !tmpFlag.exists(),
+                "first [33] during cold-boot schedules one-shot re-assert");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative && tmpFlag.exists(),
+                "subsequent [33] after cold-boot yields immediately to user");
+
+            // 6. 冷启窗口内若收到完整 [58,33] 确认或用户切非 [33] 原车页 [12]，立刻撤除冷启补发保护
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm idleBootPending");
+            Rebind.handleClusterDisplayables(new int[] { 58, 33 });
+            check(!Rebind.idleBootPending, "full [58,33] completes cold-boot");
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative, "after [58,33] user switch to [33] yields");
+
+            // #56: 冷启 0.7s 内原厂连发 3 次 [] 不得提前耗尽 idleBootPending 或误写 userNative=true
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm for multi-[] cold-boot");
+            for (int r = 1; r <= 3; r++) {
+                Rebind.handleClusterDisplayables(new int[0]);
+                check(Rebind.idleBootPending && Rebind.idleBootReassertOnce && Rebind.restoreNeeded
+                    && !Rebind.userNative && Rebind.hold != null && !tmpFlag.exists(),
+                    "cold-boot empty [] #" + r + " preserves pending & schedules re-assert");
+                Rebind.idleBootReassertOnce = false;
+                Rebind.restoreNeeded = false;
+            }
+            // 第 4 次原厂 [33] 首次就绪仍可补发并结束 pending，随后再次 [33] 立即让权
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(!Rebind.idleBootPending && Rebind.idleBootReassertOnce && Rebind.restoreNeeded
+                && !Rebind.userNative && Rebind.hold != null,
+                "[33] after multi-[] still re-asserts once then disarms pending");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative && tmpFlag.exists(),
+                "[33] after pending disarmed yields to user");
+
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm for non-33 OEM page");
+            Rebind.handleClusterDisplayables(new int[] { 12 });
+            check(!Rebind.idleBootPending && Rebind.hold == null && Rebind.userNative,
+                "non-[33] OEM page always yields even during cold-boot");
+
             Rebind.rebind("unhold");
         } finally {
             Rebind.nativeFlagFile = prevFlag;
             tmpFlag.delete();
         }
+    }
+
+    static void extNavBridge() throws Throwable {
+        Bridge bridge = new Bridge();
+        Method accept = Bridge.class.getDeclaredMethod("acceptState", String.class, long.class, float.class);
+        accept.setAccessible(true);
+        Field oemF = Bridge.class.getDeclaredField("oemNavActive");
+        oemF.setAccessible(true);
+        Field activeF = Bridge.class.getDeclaredField("active");
+        activeF.setAccessible(true);
+        String extFrame = "@ext_nav\n@ts=1001\nsession_active:b:true\nroute_state:n:1\nsource_supports_rg:n:1\n"
+            + "source_name:s:ExtApp\ndist_to_maneuver:n:180\nslot_count:n:2\ncurrent_slot:n:1\n"
+            + "slot_0_type:n:1\nslot_0_road:s:OldRd\nslot_1_type:n:2\nslot_1_road:s:NewRd\n";
+        // 1. 外部导航激活时不抢用户原车地图 (userNative=true -> toggleRequested 必须保持 false)
+        Rebind.streamHold = new int[] { 58, 33 };
+        Rebind.idleMode = false;
+        Rebind.userNative = true;
+        Rebind.toggleRequested = false;
+        oemF.setBoolean(null, false);
+        accept.invoke(bridge, extFrame, 1000L, 0.0f);
+        check(activeF.getBoolean(bridge), "ext_nav activates HUD");
+        check(!Rebind.toggleRequested, "ext_nav must not force-switch native cluster map");
+        // 2. 原厂自带导航上线时立刻让权释放 active 且不清空原厂 DP_RG_STATE
+        oemF.setBoolean(null, true);
+        accept.invoke(bridge, extFrame, 2000L, 0.0f);
+        check(!activeF.getBoolean(bridge), "ext_nav yields to active OEM native nav");
+        oemF.setBoolean(null, false);
+        Rebind.userNative = Rebind.toggleRequested = false;
+        Rebind.streamHold = null;
     }
 
     public interface ZoomApi { void incrementZoomIndex(); }
@@ -686,13 +853,48 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         UdpBridge.command = null;
         NavZoom.activeInstance.invoke(null, inc, null);
         check(UdpBridge.command == null, "no duplicate zoom");
+        // D 挡触发 360 期间放行方向盘缩放仪表地图，挂 R 挡仍屏蔽
+        MonoTick.ticks += 4;
+        lever(4, 0);
+        set("vpsActive", true);
+        NavZoom.activeInstance.invoke(null, inc, null);
+        check("zoomout 1".equals(UdpBridge.command), "keys_zoom allowed during D-gear 360");
+        UdpBridge.command = null;
+        MonoTick.ticks += 4;
+        lever(2, 0);
+        NavZoom.activeInstance.invoke(null, inc, null);
+        check(UdpBridge.command == null, "keys_zoom blocked in R gear");
+        set("vpsActive", false);
+        lever(4, 0);
         NavZoom.clearInstance();
         NavZoom.zoomPreferred = false;
         Rebind.userNative = true;
         Rebind.restoreCarPlayOnNavStart();
         check(Rebind.toggleRequested, "real stream auto restore unchanged");
         Rebind.userNative = Rebind.toggleRequested = false;
+        // #44/#53: P 挡(gm=1) 确认静止 0 km/h 在静默超过 2s 后遥测保持 spd=0.0，
+        // 但 TurnAssist360 的 currentSpeed() 仍严格 2s 过期；一旦切出 P 挡或车轮滚动立刻恢复严格锁定
+        lever(1, 0);
+        speed(0);
+        check(contains("spd=0.0") && contains("gm=1"), "P gear standstill publishes spd=0.0");
+        MonoTick.ticks += 300; // 30s silence in P gear (e.g. idling / KL15=1)
+        check(contains("spd=0.0") && contains("gm=1"), "P gear standstill holds spd=0.0 past 2s");
+        check(Float.isNaN(Dash.currentSpeed()), "TurnAssist360 currentSpeed still expires strictly at 2s");
+        // Shifting out of P (gm=1 -> gm=4) without a fresh HF frame MUST immediately drop spd=
+        lever(4, 0);
+        check(!contains("spd=") && !contains("rspd=") && contains("gm=4"), "shift out of P with stale HF drops spd immediately");
+        // Wheel motion in P disqualifies parked standstill hold
+        lever(1, 0);
+        speed(0);
+        dash.wFL = 0.5f;
+        MonoTick.ticks += Dash.SPEED_TTL_MS / 100L;
+        check(!contains("spd="), "nonzero wheel speed vetoes P-gear standstill hold");
+        dash.wFL = Float.NaN;
+        lever(4, 0);
+
         rebindIdleNativeFlag();
+        bc2ResetReflection();
+        extNavBridge();
         extraDsiProtocol();
         dashEnumsAndSentinels();
         guidance();

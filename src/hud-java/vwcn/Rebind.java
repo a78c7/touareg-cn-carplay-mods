@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.StringTokenizer;
 import java.util.Vector;
@@ -48,6 +49,16 @@ public final class Rebind implements Runnable {
     static volatile boolean overlayMode;
     // Idle has a manual return target, but no live phone video to restore.
     static volatile boolean idleMode;
+    // #32/#56: 冷启发出 idle58,33 时若原厂地图 33 尚未就绪（vis1/st 抛异常），允许在 60s 窗口内等原厂初始化完成：
+    //   - 连续空列表 [] 不是用户手动切页，保留冷启重试额度（最多 5 次）防止 #56 0.7s 内连发 3 次 [] 误退回原车；
+    //   - 原厂 [33] 首次就绪仅消费单次补发置顶；一旦收到完整 [58,33] 确认或切非 33 原车页即刻清除，不破坏手动让权。
+    static volatile boolean idleBootPending;
+    static volatile boolean idleBootReassertOnce;
+    static volatile int idleBootRetries;
+    static volatile long idleBootDeadlineMono;
+    static final long IDLE_BOOT_WINDOW_MS = 60000L;
+    static final int IDLE_BOOT_MAX_RETRIES = 5;
+    static final long IDLE_BOOT_PROBE_MS = 2000L;
     static boolean nativeReplacedIdle(int[] ids) {
         return idleMode && ids != null && ids.length == 1 && ids[0] == DISP;
     }
@@ -164,18 +175,47 @@ public final class Rebind implements Runnable {
         int[] h = hold;
         if (h == null) return;
         boolean replacedIdle = false;
+        boolean coldBootReassert = false;
+        int bootRetryNo = 0;
         synchronized (RESTORE_LOCK) {
             if (hold == h) {
+                if (idleMode && idleBootPending && ids != null && ids.length == h.length && isActivePrefix(ids, h)) {
+                    // 完整收到 [58,33] 同屏确认：冷启竞争结束，此后一切原车切走均视为用户主动让权
+                    idleBootPending = false;
+                    idleBootRetries = 0;
+                }
                 if (!isDisplay4Protected() && idleMode && (nativeReplacedIdle(ids) || !isActivePrefix(ids, h))) {
-                    // 原车地图 [33] 或其他原车页已接管待机屏：清 hold 防上下键后台盲切皮肤，
-                    // 并同步写 /tmp/vwcn_user_native 让 v23_idle 休眠并放行独立越野。
-                    hold = null;
-                    userNative = true;
-                    setNativeFlag(true);
-                    restoreNeeded = false;
-                    restoreFromCtx = false;
-                    toggleRequested = false;
-                    replacedIdle = true;
+                    boolean isEmpty = (ids == null || ids.length == 0);
+                    boolean isOem33 = nativeReplacedIdle(ids);
+                    if (idleBootPending && (isEmpty || isOem33)
+                        && MonoTick.nowMs() <= idleBootDeadlineMono
+                        && idleBootRetries < IDLE_BOOT_MAX_RETRIES) {
+                        // 冷启窗口内：
+                        //   - 收到空列表 []（如 #56 0.7s 内连发 3 次 []）不是用户切页，在有界额度内保持 pending；
+                        //   - 收到原厂导航首次就绪 [33] 仅做一次补发并结束 pending，避免与后续手动切原车冲突。
+                        bootRetryNo = ++idleBootRetries;
+                        if (isOem33 || idleBootRetries >= IDLE_BOOT_MAX_RETRIES) {
+                            idleBootPending = false;
+                        }
+                        idleBootReassertOnce = true;
+                        restoreNeeded = true;
+                        lastSeenCluster = list(ids);
+                        restoreFromCtx = false;
+                        coldBootReassert = true;
+                    } else {
+                        // 原车地图 [33] 或其他原车页已接管待机屏：清 hold 防上下键后台盲切皮肤，
+                        // 并同步写 /tmp/vwcn_user_native 让 v23_idle 休眠并放行独立越野。
+                        idleBootPending = false;
+                        idleBootReassertOnce = false;
+                        idleBootRetries = 0;
+                        hold = null;
+                        userNative = true;
+                        setNativeFlag(true);
+                        restoreNeeded = false;
+                        restoreFromCtx = false;
+                        toggleRequested = false;
+                        replacedIdle = true;
+                    }
                 } else {
                     restoreNeeded = !isActivePrefix(ids, h);
                     lastSeenCluster = restoreNeeded ? list(ids) : null;
@@ -183,7 +223,9 @@ public final class Rebind implements Runnable {
                 }
             }
         }
-        if (replacedIdle) {
+        if (coldBootReassert) {
+            Log.log("rebind: OEM " + list(ids) + " during idle cold-boot (try " + bootRetryNo + "/" + IDLE_BOOT_MAX_RETRIES + ") -> scheduling idle re-assert");
+        } else if (replacedIdle) {
             Log.log("rebind: OEM page " + list(ids) + " replaced idle -> hold cleared, userNative=true");
         }
     }
@@ -314,6 +356,8 @@ public final class Rebind implements Runnable {
             return;
         }
         if (!userNative) {
+            idleBootPending = false;
+            idleBootReassertOnce = false;
             userNative = true;
             setNativeFlag(true);
             overlayMode = false;
@@ -379,6 +423,15 @@ public final class Rebind implements Runnable {
         return m.invoke(mvc, new Object[0]);
     }
 
+    private static boolean isOemMapClusterReady() {
+        try {
+            Object v = callMvc("getMapViewerClusterVisibility");
+            return v != null;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** 严格配对 getService / finally ungetService 执行单次 showDisplayables(4, ids)。 */
     private static boolean showClusterDisplayables(int[] ids) {
         BundleContext ctx = bctx;
@@ -433,6 +486,7 @@ public final class Rebind implements Runnable {
                 groups.addElement(seq.substring(p, q));
                 p = q + 1;
             }
+            boolean visFailedInSeq = false;
             for (int i = 0; i < groups.size() && !stop; i++) {
                 String g = ((String) groups.elementAt(i)).trim();
                 if (g.length() == 0 || g.startsWith("#")) continue;
@@ -441,7 +495,10 @@ public final class Rebind implements Runnable {
                     try {
                         callMvc(g.equals("vis1") ? "setMapViewerClusterVisible" : "setMapViewerClusterInvisible");
                         Log.log("rebind: " + g + " ok, visibility now " + callMvc("getMapViewerClusterVisibility"));
-                    } catch (Throwable t) { Log.log("rebind " + g + " error: " + t); }
+                    } catch (Throwable t) {
+                        visFailedInSeq = true;
+                        Log.log("rebind " + g + " error: " + unwrapErr(t));
+                    }
                     Thread.sleep(600L);
                     continue;
                 }
@@ -452,7 +509,14 @@ public final class Rebind implements Runnable {
                             + " zoom=" + callMvc("getZoomLevel")
                             + " az=" + callMvc("isAutozoomEnabled")
                             + " hold=" + list(hold));
-                    } catch (Throwable t) { Log.log("rebind st error: " + t); }
+                    } catch (Throwable t) {
+                        if (idleMode && hold != null && !userNative) {
+                            idleBootPending = true;
+                            idleBootRetries = 0;
+                            idleBootDeadlineMono = MonoTick.nowMs() + IDLE_BOOT_WINDOW_MS;
+                        }
+                        Log.log("rebind st error: " + unwrapErr(t));
+                    }
                     continue;
                 }
                 if (g.startsWith("rate")) {
@@ -470,6 +534,14 @@ public final class Rebind implements Runnable {
                 if (g.startsWith("hold") || g.startsWith("idle")) {
                     if (g.startsWith("idle") && userNative) return true;
                     idleMode = g.startsWith("idle");
+                    idleBootReassertOnce = false;
+                    idleBootRetries = 0;
+                    if (idleMode && visFailedInSeq) {
+                        idleBootPending = true;
+                        idleBootDeadlineMono = MonoTick.nowMs() + IDLE_BOOT_WINDOW_MS;
+                    } else {
+                        idleBootPending = false;
+                    }
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(4));
                     streamHold = parsed;
@@ -540,6 +612,8 @@ public final class Rebind implements Runnable {
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(7));
                     idleMode = false;
+                    idleBootPending = false;
+                    idleBootReassertOnce = false;
                     streamHold = null;
                     overlayMode = true;
                     userNative = false;
@@ -559,6 +633,8 @@ public final class Rebind implements Runnable {
                 if (g.equals("unhold")) {
                     hold = null;
                     idleMode = false;
+                    idleBootPending = false;
+                    idleBootReassertOnce = false;
                     streamHold = null;
                     overlayMode = false;
                     userNative = false;
@@ -591,6 +667,14 @@ public final class Rebind implements Runnable {
         }
     }
 
+    private static String unwrapErr(Throwable t) {
+        if (t instanceof InvocationTargetException) {
+            Throwable c = ((InvocationTargetException) t).getTargetException();
+            if (c != null) return c.toString();
+        }
+        return String.valueOf(t);
+    }
+
     static boolean pollToggleFile(File toggleFile) {
         if (toggleFile == null || !toggleFile.exists()) return false;
         String tq = readRaw(toggleFile);
@@ -614,6 +698,7 @@ public final class Rebind implements Runnable {
         }
         long lastPollMono = 0L;
         long lastHoldMono = 0L;
+        long lastIdleProbeMono = 0L;
         boolean wasProtected = false;
         String failedQ = null;
         long nextTryMono = 0L;
@@ -692,11 +777,36 @@ public final class Rebind implements Runnable {
                         lastAssertMono = now;
                         lastHoldMono = now;
                         try {
-                            if (!idleMode && showClusterDisplayables(h)) {
-                                Log.log("rebind: restored display " + CLUSTER_DISPLAY + " -> " + list(h)
+                            boolean allowIdleOnce = false;
+                            synchronized (RESTORE_LOCK) {
+                                if (idleMode && idleBootReassertOnce) {
+                                    idleBootReassertOnce = false;
+                                    allowIdleOnce = true;
+                                }
+                            }
+                            if ((!idleMode || allowIdleOnce) && showClusterDisplayables(h)) {
+                                Log.log("rebind: " + (allowIdleOnce ? "cold-boot re-asserted idle " : "restored display ")
+                                    + CLUSTER_DISPLAY + " -> " + list(h)
                                     + (prev != null ? " (was " + prev + ")" : ""));
                             }
                         } catch (Throwable t) { Log.log("hold restore error: " + t); }
+                    } else if (idleMode && idleBootPending && !userNative) {
+                        if (now > idleBootDeadlineMono) {
+                            idleBootPending = false;
+                            Log.log("rebind: idle cold-boot window expired -> stop probing OEM map");
+                        } else if ((now - lastIdleProbeMono) >= IDLE_BOOT_PROBE_MS) {
+                            lastIdleProbeMono = now;
+                            if (isOemMapClusterReady()) {
+                                idleBootPending = false;
+                                lastAssertMono = now;
+                                lastHoldMono = now;
+                                try {
+                                    if (showClusterDisplayables(h)) {
+                                        Log.log("rebind: OEM map ready after cold boot -> re-asserted idle " + list(h));
+                                    }
+                                } catch (Throwable t) { Log.log("idle cold-boot re-assert error: " + t); }
+                            }
+                        }
                     } else if (!dsiWatchConfirmed && (now - lastHoldMono) >= HOLD_FALLBACK_MS) {
                         if (!dsiWatchInstalled) ensureDsiWatcher();
                         if (isDisplay4Protected()) {

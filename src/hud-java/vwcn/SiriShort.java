@@ -130,6 +130,8 @@ final class SiriShort implements InvocationHandler {
             int n = in.read(buf);
             if (n > 0) {
                 String head = new String(buf, 0, n);
+                // 外部 8080 /api/nav/push 注入带 @ext_nav 头，并非真实苹果 CarPlay 在线
+                if (head.indexOf("@ext_nav") >= 0) return false;
                 if (head.indexOf("session_active:b:true") >= 0) return true;
             }
         } catch (Throwable ig) {

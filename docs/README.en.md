@@ -5,7 +5,7 @@
 <p><img align="right" src="img/wechat_reward_card.jpg" alt="WeChat Tip QR Code (Optional)" width="126">For 2019–2023 China-spec VW Touareg CR (15" Discover Premium + 12" Digital Cockpit)<br><b>Siri / HomeKit Full-Car Voice Control</b> · 15" Fullscreen Wireless CarPlay · 12" Off-Road &amp; Vinyl Cockpit · Unified Mobile Portal · Single USB flash, 100% free &amp; open source.</p>
 
 <p>
-  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download Latest (v25.4.2)</b></a> ·
+  <a href="https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest"><b>Download Latest (v25.4.3)</b></a> ·
   <a href="#compatibility">Compatibility</a> ·
   <a href="#4-step-install">4-Step Install</a> ·
   <a href="#faq">FAQ &amp; Docs</a> ·
@@ -71,7 +71,7 @@
 
 - **One portal for Car Control, Cluster &amp; Settings (Add to Home Screen PWA)**: Open `http://touareg.local:8080` (or `http://10.174.189.1:8080`) in Safari over wireless CarPlay and tap **Share → Add to Home Screen** for a full-screen app-like experience. Three clean tabs (**Car Control / Cluster / Settings**) unify vehicle controls, oil/service cards, 52 cluster metrics, skin hot-swap, live telemetry, and 1-tap sanitized diagnostics at the top of Settings (cluster/system/OTA strictly read-only above 3 km/h; PIN-authenticated cabin comfort controls stay usable by passengers while driving).
 - **OEM convenience &amp; annoyance removal (Off by default)**: Auto-disable Start/Stop on every KL15 ignition cycle (never triggers at red-light stops or fights manual re-enabling), fast low-speed turn-signal &amp; front-radar OEM 360° camera triggers that hand off cleanly to OEM auto-exit (auto-skips on non-360 cars), 3 factory popup suppressors, and short-press steering-wheel voice button for Siri.
-- **Direct Phone Online Updates &amp; Signed Offline OTA**: Starting in **v25.4+**, open **Settings → Software Update (`软件更新`)** to check, download (direct multi-CDN mirrors, no VPN needed in mainland China), and push Ed25519-signed updates straight from your phone, with manual `.tar` upload and one-click rollback still available.
+- **Direct Phone Online Updates &amp; Signed Offline OTA**: Starting in **v25.4+**, open **Settings → Software Update (`软件更新`)** to check, download (direct multi-CDN mirrors, direct access in mainland China), and push Ed25519-signed updates straight from your phone, with manual `.tar` upload and one-click rollback still available.
 
 <div align="center">
   <img src="img/wireless_console.png" alt="Unified 8080 Owner Portal: Car Control & Forget-Close Snapshot on left, Skins & Cluster Config on right" width="620">
@@ -110,7 +110,7 @@
 <br>
 
 1. **Prepare a clean USB drive**: Use a **new, empty ≤ 32 GB FAT32** flash drive (verified automatically at the top of the Configurator; never overwrite an old installation or logging drive).
-2. **Download & extract to root**: Grab **`touareg-cn-carplay-mods-v25.4.2.zip`** from **[Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest)** (expand Assets; do not pick `Source code`) and extract **everything directly to the top level of the USB drive**.
+2. **Download & extract to root**: Grab **`touareg-cn-carplay-mods-v25.4.3.zip`** from **[Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest)** (expand Assets; do not pick `Source code`) and extract **everything directly to the top level of the USB drive**.
    - **Safety note**: `v25.4+` packages extract with `__PendingData` and `__PendingMeta` so an unconfigured drive cannot accidentally trigger flashing. Saving in the Configurator below generates the active `Data` and `Meta` folders — **never rename them manually**.
 3. **Run the Configurator & save (required)**: Open `改装设置（Windows）.exe` or `改装设置（Mac）.command` (all modules start disabled) and pick one of the two top-bar presets:
    - **Recommended Driving Preset** (`一键选：驾驶推荐全套`): Fullscreen/Wireless CarPlay + HUD + Cluster Map + `8080` Wireless Console (classic & conservative; does not enable HomeKit or Start/Stop/360°).
@@ -120,8 +120,8 @@
 
 > [!NOTE]
 > **Existing `8080` Console Users (Wireless OTA Upgrade)**:
-> - **On `v25.4+`**: Open `http://touareg.local:8080` → **Settings → Software Update (`软件更新`)** to download and transfer the signed update directly from your phone (stable by default, beta optional), then manually restart while parked. Vehicles with Siri / Apple Home fully installed can use `touareg-ota-plus-v25.4.2.tar` to update all 8 components.
-> - **On `v22.1–v25.3`**: Download the official signed `touareg-ota-v25.4.2.tar` from [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) and upload it under **Settings → Offline Wireless OTA** (or legacy **Maintenance**), then restart while parked. For first installs, adding/removing modules, or updating CarLife / desktop tools, use the full `.zip` above.
+> - **On `v25.4+`**: Open `http://touareg.local:8080` → **Settings → Software Update (`软件更新`)** to download and transfer the signed update directly from your phone (stable by default, beta optional), then manually restart while parked. Vehicles with Siri / Apple Home fully installed can use `touareg-ota-plus-v25.4.3.tar` to update all 8 components.
+> - **On `v22.1–v25.3`**: Download the official signed `touareg-ota-v25.4.3.tar` from [Releases](https://github.com/a78c7/touareg-cn-carplay-mods/releases/latest) and upload it under **Settings → Offline Wireless OTA** (or legacy **Maintenance**), then restart while parked. For first installs, adding/removing modules, or updating CarLife / desktop tools, use the full `.zip` above.
 
 > [!IMPORTANT]
 > On the first install of **Fullscreen CarPlay**, the black `DO NOT PAY FOR THIS SOFTWARE` screen stays static for **1–3 minutes** while verifying the 14 MB factory skin package. This is normal — **do not touch, unplug the USB drive, or turn off the ignition**.
@@ -166,7 +166,7 @@ After CarPlay connects, press the right arrow on the steering wheel to switch th
   - **Unified remote, 3 Shortcuts & safety boundaries**: Open **`http://touareg.local:8080`** (→ **Car Control**, or **`http://touareg.local:6001/`** if `8080` is not installed) in Safari over CarPlay to control the car, check oil/service status, and download all 3 signed Shortcuts (**`查车况`**, **`途锐控车`**, **`途锐下车查车快照`**; also in `iPhone快捷指令/`). Windows/sunroof/doors/trunk are strictly **read-only** (verify actual vehicle state physically); reachable only on the private CarPlay link; independent non-commercial HAP-IP implementation (**not Apple MFi certified**); never operate distracted while driving.
 - **Unified steering-wheel keys & custom themes**: While CarPlay cluster is active, **Up/Down (▲/▼)** switches skins (including built-in Off-Road HUD, Ultra & Vinyl themes) and **double-click `OK`** switches instantly to the stock map (or exits auto Off-Road HUD); stock map zoom resumes automatically on the stock map. Author custom 30fps themes via `v23皮肤模板/` and [`tools/preview/index.html`](../tools/preview/index.html), or share them in **[Discussions](https://github.com/a78c7/touareg-cn-carplay-mods/discussions)** (load only trusted scripts; third-party packs at your own risk). Toggle 10Hz CSV telemetry under Configurator → USB Tools using a dedicated logging drive without `Data`/`Meta`.
 - **Wireless OTA & one-click lossless uninstall**:
-  - On `v25.4+`, update directly under `8080 → Settings → Software Update` (Ed25519 verified + one-click rollback). On `v22.1–v25.3`, upload `touareg-ota-v25.4.2.tar` manually first, restart, then use `touareg-ota-plus-v25.4.2.tar` if Siri / Apple Home is installed. Earlier versions or module changes should flash once via `.zip` on USB.
+  - On `v25.4+`, update directly under `8080 → Settings → Software Update` (Ed25519 verified + one-click rollback). On `v22.1–v25.3`, upload `touareg-ota-v25.4.3.tar` manually first, restart, then use `touareg-ota-plus-v25.4.3.tar` if Siri / Apple Home is installed. Earlier versions or module changes should flash once via `.zip` on USB.
   - Mark any module as **Uninstall** in the Configurator, review dependencies, save, and flash once (uninstalling **HUD** also affects **Cluster Map**, **Short-Press Siri**, and some popup filters; **`v25.4+` retains HomeKit pairing when uninstalling slot-99 vehicle controls** — [unpair before selling the car](09-Siri与家庭控车.md); removing the console deletes update backups).
 - **Hardware limits, Android projection & EU MH2p siblings**:
   - Pitch/roll require factory air suspension (auto-hidden otherwise); Start/Stop auto-off and turn/radar 360° auto-detect OEM hardware; tank defaults to 90 L (76 L eHybrid / 75 L EU configurable); gear ratios are calibrated for 3.0T. Repeated faults fall back safely to stock, and `8080` locks to read-only above 3 km/h. **Never operate the console while driving; always rely on factory gauges and warning lights.**

@@ -27,6 +27,7 @@
 #include "clusterd_wd.h"
 #include "cl_chacha.h"
 #include "cl_nal_pack.h"
+#include "cl_bonjour_filter.h"
 #include "v23_theme_watch.h"
 #include "v23_white_streak.h"
 #include "v23_probe_recovery.h"
@@ -1740,6 +1741,197 @@ static void test_v255_render_theme_fixes(void) {
     printf("  [PASS] v25.5 render/theme fixes: sel_watch stale next/prev, steer polarity, O(1) nav_math, dash_parse strtod, tires/fuel/gearbox/cons, 24px m-tier, offroad hdg/incline\n");
 }
 
+/* ---------- 12. cl_probe Bonjour bcm1 过滤防呆（防止车不熄火重连误报未解锁） ---------- */
+typedef struct {
+    int calls;
+    uint32_t last_if;
+    cl_dnssd_err_t last_err;
+    void *last_ctx;
+    int self_dealloc_on_cb;
+    cl_bonjour_filter_t *filter_for_dealloc;
+} mock_b_sink_t;
+
+static struct {
+    int browse_calls;
+    int dealloc_calls;
+    int force_fail;
+    int fire_sync_cb;
+    cl_dnssd_browse_reply_t last_cb;
+    void *last_ctx;
+    cl_dnssd_ref_t next_ref;
+} g_mock_dnssd;
+
+static char *mock_if_indextoname(unsigned int idx, char *buf) {
+    if (idx == 19u) { strcpy(buf, "bcm0"); return buf; }
+    if (idx == 20u) { strcpy(buf, "bcm1"); return buf; }
+    if (idx == 21u) { strcpy(buf, "carplay0"); return buf; }
+    if (idx == 22u) { strcpy(buf, "ncm0"); return buf; }
+    return NULL;
+}
+
+static int g_mock_drop_logs = 0;
+static void mock_drop_log(const char *ifname, uint32_t idx, cl_dnssd_flags_t flags,
+                          const char *regtype, uint32_t cnt) {
+    (void)flags; (void)cnt;
+    assert(strcmp(ifname, "bcm1") == 0);
+    assert(idx == 20u);
+    assert(strstr(regtype, "_carplay-ctrl") != NULL);
+    g_mock_drop_logs++;
+}
+
+static void mock_real_dealloc(cl_dnssd_ref_t ref) {
+    (void)ref;
+    g_mock_dnssd.dealloc_calls++;
+}
+
+static void mock_orig_browse_cb(
+    cl_dnssd_ref_t sdRef, cl_dnssd_flags_t flags, uint32_t interfaceIndex,
+    cl_dnssd_err_t errorCode, const char *serviceName, const char *regtype,
+    const char *replyDomain, void *context)
+{
+    (void)flags; (void)serviceName; (void)regtype; (void)replyDomain;
+    mock_b_sink_t *sink = (mock_b_sink_t *)context;
+    sink->calls++;
+    sink->last_if = interfaceIndex;
+    sink->last_err = errorCode;
+    sink->last_ctx = context;
+    if (sink->self_dealloc_on_cb && sink->filter_for_dealloc) {
+        sink->self_dealloc_on_cb = 0;
+        cl_bonjour_wrap_deallocate(sink->filter_for_dealloc, mock_real_dealloc, sdRef);
+    }
+}
+
+static cl_dnssd_err_t mock_real_browse(
+    cl_dnssd_ref_t *sdRef, cl_dnssd_flags_t flags, uint32_t interfaceIndex,
+    const char *regtype, const char *domain,
+    cl_dnssd_browse_reply_t callBack, void *context)
+{
+    (void)flags; (void)interfaceIndex; (void)regtype; (void)domain;
+    g_mock_dnssd.browse_calls++;
+    g_mock_dnssd.last_cb = callBack;
+    g_mock_dnssd.last_ctx = context;
+    if (g_mock_dnssd.force_fail) return -65537;
+    *sdRef = g_mock_dnssd.next_ref;
+    if (g_mock_dnssd.fire_sync_cb && callBack) {
+        callBack(*sdRef, 0x2u, 19u, 0, "TestPhone", "_carplay-ctrl._tcp.", "local.", context);
+    }
+    return 0;
+}
+
+static void test_cl_bonjour_bcm1_filter(void) {
+    cl_bonjour_filter_t f = CL_BONJOUR_FILTER_INIT(mock_if_indextoname, mock_drop_log);
+    memset(&g_mock_dnssd, 0, sizeof g_mock_dnssd);
+    g_mock_drop_logs = 0;
+
+    /* 12a. regtype 识别与非目标服务透传 */
+    assert(cl_bonjour_should_filter_regtype("_carplay-ctrl._tcp") == 1);
+    assert(cl_bonjour_should_filter_regtype("_carplay-ctrl._tcp.") == 1);
+    assert(cl_bonjour_should_filter_regtype("_airplay._tcp.") == 0);
+    assert(cl_bonjour_should_filter_regtype(NULL) == 0);
+
+    mock_b_sink_t sink;
+    memset(&sink, 0, sizeof sink);
+    cl_dnssd_ref_t ref = NULL;
+    g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)0x1001;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &ref, 0, 0,
+                                  "_airplay._tcp.", NULL, mock_orig_browse_cb, &sink) == 0);
+    assert(g_mock_dnssd.last_cb == mock_orig_browse_cb);
+    assert(g_mock_dnssd.last_ctx == &sink);
+
+    /* 12b. safe_mode / disabled 时全透传 */
+    g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)0x1002;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 0, &ref, 0, 0,
+                                  "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == 0);
+    assert(g_mock_dnssd.last_cb == mock_orig_browse_cb);
+
+    /* 12c. 开启过滤：bcm1 正常事件静默丢弃；bcm0/carplay0/ncm0 与错误回调必须透传 */
+    cl_dnssd_ref_t parent = (cl_dnssd_ref_t)(uintptr_t)0x2000;
+    ref = parent;
+    g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)0x2001;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &ref, CL_DNSSD_FLAGS_SHARE_CONN, 0,
+                                  "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == 0);
+    assert(ref == (cl_dnssd_ref_t)(uintptr_t)0x2001);
+    assert(g_mock_dnssd.last_cb == cl_bonjour_browse_trampoline);
+
+    /* bcm1 (idx=20) Add/Remove 均丢弃 */
+    g_mock_dnssd.last_cb(ref, 0x2u, 20u, 0, "Phone", "_carplay-ctrl._tcp.", "local.", g_mock_dnssd.last_ctx);
+    g_mock_dnssd.last_cb(ref, 0x0u, 20u, 0, "Phone", "_carplay-ctrl._tcp.", "local.", g_mock_dnssd.last_ctx);
+    assert(sink.calls == 0);
+    assert(f.drop_count == 2u);
+    assert(g_mock_drop_logs == 2);
+
+    /* bcm0 (idx=19)、carplay0 (idx=21)、ncm0 (idx=22) 正常透传 */
+    g_mock_dnssd.last_cb(ref, 0x2u, 19u, 0, "Phone", "_carplay-ctrl._tcp.", "local.", g_mock_dnssd.last_ctx);
+    assert(sink.calls == 1 && sink.last_if == 19u && sink.last_err == 0);
+    g_mock_dnssd.last_cb(ref, 0x2u, 21u, 0, "Phone", "_carplay-ctrl._tcp.", "local.", g_mock_dnssd.last_ctx);
+    assert(sink.calls == 2 && sink.last_if == 21u);
+    g_mock_dnssd.last_cb(ref, 0x2u, 22u, 0, "Phone", "_carplay-ctrl._tcp.", "local.", g_mock_dnssd.last_ctx);
+    assert(sink.calls == 3 && sink.last_if == 22u);
+
+    /* errorCode != 0 (如 -65563 ServiceNotRunning) 哪怕带 idx=20 也必须透传给原厂恢复逻辑 */
+    g_mock_dnssd.last_cb(ref, 0u, 20u, -65563, NULL, NULL, NULL, g_mock_dnssd.last_ctx);
+    assert(sink.calls == 4 && sink.last_err == -65563);
+
+    /* 12d. 共享父连接销毁能连带清理子槽位（无泄漏） */
+    cl_bonjour_wrap_deallocate(&f, mock_real_dealloc, parent);
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) assert(f.slots[i].used == 0);
+
+    /* 12e. 回调内重入 Deallocate（含同步回调）不死锁且无僵尸槽位 */
+    memset(&sink, 0, sizeof sink);
+    sink.self_dealloc_on_cb = 1;
+    sink.filter_for_dealloc = &f;
+    g_mock_dnssd.fire_sync_cb = 1;
+    g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)0x3001;
+    ref = NULL;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &ref, 0, 0,
+                                  "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == 0);
+    g_mock_dnssd.fire_sync_cb = 0;
+    assert(sink.calls == 1);
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) assert(f.slots[i].used == 0);
+
+    /* 12f. 底层失败回滚槽位 + 满槽优雅降级直通原回调 */
+    g_mock_dnssd.force_fail = 1;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &ref, 0, 0,
+                                  "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == -65537);
+    g_mock_dnssd.force_fail = 0;
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) assert(f.slots[i].used == 0);
+
+    cl_dnssd_ref_t refs[CL_DNSSD_MAX_SLOTS];
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) {
+        g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)(0x4000 + i);
+        assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &refs[i], 0, 0,
+                                      "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == 0);
+        assert(g_mock_dnssd.last_cb == cl_bonjour_browse_trampoline);
+    }
+    /* 第 33 路满槽优雅降级为直通 */
+    cl_dnssd_ref_t extra = NULL;
+    g_mock_dnssd.next_ref = (cl_dnssd_ref_t)(uintptr_t)0x5000;
+    assert(cl_bonjour_wrap_browse(&f, mock_real_browse, 1, &extra, 0, 0,
+                                  "_carplay-ctrl._tcp", NULL, mock_orig_browse_cb, &sink) == 0);
+    assert(g_mock_dnssd.last_cb == mock_orig_browse_cb);
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) {
+        cl_bonjour_wrap_deallocate(&f, mock_real_dealloc, refs[i]);
+    }
+    for (int i = 0; i < CL_DNSSD_MAX_SLOTS; i++) assert(f.slots[i].used == 0);
+
+    /* 12g. 静态防回归守卫：确认 cl_probe.c 接入 cl_bonjour_filter.h 且导出 DNSServiceBrowse / Deallocate */
+    {
+        FILE *fp = fopen("src/cluster-probe/cl_probe.c", "rb");
+        assert(fp != NULL);
+        char ln[512];
+        int has_inc = 0, has_browse = 0, has_dealloc = 0;
+        while (fgets(ln, sizeof ln, fp)) {
+            if (strstr(ln, "\"cl_bonjour_filter.h\"")) has_inc = 1;
+            if (strstr(ln, "EXPORT cl_dnssd_err_t DNSServiceBrowse(")) has_browse = 1;
+            if (strstr(ln, "EXPORT void DNSServiceRefDeallocate(")) has_dealloc = 1;
+        }
+        fclose(fp);
+        assert(has_inc && has_browse && has_dealloc);
+    }
+
+    printf("  [PASS] cl_probe Bonjour bcm1 filter (drop bcm1, pass bcm0/carplay0/ncm0/err, share-conn cleanup, reentrant & full-slot fallback)\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -1754,6 +1946,7 @@ int main(void) {
     test_clusterd_wd_and_carpos_prio();
     test_issue44_cl_dash_conf_streaming();
     test_v255_render_theme_fixes();
+    test_cl_bonjour_bcm1_filter();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

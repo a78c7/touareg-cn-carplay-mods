@@ -158,7 +158,8 @@ final class NavZoom implements InvocationHandler {
         }
         if (fire) {
             if (zoomPreferred && !Rebind.idleMode && !new File(OFFROAD_SHOWN).exists()) {
-                if (isCarPlayHeld() && !Rebind.isDisplay4Protected())
+                // 仅在倒车/挡位失效时屏蔽缩放；D 挡低速弹出 360 时中控被遮挡，允许继续盲按缩放仪表 CarPlay 地图
+                if (isCarPlayHeld() && !Dash.isGearProtected())
                     UdpBridge.sendCmd(step > 0 ? "zoomout 1" : "zoomin 1");
                 return;
             }
