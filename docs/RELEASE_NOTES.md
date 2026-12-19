@@ -1,5 +1,42 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.4.4-beta1
+
+### 车主速览
+
+- **这是面向偶发 0.1 秒整屏闪屏的诊断测试版（基于 `v25.4.3`，不承诺本版已彻底消除闪屏）**：普通车友继续用正式版 `v25.4.3` 即可，无需升级本测试版；愿意协助抓闪屏证据的车友可从本页或「测试版」通道升级试跑 1 趟日常驾驶。
+- **默认零改动渲染行为，新增 3 项只读黑匣子留痕**：补齐夜间低亮度与连续多帧暗场跌落/黑闪检测（不再只盯高亮白闪）、持久化记录渲染送显耗时与异常间隔（有界环写，不撑爆内存），并在 8080 控制台「故障诊断」旁新增极简 **「刚闪了」** 按钮（副驾或停车可点，记录精确时间点与此前约 5 秒画面节奏，随诊断包一起导出）。
+- **新增 2 个默认关闭的定向排查开关**：① **`[58]` 独占测试**（去掉底层原车地图 `[33]`，**部分车型历史实测可能黑屏，开启后请在停车 10 秒内确认是否亮屏，黑屏立即关回即可 1 秒恢复 `[58,33]`**，不影响透明叠框）；② **透明叠框省刷+缩窗**（数据不变不刷屏并将透明窗缩至卡片范围，点「刷新仪表画面」生效）。
+- **怎么升级**：已装新版控制台且愿意参与测试的车友，在手机「设置 → 软件更新」切到**测试版**通道在线升级并停车重启；旧版控制台请先手动上传**兼容包**；首次安装用**完整包**。
+
+<details>
+<summary>选包、诊断改动明细与门禁说明</summary>
+
+### 下载和安装
+
+请用本页附件或[备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)，核对同版本 `SHA256SUMS.txt` 中的摘要。不要选 GitHub 的 Source code。本版为预发布测试版（Pre-release），正式版通道仍保持 `v25.4.3`。
+
+- **完整包** `touareg-cn-carplay-mods-v25.4.4-beta1.zip`：完整 U 盘包。
+- **兼容包** `touareg-ota-v25.4.4-beta1.tar`：六项核心升级包。
+- **扩展包** `touareg-ota-plus-v25.4.4-beta1.tar`：八项升级包（含 Siri 和家庭控车）。
+
+### 本版诊断与排查改动
+
+- **夜间低亮度与 ≥2 帧暗场跌落/黑闪纯观测检测（`src/cl_render/v23_white_streak.h` + `v23_gles.c`）**：
+  - 新增 `v23_dark_drop_step` 纯 C99 状态机，仅做遥测记录，绝不拦截或冻结任何画面；兼容夜间模式（低至 luma 10 的暗底基线）并捕捉 1 帧及多帧暗跌（≤2.5s 恢复），长时切暗静默重置基线。
+- **下游送显有界持久化环写与「刚闪了」标记（`src/cl_render/cl_flash_ring.h` + `cl_display_events.h` + `cluster.c` + `touareg_netd`）**：
+  - 在 `v23` / `v23_idle` / `dash_overlay` / `h264` 四条路径记录每次 `eglSwapBuffers` / `screen_post_window` 的耗时、帧间隔毛刺（`>60 ms`，`dash_overlay` `>160 ms`）、返回码、亮度/边缘与 `DISPLAY_EVT`；
+  - 输出至 `/tmp/cl_flash_ring.log` 与 `/tmp/cl_flash_marks.log`（均采用有界覆写，严禁 `/tmp` `rename`，自动纳入 `/api/diag` 脱敏诊断包）；
+  - 8080 新增 `POST /api/action` `act=flash_mark`（受 `X-Pin` + `X-Requested-With` 保护，仅写有界时间戳与触发信号，零车控与配置修改），触发后台线程立即导出最近约 5 秒帧级节奏快照。
+- **两个默认关闭的可选隔离测试开关**：
+  - `win58_only`（`src/hud-java/vwcn/Rebind.java` + `touareg_netd` + `web_ui.html`）：仅对不透明视频流（`hold` / `idle`）切为单 `[58]` 独占，透明叠框（`overlay` / `nativeoverlay`）严禁去掉 `[33]`；关闭切换纳入脱困白名单，停车遥测未知时仍允许一键恢复 `[58,33]`；
+  - `dash_overlay_opt`（`src/cl_render/v23_gles.c`）：`dash_overlay` 数据未变时跳过清屏与 `eglSwapBuffers`，并将 58 号透明窗收缩至启用卡片外接矩形（2px 水平对齐）。
+- **验证与风险说明**：未包含任何已知会引发驱动死锁的 `NVWSI_ENABLE_BUFFER_SYNC_OPTS=1` 参数；全部改动已通过主机 ASan+UBSan 单测、`cppcheck`、QNX ARMv7 ABI、QNX Shell、IBM J9 Java 1.4 字节码及 `pre_release_check.sh` 门禁。
+
+</details>
+
+---
+
 ## v25.4.3
 
 ### 车主速览

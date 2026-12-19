@@ -631,10 +631,13 @@ body.dark{color-scheme:dark}
   <!-- ==================== TAB 3: 设置（高频开关 + OTA + 折叠「高级与排障」） ==================== -->
   <section id="p-set" class="pane">
     <div class="card diag-row">
-      <div><h2>故障诊断</h2><span class="sub" id="diagHint">已过滤常见隐私，分享前请复查。</span></div>
-      <button class="btn pri" type="button" id="btnDiagDl" aria-describedby="diagHint" disabled>
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>下载诊断包
-      </button>
+      <div><h2>故障诊断</h2><span class="sub" id="diagHint">已过滤常见隐私，分享前请复查。偶发闪屏时可请副驾或停车点「刚闪了」。</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn sm dan" type="button" id="btnFlashMark" disabled>刚闪了</button>
+        <button class="btn pri" type="button" id="btnDiagDl" aria-describedby="diagHint" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>下载诊断包
+        </button>
+      </div>
     </div>
     <div class="card" id="otaCard">
       <h2>软件更新<span id="otaVerBadge" class="sub-tag">正在读取版本</span></h2>
@@ -729,6 +732,8 @@ body.dark{color-scheme:dark}
         <div class="row cl-only-adv"><label>停用仪表地图<span class="sub">下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
         <div class="row cl-only-adv"><label>白闪 A/B 排查：10Hz 合成器<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
         <div class="row cl-only-adv"><label>白闪 A/B 排查：20fps 刷屏<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
+        <div class="row cl-only-adv"><label>闪屏排查：[58] 独占测试<span class="sub">默认关。去掉底层 [33]，<b>部分车型可能黑屏</b>；开启后请停车 10 秒确认亮屏，黑屏立即关回即可 1 秒恢复 [58,33]（不影响透明叠框）</span></label><input type="checkbox" id="tg_win58_only" class="write-act" onchange="doToggle('win58_only',this.checked)"></div>
+        <div class="row cl-only-adv"><label>闪屏排查：透明叠框省刷+缩窗<span class="sub">默认关。数据不变不刷屏并将透明窗缩至卡片范围，点「刷新仪表画面」生效</span></label><input type="checkbox" id="tg_dash_overlay_opt" class="write-act" onchange="doToggle('dash_overlay_opt',this.checked)"></div>
         <div class="row"><label>手动安全模式<span class="sub">重启后暂停部分改装功能，导航插件仍可能运行。不会恢复原厂配置。</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
       </div>
 
@@ -1347,6 +1352,7 @@ function updateHeaderStatus(j){
   else{b.textContent='车速为零';b.className='badge ok';}
   document.querySelectorAll('.write-act').forEach(btn=>{btn.disabled=driving||busy;});
   ['btnClearSafe','btnAdvClearSafe','tg_safe_mode'].forEach(id=>{const el=$(id);if(el)el.disabled=moving||busy;});
+  if($('tg_win58_only')&&$('tg_win58_only').checked)$('tg_win58_only').disabled=moving||busy;
   otaControls(j);
   $('tg_auto_ss_off').disabled=driving||busy||(j.ssok===0&&!$('tg_auto_ss_off').checked);
   $('tg_turn_360_on').disabled=driving||busy||(j.p360ok===0&&!$('tg_turn_360_on').checked);
@@ -1574,6 +1580,8 @@ async function loadStatus(){
     $('tg_no_online_main_user').checked=!!tg.no_online_main_user;
     $('tg_v23_rate10').checked=!!tg.v23_rate10;
     $('tg_v23_fps20').checked=!!tg.v23_fps20;
+    $('tg_win58_only').checked=!!tg.win58_only;
+    $('tg_dash_overlay_opt').checked=!!tg.dash_overlay_opt;
     $('tg_safe_mode').checked=!!tg.safe_mode;
     $('pfOnlineHint').textContent=S.has_popup_filter===0
       ?'未安装仪表/弹窗屏蔽模块，请先通过 U 盘「改装设置」安装'
@@ -1594,6 +1602,15 @@ async function loadStatus(){
 }
 
 $('btnDiagDl').onclick=function(){downloadWithPin('/api/diag','touareg_diag_sanitized.txt',this);};
+$('btnFlashMark').onclick=async function(){
+  const b=this;if(!PIN||b.dataset.marking)return;
+  b.dataset.marking='1';b.disabled=true;
+  try{
+    const j=await postForm('/api/action',{act:'flash_mark'});
+    toast(j&&j.msg?j.msg:'已标记闪屏时间点');
+  }catch(e){toast('标记失败：'+(e.message||e));}
+  finally{delete b.dataset.marking;b.disabled=!PIN;}
+};
 $('btnZeroTrip').onclick=()=>{if(S&&S.odo>0){$('trip_base').value=S.odo.toFixed(1);toast('已填入当前总里程，记得点保存');}else toast('当前未读到总里程');};
 $('btnSaveDash').onclick=async()=>{
   if(busy)return;
@@ -2017,6 +2034,7 @@ function otaControls(j){
   $('otaRecovery').hidden=!j.ota_pending;
   $('otaChannel').disabled=locked;
   $('btnDiagDl').disabled=!PIN||!!$('btnDiagDl').dataset.downloading;
+  $('btnFlashMark').disabled=!PIN||!!$('btnFlashMark').dataset.marking;
   $('btnOtaCheck').disabled=locked||!!blocked;
   $('btnOtaUpload').disabled=locked||!!blocked;
   $('otaFile').disabled=locked||!!blocked;

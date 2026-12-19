@@ -684,6 +684,29 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         } finally { br.close(); }
     }
 
+    private static void win58OnlyHoldSwitch() throws Exception {
+        File origMain = Rebind.win58OnlyFile;
+        File origTmp = Rebind.win58OnlyTmpFile;
+        File tmpFlag = File.createTempFile("win58_only_test_", ".flag");
+        try {
+            tmpFlag.delete();
+            Rebind.win58OnlyFile = tmpFlag;
+            Rebind.win58OnlyTmpFile = null;
+            int[] base = new int[] { 58, 33 };
+            int[] offHold = Rebind.effectiveHoldIds(base, false);
+            check(offHold.length == 2 && offHold[0] == 58 && offHold[1] == 33, "win58_only off keeps [58,33]");
+            tmpFlag.createNewFile();
+            int[] onHold = Rebind.effectiveHoldIds(base, false);
+            check(onHold.length == 1 && onHold[0] == 58, "win58_only on drops 33 on opaque hold/idle");
+            int[] onOverlay = Rebind.effectiveHoldIds(base, true);
+            check(onOverlay.length == 2 && onOverlay[0] == 58 && onOverlay[1] == 33, "win58_only never drops 33 on overlay");
+        } finally {
+            tmpFlag.delete();
+            Rebind.win58OnlyFile = origMain;
+            Rebind.win58OnlyTmpFile = origTmp;
+        }
+    }
+
     private static void rebindIdleNativeFlag() throws Exception {
         File tmpFlag = File.createTempFile("vwcn_user_native_test_", ".flag");
         tmpFlag.delete();
@@ -893,6 +916,7 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         lever(4, 0);
 
         rebindIdleNativeFlag();
+        win58OnlyHoldSwitch();
         bc2ResetReflection();
         extNavBridge();
         extraDsiProtocol();

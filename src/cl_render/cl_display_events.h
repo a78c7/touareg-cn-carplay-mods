@@ -9,6 +9,7 @@
 #include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "cl_flash_ring.h"
 
 /* Per-process bounded failure telemetry. No file access, allocation or
  * waiting for a consumer on the rendering path. Worker lives until exit. */
@@ -79,21 +80,45 @@ static void *cl_event_worker(void *unused) {
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGINT);
     pthread_sigmask(SIG_BLOCK, &mask, NULL);
+    time_t last_mark_mt = 0;
+    uint32_t last_mark_seq = 0u;
     for (;;) {
+        int have_evt = 0;
+        cl_display_event e;
+        memset(&e, 0, sizeof(e));
         pthread_mutex_lock(&cl_event_lock);
-        while (cl_take == cl_put) pthread_cond_wait(&cl_event_ready, &cl_event_lock);
-        cl_display_event e = cl_events[cl_take++ % 16u];
-        pthread_mutex_unlock(&cl_event_lock);
-        char line[224];
-        int n = cl_format_event(line, sizeof line, &e);
-        if (n <= 0 || (size_t)n >= sizeof line) continue;
-        /* Same bounded startup/diagnostic log already collected by netd.
-         * Separate descriptor avoids racing rdbg's counters or sharing offsets. */
-        int fd = open("/tmp/cl_render_dbg", O_WRONLY | O_APPEND | O_NONBLOCK);
-        if (fd >= 0) {
-            (void)write(fd, line, (size_t)n);
-            close(fd);
+        if (cl_take == cl_put) {
+            struct timespec ts;
+            if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+                ts.tv_nsec += 500000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                (void)pthread_cond_timedwait(&cl_event_ready, &cl_event_lock, &ts);
+            }
         }
+        if (cl_take != cl_put) {
+            e = cl_events[cl_take++ % 16u];
+            have_evt = 1;
+        }
+        pthread_mutex_unlock(&cl_event_lock);
+        if (have_evt) {
+            char line[224];
+            int n = cl_format_event(line, sizeof line, &e);
+            if (n > 0 && (size_t)n < sizeof line) {
+                cl_flash_ring_note_line(line);
+                /* Same bounded startup/diagnostic log already collected by netd.
+                 * Separate descriptor avoids racing rdbg's counters or sharing offsets. */
+                int fd = open("/tmp/cl_render_dbg", O_WRONLY | O_APPEND | O_NONBLOCK);
+                if (fd >= 0) {
+                    (void)write(fd, line, (size_t)n);
+                    close(fd);
+                }
+            }
+        }
+        cl_flash_ring_worker_tick(CL_FLASH_MARK_REQ_PATH, CL_FLASH_RING_PATH,
+                                  &last_mark_mt, &last_mark_seq);
     }
     return NULL;
 }

@@ -30,6 +30,11 @@ STUBS = r"""
 #include <fcntl.h>
 #include "v23_probe_recovery.h"
 #include "v23_white_streak.h"
+#include "cl_flash_ring.h"
+#undef CL_FLASH_RING_PATH
+#define CL_FLASH_RING_PATH "flash_ring.log"
+#undef CL_FLASH_MARK_REQ_PATH
+#define CL_FLASH_MARK_REQ_PATH "flash_mark_req"
 #define open(path,flags) open("events",flags)
 #include "cl_display_events.h"
 #undef open
@@ -159,7 +164,7 @@ def main():
     code = STUBS + section('#define V23_CPU_SLOTS', '/* g_v23_stop') + \
         section('typedef struct {\n    pthread_mutex_t mx;', 'static void *v23_render_thread_entry') + \
         section('static inline int v23_is_hot_chroma', 'static void v23_probe_init_classic') + \
-        section('static int v23_present(', 'static int v23_classic_should_shield') + \
+        section('static int v23_present_ex(', 'static int v23_classic_should_shield') + \
         section('static int v23_map_on_decoded_frame(', '/* ---- GLSL') + HARNESS
     with tempfile.TemporaryDirectory() as tmp:
         exe = str(Path(tmp)/'replay')

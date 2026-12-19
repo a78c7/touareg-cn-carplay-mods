@@ -30,6 +30,7 @@
 #include "cl_bonjour_filter.h"
 #include "v23_theme_watch.h"
 #include "v23_white_streak.h"
+#include "cl_flash_ring.h"
 #include "v23_probe_recovery.h"
 #define V23_MEDIA_RETRY_ONLY
 #include "v23_media.h"
@@ -1932,6 +1933,102 @@ static void test_cl_bonjour_bcm1_filter(void) {
     printf("  [PASS] cl_probe Bonjour bcm1 filter (drop bcm1, pass bcm0/carplay0/ncm0/err, share-conn cleanup, reentrant & full-slot fallback)\n");
 }
 
+static void test_v2544_dark_drop_flash_ring_and_bbox(void) {
+    /* 1. v23_dark_drop_step: 夜间低亮度 1 帧黑闪 + 3 帧连续暗跌 + 长暗 (>2.5s) 静默重置 + 白天相对暗跌 */
+    v23_dark_drop_state_t st;
+    v23_dark_drop_evt_t ev;
+    memset(&st, 0, sizeof(st));
+
+    /* 夜间基线 luma=24, edges=80, blks=5 */
+    assert(v23_dark_drop_step(&st, 1000ULL, 24, 80, 5, &ev) == 0);
+    assert(st.has_base == 1 && st.base_luma == 24);
+    /* 单帧纯黑 (luma=1) -> 恢复 (luma=23, edges=78) */
+    assert(v23_dark_drop_step(&st, 1050ULL, 1, 2, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 1100ULL, 23, 78, 5, &ev) == 1);
+    assert(ev.frames == 1u && ev.dur_ms == 50u && ev.base_luma == 24 && ev.min_luma == 1 && ev.recov_luma == 23);
+
+    /* 3 帧连续暗跌（模拟 >=2 帧暗场黑闪） */
+    assert(v23_dark_drop_step(&st, 2000ULL, 2, 4, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 2050ULL, 0, 0, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 2100ULL, 3, 5, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 2150ULL, 22, 75, 5, &ev) == 1);
+    assert(ev.frames == 3u && ev.dur_ms == 150u && ev.min_luma == 0);
+
+    /* 相对跌落 >=70% + 边缘坍塌（白天或较亮夜图 60 -> 14, edges 120 -> 10） */
+    assert(v23_dark_drop_step(&st, 3000ULL, 60, 120, 6, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 3033ULL, 14, 10, 1, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 3066ULL, 12, 8, 1, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 3100ULL, 58, 118, 6, &ev) == 1);
+    assert(ev.frames == 2u && ev.base_luma == 60 && ev.min_luma == 12);
+
+    /* 持续暗屏超过 2500ms（真实进隧道/切深色主题）必须静默重置不误报 */
+    assert(v23_dark_drop_step(&st, 4000ULL, 3, 2, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 6600ULL, 2, 2, 0, &ev) == 0);
+    assert(v23_dark_drop_step(&st, 6700ULL, 40, 90, 6, &ev) == 0);
+    assert(st.in_dark == 0 && st.has_base == 1 && st.base_luma == 40);
+
+    /* 2. cl_overlay_calc_bbox: 单左卡缩窗 / 双卡并集 / 奇数对齐 / 全关回退全屏 */
+    int ox, oy, ow, oh;
+    int ben_l[2] = { 1, 0 }, bx_l[2] = { 41, 0 }, by_l[2] = { 180, 0 }, bw_l[2] = { 319, 0 }, bh_l[2] = { 260, 0 };
+    assert(cl_overlay_calc_bbox(1920, 639, ben_l, bx_l, by_l, bw_l, bh_l, &ox, &oy, &ow, &oh) == 1);
+    assert(ox == 40 && oy == 180 && (ow & 1) == 0 && ow == 320 && oh == 260);
+    int ben_lr[2] = { 1, 1 }, bx_lr[2] = { 40, 1560 }, by_lr[2] = { 180, 200 }, bw_lr[2] = { 320, 320 }, bh_lr[2] = { 260, 220 };
+    assert(cl_overlay_calc_bbox(1920, 639, ben_lr, bx_lr, by_lr, bw_lr, bh_lr, &ox, &oy, &ow, &oh) == 1);
+    assert(ox == 40 && oy == 180 && ow == 1840 && oh == 260);
+    int ben_0[2] = { 0, 0 };
+    assert(cl_overlay_calc_bbox(1920, 639, ben_0, bx_l, by_l, bw_l, bh_l, &ox, &oy, &ow, &oh) == 0);
+    assert(ox == 0 && oy == 0 && ow == 1920 && oh == 639);
+
+    /* 3. cl_flash_ring: 初始化、毛刺统计、sparse 跳过、事件/样本环封顶与标记快照有界落盘 */
+    cl_flash_ring_init("v23", 1920, 639, 4, 2);
+    for (uint32_t i = 0; i < 300u; i++) {
+        uint64_t ms = 10000ULL + (uint64_t)i * 33ULL;
+        if (i == 150u) ms += 95ULL; /* 触发 >60ms gap 毛刺 */
+        cl_flash_ring_record_present(ms, 1700000000000ULL + ms, (i == 150u) ? 50u : 8u,
+                                     i, 0, 24u, 80u, 1, 0, 0);
+    }
+    assert(g_cl_flash_ring.swaps == 300u && g_cl_flash_ring.spikes >= 1u);
+    cl_flash_ring_note_dark_drop(20000ULL, 1700000020000ULL, 2u, 100u, 24, 1, 23, 80, 78, 0);
+    assert(g_cl_flash_ring.dark_drops == 1u);
+    char tmp_ring[96], tmp_req[96];
+    snprintf(tmp_ring, sizeof(tmp_ring), "/tmp/test_cl_flash_ring_%d.log", (int)getpid());
+    snprintf(tmp_req, sizeof(tmp_req), "/tmp/test_cl_flash_req_%d", (int)getpid());
+    int rfd = open(tmp_req, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(rfd >= 0);
+    const char *req_s = "seq=7 mono_ms=19800 wall_ms=1700000019800\n";
+    assert(write(rfd, req_s, strlen(req_s)) == (ssize_t)strlen(req_s));
+    close(rfd);
+    time_t mt = 0;
+    uint32_t sq = 0u;
+    cl_flash_ring_worker_tick(tmp_req, tmp_ring, &mt, &sq);
+    assert(sq == 7u);
+    struct stat rst;
+    assert(stat(tmp_ring, &rst) == 0 && rst.st_size > 200 && (size_t)rst.st_size <= CL_FLASH_DUMP_CAP);
+    FILE *rfp = fopen(tmp_ring, "rb");
+    assert(rfp != NULL);
+    char *rbuf = (char *)calloc(1, CL_FLASH_DUMP_CAP + 1u);
+    assert(rbuf != NULL);
+    size_t rlen = fread(rbuf, 1, CL_FLASH_DUMP_CAP, rfp);
+    fclose(rfp);
+    rbuf[rlen] = '\0';
+    assert(strstr(rbuf, "last_mark: seq=7") != NULL);
+    assert(strstr(rbuf, "DARK_DROP") != NULL);
+    assert(strstr(rbuf, "SPIKE") != NULL);
+    assert(strstr(rbuf, "MARK_DUMP seq=7") != NULL);
+    free(rbuf);
+    unlink(tmp_ring);
+    unlink(tmp_req);
+
+    /* dash_overlay sparse=1 时不将长静止间隔误记为毛刺 */
+    cl_flash_ring_init("dash_overlay", 320, 260, 4, 1);
+    cl_flash_ring_record_present(5000ULL, 1700000005000ULL, 5u, 0u, -1, 0u, 0u, 1, 0, 1);
+    cl_flash_ring_record_present(9000ULL, 1700000009000ULL, 5u, 0u, -1, 0u, 0u, 1, 0, 1);
+    cl_flash_ring_record_skip();
+    assert(g_cl_flash_ring.spikes == 0u && g_cl_flash_ring.skips == 1u);
+
+    printf("  [PASS] v25.4.4-beta1 dark_drop (night/multi-frame/2.5s guard), overlay bbox & bounded flash ring\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -1947,6 +2044,7 @@ int main(void) {
     test_issue44_cl_dash_conf_streaming();
     test_v255_render_theme_fixes();
     test_cl_bonjour_bcm1_filter();
+    test_v2544_dark_drop_flash_ring_and_bbox();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

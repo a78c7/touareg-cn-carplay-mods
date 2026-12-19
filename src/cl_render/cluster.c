@@ -1434,8 +1434,19 @@ static void cl_post_buf(screen_buffer_t dst, int pidx, int is_real_frame) {
 #endif
     if (!dst || !g_dec.post_win) return;
     int dd[4] = { 0, 0, g_post_w ? g_post_w : g_dec.width, g_post_h ? g_post_h : g_dec.height };
+    if (!g_cl_flash_ring.inited) {
+        int w58_only = (access("/mnt/app/eso/bin/apps/cluster/win58_only", F_OK) == 0 ||
+                        access("/tmp/win58_only", F_OK) == 0) ? 1 : 0;
+        cl_flash_ring_init("h264", dd[2], dd[3], MAX_POST_BUFFERS, w58_only ? 2 : 0);
+    }
+    uint64_t t0 = now_us();
     int rc = screen_post_window(g_dec.post_win, dst, 1, dd, 0);
     int post_errno = rc ? errno : 0;
+    uint64_t t1 = now_us();
+    uint32_t swap_ms = (t1 >= t0) ? (uint32_t)((t1 - t0) / 1000ULL) : 0u;
+    cl_flash_ring_record_present(t1 / 1000ULL, cl_flash_now_wall_ms(), swap_ms,
+                                 (uint32_t)g_dec.frames_displayed, pidx, 0u, 0u,
+                                 rc == 0 ? 1 : 0, post_errno, is_real_frame ? 0 : 1);
     if (rc != 0) cl_note_event(CL_POST_FAIL, g_dec.frames_displayed, 0, pidx, rc, post_errno);
     if (rc != 0 && g_post_err_cnt < 5) {
         g_post_err_cnt++;
@@ -1444,7 +1455,7 @@ static void cl_post_buf(screen_buffer_t dst, int pidx, int is_real_frame) {
     screen_flush_context(g_dec.scr_ctx, 0);
     g_last_posted_buf  = dst;
     g_last_posted_pidx = (pidx >= 0) ? pidx : 0;
-    uint64_t now_ms    = now_us() / 1000ULL;
+    uint64_t now_ms    = t1 / 1000ULL;
     g_last_post_ms     = now_ms;
     if (is_real_frame) g_last_real_post_ms = now_ms;
 }

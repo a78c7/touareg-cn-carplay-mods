@@ -219,4 +219,109 @@ static inline void v23_resize_rgba_box_or_bilinear(const uint8_t *src, int sw, i
     }
 }
 
+/*
+ * 夜间低亮度与 >=2 帧暗场跌落/黑闪纯观测检测（Issue #14 / v25.4.4-beta1 零干扰遥测）：
+ * - 绝不拦截或冻结任何画面，仅在暗跌恢复（1~N 帧，持续 <=2500ms）时上报一次事件；
+ * - 兼容夜间地图（dng=1，基线亮度可低至 10）与白天地图，靠相对跌落 + 纹理边缘坍塌识别；
+ * - 若暗态持续超过 2500ms（真实进隧道/切深色主题），静默重置基线避免误报刷屏。
+ */
+typedef struct {
+    int      has_base;
+    int      base_luma;
+    int      base_edges;
+    int      base_blks;
+    int      in_dark;
+    unsigned dark_frames;
+    uint64_t dark_start_ms;
+    int      dark_min_luma;
+    int      dark_base_luma;
+    int      dark_base_edges;
+} v23_dark_drop_state_t;
+
+typedef struct {
+    unsigned frames;
+    unsigned dur_ms;
+    int      base_luma;
+    int      min_luma;
+    int      recov_luma;
+    int      base_edges;
+    int      recov_edges;
+} v23_dark_drop_evt_t;
+
+static inline int v23_dark_drop_step(v23_dark_drop_state_t *st, uint64_t now_ms,
+                                     int cur_luma, int cur_edges, int cur_blks,
+                                     v23_dark_drop_evt_t *out_evt) {
+    if (!st) return 0;
+    if (out_evt) {
+        out_evt->frames = 0u;
+        out_evt->dur_ms = 0u;
+        out_evt->base_luma = 0;
+        out_evt->min_luma = 0;
+        out_evt->recov_luma = 0;
+        out_evt->base_edges = 0;
+        out_evt->recov_edges = 0;
+    }
+
+    int is_dark = 0;
+    if (st->has_base) {
+        int pure_black = (cur_luma <= 4);
+        int rel_collapse = (st->base_luma >= 18 &&
+                            cur_luma * 10 <= st->base_luma * 3 &&
+                            cur_edges * 3 <= st->base_edges);
+        int night_wipe = (st->base_luma >= 12 &&
+                          (st->base_luma - cur_luma) >= 8 &&
+                          cur_edges <= 10 && st->base_edges >= 35);
+        is_dark = (pure_black || rel_collapse || night_wipe);
+    }
+
+    if (is_dark) {
+        if (!st->in_dark) {
+            st->in_dark = 1;
+            st->dark_frames = 1u;
+            st->dark_start_ms = now_ms;
+            st->dark_min_luma = cur_luma;
+            st->dark_base_luma = st->base_luma;
+            st->dark_base_edges = st->base_edges;
+        } else {
+            st->dark_frames++;
+            if (cur_luma < st->dark_min_luma) st->dark_min_luma = cur_luma;
+            if (now_ms >= st->dark_start_ms && (now_ms - st->dark_start_ms) > 2500ULL) {
+                /* 持续 >2.5s 属真实暗屏/夜间切换：静默清除避免误报 */
+                st->in_dark = 0;
+                st->dark_frames = 0u;
+                st->has_base = 0;
+            }
+        }
+        return 0;
+    }
+
+    int fired = 0;
+    if (st->in_dark) {
+        uint64_t dur = (now_ms >= st->dark_start_ms) ? (now_ms - st->dark_start_ms) : 0ULL;
+        int valid_recov = (cur_luma >= 10 && cur_edges >= 25);
+        if (valid_recov && dur <= 2500ULL) {
+            if (out_evt) {
+                out_evt->frames = st->dark_frames;
+                out_evt->dur_ms = (unsigned)dur;
+                out_evt->base_luma = st->dark_base_luma;
+                out_evt->min_luma = st->dark_min_luma;
+                out_evt->recov_luma = cur_luma;
+                out_evt->base_edges = st->dark_base_edges;
+                out_evt->recov_edges = cur_edges;
+            }
+            fired = 1;
+        }
+        st->in_dark = 0;
+        st->dark_frames = 0u;
+    }
+
+    if (cur_edges >= 35 && cur_blks >= 3 && cur_luma >= 10) {
+        st->has_base = 1;
+        st->base_luma = cur_luma;
+        st->base_edges = cur_edges;
+        st->base_blks = cur_blks;
+    }
+    return fired;
+}
+
 #endif /* V23_WHITE_STREAK_H */

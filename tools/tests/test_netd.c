@@ -118,12 +118,12 @@ static void test_http_security_and_routing(void) {
     uint32_t ip_attacker = htonl(0xC0A82B63u); /* 192.168.43.99 */
     static char resp[262144];
 
-    /* 1) Landing page "/" does not require PIN and serves v25.4.3 UI with steering-wheel defaults and optional zoom */
+    /* 1) Landing page "/" does not require PIN and serves v25.4.4-beta1 UI with steering-wheel defaults and optional zoom */
     const char *req_home = "GET / HTTP/1.1\r\nHost: touareg.local\r\n\r\n";
     run_http_req(req_home, strlen(req_home), ip_owner, resp, sizeof(resp));
     assert(strstr(resp, "HTTP/1.1 200 OK") != NULL);
     assert(strstr(resp, "MH2p") != NULL);
-    assert(strstr(resp, "v25.4.3") != NULL);
+    assert(strstr(resp, "v25.4.4-beta1") != NULL);
     assert(strstr(resp, "上下键默认切皮肤，可在下方改为缩放 CarPlay 地图") != NULL);
     assert(strstr(resp, "专注切皮肤模式") == NULL);
     assert(strstr(resp, "关闭 OK 双击切地图") == NULL);
@@ -400,7 +400,7 @@ static void test_http_security_and_routing(void) {
         assert(has_ota_backup_files() == 1);
         const char *req_st_bak = "GET /api/status HTTP/1.1\r\nHost: touareg.local\r\nX-Pin: 839201\r\n\r\n";
         run_http_req(req_st_bak, strlen(req_st_bak), ip_owner, resp, sizeof(resp));
-        assert(strstr(resp, "\"version\":\"v25.4.3\"") != NULL);
+        assert(strstr(resp, "\"version\":\"v25.4.4-beta1\"") != NULL);
         assert(strstr(resp, "\"has_ota_backup\":1") != NULL);
         unlink(bak_file);
         rmdir(bak_dir);
@@ -2935,6 +2935,96 @@ static void test_carlife_mirror_toggle_and_crop(void) {
     if (system(rmcmd) != 0) {}
 }
 
+static void test_v2544_flash_mark_and_switches(void) {
+    char tmpdir[] = "/tmp/touareg_netd_v2544_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+    char cl_dir[160], pf_dir[160], pin_path[160], dash_path[160];
+    char marks_path[256], req_path[256], log_dir[160];
+    snprintf(cl_dir, sizeof(cl_dir), "%s/cluster", tmpdir);
+    snprintf(pf_dir, sizeof(pf_dir), "%s/pf", tmpdir);
+    snprintf(log_dir, sizeof(log_dir), "%s/logs", tmpdir);
+    snprintf(pin_path, sizeof(pin_path), "%s/web.pin", tmpdir);
+    snprintf(dash_path, sizeof(dash_path), "%s/dash.state", tmpdir);
+    snprintf(marks_path, sizeof(marks_path), "%s/cl_flash_marks.log", log_dir);
+    snprintf(req_path, sizeof(req_path), "%s/cl_flash_mark_req", tmpdir);
+    assert(mkdir(cl_dir, 0700) == 0 && mkdir(pf_dir, 0700) == 0 && mkdir(log_dir, 0700) == 0);
+    write_pin_file(pin_path, "123456\n");
+    write_pin_file(dash_path, "n=1 spd=0.0\n");
+
+    setenv("NETD_PIN_FILE", pin_path, 1);
+    setenv("NETD_CLUSTER_DIR", cl_dir, 1);
+    setenv("NETD_POPUP_FILTER_DIR", pf_dir, 1);
+    setenv("NETD_DASH_STATE_PATH", dash_path, 1);
+    setenv("NETD_SYS_LOG_DIR", log_dir, 1);
+    setenv("NETD_FLASH_MARKS_PATH", marks_path, 1);
+    setenv("NETD_FLASH_MARK_REQ_PATH", req_path, 1);
+
+    char resp[32768];
+    uint32_t ip = htonl(0x0AAEBD69u);
+
+    /* 1. 停车态开启 win58_only 与 dash_overlay_opt */
+    const char *req_w1 =
+        "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nname=win58_only&val=1";
+    run_http_req(req_w1, strlen(req_w1), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && dir_file_exists(cl_dir, "win58_only") == 1);
+
+    const char *req_do =
+        "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 27\r\n\r\nname=dash_overlay_opt&val=1";
+    run_http_req(req_do, strlen(req_do), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && dir_file_exists(cl_dir, "dash_overlay_opt") == 1);
+
+    /* 2. 遥测未知态 (spd=-1)：win58_only=0 允许一键恢复 [58,33]，win58_only=1 必须拒绝 403 */
+    write_pin_file(dash_path, "n=2 spd=-1.0\n");
+    const char *req_w0 =
+        "POST /api/toggle HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 21\r\n\r\nname=win58_only&val=0";
+    run_http_req(req_w0, strlen(req_w0), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && dir_file_exists(cl_dir, "win58_only") == 0);
+    run_http_req(req_w1, strlen(req_w1), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    /* 3. 行车态 (spd=60 km/h)：flash_mark 允许（副驾可点，仍需 PIN + CSRF），且写入 marks/req */
+    write_pin_file(dash_path, "n=3 spd=60.0\n");
+    const char *req_mk_nocsrf =
+        "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n"
+        "Content-Length: 14\r\n\r\nact=flash_mark";
+    run_http_req(req_mk_nocsrf, strlen(req_mk_nocsrf), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 403") != NULL);
+
+    const char *req_mk =
+        "POST /api/action HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n"
+        "X-Requested-With: touareg-webui\r\nContent-Length: 14\r\n\r\nact=flash_mark";
+    run_http_req(req_mk, strlen(req_mk), ip, resp, sizeof(resp));
+    assert(strstr(resp, "HTTP/1.1 200 OK") != NULL && strstr(resp, "\"seq\":1") != NULL);
+    assert(file_exists(marks_path) && file_exists(req_path));
+
+    /* 4. /api/status 与 /api/diag 均透出新开关及 cl_flash_marks.log */
+    const char *req_st =
+        "GET /api/status HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n\r\n";
+    run_http_req(req_st, strlen(req_st), ip, resp, sizeof(resp));
+    assert(strstr(resp, "\"win58_only\":0") != NULL && strstr(resp, "\"dash_overlay_opt\":1") != NULL);
+
+    const char *req_diag =
+        "GET /api/diag HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 123456\r\n\r\n";
+    run_http_req(req_diag, strlen(req_diag), ip, resp, sizeof(resp));
+    assert(strstr(resp, "win58_only=0 dash_overlay_opt=1") != NULL);
+    assert(strstr(resp, "cl_flash_marks.log") != NULL && strstr(resp, "MARK seq=1") != NULL);
+
+    unsetenv("NETD_FLASH_MARK_REQ_PATH");
+    unsetenv("NETD_FLASH_MARKS_PATH");
+    unsetenv("NETD_SYS_LOG_DIR");
+    unsetenv("NETD_DASH_STATE_PATH");
+    unsetenv("NETD_POPUP_FILTER_DIR");
+    unsetenv("NETD_CLUSTER_DIR");
+    unsetenv("NETD_PIN_FILE");
+    char rmcmd[320];
+    snprintf(rmcmd, sizeof(rmcmd), "rm -rf %s", tmpdir);
+    if (system(rmcmd) != 0) {}
+    puts("  [PASS] v25.4.4-beta1 flash_mark + win58_only rescue revert + dash_overlay_opt");
+}
+
 int main(void) {
     test_dns_read_name();
     test_http_security_and_routing();
@@ -2945,6 +3035,7 @@ int main(void) {
     test_keys_zoom_hide_offroad_and_ext_nav_push();
     test_bc2_maintenance_status_and_reset();
     test_carlife_mirror_toggle_and_crop();
+    test_v2544_flash_mark_and_switches();
     puts("test_netd: ALL PASSED");
     return 0;
 }

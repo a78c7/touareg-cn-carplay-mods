@@ -230,6 +230,10 @@ typedef struct {
     volatile uint32_t shield_events;
     uint64_t        last_shield_dump_ms;
     int             shield_disabled; /* 初始化期缓存 v23_no_white_shield，消除每帧 access() */
+    v23_dark_drop_state_t dark_drop;
+    volatile uint32_t dark_drops;
+    volatile uint16_t last_roi_luma;
+    volatile uint16_t last_roi_edges;
 } v23_probe_t;
 
 static v23_probe_t g_v23_probe;
@@ -346,6 +350,22 @@ static int v23_probe_scan_and_luma(int didx, int prev_night, int *out_shield_hol
         g_v23_probe.nbright_pct[cur_slot] = (uint8_t)roi_nbright_pct;
         g_v23_probe.edge_hist[cur_slot]   = (uint16_t)(roi_edges > 65535 ? 65535 : roi_edges);
         g_v23_probe.blk_hist[cur_slot]    = (uint8_t)roi_active_blks;
+        g_v23_probe.last_roi_luma         = (uint16_t)(roi_mean_l < 0 ? 0 : (roi_mean_l > 65535 ? 65535 : roi_mean_l));
+        g_v23_probe.last_roi_edges        = (uint16_t)(roi_edges < 0 ? 0 : (roi_edges > 65535 ? 65535 : roi_edges));
+        /* 纯观测夜间低亮度与 >=2 帧暗场跌落/黑闪检测（零干预渲染帧） */
+        v23_dark_drop_evt_t dd_evt;
+        if (v23_dark_drop_step(&g_v23_probe.dark_drop, now_ms,
+                               roi_mean_l, roi_edges, roi_active_blks, &dd_evt)) {
+            g_v23_probe.dark_drops++;
+            uint64_t wall_ms = cl_flash_now_wall_ms();
+            cl_flash_ring_note_dark_drop(now_ms, wall_ms, dd_evt.frames, dd_evt.dur_ms,
+                                         dd_evt.base_luma, dd_evt.min_luma, dd_evt.recov_luma,
+                                         dd_evt.base_edges, dd_evt.recov_edges, didx);
+            v23_diag("DARK_DROP #%u: frames=%u dur_ms=%u base_l=%d min_l=%d rec_l=%d base_e=%d rec_e=%d didx=%d",
+                     (unsigned)g_v23_probe.dark_drops, dd_evt.frames, dd_evt.dur_ms,
+                     dd_evt.base_luma, dd_evt.min_luma, dd_evt.recov_luma,
+                     dd_evt.base_edges, dd_evt.recov_edges, didx);
+        }
     }
     /* 防线①：650ms 瞬态浅白空帧 / 高德 95%+ 纯白瓦片重绘主动护盾（建 v23_no_white_shield 可关闭，已在初始化期缓存）
      * 注意：必须在递增 g_v23_probe.count 之前判定，避免被拦截空帧写入并污染脉冲历史环；
@@ -600,11 +620,25 @@ static void v23_probe_init_classic(void) {
     }
 }
 
+static int v23_present_ex(EGLDisplay display, EGLSurface surface, unsigned attempt,
+                          unsigned seq, int slot, enum cl_event_kind kind, int expect_sparse) {
+    uint64_t t0 = v23_now_us();
+    int ok = (eglSwapBuffers(display, surface) == EGL_TRUE);
+    uint64_t t1 = v23_now_us();
+    uint64_t mono_ms = t1 / 1000ULL;
+    uint32_t swap_ms = (t1 >= t0) ? (uint32_t)((t1 - t0) / 1000ULL) : 0u;
+    int err = ok ? 0 : (int)eglGetError();
+    cl_flash_ring_record_present(mono_ms, cl_flash_now_wall_ms(), swap_ms, seq, slot,
+                                 g_v23_probe.last_roi_luma, g_v23_probe.last_roi_edges,
+                                 ok, err, expect_sparse);
+    if (ok) return 1;
+    cl_note_event(kind, attempt, seq, slot, 0, err);
+    return 0;
+}
+
 static int v23_present(EGLDisplay display, EGLSurface surface, unsigned attempt,
                        unsigned seq, int slot, enum cl_event_kind kind) {
-    if (eglSwapBuffers(display, surface) == EGL_TRUE) return 1;
-    cl_note_event(kind, attempt, seq, slot, 0, (int)eglGetError());
-    return 0;
+    return v23_present_ex(display, surface, attempt, seq, slot, kind, 0);
 }
 
 static int v23_probe_enqueue_blit(int didx, const int *blit_attribs) {
@@ -3077,6 +3111,10 @@ static int v23_run_gl_loop(int run_mode) {
                    : ((access("/mnt/app/eso/bin/apps/cluster/v23_fps20", F_OK) == 0 ||
                        access("/tmp/v23_fps20", F_OK) == 0) ? 20 : 30);
     uint64_t frame_us = (target_fps > 35) ? 16667ULL : ((target_fps < 25) ? 50000ULL : 33333ULL);
+    int w58_only = (access("/mnt/app/eso/bin/apps/cluster/win58_only", F_OK) == 0 ||
+                    access("/tmp/win58_only", F_OK) == 0) ? 1 : 0;
+    cl_flash_ring_init(standalone_offroad ? "v23_offroad" : (with_carplay_map ? "v23" : "v23_idle"),
+                       ww, wh, alloc_win_bufs, w58_only ? 2 : 0);
 
     v23_write_status_json(NULL, gc, cur_source, fallback_active, cur_err, target_fps, target_fps, with_carplay_map ? 20 : 0);
 
@@ -3704,7 +3742,15 @@ static int run_dash_overlay_mode(int argc, char **argv) {
     }
     dash_use(0);
 
-    /* 2. 创建透明 RGBA8888 叠加窗口（id_string="58"，4 缓冲抗 LVDS2 扫屏撕裂） */
+    /* 2. 可选 dash_overlay_opt（默认关闭）：缩窗至卡片外接矩形 + 静止跳过清屏/提交 */
+    int dash_opt = (access("/mnt/app/eso/bin/apps/cluster/dash_overlay_opt", F_OK) == 0 ||
+                    access("/tmp/dash_overlay_opt", F_OK) == 0) ? 1 : 0;
+    int win_x = 0, win_y = 0, win_w = ww, win_h = wh;
+    if (dash_opt) {
+        (void)cl_overlay_calc_bbox(ww, wh, ben, bx, by, bw, bh, &win_x, &win_y, &win_w, &win_h);
+    }
+
+    /* 3. 创建透明 RGBA8888 叠加窗口（id_string="58"，4 缓冲抗 LVDS2 扫屏撕裂） */
     screen_context_t own_ctx = NULL;
     screen_window_t  own_win = NULL;
     int alloc_win_bufs = 0;
@@ -3724,13 +3770,17 @@ static int run_dash_overlay_mode(int argc, char **argv) {
     }
     {
         const char *did = cl_disp_id();
-        int sz[2] = { ww, wh };
+        int pos[2] = { win_x, win_y };
+        int sz[2] = { win_w, win_h };
         int fmt = SCREEN_FORMAT_RGBA8888;
         int usage = SCREEN_USAGE_OPENGL_ES2;
         int transp = SCREEN_TRANSPARENCY_SOURCE_OVER;
         int bg_col = 0;
         int vis = 1;
         int swap_iv = 1;
+        if (dash_opt) {
+            screen_set_window_property_iv(own_win, SCREEN_PROPERTY_POSITION, pos);
+        }
         screen_set_window_property_iv(own_win, SCREEN_PROPERTY_SIZE, sz);
         screen_set_window_property_iv(own_win, SCREEN_PROPERTY_BUFFER_SIZE, sz);
         screen_set_window_property_iv(own_win, SCREEN_PROPERTY_FORMAT, &fmt);
@@ -3841,8 +3891,8 @@ static int run_dash_overlay_mode(int argc, char **argv) {
         screen_destroy_context(own_ctx);
         return 17;
     }
-    gc->win_w = ww;
-    gc->win_h = wh;
+    gc->win_w = win_w;
+    gc->win_h = win_h;
     gc->win_bufs = alloc_win_bufs;
 
     char sh_err[256];
@@ -3882,51 +3932,63 @@ static int run_dash_overlay_mode(int argc, char **argv) {
     }
     gc->cur_tex0 = 0;
 
-    LOG("dash_overlay: started %dx%d win_bufs=%d L=%d(%dx%d@%d,%d) R=%d(%dx%d@%d,%d)\n",
-        ww, wh, alloc_win_bufs,
+    LOG("dash_overlay: started %dx%d@%d,%d opt=%d win_bufs=%d L=%d(%dx%d@%d,%d) R=%d(%dx%d@%d,%d)\n",
+        win_w, win_h, win_x, win_y, dash_opt, alloc_win_bufs,
         ben[0], bw[0], bh[0], bx[0], by[0],
         ben[1], bw[1], bh[1], bx[1], by[1]);
+    cl_flash_ring_init("dash_overlay", win_w, win_h, alloc_win_bufs, dash_opt ? 1 : 0);
 
     /* 4. 10fps（100ms 步进，对齐原厂 Display 4 rate10）轻量透明合成主循环 */
     const uint64_t frame_us = 100000ULL;
     uint64_t next_frame_us = v23_now_us() + frame_us;
     unsigned swap_attempt = 0;
     int ready_written = 0;
+    int first_drawn = 0;
+    int prev_have = -1;
 
     while (!g_v23_stop) {
         uint64_t now_ms = v23_now_us() / 1000ULL;
-        if (dash_poll(now_ms) && g_dash_have) {
+        int dash_changed = dash_poll(now_ms);
+        if (dash_changed && g_dash_have) {
             for (int b = 0; b < 2; b++) {
                 if (gc->dash_en[b]) gc->dash_dirty[b] = 1;
             }
         }
+        int need_draw = (!dash_opt || !first_drawn || dash_changed || g_dash_have != prev_have);
+        int posted = 0;
+        if (need_draw) {
+            gl_Viewport(0, 0, win_w, win_h);
+            if (v23gl.Disable) v23gl.Disable(GL_BLEND);
+            gl_ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            gl_Clear(GL_COLOR_BUFFER_BIT);
 
-        gl_Viewport(0, 0, ww, wh);
-        if (v23gl.Disable) v23gl.Disable(GL_BLEND);
-        gl_ClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-        gl_Clear(GL_COLOR_BUFFER_BIT);
-
-        if (g_dash_have) {
-            for (int b = 0; b < 2; b++) {
-                if (!gc->dash_en[b]) continue;
-                if (gc->dash_dirty[b]) {
-                    int next = (gc->dash_tex_slot[b] + 1) % V23_MAP_FB_BUFS;
-                    GLuint tex = gc->dash_tex[b][next];
-                    gl_ActiveTexture(GL_TEXTURE0);
-                    gl_BindTexture(GL_TEXTURE_2D, tex);
-                    gc->cur_tex0 = tex;
-                    if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
-                    gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, bw[b], bh[b],
-                                     GL_RGBA, GL_UNSIGNED_BYTE, g_dash_pxbuf[b]);
-                    gc->dash_tex_slot[b] = next;
-                    gc->dash_dirty[b] = 0;
+            if (g_dash_have) {
+                for (int b = 0; b < 2; b++) {
+                    if (!gc->dash_en[b]) continue;
+                    if (gc->dash_dirty[b]) {
+                        int next = (gc->dash_tex_slot[b] + 1) % V23_MAP_FB_BUFS;
+                        GLuint tex = gc->dash_tex[b][next];
+                        gl_ActiveTexture(GL_TEXTURE0);
+                        gl_BindTexture(GL_TEXTURE_2D, tex);
+                        gc->cur_tex0 = tex;
+                        if (v23gl.PixelStorei) v23gl.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                        gl_TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, bw[b], bh[b],
+                                         GL_RGBA, GL_UNSIGNED_BYTE, g_dash_pxbuf[b]);
+                        gc->dash_tex_slot[b] = next;
+                        gc->dash_dirty[b] = 0;
+                    }
+                    GLuint cur_tex = gc->dash_tex[b][gc->dash_tex_slot[b]];
+                    v23_draw_bgra_quad(gc, cur_tex, (float)(bx[b] - win_x), (float)(by[b] - win_y),
+                                       (float)bw[b], (float)bh[b], 1.0f);
                 }
-                GLuint cur_tex = gc->dash_tex[b][gc->dash_tex_slot[b]];
-                v23_draw_bgra_quad(gc, cur_tex, (float)bx[b], (float)by[b], (float)bw[b], (float)bh[b], 1.0f);
             }
-        }
 
-        int posted = v23_present(edpy, esurf, ++swap_attempt, 0, -1, CL_OVERLAY_FAIL);
+            posted = v23_present_ex(edpy, esurf, ++swap_attempt, 0, -1, CL_OVERLAY_FAIL, dash_opt);
+            first_drawn = 1;
+            prev_have = g_dash_have;
+        } else {
+            cl_flash_ring_record_skip();
+        }
 
         if (!ready_written && posted) {
             ready_written = 1;

@@ -74,7 +74,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.4.3"
+#define NETD_VERSION "v25.4.4-beta1"
 #endif
 
 static int g_dry_test = 0;
@@ -1927,6 +1927,7 @@ static const char *USB_MOUNTS[] = {
 static const char *SYS_LOG_ALLOW[] = {
     "cl_probe.log", "cl_wired.log", "carlife_probe.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
     "dio_cluster.log", "dash.state", "cluster_cp.state", "cl_render_dbg", "cl_car_dbg",
+    "cl_flash_ring.log", "cl_flash_marks.log",
     "v23_diag.log", "v23_cover.log", "v23_fallback_v22", "theme_status.json",
     "vw_popup_filter.log", "vw_voice_climate.log", "vw_homekit.log",
     "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log",
@@ -2703,7 +2704,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
         "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d overlay_fused=%d offroad_fused=%d\n"
-        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d keys_zoom=%d hide_offroad=%d\n"
+        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d keys_zoom=%d hide_offroad=%d win58_only=%d dash_overlay_opt=%d\n"
         "offroad: preview=%d shown=%d\n"
         "carlife: installed=%d mirror_on=%d mirror_crop=%s mirror_active=%d mirror_fused=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
@@ -2719,6 +2720,7 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         dir_file_exists(pf_dir, "no_online_main_user"), dir_file_exists(cl_dir, "offroad_auto"),
         dir_file_exists(cl_dir, "dash_overlay_native"),
         dir_file_exists(cl_dir, "keys_zoom"), dir_file_exists(cl_dir, "hide_offroad"),
+        dir_file_exists(cl_dir, "win58_only"), dir_file_exists(cl_dir, "dash_overlay_opt"),
         file_exists(get_offroad_force_path()), file_exists("/tmp/v23_offroad_shown"),
         dir_file_exists(clife_dir, "carlife_probe.so"),
         dir_file_exists(clife_dir, "mirror_on"),
@@ -2850,7 +2852,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"keys_zoom\":%d,\"hide_offroad\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"carlife_mirror\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"keys_zoom\":%d,\"hide_offroad\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"win58_only\":%d,\"dash_overlay_opt\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"carlife_mirror\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(), ota_pending(get_app_root()), telemetry_expected(),
         inventory, ota_voice_current(get_app_root()), g_ota_restart_required,
         bcm0_str, ipstr,
@@ -2890,6 +2892,8 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         dir_file_exists(cl_dir, "hide_offroad"),
         dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"),
+        dir_file_exists(cl_dir, "win58_only"),
+        dir_file_exists(cl_dir, "dash_overlay_opt"),
         dir_file_exists(cl_dir, "auto_ss_off"),
         dir_file_exists(cl_dir, "turn_360_on"),
         dir_file_exists(cl_dir, "radar_360_on"),
@@ -4676,12 +4680,17 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
          *  - Tier 3（普通设置）：维持原 settings_locked() 拦截。 */
         int is_rescue_post = 0;
         int is_maint_post = 0;
+        int is_flash_mark_post = 0;
         if (strcmp(target, "/api/ota/rollback") == 0) {
             is_maint_post = 1;
         } else if (strcmp(target, "/api/toggle") == 0) {
-            char tname[32];
+            char tname[32], tval[8];
             form_get(body, "name", tname, sizeof(tname));
-            if (strcmp(tname, "safe_mode") == 0) is_rescue_post = 1;
+            form_get(body, "val", tval, sizeof(tval));
+            if (strcmp(tname, "safe_mode") == 0 ||
+                (strcmp(tname, "win58_only") == 0 && strcmp(tval, "0") == 0)) {
+                is_rescue_post = 1;
+            }
         } else if (strcmp(target, "/api/action") == 0) {
             char tact[32];
             form_get(body, "act", tact, sizeof(tact));
@@ -4691,9 +4700,13 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 is_rescue_post = 1;
             } else if (strcmp(tact, "reboot_hu") == 0) {
                 is_maint_post = 1;
+            } else if (strcmp(tact, "flash_mark") == 0) {
+                is_flash_mark_post = 1;
             }
         }
-        if (is_rescue_post) {
+        if (is_flash_mark_post) {
+            /* 仅写有界时间戳日志与快照触发信号，零车控/零配置更改；已过 X-Pin + CSRF，允许副驾或停车标记 */
+        } else if (is_rescue_post) {
             if (driving_lock_state() > 0) {
                 send_json(cfd, 403, 0, "行驶中暂停修改安全与调试开关");
                 return g_conn_keepalive;
@@ -4721,10 +4734,12 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             int is_carlife_mirror = (strcmp(name, "carlife_mirror") == 0);
             int is_flash_ab = (strcmp(name, "v23_rate10") == 0 ||
                                strcmp(name, "v23_fps20") == 0);
+            int is_win58_only = (strcmp(name, "win58_only") == 0);
+            int is_dash_opt = (strcmp(name, "dash_overlay_opt") == 0);
             int is_assist = (strcmp(name, "auto_ss_off") == 0 ||
                              strcmp(name, "turn_360_on") == 0 ||
                              strcmp(name, "radar_360_on") == 0);
-            if (!is_popup && !is_carlife_mirror && !is_flash_ab && !is_assist &&
+            if (!is_popup && !is_carlife_mirror && !is_flash_ab && !is_win58_only && !is_dash_opt && !is_assist &&
                 strcmp(name, "disable") != 0 &&
                 strcmp(name, "siri_short") != 0 &&
                 strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_idle") != 0 &&
@@ -4863,6 +4878,16 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     ? "开关已更新（旋钮切越野/雪地/沙地/砾石模式时自动展开全屏越野仪表；停车可点「立即预览越野仪表」体验）"
                     : "开关已更新（切越野驾驶模式时不再自动展开全屏越野仪表）";
                 send_json(cfd, 200, 1, msg);
+            } else if (ok && is_win58_only) {
+                const char *msg = want_on
+                    ? "已开启 [58] 独占测试：约 1 秒切换。请在停车 10 秒内确认是否亮屏，黑屏立即关回即可恢复 [58,33]"
+                    : "已关回 [58,33] 兼容模式（约 1 秒恢复，不影响透明叠框）";
+                send_json(cfd, 200, 1, msg);
+            } else if (ok && is_dash_opt) {
+                const char *msg = want_on
+                    ? "已开启透明叠框省刷+缩窗，点「刷新仪表画面」生效（软重启亦可）"
+                    : "已恢复透明叠框默认全窗刷新，点「刷新仪表画面」生效";
+                send_json(cfd, 200, 1, msg);
             } else {
                 const char *ok_msg = is_flash_ab ? "开关已更新，请点「软重启车机」生效" :
                                      (is_popup ? "开关已更新（已装弹窗屏蔽模块约 5 秒内生效）" :
@@ -4927,9 +4952,74 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         } else if (strcmp(target, "/api/action") == 0) {
             static unsigned int s_temp_dev_seq = 0;
             static unsigned int s_toggle_map_seq = 0;
+            static unsigned int s_flash_mark_seq = 0;
             char act[32];
             form_get(body, "act", act, sizeof(act));
-            if (strcmp(act, "toggle_map") == 0) {
+            if (strcmp(act, "flash_mark") == 0) {
+                s_flash_mark_seq++;
+                unsigned long long mono_ms = (unsigned long long)diag_mono_ms();
+                struct timespec rts;
+                unsigned long long wall_ms = 0ULL;
+                if (clock_gettime(CLOCK_REALTIME, &rts) == 0) {
+                    wall_ms = (unsigned long long)rts.tv_sec * 1000ULL + (unsigned long long)(rts.tv_nsec / 1000000L);
+                }
+                double spd = -1.0;
+                read_dash_state(&spd, NULL);
+                const char *mpath = getenv("NETD_FLASH_MARKS_PATH");
+                const char *rpath = getenv("NETD_FLASH_MARK_REQ_PATH");
+                char mp_def[384];
+                if (!mpath || !mpath[0]) {
+                    snprintf(mp_def, sizeof(mp_def), "%s/cl_flash_marks.log", get_sys_log_dir());
+                    mpath = mp_def;
+                }
+                if (!rpath || !rpath[0]) rpath = "/tmp/cl_flash_mark_req";
+                char line[160];
+                int ll = snprintf(line, sizeof(line),
+                                  "MARK seq=%u mono_ms=%llu wall_ms=%llu spd=%.1f\n",
+                                  s_flash_mark_seq, mono_ms, wall_ms, spd);
+                if (ll > 0 && (size_t)ll < sizeof(line)) {
+                    struct stat mst;
+                    if (stat(mpath, &mst) == 0 && mst.st_size > 12288) {
+                        int rfd = open(mpath, O_RDONLY);
+                        char tail[8192];
+                        ssize_t tn = 0;
+                        if (rfd >= 0) {
+                            (void)lseek(rfd, mst.st_size - (off_t)sizeof(tail), SEEK_SET);
+                            tn = read(rfd, tail, sizeof(tail));
+                            close(rfd);
+                        }
+                        int wfd = open(mpath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                        if (wfd >= 0) {
+                            if (tn > 0) {
+                                const char *nl = (const char *)memchr(tail, '\n', (size_t)tn);
+                                if (nl && (size_t)((tail + tn) - (nl + 1)) > 0) {
+                                    if (write(wfd, nl + 1, (size_t)((tail + tn) - (nl + 1))) < 0) {}
+                                }
+                            }
+                            if (write(wfd, line, (size_t)ll) < 0) {}
+                            close(wfd);
+                        }
+                    } else {
+                        int afd = open(mpath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+                        if (afd >= 0) {
+                            if (write(afd, line, (size_t)ll) < 0) {}
+                            close(afd);
+                        }
+                    }
+                    (void)chmod(mpath, 0666);
+                }
+                char reqb[128];
+                int rl = snprintf(reqb, sizeof(reqb), "seq=%u mono_ms=%llu wall_ms=%llu\n",
+                                  s_flash_mark_seq, mono_ms, wall_ms);
+                if (rl > 0 && (size_t)rl < sizeof(reqb)) {
+                    (void)write_tmp_file_inplace(rpath, reqb, (size_t)rl, 0666);
+                }
+                char respj[160];
+                snprintf(respj, sizeof(respj),
+                         "{\"ok\":true,\"seq\":%u,\"msg\":\"已标记闪屏时间点（#%u），稍后导诊断包即可\"}",
+                         s_flash_mark_seq, s_flash_mark_seq);
+                send_resp(cfd, 200, "OK", "application/json; charset=utf-8", respj, strlen(respj));
+            } else if (strcmp(act, "toggle_map") == 0) {
                 if (!g_dry_test || getenv("NETD_TOGGLE_PATH") != NULL) {
                     const char *tp = get_toggle_path();
                     s_toggle_map_seq++;

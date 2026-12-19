@@ -68,6 +68,22 @@ public final class Rebind implements Runnable {
     static final File TOGGLE_FILE = new File("/tmp/vwcn_toggle");
     static final File NATIVE_FLAG = new File("/tmp/vwcn_user_native");
     static File nativeFlagFile = NATIVE_FLAG;
+    static File win58OnlyFile = new File("/mnt/app/eso/bin/apps/cluster/win58_only");
+    static File win58OnlyTmpFile = new File("/tmp/win58_only");
+    static volatile boolean lastWin58Only;
+
+    static boolean isWin58Only() {
+        return (win58OnlyFile != null && win58OnlyFile.exists())
+            || (win58OnlyTmpFile != null && win58OnlyTmpFile.exists());
+    }
+
+    /** 透明叠框（overlay / nativeoverlay）严禁去掉 33，仅不透明视频流（hold / idle）按开关切 [58] 独占。 */
+    static int[] effectiveHoldIds(int[] parsed, boolean isOverlay) {
+        if (isOverlay || parsed == null || parsed.length != 2 || parsed[1] != DISP) {
+            return parsed;
+        }
+        return isWin58Only() ? new int[] { parsed[0] } : parsed;
+    }
 
     // 反射缓存的 MapViewerClusterService（仅低频 vis/st 命令使用，消除 5 个原厂桩类）
     private static Object mvcObj;
@@ -548,7 +564,9 @@ public final class Rebind implements Runnable {
                     overlayMode = false;
                     userNative = false;
                     setNativeFlag(false);
-                    hold = parsed;
+                    boolean w58 = isWin58Only();
+                    lastWin58Only = w58;
+                    hold = effectiveHoldIds(parsed, false);
                     synchronized (RESTORE_LOCK) {
                         restoreNeeded = false;
                         restoreFromCtx = false;
@@ -556,7 +574,8 @@ public final class Rebind implements Runnable {
                     lastAssertMono = MonoTick.nowMs();
                     if (deferIfProtected(seq)) return true;
                     s.showDisplayables(CLUSTER_DISPLAY, hold);
-                    Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(hold));
+                    Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(hold)
+                        + (w58 ? " (win58_only=1)" : ""));
                     Thread.sleep(400L);
                     continue;
                 }
@@ -806,6 +825,23 @@ public final class Rebind implements Runnable {
                                     }
                                 } catch (Throwable t) { Log.log("idle cold-boot re-assert error: " + t); }
                             }
+                        }
+                    } else if (hold != null && !overlayMode && !userNative
+                               && streamHold != null && streamHold.length == 2 && streamHold[1] == DISP
+                               && isWin58Only() != lastWin58Only) {
+                        boolean curW58 = isWin58Only();
+                        if (!isDisplay4Protected()) {
+                            lastWin58Only = curW58;
+                            int[] targetIds = effectiveHoldIds(streamHold, false);
+                            hold = targetIds;
+                            lastAssertMono = now;
+                            lastHoldMono = now;
+                            try {
+                                if (showClusterDisplayables(targetIds)) {
+                                    Log.log("rebind: win58_only=" + curW58 + " -> display "
+                                        + CLUSTER_DISPLAY + " " + list(targetIds));
+                                }
+                            } catch (Throwable t) { Log.log("win58_only switch error: " + t); }
                         }
                     } else if (!dsiWatchConfirmed && (now - lastHoldMono) >= HOLD_FALLBACK_MS) {
                         if (!dsiWatchInstalled) ensureDsiWatcher();

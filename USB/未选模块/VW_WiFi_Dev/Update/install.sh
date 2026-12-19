@@ -316,7 +316,7 @@ else
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v25.4.3" > "$D/ota_version" || { echo "ERROR: WiFi update write failed"; exit 1; }
+echo "v25.4.4-beta1" > "$D/ota_version" || { echo "ERROR: WiFi update write failed"; exit 1; }
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh
