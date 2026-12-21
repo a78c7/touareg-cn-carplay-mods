@@ -22,7 +22,7 @@
 
 **两项硬件/协议客观边界（实事求是说明）**：
 1. **仅支持有线 USB 连接**：逆向核实国行 `P2878` 原厂 `smartphone_integrator`、`bluetooth` 与 `carlife` 均未实现无线 CarLife 发现与会话管理（`CDNSServiceDiscoveryService` 写死 `_carplay-ctrl._tcp`，`CarLifeSmartPhoneAppS::wlanDeviceRemoved` 仅为日志空桩），原厂无线 CarLife 入口为空壳。本模块不侵入修改车机无线栈与 `smartphone_integrator` 核心进程。
-2. **不支持 12 寸仪表第二屏地图**：与 CarPlay 原生双屏（主屏 + `altScreen` 独立第二路视频流）不同，CarLife 协议仅输出单路视频流；强制把中控单路流复刻裁剪投到仪表盘存在构图受限与观感落差，因此正式版仅保留实车 100% 验通的 **15 寸全屏 + 防崩护盾 + 挡风 HUD 转向箭头 + 蓝牙防抢焦点**，不附带仪表同屏守护进程。
+2. **仪表投屏是单路画面复用**：CarLife 协议只有一路视频，不像 CarPlay 有独立的仪表画面。自 `v25.4.3` 起，可把中控画面同步投到 12 寸仪表（20 fps，默认关闭），在手机 `8080` → **「设置」** → **「有线 CarLife 仪表投屏」** 开启并选择尺寸。需已安装 `VWClusterNav_v6.jar`（仪表地图模块）；断开后自动恢复原有信息框。
 
 ## 2. 核心架构与修改边界
 
