@@ -481,6 +481,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <button class="btn" type="button" data-preset="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
                 <button class="btn" type="button" data-preset="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
                 <button class="btn" type="button" data-preset="tripdist,tripspeed,cons,trip,refueldist,tripkm">行程统计 6 项</button>
+                <button class="btn" type="button" data-preset="tpfl,tpfr,tprl,tprr">四轮胎压图</button>
                 <button class="btn" type="button" data-preset="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
                 <button class="btn" type="button" data-preset="t100,pmax,tqmax,gmax,power">性能极值</button>
                 <button class="btn" type="button" data-preset="">清空</button>
@@ -945,6 +946,29 @@ const SZ = [
   {lab:8.5,  val:11,   unit:8,    name:'紧凑（28px）'}
 ];
 
+const tireKeys = ['tpfl','tpfr','tprl','tprr'];
+const isTireCard = list => list.length === 4 && tireKeys.every(k => list.includes(k));
+function tireCardPreview(){
+  return `<svg viewBox="0 0 295 308" width="100%" height="100%" role="img" aria-label="四轮胎压图示例" fill="#fff" text-anchor="middle" font-weight="700">
+    <text x="147" y="40" font-size="24">四轮胎压　bar</text>
+    <g transform="translate(147 63)">
+      <path fill="#afbecb" d="M-45 32Q-45 0-22 0H22Q45 0 45 32V195Q45 220 24 220H-24Q-45 220-45 195Z"/>
+      <path fill="#d9e2ec" d="M-26 8H26L36 55H-36Z"/>
+      <path fill="#233748" d="M-39 54Q0 38 39 54V190Q0 210-39 190Z"/>
+      <rect x="-30" y="80" width="60" height="104" rx="8" fill="#bbc9d6"/>
+      <rect x="-26" y="88" width="52" height="72" rx="5" fill="#293e50"/>
+      <path stroke="#101a25" stroke-width="4" d="M-26 122h52"/>
+      <path stroke="#fff" stroke-width="5" d="M-37 18l18-8M37 18l-18-8"/>
+      <path stroke="#e05751" stroke-width="5" d="M-39 205l21 6M39 205l-21 6"/>
+      ${tireKeys.map((k,i) => {
+        const side = i % 2 ? 1 : -1, y = i < 2 ? 43 : 177;
+        return `<rect x="${side*52-7}" y="${y-20}" width="14" height="40" rx="4" fill="#3cdc95"/>
+          <text x="${side*104}" y="${y+16}" font-size="46">${esc(item(k).sample)}</text>`;
+      }).join('')}
+    </g>
+  </svg>`;
+}
+
 function pvBox(pv, show, list, sd){
   const n = list.length, sc = SZ[sizeClass(n || 1)];
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
@@ -972,6 +996,11 @@ function pvBox(pv, show, list, sd){
   }
 
   pv.style.cssText = `padding:7px 10px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
+  if (isTireCard(list)) {
+    pv.style.padding = '0';
+    pv.innerHTML = tireCardPreview();
+    return;
+  }
   pv.innerHTML = list.map(k => {
     const i = item(k);
     if (!i) return '';
@@ -1054,7 +1083,8 @@ function renderDash(){
     return `<button type="button" class="chip${ix >= 0 ? ' sel' : ''}" data-k="${i.key}" title="${esc(i.note || '')}" ${ix < 0 && full ? 'disabled' : ''}>${ix >= 0 ? `<span class="ix">${ix + 1}</span>` : ''}${esc(plain(i.label))}</button>`;
   }).join('')}</div></div>`).join('');
   const sc = SZ[sizeClass(n || 1)];
-  $('count').innerHTML = n ? `<b>${n}</b> / ${S.maxRows} 项 · ${sc.name}` : `0 / ${S.maxRows} 项`;
+  $('count').innerHTML = isTireCard(items) ? '四轮胎压图 · 按轮位显示，混排时恢复列表' :
+    n ? `<b>${n}</b> / ${S.maxRows} 项 · ${sc.name}` : `0 / ${S.maxRows} 项`;
   $('order').innerHTML = n ? items.map((k, ix) => {
     const i = item(k);
     return `<li draggable="true" data-ix="${ix}"><span class="grip" title="拖动排序">⠿</span><span class="oi">${ix + 1}</span><span class="oname">${esc(plain(i.label))}${i.unit ? ` <span style="color:var(--mute);font-size:11.5px">${esc(i.unit)}</span>` : ''}</span><button type="button" class="ib" data-up="${ix}" ${ix === 0 ? 'disabled' : ''}>↑</button><button type="button" class="ib" data-down="${ix}" ${ix === n - 1 ? 'disabled' : ''}>↓</button><button type="button" class="ib" data-del="${ix}">✕</button></li>`;
@@ -1223,7 +1253,12 @@ document.addEventListener('click', e => {
   if (b.dataset.down !== undefined) { const i = +b.dataset.down; [L[i + 1], L[i]] = [L[i], L[i + 1]]; renderDash(); renderSummary(); return; }
   if (b.dataset.del !== undefined) { L.splice(+b.dataset.del, 1); renderDash(); renderSummary(); return; }
   if (b.dataset.acc) { dash.accent = b.dataset.acc.toLowerCase(); renderDash(); renderSummary(); return; }
-  if (b.dataset.preset !== undefined) { setCurItems(b.dataset.preset ? b.dataset.preset.split(',') : []); if (side === 'r' && curItems().length) dash.r_show = true; renderDash(); renderSummary(); return; }
+  if (b.dataset.preset !== undefined) {
+    setCurItems(b.dataset.preset ? b.dataset.preset.split(',') : []);
+    if (side === 'r' && curItems().length) dash.r_show = true;
+    if (side === 'l' && isTireCard(curItems())) dash.show = true;
+    renderDash(); renderSummary(); return;
+  }
 });
 
 $('slotL').addEventListener('click', () => { side = 'l'; if (activeTab !== 'dash') switchTab('dash'); renderDash(); });

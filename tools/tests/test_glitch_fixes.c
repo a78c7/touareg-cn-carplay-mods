@@ -1932,6 +1932,86 @@ static void test_cl_bonjour_bcm1_filter(void) {
     printf("  [PASS] cl_probe Bonjour bcm1 filter (drop bcm1, pass bcm0/carplay0/ncm0/err, share-conn cleanup, reentrant & full-slot fallback)\n");
 }
 
+static void test_tire_card(void) {
+    dash_use(0);
+    dash_read_conf_line("items=tpfl,tprl,tpfr,tprr");
+    dash_read_conf_line("r_items=tprr,tpfr,tprl,tpfl");
+    dash_read_conf_line("r_show=1");
+    dash_layout_all();
+    dash_vals_t v;
+    dash_parse("tpfl=2.1 tpfr=2.2 tprl=2.3 tprr=2.4", &v);
+    dash_render_all(&v);
+    const int w = 295, h = 308;
+    assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * h * sizeof(uint32_t)));
+    for (int box = 0; box < 2; box++) {
+        dash_use(box);
+        assert(dash_tire_card() && g_dash_w == w && g_dash_h == h && L_fidx == 0);
+        assert(g_dash_conf.x == (box ? 1620 : 5));
+    }
+
+    /* Changing a single pressure must only change the corresponding corner,
+     * regardless of list order or which side of the map holds the card. */
+    for (int i = 0; i < 4; i++) {
+        dash_vals_t u = v;
+        float *p[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
+        int wheel_x = w / 2 + ((i & 1) ? 52 : -52), wheel_y = 63 + (i < 2 ? 43 : 177);
+        int pixel = wheel_y * w + wheel_x + 4;
+        assert(g_dash_pxbuf[0][pixel] == 0xff3cdc95u);
+        *p[i] = 1.7f;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xfff04436u);
+        int digits = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (g_dash_px[y*w+x] == g_dash_pxbuf[0][y*w+x]) continue;
+                assert((x > w/2) == (i & 1) && (y > h/2) == (i >= 2));
+                if (abs(x - w/2) > 61) digits++;
+            }
+        }
+        assert(digits > 0);
+        *p[i] = dash_nanf();
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xff82909eu);
+        u.tpst = 1 << i;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xfff04436u);
+        *p[i] = 2.6f;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xfff04436u);
+    }
+    dash_parse("", &v);
+    dash_render_all(&v);
+    dash_parse("tpfl=0 tpfr=255 tprl=-1 tprr=6.0", &v);
+    dash_render(&v);
+    assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * h * sizeof(uint32_t)));
+    dash_read_conf_line("r_right=1880");
+    dash_read_conf_line("r_max_h=272");
+    dash_layout();
+    assert(dash_tire_card() && g_dash_w == 260 && g_dash_h == 272 && L_fidx == 2);
+    dash_render(&v);
+    dash_read_conf_line("r_right=1879");
+    dash_layout();
+    assert(!dash_tire_card());
+    dash_read_conf_line("r_right=0");
+    dash_read_conf_line("r_max_h=308");
+    dash_layout();
+    assert(dash_tire_card() && g_dash_w == 295 && g_dash_h == 308);
+    dash_read_conf_line("r_max_h=240");
+    dash_layout();
+    assert(!dash_tire_card());
+
+    dash_use(0);
+    const char *lists[] = {"tires", "tpfl,tpfr,tprl", "tpfl,tpfr,tprl,tprl",
+                           "tpfl,tpfr,tprl,oil", "tpfl,tpfr,tprl,tprr,rpm"};
+    for (size_t i = 0; i < sizeof lists / sizeof lists[0]; i++) {
+        dash_parse_items(lists[i]);
+        dash_layout();
+        assert(!dash_tire_card());
+        dash_render(&v);
+    }
+    printf("  [PASS] Four-wheel tire card: sides, corners, warnings, missing data and list fallback\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -1946,6 +2026,7 @@ int main(void) {
     test_clusterd_wd_and_carpos_prio();
     test_issue44_cl_dash_conf_streaming();
     test_v255_render_theme_fixes();
+    test_tire_card();
     test_cl_bonjour_bcm1_filter();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;

@@ -333,6 +333,7 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
         <button class="btn sm" type="button" data-dash-preset="torque,rpm,g,oil,cons|tires,pitch,roll,alt,heading">5 项大字运动</button>
         <button class="btn sm" type="button" data-dash-preset="power,torque,g,rpm,oil,gearbox|t100,pmax,tqmax,gmax,fuel,range">6 项动力极值</button>
         <button class="btn sm" type="button" data-dash-preset="realspeed,rpm,pedal,cabin,tires,cond|wfl,wfr,wrl,wrr,yaw,heading">6 项真车速底盘</button>
+        <button class="btn sm" type="button" data-dash-preset="tpfl,tpfr,tprl,tprr|torque,rpm,g,oil,cons">四轮胎压图</button>
         <button class="btn sm" type="button" data-dash-preset="tires,tpfl,tpfr,tprl,tprr,pitch,roll,alt,heading|oil,gearbox,coolant,outside,fuel,range">9 项越野胎压</button>
       </div>
 
@@ -1132,6 +1133,39 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.restore();
   }
 
+  const tireKeys = ["tpfl", "tpfr", "tprl", "tprr"];
+  function drawTireCard(c, bus, x, y, w) {
+    c.translate(x + w / 2, y + 63);
+    c.textAlign = "center";
+    c.fillStyle = "#e6e6e6";
+    c.font = "700 24px -apple-system,PingFang SC,sans-serif";
+    c.fillText("四轮胎压　bar", 0, -23);
+    function panel(color, x, y, width, height, radius) {
+      c.fillStyle = color;
+      c.beginPath(); c.roundRect(x, y, width, height, radius); c.fill();
+    }
+    panel("#afbecb", -45, 0, 90, 220, 20);
+    panel("#233748", -39, 48, 78, 150, 14);
+    panel("#bbc9d6", -30, 80, 60, 104, 8);
+    panel("#293e50", -26, 88, 52, 72, 5);
+    panel("#101a25", -26, 120, 52, 4, 0);
+    for (const side of [-1, 1]) {
+      panel("#fff", side * 26 - 10, 10, 20, 5, 2);
+      panel("#e05751", side * 27 - 11, 206, 22, 5, 2);
+    }
+    tireKeys.forEach((k, i) => {
+      const side = i % 2 ? 1 : -1, cy = i < 2 ? 43 : 177, p = Number(bus[k]);
+      const valid = bus.ready.tires && p >= 0.5 && p <= 5.5;
+      const low = valid && p < 1.95;
+      panel(low ? "#f04436" : valid ? "#3cdc95" : "#82909e", side * 52 - 7, cy - 20, 14, 40, 4);
+      c.fillStyle = valid ? "#fff" : "#b2b2b2";
+      if (low) c.fillText("!", side * 52, cy + 9);
+      c.font = "700 46px -apple-system,sans-serif";
+      c.fillText(valid ? p.toFixed(1) : "--", side * (w / 2 + 61) / 2, cy + 16, w / 2 - 72);
+      c.font = "700 24px -apple-system,sans-serif";
+    });
+  }
+
   function createDrawCtx(bus) {
     const c = g2d;
 
@@ -1544,7 +1578,8 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
                      n === 6 ? { row: 49, val: 34, lab: 24, unit: 15, bh: 7 } :
                      n === 7 ? { row: 42, val: 28, lab: 20, unit: 15, bh: 0 } :
                                { row: 30, val: 22, lab: 18, unit: 14, bh: 0 };
-        const padY = n <= 5 ? 6 : (n <= 7 ? 7 : 4), boxH = padY * 2 + tier.row * n;
+        const tireCard = w >= 260 && n === 4 && tireKeys.every(k => items.includes(k));
+        const padY = n <= 5 ? 6 : (n <= 7 ? 7 : 4), boxH = tireCard ? 308 : padY * 2 + tier.row * n;
 
         c.save();
         const accHex = /^#[0-9a-f]{6}$/i.test(dashConf.accent || "") ? dashConf.accent : "#22d3ee";
@@ -1553,6 +1588,11 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
         c.strokeStyle = "rgba(" + accRgb[0] + "," + accRgb[1] + "," + accRgb[2] + ",0.35)";
         c.lineWidth = 1.5;
         c.beginPath(); c.roundRect(x, y, w, boxH, 12); c.fill(); c.stroke();
+        if (tireCard) {
+          drawTireCard(c, bus, x, y, w);
+          c.restore();
+          return;
+        }
 
         items.forEach((k, idx) => {
           const it = ITEMS[k]; if (!it) return;

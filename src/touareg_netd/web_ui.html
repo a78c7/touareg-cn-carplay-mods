@@ -493,6 +493,7 @@ body.dark{color-scheme:dark}
             <button type="button" class="btn sm" data-p="torque,rpm,g,oil,cons">推荐 5 项大字</button>
             <button type="button" class="btn sm" data-p="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
             <button type="button" class="btn sm" data-p="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
+            <button type="button" class="btn sm" data-p="tpfl,tpfr,tprl,tprr" title="用俯视图显示四个车轮的实时胎压值">四轮胎压图</button>
             <button type="button" class="btn sm" data-p="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
             <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
             <button type="button" class="btn sm dan" data-p="">清空</button>
@@ -1230,7 +1231,9 @@ function renderEditor(){
   $('sideEnable').checked=on;
   $('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
   $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
-  $('sizeBadge').textContent=`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  const tireCard=arr.length===4&&['tpfl','tpfr','tprl','tprr'].every(k=>arr.includes(k));
+  $('sizeBadge').textContent=tireCard?'四轮胎压图':`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(tireCard) $('sideEnableSub').textContent='车头朝上，按实际轮位显示。加选其他项目后恢复列表。同侧导航卡优先显示。';
   const sel=$('selList');sel.innerHTML='';
   if(!arr.length){
     const e=document.createElement('div');e.className='sub';e.textContent='尚未选择项目，点击下方标签添加';sel.appendChild(e);
