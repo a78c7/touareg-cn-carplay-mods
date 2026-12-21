@@ -1134,35 +1134,43 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   }
 
   const tireKeys = ["tpfl", "tpfr", "tprl", "tprr"];
+  // Precompute the silhouette once. Keep the wheel positions fixed on narrow cards.
+  const tireBody = new Path2D("M0 0 Q24 0 31 6 Q38 11 38.5 27 L39 55 L38 82 V132 L39 153 L39 177 Q39 195 32 199 Q26 203 0 203 Q-26 203 -32 199 Q-39 195 -39 177 L-39 153 L-38 132 V82 L-39 55 L-38.5 27 Q-38 11 -31 6 Q-24 0 0 0Z");
+  const tireTrim = new Path2D("M-37 70 Q-48 72 -49 77 V81 L-37 79 M37 70 Q48 72 49 77 V81 L37 79 M-33 21 Q-31 12 -25 11 L-14 9 L-17 13 Z M33 21 Q31 12 25 11 L14 9 L17 13Z");
+  const tireGlass = new Path2D("M-32 53 Q-32 49 -28 48 Q0 39 28 48 Q32 49 32 53 L25 78 Q24 80 22 79 Q0 74 -22 79 Q-24 80 -25 78Z M-24 156 Q0 160 24 156 L30 174 Q31 177 28 178 Q0 184 -28 178 Q-31 177 -30 174Z M-33 66 L-27 84 V111 H-33Z M-33 116 H-27 V149 L-33 166 Z M33 66 L27 84 V111 H33Z M33 116 H27 V149 L33 166Z");
   function drawTireCard(c, bus, x, y, w) {
-    c.translate(x + w / 2, y + 63);
+    const cx = Math.floor(w / 2);
+    c.translate(x + cx, y + 154);
+    c.save();
+    c.translate(0, -101.5);
+    c.fillStyle = "#151d26";
+    c.fill(tireBody);
+    c.lineWidth = 3;
+    c.strokeStyle = c.fillStyle = "#566372";
+    c.stroke(tireBody);
+    c.fill(tireTrim);
+    c.fillStyle = "#3e4b59";
+    c.fill(tireGlass);
+    c.restore();
+
+    const size = w >= 288 ? 56 : w >= 272 ? 49 : 42;
     c.textAlign = "center";
-    c.fillStyle = "#e6e6e6";
-    c.font = "700 24px -apple-system,PingFang SC,sans-serif";
-    c.fillText("四轮胎压　bar", 0, -23);
-    function panel(color, x, y, width, height, radius) {
-      c.fillStyle = color;
-      c.beginPath(); c.roundRect(x, y, width, height, radius); c.fill();
-    }
-    panel("#afbecb", -45, 0, 90, 220, 20);
-    panel("#233748", -39, 48, 78, 150, 14);
-    panel("#bbc9d6", -30, 80, 60, 104, 8);
-    panel("#293e50", -26, 88, 52, 72, 5);
-    panel("#101a25", -26, 120, 52, 4, 0);
-    for (const side of [-1, 1]) {
-      panel("#fff", side * 26 - 10, 10, 20, 5, 2);
-      panel("#e05751", side * 27 - 11, 206, 22, 5, 2);
-    }
+    c.textBaseline = "alphabetic";
+    c.font = "700 " + size + "px -apple-system,sans-serif";
     tireKeys.forEach((k, i) => {
-      const side = i % 2 ? 1 : -1, cy = i < 2 ? 43 : 177, p = Number(bus[k]);
+      const side = i % 2 ? 1 : -1, cy = i < 2 ? -61 : 61, p = Number(bus[k]);
       const valid = bus.ready.tires && p >= 0.5 && p <= 5.5;
       const low = valid && p < 1.95;
-      panel(low ? "#f04436" : valid ? "#3cdc95" : "#82909e", side * 52 - 7, cy - 20, 14, 40, 4);
-      c.fillStyle = valid ? "#fff" : "#b2b2b2";
-      if (low) c.fillText("!", side * 52, cy + 9);
-      c.font = "700 46px -apple-system,sans-serif";
-      c.fillText(valid ? p.toFixed(1) : "--", side * (w / 2 + 61) / 2, cy + 16, w / 2 - 72);
-      c.font = "700 24px -apple-system,sans-serif";
+      const wheel = side * 55;
+      c.fillStyle = low ? "#ff443f" : valid ? "#32db8a" : "#697888";
+      c.beginPath(); c.roundRect(wheel - 8, cy - 20.5, 16, 41, 4.5); c.fill();
+      if (low) {
+        c.fillStyle = "#fff";
+        c.fillRect(wheel - 2, cy - 12, 4, 16);
+        c.fillRect(wheel - 2, cy + 8, 4, 5);
+      }
+      c.fillStyle = low ? "#ff534d" : valid ? "#f8fafc" : "#93a2b4";
+      c.fillText(valid ? p.toFixed(1) : "--", side * Math.floor((cx + 63) / 2), cy + size * 0.35, cx - 75);
     });
   }
 

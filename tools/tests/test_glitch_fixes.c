@@ -1932,6 +1932,34 @@ static void test_cl_bonjour_bcm1_filter(void) {
     printf("  [PASS] cl_probe Bonjour bcm1 filter (drop bcm1, pass bcm0/carplay0/ncm0/err, share-conn cleanup, reentrant & full-slot fallback)\n");
 }
 
+static void check_tire_card_spacing(void) {
+    const int w = g_dash_w, h = g_dash_h, cx = w / 2, cy = h / 2;
+    const uint32_t bg = g_dash_px[cy * w + 2];
+    /* Blank header, clear gaps on both sides of each tire, no clipped digits. */
+    for (int y = 1; y < cy - 103; y++)
+        for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++)
+            assert(g_dash_px[y*w+x] == bg);
+    for (int i = 0; i < 4; i++) {
+        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -61 : 61);
+        int first = h, last = -1;
+        for (int y = row - 23; y <= row + 23; y++) {
+            for (int dx = 0; dx < cx; dx++) {
+                int x = cx + side * dx;
+                uint32_t px = g_dash_px[y*w+x];
+                if ((dx >= 42 && dx <= 45) || (dx >= 65 && dx <= 67))
+                    assert(px == bg);
+                if (x < 4 || x >= w-4) assert(px == g_dash_px[cy*w+x]);
+                /* Include antialiased edges, particularly on the curved 0 and 3. */
+                if (dx > 67 && ((px >> 8) & 255) >= 172) {
+                    if (y < first) first = y;
+                    last = y;
+                }
+            }
+        }
+        assert(last - first + 1 >= (w >= 288 ? 40 : w >= 272 ? 35 : 30));
+    }
+}
+
 static void test_tire_card(void) {
     dash_use(0);
     dash_read_conf_line("items=tpfl,tprl,tpfr,tprr");
@@ -1947,6 +1975,7 @@ static void test_tire_card(void) {
         dash_use(box);
         assert(dash_tire_card() && g_dash_w == w && g_dash_h == h && L_fidx == 0);
         assert(g_dash_conf.x == (box ? 1620 : 5));
+        check_tire_card_spacing();
     }
 
     /* Changing a single pressure must only change the corresponding corner,
@@ -1954,41 +1983,48 @@ static void test_tire_card(void) {
     for (int i = 0; i < 4; i++) {
         dash_vals_t u = v;
         float *p[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
-        int wheel_x = w / 2 + ((i & 1) ? 52 : -52), wheel_y = 63 + (i < 2 ? 43 : 177);
+        int wheel_x = w / 2 + ((i & 1) ? 55 : -55), wheel_y = h / 2 + (i < 2 ? -61 : 61);
         int pixel = wheel_y * w + wheel_x + 4;
-        assert(g_dash_pxbuf[0][pixel] == 0xff3cdc95u);
+        assert(g_dash_pxbuf[0][pixel] == 0xff32db8au);
         *p[i] = 1.7f;
         dash_render(&u);
-        assert(g_dash_px[pixel] == 0xfff04436u);
+        assert(g_dash_px[pixel] == 0xffff443fu);
+        assert(g_dash_px[pixel - 4] == 0xffffffffu);  /* warning mark */
         int digits = 0;
         for (int y = 0; y < h; y++) {
             for (int x = 0; x < w; x++) {
                 if (g_dash_px[y*w+x] == g_dash_pxbuf[0][y*w+x]) continue;
                 assert((x > w/2) == (i & 1) && (y > h/2) == (i >= 2));
-                if (abs(x - w/2) > 61) digits++;
+                if (abs(x - w/2) > 63 && g_dash_px[y*w+x] == 0xffff534du) digits++;
             }
         }
         assert(digits > 0);
         *p[i] = dash_nanf();
         dash_render(&u);
-        assert(g_dash_px[pixel] == 0xff82909eu);
+        assert(g_dash_px[pixel] == 0xff697888u);
         u.tpst = 1 << i;
         dash_render(&u);
-        assert(g_dash_px[pixel] == 0xfff04436u);
+        assert(g_dash_px[pixel] == 0xffff443fu && g_dash_px[pixel - 4] == 0xffffffffu);
         *p[i] = 2.6f;
         dash_render(&u);
-        assert(g_dash_px[pixel] == 0xfff04436u);
+        assert(g_dash_px[pixel] == 0xffff443fu);
     }
     dash_parse("", &v);
     dash_render_all(&v);
     dash_parse("tpfl=0 tpfr=255 tprl=-1 tprr=6.0", &v);
     dash_render(&v);
     assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * h * sizeof(uint32_t)));
-    dash_read_conf_line("r_right=1880");
     dash_read_conf_line("r_max_h=272");
-    dash_layout();
-    assert(dash_tire_card() && g_dash_w == 260 && g_dash_h == 272 && L_fidx == 2);
-    dash_render(&v);
+    dash_parse("tpfl=2.8 tpfr=4.4 tprl=5.5 tprr=3.0", &v);
+    const int widths[] = {260, 271, 272, 287, 288, 295};
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) {
+        g_dash_conf.right = g_dash_conf.x + widths[i];
+        dash_layout();
+        assert(dash_tire_card() && g_dash_w == widths[i] && g_dash_h == 272);
+        assert(L_fidx == (widths[i] >= 288 ? 0 : widths[i] >= 272 ? 1 : 2));
+        dash_render(&v);
+        check_tire_card_spacing();
+    }
     dash_read_conf_line("r_right=1879");
     dash_layout();
     assert(!dash_tire_card());
