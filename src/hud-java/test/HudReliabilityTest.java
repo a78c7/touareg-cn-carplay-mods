@@ -5,6 +5,7 @@
 package vwcn;
 
 import de.vw.mib.asl.framework.api.dsiproxy.DSIProxy;
+import de.vw.mib.asl.framework.api.dsiproxy.DSIProxyFactory;
 import de.vw.mib.display.DisplayManagementService;
 import de.vw.mib.display.DisplayManagementResponse;
 import de.vw.mib.genericevents.Target;
@@ -618,6 +619,228 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         tank.state = 1; tank.tankLevelValue = 75;
         ko.invoke(null, mTank, new Object[] { tank, new Integer(1) });
         check(contains("tank=75"), "tank valid");
+    }
+
+    public interface OilListener extends DSIListener {
+        void updateBCOilTemperatureValue(Object temp, int valid);
+        void asyncException(int code, String message, int type);
+    }
+    public static class OilTemp {
+        public int state = 1, temperatureUnit;
+        public float temperatureValue = 96f;
+    }
+    public static class OilService implements org.dsi.ifc.base.DSIBase {
+        OilListener current, rejected;
+        int sets, clears, attr, rejectSet;
+        boolean failClear, failSet, synchronous, frameOnClear, wrongRegistration;
+        public void setNotification(int[] ids, DSIListener listener) {
+            sets++;
+            if (ids.length != 1 || current != null) wrongRegistration = true;
+            attr = ids[0];
+            if (sets == rejectSet) {
+                rejected = (OilListener)listener;
+                throw new IllegalStateException("not ready");
+            }
+            current = (OilListener)listener;
+            if (failSet) throw new IllegalStateException("partial registration");
+            if (synchronous) current.updateBCOilTemperatureValue(new OilTemp(), 1);
+        }
+        public void clearNotification(int[] ids, DSIListener listener) {
+            clears++;
+            if (current == null && rejected == listener) throw new IllegalArgumentException("not registered");
+            if (ids.length != 1 || ids[0] != attr || listener != current) wrongRegistration = true;
+            if (frameOnClear) current.updateBCOilTemperatureValue(new OilTemp(), 1);
+            if (failClear) throw new IllegalStateException("busy");
+            current = null;
+        }
+    }
+    public static final class AlternateOilService extends OilService {
+        public static final int ATTR_BCOILTEMPERATUREVALUE = 164;
+    }
+
+    private static void pollOil(long now) {
+        MonoTick.ticks = now / 100L;
+        dash.oilSubscription.poll(MonoTick.nowMs());
+    }
+    private static void oilRecovery() throws Exception {
+        OilService svc = new AlternateOilService();
+        Method set = OilService.class.getMethod("setNotification", int[].class, DSIListener.class);
+        Method clear = OilService.class.getMethod("clearNotification", int[].class, DSIListener.class);
+        field(Dash.class, "mKoSet").set(dash, set);
+        field(Dash.class, "mKoClear").set(dash, clear);
+        Dash.setTestKombi(svc.getClass(), svc);
+        Dash.OilSubscription sub = dash.oilSubscription;
+        OilTemp temp = new OilTemp();
+        try {
+            for (int id : Dash.KO_ATTRS) check(id != 64, "oil is not in the bulk subscription");
+            long start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            check(svc.attr == 164 && !contains("oil="), "resolve named attribute and wait for first frame");
+            OilListener first = svc.current;
+            pollOil(start + 14900);
+            check(svc.sets == 1, "no early retry");
+            svc.synchronous = true;
+            pollOil(start + 15000);
+            check(svc.sets == 2 && svc.clears == 1 && contains("oil=96"), "recover missed callback during set");
+            first.updateBCOilTemperatureValue(null, 0);
+            pollOil(start + 600000);
+            check(contains("oil=96") && svc.sets == 2, "ignore stale callbacks and keep steady valid temperature");
+
+            start = MonoTick.nowMs();
+            svc.synchronous = false;
+            svc.current.updateBCOilTemperatureValue(temp, 0);
+            check(!contains("oil=") && contains("tank=75"), "invalid outer status drops oil only");
+            temp.state = 0;
+            svc.current.updateBCOilTemperatureValue(temp, 1);
+            check(!contains("oil="), "invalid inner status rejects numeric oil");
+            svc.current.updateBCOilTemperatureValue(new Object(), 1);
+            check(!contains("oil="), "missing fields are not valid");
+            temp.state = 1;
+            for (float bad : new float[]{-3276.5f, Float.NaN, Float.POSITIVE_INFINITY, 301f}) {
+                temp.temperatureValue = bad;
+                svc.current.updateBCOilTemperatureValue(temp, 1);
+                check(!contains("oil="), "invalid oil filtered: " + bad);
+            }
+            pollOil(start + 15000);
+            pollOil(start + 74900);
+            check(svc.sets == 3, "renewed budget after valid frame, second retry backs off");
+            pollOil(start + 75000);
+            pollOil(start + 255000);
+            pollOil(start + 900000);
+            check(svc.sets == 5 && svc.current != null, "three retries, keep listening after budget exhausted");
+            temp.temperatureValue = 102;
+            svc.current.updateBCOilTemperatureValue(temp, 1);
+            check(contains("oil=102"), "late warm-up after retry budget");
+            svc.current.asyncException(1, "error", 64);
+            check(!contains("oil="), "oil async error withdraws stale value");
+            svc.failClear = true;
+            start = MonoTick.nowMs();
+            pollOil(start + 15000);
+            check(svc.sets == 5 && svc.clears == 5, "failed clear must not stack a new listener");
+            svc.failClear = false;
+            svc.synchronous = true;
+            pollOil(start + 75000);
+            check(svc.sets == 6 && contains("oil=96"), "retry after temporary clear failure");
+            OilListener old = svc.current;
+            sub.stop();
+            old.updateBCOilTemperatureValue(temp, 1);
+            pollOil(start + 900000);
+            check(svc.current == null && !contains("oil="), "stop cancels retries and ignores delayed valid callback");
+            check(!svc.wrongRegistration, "clear matching oil subscription only");
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.failSet = true;
+            sub.start(OilListener.class, start);
+            check(svc.attr == 64 && !contains("oil="), "legacy attribute fallback and failed set");
+            svc.failSet = false;
+            svc.synchronous = true;
+            pollOil(start + 15000);
+            check(contains("oil=96") && svc.sets == 2 && !svc.wrongRegistration, "recover from partial set failure");
+            sub.stop();
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            svc.rejectSet = 1;
+            svc.synchronous = true;
+            start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            pollOil(start + 15000);
+            check(svc.sets == 2 && svc.current == svc.rejected && contains("oil=96"),
+                "retry rejected first registration even when clear rejects unknown listeners");
+            sub.stop();
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.rejectSet = 4;
+            sub.start(OilListener.class, start);
+            pollOil(start + 15000);
+            pollOil(start + 75000);
+            pollOil(start + 255000);
+            check(svc.sets == 4 && svc.current == null && !contains("oil="), "last set rejected after clearing");
+            svc.synchronous = true;
+            pollOil(start + 434900);
+            check(svc.sets == 4, "back off after final failed set");
+            pollOil(start + 435000);
+            check(svc.sets == 5 && contains("oil=96") && !svc.wrongRegistration, "recover beyond final failed set");
+            sub.stop();
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.rejectSet = 1;
+            sub.start(OilListener.class, start);
+            for (int delay : new int[]{15000, 75000, 255000}) {
+                svc.rejectSet++;
+                pollOil(start + delay);
+            }
+            check(svc.current == null && svc.sets == 4, "four rejected registrations");
+            pollOil(start + 435000);
+            pollOil(start + 614900);
+            check(svc.sets == 5 && svc.current != null && !contains("oil="), "silent first success keeps slow backoff");
+            svc.synchronous = true;
+            pollOil(start + 615000);
+            check(svc.sets == 6 && contains("oil=96") && !svc.wrongRegistration, "retry silent subscription after repeated failures");
+            sub.stop();
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            svc.failClear = true;
+            OilService fresh = new OilService();
+            fresh.synchronous = true;
+            DSIProxyFactory.testApi = () -> (target, cls) -> cls == OilService.class ? fresh : null;
+            pollOil(start + 15000);
+            svc.current.updateBCOilTemperatureValue(null, 0);
+            check(svc.clears == 1 && fresh.sets == 1 && contains("oil=96"), "replace failed service and ignore its late frame");
+            sub.stop();
+            check(fresh.clears == 1 && fresh.current == null, "stop clears only the replacement service");
+            DSIProxyFactory.testApi = null;
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            OilListener cold = svc.current;
+            temp.state = 0;
+            temp.temperatureValue = -3276.5f;
+            for (int i = 0; i < 6; i++) {
+                cold.updateBCOilTemperatureValue(temp, 1);
+                pollOil(start + (i + 1) * 60000);
+            }
+            check(svc.sets == 1 && !contains("oil="), "cold frames keep original listener while waiting for warm-up");
+            cold.asyncException(1, "error", 64);
+            svc.failClear = svc.frameOnClear = true;
+            pollOil(start + 375000);
+            pollOil(start + 900000);
+            check(svc.clears == 1 && svc.current == cold && contains("oil=96"), "accept first valid frame during failed clear");
+            svc.failClear = svc.frameOnClear = false;
+            sub.stop();
+
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            field(Dash.class, "mKoClear").set(dash, null);
+            pollOil(start + 15000);
+            check(svc.sets == 1 && svc.clears == 0, "no duplicate registration without a clear method");
+            field(Dash.class, "mKoClear").set(dash, clear);
+            pollOil(start + 75000);
+            pollOil(start + 255000);
+            svc.current.asyncException(2, "connection lost", 64);
+            svc.synchronous = true;
+            pollOil(start + 435000);
+            check(svc.sets == 4 && contains("oil=96") && !svc.wrongRegistration, "new service error after retry limit");
+        } finally {
+            DSIProxyFactory.testApi = null;
+            sub.stop();
+            Dash.setTestKombi(null, null);
+            field(Dash.class, "mKoSet").set(dash, null);
+            field(Dash.class, "mKoClear").set(dash, null);
+        }
     }
 
     public interface KombiWithConst {
@@ -1776,6 +1999,7 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         audioBapBridgeTests();
         extraDsiProtocol();
         dashEnumsAndSentinels();
+        oilRecovery();
         guidance();
         fake.ignitionCycles();
         Dash.shutdown();

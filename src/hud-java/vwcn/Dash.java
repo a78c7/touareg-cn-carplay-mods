@@ -20,7 +20,7 @@ import org.dsi.ifc.base.DSIListener;
 /**
  * 途锐仪表遥测采集与分发器（纯 Java 1.4 / class 48.0，动态 Proxy + 首帧 Field 缓存零 DTO 桩）。
  *
- * 1. 订阅 DSICarVehicleStates (14/15) 与 DSICarKombi (14 项行车电脑属性) 及 ExtraDSI；
+ * 1. 订阅 DSICarVehicleStates (14/15) 与 DSICarKombi (13 项行车电脑属性 + 独立机油温度) 及 ExtraDSI；
  * 2. 中频回调新增读取 blinkingState / highwayBlinkingState，实时驱动 TurnAssist360；
  * 3. 输出 n=<seq> ... 完整遥测行，追加 hdg / hdgs / incok / ssok / p360ok；
  * 4. 当 /dev/shmem/touareg_dash_shm 存在时经 UdpBridge 发送 D 包（单写者避免双写竞态），
@@ -34,7 +34,10 @@ public final class Dash {
     static File bc2ResetReqFile = new File("/tmp/vwcn_bc2_reset");
     static File bc2ResetResFile = new File("/tmp/vwcn_bc2_res");
     static final int[] VS_ATTRS = new int[] { 14, 15 };
-    static final int[] KO_ATTRS = new int[] { 4, 6, 8, 10, 11, 13, 14, 16, 17, 19, 23, 63, 64, 65 };
+    // 机油单独订阅，补订时不打断其余行车电脑数据。
+    static final int[] KO_ATTRS = new int[] { 4, 6, 8, 10, 11, 13, 14, 16, 17, 19, 23, 63, 65 };
+    private static final long OIL_SLOW_MS = 180000L;
+    private static final long[] OIL_RETRY_MS = { 15000L, 60000L, OIL_SLOW_MS };
     static final String[][] BK = new String[][] {
         { " ca=", " au=", " td=", " ts=", " tt=" },
         { " cr=", " cru=", " rd=", " rs=", " rt=" },
@@ -170,7 +173,8 @@ public final class Dash {
     final int[] bcMin = new int[] { Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE };
     private final int[] loggedBcUnit = new int[] { Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE };
     private final boolean[] loggedBcGeneral = new boolean[3];
-    private int loggedConsUnit = Integer.MIN_VALUE, loggedOilUnit = Integer.MIN_VALUE;
+    private int loggedConsUnit = Integer.MIN_VALUE;
+    final OilSubscription oilSubscription = new OilSubscription();
 
     private Dash() {}
 
@@ -368,17 +372,18 @@ public final class Dash {
             || TurnAssist360.isEnabled() || new File("/tmp/dash_on").exists())
             && !new File(OFF).exists();
         if (want && !subscribed) {
-            subscribe();
+            subscribe(now);
             lastExtraRetryMs = now;
         } else if (!want && subscribed) {
             unsubscribe();
         } else if (subscribed && (now - lastExtraRetryMs) >= 5000L) {
             lastExtraRetryMs = now;
+            oilSubscription.poll(now);
             ExtraDSI.retryPending();
         }
     }
 
-    private void subscribe() {
+    private void subscribe(long now) {
         try {
             DSIProxy p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
             if (p == null) return;
@@ -403,6 +408,7 @@ public final class Dash {
             mKoSet.invoke(koSvc, new Object[] { KO_ATTRS, kol });
             ExtraDSI.subscribeAll();
             subscribed = true;
+            oilSubscription.start(kolCls, now);
             Log.log("dash: subscribed");
         } catch (Throwable t) {
             Log.log("dash subscribe failed: " + t);
@@ -410,6 +416,7 @@ public final class Dash {
     }
 
     private void unsubscribe() {
+        oilSubscription.stop();
         try {
             if (vsSvc != null && vsl != null && mVsClear != null) {
                 mVsClear.invoke(vsSvc, new Object[] { VS_ATTRS, vsl });
@@ -526,7 +533,8 @@ public final class Dash {
                 b.append(" gc=").append(effectiveGear());
         }
         if (gbt != Integer.MIN_VALUE) b.append(" gbt=").append(gbt);
-        if (!Float.isNaN(oil)) b.append(" oil=").append(Math.round(oil));
+        float oilC = oil; // 回调可能同时撤回读数，避免第二次读取 NaN 被舍入为 0。
+        if (!Float.isNaN(oilC)) b.append(" oil=").append(Math.round(oilC));
         if (!Float.isNaN(coolant)) b.append(" cool=").append(Math.round(coolant));
         if (!Float.isNaN(cabinTemp)) b.append(" cab=").append(round1(cabinTemp));
         if (!Float.isNaN(consumption)) b.append(" cv=").append(round1(consumption)).append(" cu=").append(consUnit);
@@ -793,12 +801,13 @@ public final class Dash {
     private static String i0(int v) { return v == Integer.MIN_VALUE ? "" : String.valueOf(v); }
 
     private void logLine(long nowWall, Object d) {
+        float oilC = oil;
         StringBuffer b = new StringBuffer(260);
         b.append(nowWall).append(',').append(f1(speed)).append(',').append(f1(realSpeed)).append(',').append(i0(rpm))
          .append(',').append(f1(power)).append(',').append(i0(torque)).append(',').append(i0(pedal))
          .append(',').append(f1(brake)).append(',').append(i0(steer)).append(',').append(f1(yaw))
          .append(',').append(f2(axRaw)).append(',').append(f2(ayRaw)).append(',').append(i0(lever))
-         .append(',').append(i0(effectiveGear())).append(',').append(i0(gbt)).append(',').append(Float.isNaN(oil) ? "" : String.valueOf(Math.round(oil)))
+         .append(',').append(i0(effectiveGear())).append(',').append(i0(gbt)).append(',').append(Float.isNaN(oilC) ? "" : String.valueOf(Math.round(oilC)))
          .append(',').append(Float.isNaN(coolant) ? "" : String.valueOf(Math.round(coolant)))
          .append(',').append(f1(consumption)).append(',').append(i0(consUnit)).append(',').append(i0(tank))
          .append(',').append(Float.isNaN(outside) ? "" : String.valueOf(Math.round(outside))).append(',').append(i0(range));
@@ -947,6 +956,169 @@ public final class Dash {
         return (Float.isNaN(fv) || Float.isInfinite(fv) || fv < -100f || fv > 300f) ? Float.NaN : fv;
     }
 
+    /** vwcn-svc 管理订阅。DSI 回调只更新读数和重试时间，不在回调里发起订阅。 */
+    final class OilSubscription implements InvocationHandler {
+        private Class listenerType;
+        private Object service;
+        private int[] attrs;
+        private DSIListener listener;
+        private boolean setFailed;
+        private long retryAt, lastRejectLog, lastSuccessLog, lastErrorLog;
+        private int retries;
+        private String reason;
+
+        void start(Class type, long now) {
+            listenerType = type;
+            int id = Reflect.resolveIntConst(koCls, "ATTR_BCOILTEMPERATUREVALUE", 64);
+            attrs = new int[] { id > 0 ? id : 64 };
+            service = koSvc;
+            setFailed = false;
+            retries = 0;
+            lastRejectLog = lastSuccessLog = lastErrorLog = 0L;
+            oil = Float.NaN;
+            retryAt = now + OIL_RETRY_MS[0];
+            bind(null, now);
+        }
+
+        private void bind(DSIListener reuse, long now) {
+            try {
+                DSIListener next = reuse != null ? reuse : (DSIListener)Reflect.newProxy(listenerType, this);
+                synchronized (this) {
+                    listener = next;
+                    reason = "no callback";
+                    // 连续注册失败耗尽重试后，首次恢复仍可能漏掉首帧。再留一次低频补订。
+                    if (setFailed && retryAt == 0L && Float.isNaN(oil)) retryAt = now + OIL_SLOW_MS;
+                }
+                // setNotification 可能同步回调，不持锁调用，也不在返回后覆盖首帧。
+                Reflect.invokeForward(service, mKoSet, new Object[] { attrs, next });
+                setFailed = false;
+            } catch (Throwable t) {
+                setFailed = true;
+                synchronized (this) {
+                    reason = "subscribe failed";
+                    // 即使最后一次重试摘掉了旧监听，也不能在未挂载的状态下停止。
+                    oil = Float.NaN;
+                    if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                }
+                Log.log("dash: oil subscribe failed attr=" + attrs[0] + " " + t);
+            }
+        }
+
+        private boolean clear(DSIListener old) {
+            if (old == null) return true;
+            if (mKoClear == null) return false;
+            try {
+                Reflect.invokeForward(service, mKoClear, new Object[] { attrs, old });
+                return true;
+            } catch (Throwable t) {
+                Log.log("dash: oil clear failed " + t);
+                return false;
+            }
+        }
+
+        void poll(long now) {
+            DSIListener old;
+            synchronized (this) {
+                if (retryAt == 0L || now < retryAt) return;
+                if (retries < OIL_RETRY_MS.length) retries++;
+                Log.log("dash: oil retry #" + retries + " attr=" + attrs[0] + " reason=" + reason);
+                // 已成功订阅但无数据时，最多补订三次，之后继续等热车。
+                retryAt = retries < OIL_RETRY_MS.length ? now + OIL_RETRY_MS[retries] : 0L;
+                old = listener;
+            }
+            Object fresh = null;
+            try {
+                DSIProxy p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
+                if (p != null) fresh = p.getService(null, koCls);
+            } catch (Throwable ignored) {} // 服务暂不可取时仍可复用原句柄。
+            // clear 也可能同步回调。在它返回前保留监听，避免丢掉首个有效温度。
+            boolean cleared = clear(old);
+            synchronized (this) {
+                if (!cleared && !Float.isNaN(oil)) return;
+                if (!cleared && (fresh == null || fresh == service)) {
+                    // 已订阅但清理失败时不叠加监听。首订被拒则用原代理再试。
+                    if (!setFailed) {
+                        if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                        return;
+                    }
+                } else {
+                    listener = null;
+                    old = null;
+                    if (fresh != null) service = fresh;
+                }
+            }
+            bind(old, now);
+        }
+
+        void stop() {
+            DSIListener old;
+            synchronized (this) {
+                old = listener;
+                listener = null;
+                retryAt = 0L;
+                oil = Float.NaN;
+            }
+            clear(old);
+            service = null;
+        }
+
+        public Object invoke(Object proxy, Method m, Object[] args) {
+            String name = m.getName();
+            if (Reflect.isObjectMethod(name)) return Reflect.handleObjectMethod(proxy, name, args, "vwcn.Dash.Oil");
+            boolean error = "asyncException".equals(name);
+            if (!error && !"updateBCOilTemperatureValue".equals(name)) return Reflect.defaultReturn(m);
+            try {
+                onFrame(proxy, error, args);
+            } catch (Throwable ignored) {} // 不向 DSI 分发线程反抛。
+            return Reflect.defaultReturn(m);
+        }
+
+        private synchronized void onFrame(Object proxy, boolean error, Object[] args) {
+            if (proxy != listener) return; // 已退订的迟到帧
+            Object o = !error && args != null && args.length > 0 ? args[0] : null;
+            int valid = !error && args != null && args.length > 1 && args[1] instanceof Number
+                ? ((Number)args[1]).intValue() : 0;
+            boolean missing = Float.isNaN(oil);
+            long now = MonoTick.nowMs();
+            oil = valid == 1 ? readTempVal(o) : Float.NaN;
+            if (!Float.isNaN(oil)) {
+                retries = 0;
+                retryAt = 0L;
+                if (missing && (lastSuccessLog == 0L || now - lastSuccessLog >= 60000L)) {
+                    lastSuccessLog = now;
+                    Log.log("dash: oil " + oil + " unit=" + Reflect.readInt(o, "temperatureUnit", -1) + " attr=" + attrs[0]);
+                }
+                return;
+            }
+            if (!missing) retryAt = now + OIL_RETRY_MS[0];
+            if (error) {
+                if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                else if ("cold".equals(reason)) retryAt = now + OIL_RETRY_MS[0];
+                reason = "asyncException";
+                if (lastErrorLog == 0L || now - lastErrorLog >= 60000L) {
+                    lastErrorLog = now;
+                    Log.log("dash: oil asyncException attr=" + attrs[0]
+                        + " code=" + (args != null && args.length > 0 ? args[0] : "?")
+                        + " rt=" + (args != null && args.length > 2 ? args[2] : "?")
+                        + " msg=" + (args != null && args.length > 1 ? args[1] : ""));
+                }
+                return;
+            }
+            int state = Reflect.readInt(o, "state", -1);
+            Object raw = Reflect.readMember(o, "temperatureValue");
+            // 原车冷车哨兵表示监听还活着。持续收到时等热车，静默后再补订。
+            boolean cold = valid == 1 && state != 1 && raw instanceof Number
+                && ((Number)raw).floatValue() == -3276.5f;
+            if (cold && retryAt != 0L) retryAt = now + OIL_SLOW_MS;
+            reason = cold ? "cold" : "invalid";
+            if (lastRejectLog == 0L || now - lastRejectLog >= 60000L) {
+                lastRejectLog = now;
+                Log.log("dash: oil invalid attr=" + attrs[0] + " valid=" + valid
+                    + " state=" + state + " value=" + (raw instanceof Number ? raw : "missing"));
+            }
+        }
+    }
+
     private void onAvgCons(int m, Object c, int s) {
         if (c == null || s != 1 || !isBcStateValid(c, "state")) { bcAvg[m] = Float.NaN; return; }
         Object v = Reflect.readMember(c, "consumptionValue");
@@ -1039,16 +1211,7 @@ public final class Dash {
                 if (args != null && args.length >= 2) {
                     int valid = (args[1] instanceof Number) ? ((Number) args[1]).intValue() : 0;
                     Object o = args[0];
-                    if ("updateBCOilTemperatureValue".equals(name)) {
-                        oil = (valid == 1) ? readTempVal(o) : Float.NaN;
-                        if (!Float.isNaN(oil) && o != null) {
-                            int u = Reflect.readInt(o, "temperatureUnit", Integer.MIN_VALUE);
-                            if (u != loggedOilUnit) {
-                                loggedOilUnit = u;
-                                Log.log("dash: oil " + oil + " unit=" + u);
-                            }
-                        }
-                    } else if ("updateBCCoolantTemperature".equals(name)) {
+                    if ("updateBCCoolantTemperature".equals(name)) {
                         coolant = (valid == 1) ? readTempVal(o) : Float.NaN;
                     } else if ("updateBCOutsideTemperature".equals(name)) {
                         outside = (valid == 1) ? readTempVal(o) : Float.NaN;
