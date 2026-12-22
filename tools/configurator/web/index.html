@@ -79,7 +79,10 @@ h1{font-size:18px;margin:0;font-weight:750;letter-spacing:.2px}
 /* 1920x639 等比途锐数字驾驶舱模拟屏（页顶满宽展示；向下滚动吸顶后自动微缩控高，兼顾实时预览与下方编辑视野） */
 .bezel{position:relative;width:100%;aspect-ratio:1920/639;margin:0 auto;border-radius:14px;background:#0d131d;border:3px solid #1e293b;overflow:hidden;box-shadow:0 8px 24px rgba(15,23,42,.15),inset 0 0 0 1px rgba(255,255,255,.06);user-select:none;transition:max-height .18s ease}
 .cockpit-card.pinned.is-stuck .bezel{width:auto;max-width:100%;max-height:clamp(180px,26vh,245px)}
-.cockpit-card.pinned.is-stuck .feat-badges{display:none}
+.cockpit-card.pinned.is-stuck .feat-badges,.cockpit-card.pinned.is-stuck .vw-top-hud{display:none}
+.cockpit-card.pinned.is-stuck .vw-slant-l,.cockpit-card.pinned.is-stuck .vw-slant-r{font-size:17px}
+.cockpit-card.pinned.is-stuck .vw-mpill{font-size:10px;padding:2px 7px}
+.cockpit-card.pinned.is-stuck .vw-mpill.road{min-width:0}
 .bezel.night{background:#090d14}
 
 /* 仪表顶栏 */
@@ -108,20 +111,21 @@ h1{font-size:18px;margin:0;font-weight:750;letter-spacing:.2px}
 .vw-acc-lane::before{content:"";width:2px;height:75%;border-left:2px dashed rgba(148,163,184,.55)}
 
 /* 左右交互浮窗信息框（直接点击切换编辑哪一侧！） */
-.pv-slot{position:absolute;top:16.5%;bottom:21%;width:18.2%;min-width:148px;max-width:255px;z-index:7;cursor:pointer;display:flex;flex-direction:column;transition:transform .12s,box-shadow .12s}
-.pv-slot.left{left:1.5%}
-.pv-slot.right{right:1.5%}
+/* 坐标与实车一致（cl_render：画面 1920×639，框 295 宽，左 x=5、右 x=1620、y=200），.pv 内部按实车像素排版后整体等比缩放 */
+.pv-slot{position:absolute;top:31.3%;width:15.365%;z-index:7;cursor:pointer;transition:transform .12s,box-shadow .12s}
+.pv-slot.left{left:.26%}
+.pv-slot.right{right:.26%}
 .pv-slot:hover{transform:translateY(-1px)}
-.pv{flex:1;display:flex;flex-direction:column;justify-content:center;border-radius:8px;border:1px solid rgba(255,255,255,.14);color:#fff;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.35);position:relative}
+.pv{width:295px;transform-origin:0 0;display:flex;flex-direction:column;justify-content:center;border-radius:8px;border:1px solid rgba(255,255,255,.14);color:#fff;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.35);position:relative}
 .pv.active-side{box-shadow:0 0 0 2px #38bdf8,0 8px 22px rgba(0,0,0,.42)}
-.pv-r{display:flex;flex-direction:column;justify-content:center;padding:2px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.pv-r{display:flex;flex-direction:column;justify-content:center;border-bottom:1px solid rgba(255,255,255,.08)}
 .pv-r:last-child{border-bottom:0}
 .pv-top{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
-.pv .l{color:#cbd5e1;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv .l{line-height:1;color:#cbd5e1;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pv .vu{display:flex;align-items:baseline;gap:2px;margin-left:auto}
-.pv .v{font-weight:800;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:1.05;color:#fff}
-.pv .u{color:#94a3b8;font-weight:600;white-space:nowrap}
-.pv-bar{height:4px;margin-top:2px;border-radius:2px;background:rgba(255,255,255,.12);position:relative;overflow:hidden}
+.pv .v{font-weight:800;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;line-height:.86;letter-spacing:-.045em;color:#fff}
+.pv .u{line-height:1;color:#94a3b8;font-weight:600;white-space:nowrap}
+.pv-bar{height:7px;margin-top:2px;flex-shrink:0;border-radius:2px;background:rgba(255,255,255,.12);position:relative;overflow:hidden}
 .pv-bar.seg{background:repeating-linear-gradient(108deg,var(--pv-acc,#22d3ee) 0 8px,transparent 8px 10px)}
 .pv-bar.seg::after{content:"";position:absolute;right:0;top:0;bottom:0;width:30%;background:repeating-linear-gradient(108deg,rgba(239,68,68,.75) 0 8px,transparent 8px 10px)}
 .pv-bar.bi::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:1.5px;background:#fff}
@@ -131,14 +135,15 @@ h1{font-size:18px;margin:0;font-weight:750;letter-spacing:.2px}
 /* 模拟导航卡 */
 .pv-nav{display:flex;flex-direction:column;justify-content:space-between;height:100%;gap:4px}
 .pv-nav-hd{display:flex;align-items:center;gap:8px}
-.pv-nav-ico{width:28px;height:28px;border-radius:7px;background:rgba(255,255,255,.1);display:grid;place-items:center;font-size:17px;color:#fff;flex-shrink:0}
-.pv-nav-dist{font-size:clamp(14px,1.55vw,21px);font-weight:800;line-height:1.05}
-.pv-nav-act{font-size:clamp(10px,.9vw,12px);font-weight:700;color:#38bdf8}
-.pv-nav-road{font-size:clamp(11px,1.15vw,15px);font-weight:750;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pv-nav-ft{border-top:1px solid rgba(255,255,255,.14);padding-top:4px;display:flex;flex-direction:column;gap:2px;font-size:clamp(9.5px,.85vw,11.5px)}
+.pv-nav-ico{width:64px;height:64px;border-radius:12px;background:rgba(255,255,255,.1);display:grid;place-items:center;font-size:42px;color:#fff;flex-shrink:0}
+.pv-nav-dist{font-size:48px;font-weight:800;line-height:1}
+.pv-nav-dist span{font-size:24px;color:#94a3b8}
+.pv-nav-act{font-size:26px;line-height:1.2;font-weight:700;color:#38bdf8}
+.pv-nav-road{font-size:34px;line-height:1.2;font-weight:750;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pv-nav-ft{border-top:1px solid rgba(255,255,255,.14);padding-top:4px;font-size:27px;line-height:1.3}
 .pv-nav-ft div{display:flex;justify-content:space-between;align-items:baseline}
 .pv-nav-ft span{color:#94a3b8}
-.pv-nav-ft b{color:#fff;font-size:clamp(11px,1.05vw,14px);font-weight:800;font-variant-numeric:tabular-nums}
+.pv-nav-ft b{color:#fff;font-size:33px;line-height:1.1;font-weight:800;font-variant-numeric:tabular-nums}
 
 /* 未勾选仪表地图时的轻提示遮罩 */
 .cockpit-off{position:absolute;inset:13% 0 0 0;background:rgba(15,23,42,.56);backdrop-filter:blur(2px);z-index:9;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#fff;text-align:center;padding:16px}
@@ -223,6 +228,7 @@ ol.order li.over{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-weak)}
 .assist-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 @media(max-width:860px){.assist-grid{grid-template-columns:1fr}}
 .assist-item{background:#fff;border:1px solid #e0f2fe;border-radius:11px;padding:11px 13px;display:flex;flex-direction:column;gap:4px;transition:border-color .14s,box-shadow .14s}
+.assist-item.idle{opacity:.55}
 .assist-item.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc-weak)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .wbox{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-top:10px;background:var(--card2)}
@@ -245,7 +251,10 @@ summary{cursor:pointer;color:var(--sub);font-size:13px;font-weight:650}
 .primary:hover:not(:disabled){background:var(--acc-hover)}
 .primary:disabled{background:#94a3b8;box-shadow:none;cursor:not-allowed}
 
+.pinbox{border:1.5px solid var(--acc-bd);background:var(--acc-weak);border-radius:12px;padding:12px 14px;margin:0 0 12px;font-size:13px;color:var(--sub);line-height:1.5}
+.pinbox strong{display:block;font-size:28px;line-height:1.25;letter-spacing:3px;color:var(--ink);font-variant-numeric:tabular-nums;user-select:all;overflow-wrap:anywhere}
 .result{margin-top:12px}
+#result ul{margin:6px 0 0;padding-left:18px;font-size:12.5px}
 .result ul{margin:6px 0 0;padding-left:18px;font-size:12.5px}
 .steps{margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.6}
 .steps li{margin:2px 0}
@@ -293,8 +302,8 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
     </div>
   </div>
 
-  <!-- 常驻顶部吸顶：途锐 12 寸全液晶仪表盘实时模拟屏（往下滚改 52 项/车标/皮肤时始终固定在眼前！） -->
-  <section class="cockpit-card pinned" id="cockpitStage">
+  <!-- 仅「仪表盘与皮肤」页显示：途锐 12 寸全液晶仪表盘实时模拟屏（往下滚改 52 项/车标/皮肤时固定在顶部） -->
+  <section class="cockpit-card pinned hidden" id="cockpitStage">
     <div class="cockpit-bar">
       <div class="cockpit-title">
         <span>途锐 12" 全液晶仪表实时模拟</span>
@@ -419,19 +428,23 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
       <div class="assist-card" id="assistQuickCard">
         <div class="assist-hd">
           <h3><span>✨ 原车便利增强</span><span class="pill" style="background:#fff;border-color:#bae6fd;color:#0369a1">默认关闭 · 按需一键勾选</span></h3>
-          <span class="hint" style="color:#0369a1">随「仪表地图」写入，上车后也可在手机 <code>8080 → 运维</code> 随时热开关（无对应硬件自动跳过）</span>
+          <span class="hint" style="color:#0369a1">随「仪表地图」写入，上车后也可在手机 <code>8080 → 设置</code> 随时热开关（无对应硬件自动跳过）</span>
+        </div>
+        <div class="fnote warn hidden" id="assistOff" style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <span id="assistOffText"></span>
+          <button class="btn acc" type="button" id="assistEnableCluster">把「仪表地图」设为安装</button>
         </div>
         <div class="assist-grid">
           <div class="assist-item" id="assistItemSS">
-            <label class="switch"><input type="checkbox" id="autoss1"> <span>每次点火自动关闭自动启停（auto_ss_off）</span></label>
+            <label class="switch"><input type="checkbox" id="autoss1"> <span>每次点火自动关闭自动启停</span></label>
             <p class="hint">每次点火（含短时熄火再启动）静默关闭一次，等红灯启停不误触、手开不打架；无启停车型自动跳过。</p>
           </div>
           <div class="assist-item" id="assistItem360">
-            <label class="switch"><input type="checkbox" id="turn360_1"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
+            <label class="switch"><input type="checkbox" id="turn360_1"> <span>低速转向联动原厂 360 全景</span></label>
             <p class="hint">低速打转向灯自动开 360，交由原厂超速/手动自退（倒挡/三闪不误触、手关不复弹）；无 360 自动跳过。</p>
           </div>
           <div class="assist-item" id="assistItemRadar360">
-            <label class="switch"><input type="checkbox" id="radar360_1"> <span>雷达近距联动原厂 360 全景（radar_360_on）</span></label>
+            <label class="switch"><input type="checkbox" id="radar360_1"> <span>雷达近距联动原厂 360 全景</span></label>
             <p class="hint">低速前进挡遇前/前侧雷达报警发声自动开 360，交由原厂自退（手关不复弹、纯后雷达不误弹）。</p>
           </div>
         </div>
@@ -516,32 +529,32 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
               <label class="switch"><input type="checkbox" id="hideoffroad"> <span>手动切皮肤时跳过越野仪表</span></label>
               <p class="hint">不影响越野模式自动展开。只有一套皮肤时上下切换不会改变画面。</p>
               <div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
-                <label class="switch"><input type="checkbox" id="dashoverlay"> <span>未连 CarPlay 时原车地图透明叠加信息框（dash_overlay）</span></label>
+                <label class="switch"><input type="checkbox" id="dashoverlay"> <span>未连 CarPlay 时原车地图透明叠加信息框</span></label>
                 <p class="hint" style="margin-top:3px">未连 CarPlay 时在原车仪表地图上透明浮显左右 52 项真车信息框（10fps 对齐原厂，方向盘缩放与倒车 360 照常；若同时开待机皮肤则待机皮肤优先）。</p>
               </div>
               <div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
-                <label class="switch"><input type="checkbox" id="dashoverlaynative"> <span>连 CarPlay 双击切原车地图也叠加信息框（dash_overlay_native）</span></label>
+                <label class="switch"><input type="checkbox" id="dashoverlaynative"> <span>连 CarPlay 双击切原车地图也叠加信息框</span></label>
                 <p class="hint" style="margin-top:3px">连 CarPlay 时双击 OK 切原车地图也透明叠加左右信息框（默认关闭，开启会自动联动启用上方透明信息框；<b>开启后双击切换会有约 1.5～2 秒延迟</b>）。</p>
               </div>
               <div style="border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
-                <label class="switch"><input type="checkbox" id="offroadauto" checked> <span>越野模式自动展开全屏越野仪表（offroad_auto）</span></label>
+                <label class="switch"><input type="checkbox" id="offroadauto" checked> <span>越野模式自动展开全屏越野仪表</span></label>
                 <p class="hint" style="margin-top:3px">旋钮切越野/雪地/沙地/砾石模式自动展开大字极简全屏越野仪表（四驱底盘/侧倾/俯仰/空悬/航向，白天亮色自动适配夜间；双击 OK 临时退回地图）。</p>
               </div>
             </div>
 
             <div class="subcard" style="border-color:#bae6fd;background:linear-gradient(135deg,#f8fbff,#f0f9ff)">
-              <h3><span>✨ 原车便利增强</span><span class="pill" style="font-size:11px;background:#fff;border-color:#bae6fd;color:#0369a1">默认关闭 · 8080 → 运维可热开关</span></h3>
+              <h3><span>✨ 原车便利增强</span><span class="pill" style="font-size:11px;background:#fff;border-color:#bae6fd;color:#0369a1">默认关闭 · 8080 → 设置可热开关</span></h3>
               <div style="display:flex;flex-direction:column;gap:10px">
                 <div>
-                  <label class="switch"><input type="checkbox" id="autoss"> <span>每次点火自动关闭自动启停（auto_ss_off）</span></label>
+                  <label class="switch"><input type="checkbox" id="autoss"> <span>每次点火自动关闭自动启停</span></label>
                   <p class="hint" style="margin-top:3px">每次点火（含短时熄火再启动）静默关闭一次，等红灯启停不误触、不与手动重开打架；无启停车型自动跳过。</p>
                 </div>
                 <div style="border-top:1px solid #e0f2fe;padding-top:10px">
-                  <label class="switch"><input type="checkbox" id="turn360"> <span>低速转向联动原厂 360 全景（turn_360_on）</span></label>
+                  <label class="switch"><input type="checkbox" id="turn360"> <span>低速转向联动原厂 360 全景</span></label>
                   <p class="hint" style="margin-top:3px">低速打转向灯自动开 360，交由原厂超速/手动自退（倒挡/三闪不误触、手关不复弹）；无 360 自动跳过。</p>
                 </div>
                 <div style="border-top:1px solid #e0f2fe;padding-top:10px">
-                  <label class="switch"><input type="checkbox" id="radar360"> <span>雷达近距联动原厂 360 全景（radar_360_on）</span></label>
+                  <label class="switch"><input type="checkbox" id="radar360"> <span>雷达近距联动原厂 360 全景</span></label>
                   <p class="hint" style="margin-top:3px">低速前进挡遇前/前侧雷达报警发声自动开 360，交由原厂自退（手关不复弹、纯后雷达不误弹）。</p>
                 </div>
               </div>
@@ -562,7 +575,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <b>选装提示（默认关闭）</b>：不选装皮肤则保持经典全屏导航 + 原版左右信息框。选用黑胶音乐皮肤或 Ultra 双主题大字皮肤后自动写入模板并启用皮肤引擎，行车中方向盘双击 <code>OK</code> 键可随时在「全屏地图 ↔ 黑胶音乐」间切换。<b>注意：受苹果 iAP2 媒体总线节拍限制，CarPlay 歌词同步存在约 0.5 秒延迟。</b>
               </div>
               <div style="border-top:1px solid var(--bd);margin:8px 0;padding-top:8px">
-                <label class="switch"><input type="checkbox" id="v23idle"> <span>无地图流 / 断联时显示待机皮肤（v23_idle）</span></label>
+                <label class="switch"><input type="checkbox" id="v23idle"> <span>无地图流 / 断联时显示待机皮肤</span></label>
                 <p class="hint" style="margin-top:3px">未连 CarPlay 或连单屏华为 HiCar 盒子（不推仪表地图流）时，仪表仍显示已选皮肤；开启自动联动启用皮肤引擎，关闭则退回原车地图。</p>
               </div>
               <p class="hint" id="v23status" style="margin-bottom:8px"></p>
@@ -571,7 +584,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <div style="margin-top:10px">
                   <label class="switch" style="margin-bottom:8px">
                     <input type="checkbox" id="v23mode">
-                    <span>单独启用自定义皮肤引擎（v23_mode，30fps 双纹理稳态）</span>
+                    <span>单独启用自定义皮肤引擎</span>
                   </label>
                   <div class="row" style="gap:7px">
                     <a class="btn acc" href="/v23-preview.html" target="_blank" rel="noopener">🏎️ 打开 U 盘皮肤预览沙盒</a>
@@ -775,7 +788,7 @@ function switchTab(tab){
   activeTab = tab;
   document.querySelectorAll('#tabNav .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('.tab-pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + tab));
-  $('cockpitStage').classList.toggle('hidden', tab === 'wifi' || tab === 'usb');
+  $('cockpitStage').classList.toggle('hidden', tab !== 'dash');
 }
 
 async function api(path, body){
@@ -938,12 +951,18 @@ function applyCockpitMapTheme(){
 }
 
 function sizeClass(n){ return n <= 5 ? 0 : n === 6 ? 1 : n <= 8 ? 2 : 3; }
+// 与 cl_render/dash.c 的四档字号、行高一致（单位：实车像素）
 const SZ = [
-  {lab:11.5, val:17.5, unit:9.5,  name:'特大粗体（46px）'},
-  {lab:10.5, val:15.5, unit:9,    name:'大号粗体（41px）'},
-  {lab:9.5,  val:13,   unit:8.5,  name:'中字（34px）'},
-  {lab:8.5,  val:11,   unit:8,    name:'紧凑（28px）'}
+  {lab:24, val:46, unit:16, row:59, pad:6, name:'特大粗体（46px）'},
+  {lab:24, val:41, unit:15, row:49, pad:7, name:'大号粗体（41px）'},
+  {lab:20, val:35, unit:15, row:42, pad:7, name:'中字（35px）'},
+  {lab:18, val:29, unit:14, row:30, pad:4, name:'紧凑（29px）'}
 ];
+function pvHeight(n){
+  const z = SZ[sizeClass(n || 1)];
+  const row = n && n <= 4 ? Math.min(73, Math.floor((308 - z.pad * 2) / n)) : z.row;
+  return z.pad * 2 + n * row;
+}
 
 function pvBox(pv, show, list, sd){
   const n = list.length, sc = SZ[sizeClass(n || 1)];
@@ -955,10 +974,11 @@ function pvBox(pv, show, list, sd){
   const isActive = (activeTab === 'dash' && sd === side);
   pv.classList.toggle('active-side', isActive);
 
+  const lh = dash.show ? pvHeight(dash.items.length) : 0, navH = lh >= 280 && lh <= 308 ? lh : 308;
   if (showNavCardNow) {
-    pv.style.cssText = `padding:9px 11px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
+    pv.style.cssText = `height:${navH}px;padding:8px 13px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
     pv.innerHTML = `<div class="pv-nav">
-      <div class="pv-nav-hd"><div class="pv-nav-ico">↱</div><div><div class="pv-nav-dist">260 <span style="font-size:10px;color:#94a3b8">m</span></div><div class="pv-nav-act">${simNav ? '前方右转' : '导航待机'}</div></div></div>
+      <div class="pv-nav-hd"><div class="pv-nav-ico">↱</div><div><div class="pv-nav-dist">260 <span>m</span></div><div class="pv-nav-act">${simNav ? '前方右转' : '导航待机'}</div></div></div>
       <div class="pv-nav-road">${simNav ? '滨江大道' : '等待开始导航'}</div>
       <div class="pv-nav-ft"><div><span>剩余路程</span><b>${simNav ? '9.5 km' : '--'}</b></div><div><span>剩余时间</span><b>${simNav ? '16 分钟' : '--'}</b></div><div><span>预计到达</span><b>${simNav ? '13:54' : '--:--'}</b></div></div>
     </div>`;
@@ -966,21 +986,37 @@ function pvBox(pv, show, list, sd){
   }
 
   if (!show || !n) {
-    pv.style.cssText = `padding:10px;background:rgba(15,20,28,.35);border:1px dashed rgba(255,255,255,.28)`;
-    pv.innerHTML = `<div style="color:#cbd5e1;font-size:11.5px;text-align:center;line-height:1.5">${sd === 'l' ? '左边框' : '右边框'}<br><span style="opacity:.75">${show ? '点击添加指标' : '已关闭（点击开启）'}</span></div>`;
+    pv.style.cssText = `height:308px;padding:10px;background:rgba(15,20,28,.35);border:1px dashed rgba(255,255,255,.28)`;
+    pv.innerHTML = `<div style="color:#cbd5e1;font-size:26px;text-align:center;line-height:1.5">${sd === 'l' ? '左边框' : '右边框'}<br><span style="opacity:.75">${show ? '点击添加指标' : '已关闭（点击开启）'}</span></div>`;
     return;
   }
 
-  pv.style.cssText = `padding:7px 10px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
-  pv.innerHTML = list.map(k => {
+  pv.style.cssText = `height:${pvHeight(n)}px;padding:${sc.pad}px 13px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
+  const rows = z => list.map(k => {
     const i = item(k);
     if (!i) return '';
     let val = i.sample;
     if (k === 'fuel' && !dash.tank_l) val = '46';
     const unit = k === 'fuel' && !dash.tank_l ? '%' : i.unit;
     const bk = dash.bars !== false && n <= 6 ? barKind(k) : '';
-    return `<div class="pv-r"><div class="pv-top"><div class="l" style="font-size:${sc.lab}px">${esc(plain(i.label))}</div><div class="vu"><div class="v" style="font-size:${sc.val}px">${esc(val)}</div>${unit ? `<div class="u" style="font-size:${sc.unit}px">${esc(unit)}</div>` : ''}</div></div>${bk ? `<div class="pv-bar ${bk}"></div>` : ''}</div>`;
+    return `<div class="pv-r" style="flex:1;min-height:0"><div class="pv-top"><div class="l" style="font-size:${z.lab}px">${esc(plain(i.label))}</div><div class="vu"><div class="v" style="font-size:${z.val}px">${esc(val)}</div>${unit ? `<div class="u" style="font-size:${z.unit}px">${esc(unit)}</div>` : ''}</div></div>${bk ? `<div class="pv-bar ${bk}"></div>` : ''}</div>`;
   }).join('');
+  // 与 dash.c 相同：有项目放不下 295 宽时，整框字号降一档，行高不变
+  for (let t = sizeClass(n); t < SZ.length; t++) {
+    pv.innerHTML = rows(SZ[t]);
+    if (![...pv.querySelectorAll('.l')].some(l => l.scrollWidth > l.clientWidth + 1)) break;
+  }
+}
+
+// 左右框按实车像素排版，这里按预览屏宽度整体等比缩放
+function fitPreview(){
+  const k = $('cockpitBezel').clientWidth / 1920;
+  if (!k) return;
+  ['pv', 'pv2'].forEach(id => {
+    const el = $(id);
+    el.style.transform = `scale(${k})`;
+    el.parentElement.style.height = el.offsetHeight * k + 'px';
+  });
 }
 
 function renderCockpitMeta(){
@@ -1063,19 +1099,25 @@ function renderDash(){
 
   pvBox($('pv'), dash.show, dash.items, 'l');
   pvBox($('pv2'), dash.r_show, dash.r_items, 'r');
+  fitPreview();
   renderCockpitMeta();
 
   $('alpha').value = dash.alpha; $('alphav').textContent = dash.alpha;
   $('tank').value = dash.tank_l; $('latflip').checked = !!dash.lat_flip;
-  $('autoss').checked = !!dash.auto_ss_off;
-  $('turn360').checked = !!dash.turn_360_on;
-  $('radar360').checked = !!dash.radar_360_on;
-  $('autoss1').checked = !!dash.auto_ss_off;
-  $('turn360_1').checked = !!dash.turn_360_on;
-  $('radar360_1').checked = !!dash.radar_360_on;
-  $('assistItemSS').classList.toggle('on', !!dash.auto_ss_off);
-  $('assistItem360').classList.toggle('on', !!dash.turn_360_on);
-  $('assistItemRadar360').classList.toggle('on', !!dash.radar_360_on);
+  // 这几项随「仪表地图」写入：未安装时不显示为已勾选，避免误以为会生效；原选择保留，重新安装后恢复
+  const lost = [];
+  [['auto_ss_off', 'autoss', 'autoss1', 'assistItemSS', '自动关闭自动启停'],
+   ['turn_360_on', 'turn360', 'turn360_1', 'assistItem360', '转向联动 360'],
+   ['radar_360_on', 'radar360', 'radar360_1', 'assistItemRadar360', '雷达联动 360']].forEach(([key, a, b, card, name]) => {
+    const want = !!dash[key];
+    if (want && !on) lost.push(name);
+    [a, b].forEach(id => { $(id).checked = want && on; $(id).disabled = S.states.cluster === 'missing'; });
+    $(card).classList.toggle('on', want && on);
+    $(card).classList.toggle('idle', want && !on);
+  });
+  $('assistOff').classList.toggle('hidden', !lost.length);
+  $('assistEnableCluster').classList.toggle('hidden', S.states.cluster === 'missing');
+  $('assistOffText').textContent = `你选过的「${lost.join('」「')}」这次不会写入：它依赖「仪表地图」，而「仪表地图」没有设为安装。`;
   const nb = Number(dash.nav_box == null ? 1 : dash.nav_box);
   $('navmode').value = nb === 0 ? 'off' : ((dash.nav_side === 'left' ? 'left' : 'right') + (nb >= 2 ? '_always' : ''));
   $('navtz').value = dash.nav_tz == null ? 8 : dash.nav_tz;
@@ -1155,7 +1197,7 @@ function renderSummary(){
     if (werr) parts.push(`<span style="color:var(--bad)"><b>无线控制台：${esc(werr)}</b></span>`);
     else {
       const w = collectWifi();
-      parts.push(`8080 管理口令已设置${w.networks.length ? ` · ${w.networks.length}个备用热点` : ' · CarPlay 直连'}`);
+      parts.push(`8080 管理口令 <b>${esc(w.pin)}</b>${w.networks.length ? ` · ${w.networks.length}个备用热点` : ' · CarPlay 直连'}`);
     }
   }
   $('summary').innerHTML = parts.join(' &nbsp;|&nbsp; ');
@@ -1245,8 +1287,10 @@ $('simFold').addEventListener('click', () => {
 window.addEventListener('scroll', () => {
   $('cockpitStage').classList.toggle('is-stuck', window.scrollY > 48);
 }, {passive: true});
+new ResizeObserver(fitPreview).observe($('cockpitBezel'));
 $('quickEnableCluster').addEventListener('click', () => { setFeat('cluster', 'install'); });
 $('quickEnableCluster2').addEventListener('click', () => { setFeat('cluster', 'install'); });
+$('assistEnableCluster').addEventListener('click', () => { setFeat('cluster', 'install'); });
 $('quickEnableWifi').addEventListener('click', () => { setFeat('wifi', 'install'); });
 
 $('accent').addEventListener('input', e => { dash.accent = (e.target.value || '#22d3ee').toLowerCase(); renderDash(); renderSummary(); });
@@ -1260,6 +1304,7 @@ const num = (id, key, lo, hi) => $(id).addEventListener('input', e => {
     if (id === 'alpha') $('alphav').textContent = dash.alpha;
     pvBox($('pv'), dash.show, dash.items, 'l');
     pvBox($('pv2'), dash.r_show, dash.r_items, 'r');
+    fitPreview();
   }
 });
 num('alpha', 'alpha', 0, 255); num('tank', 'tank_l', 0, 200); num('navtz', 'nav_tz', -12, 14);
@@ -1433,6 +1478,7 @@ $('save').addEventListener('click', async () => {
     showModal('请至少选择 1 项功能', '请至少勾选 1 项要安装或卸载的功能，再保存到 U 盘。');
     return;
   }
+  const savedPin = collectWifi().pin;
   const btn = $('save'); btn.disabled = true; btn.textContent = '正在保存…';
   try {
     const r = await api('/api/apply', {
@@ -1454,14 +1500,17 @@ $('save').addEventListener('click', async () => {
     const canEject = onDrive && S.vol.removable;
     const ejectBtn = canEject ? '<button class="primary" type="button" id="eject" style="padding:8px 16px;font-size:13.5px">⏏ 一键安全弹出 U 盘并退出</button>' : '';
     $('resmodal-title').textContent = onDrive ? '已保存到 U 盘' : '已保存到当前目录';
-    $('result').innerHTML = `<div class="msg ok"><b>写入与刷盘完成</b><ul>${(r.log || []).map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>
-      ${sshBanner}
-      ${!onDrive ? '<div class="msg warn">已保存配置。请将全部内容复制到 FAT32 U 盘根目录，在盘中重新打开并保存后再上车。</div>' : hasAction ? `<b>接下来上车刷入（3 步）：</b><ol class="steps">
+    const pinBox = sel.wifi === 'install' ? `<div class="pinbox">手机控制台的管理口令，请现在记下或拍照<strong>${esc(savedPin)}</strong>上车后用手机打开 <code>http://10.174.189.1:8080</code> 时要输入。</div>` : '';
+    $('result').innerHTML = `${!onDrive ? '<div class="msg warn">已保存配置。请将全部内容复制到 FAT32 U 盘根目录，在盘中重新打开并保存后再上车。</div>' : ''}
+      ${pinBox}
+      ${!onDrive ? '' : hasAction ? `<b>接下来上车刷入（3 步）：</b><ol class="steps">
         <li>${canEject ? '点击下方<b>「一键安全弹出 U 盘并退出」</b>待系统提示消失后拔盘。' : '在电脑上安全弹出 U 盘后再拔下。'}</li>
         <li>发动车辆，将 U 盘插入<b>前排带数据功能的 USB 口</b>（中控下储物格或扶手箱内；勿插后排纯充电口或转接线）。</li>
         <li>等待约 10 秒车机自动进入刷机并重启（全程数分钟请勿操作），提示移除介质后拔盘即生效。</li>
       </ol>` : `<div class="msg warn">当前全部模块为「不处理」，插车不会安装或卸载任何模块。</div>`}
-      <div class="row" style="margin-top:12px">${ejectBtn}<button class="btn" type="button" id="quit">完成并退出程序</button></div>`;
+      <div class="row" style="margin-top:12px">${ejectBtn}<button class="btn" type="button" id="quit">完成并退出程序</button></div>
+      ${sshBanner ? `<div style="margin-top:12px">${sshBanner}</div>` : ''}
+      <details><summary>查看写入明细（${(r.log || []).length} 条）</summary><ul>${(r.log || []).map(l => `<li>${esc(l)}</li>`).join('')}</ul></details>`;
     $('resmodal').classList.remove('hidden');
     S = await api('/api/state'); if ($('wregen')) $('wregen').checked = false;
     if (S.v23) v23Cfg = {enabled: !!S.v23.enabled, idle: !!S.v23.idle, vinylSkin: !!S.v23.vinylSkin, ultraSkin: !!S.v23.ultraSkin, themeAction: 'keep', themeCode: '', themeName: S.v23.themeName || '', hasTheme: !!S.v23.hasTheme, themeSize: S.v23.themeSize || 0};
