@@ -287,6 +287,72 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.equal($b('maintCard').classList.contains('hide'), true);
 }
 
+// Both editors must agree with dash_tire_card, including auto width and legacy status.
+{
+  const pc = require('node:fs').readFileSync('tools/configurator/web/index.html','utf8');
+  const wheels = ['tprr','tpfl','tprl','tpfr'];
+  for (const ui of [html, pc]) {
+    const ctx = {};
+    const start = ui.indexOf('const tireKeys =');
+    vm.runInNewContext(ui.slice(start, ui.indexOf('\n}', start) + 2), ctx);
+    for (const side of ['l','r']) {
+      const prefix = side === 'l' ? '' : 'r_';
+      const layout = (width, height) => ctx.tireLayout(wheels, {
+        [prefix+'x']: 50, [prefix+'right']: 50 + width, [prefix+'max_h']: height
+      }, side);
+      assert.equal(ctx.tireLayout(wheels, {}, side), 'card');
+      assert.equal(layout(260, 272), 'card');
+      assert.equal(layout(259, 308), 'list');
+      assert.equal(layout(295, 271), 'list');
+      assert.equal(layout(295, 0), 'list');
+      assert.equal(layout(0, 272), 'card');
+      assert.equal(layout(-50, 272), 'card');
+      for (const list of [['tires'], [...wheels,'rpm'], ['tpfl','tpfl','tpfr','tprr']]) {
+        assert.equal(ctx.tireLayout(list, {}, side), '');
+      }
+    }
+  }
+
+  const element = () => ({firstChild:{}, classList:{toggle(){}}, append(){}, appendChild(){}});
+  const nodes = {};
+  const phone = {S:{dash:{r_max_h:271}}, L:wheels, R:wheels, lOn:true, rOn:true, curSide:'l',
+    $:id=>nodes[id] ||= element(), document:{createElement:element}, ITEMS:[], IMAP:{}};
+  vm.runInNewContext(html.slice(html.indexOf('function renderSideTabs('), html.indexOf('async function downloadWithPin(')), phone);
+  phone.renderEditor();
+  assert.equal(nodes.sizeBadge.textContent, '四轮胎压图');
+  phone.curSide = 'r';
+  phone.renderEditor();
+  assert.equal(nodes.sizeBadge.textContent, '四轮胎压列表');
+  assert.match(nodes.sideEnableSub.textContent, /260 × 272/);
+
+  const ctx = {dash:{right:264}, activeTab:'dash', side:'l', simNav:false,
+    item:key=>({label:key,sample:'2.5'}), esc:String, plain:String, barKind:()=>''};
+  vm.runInNewContext(pc.slice(pc.indexOf('function sizeClass('), pc.indexOf('function renderCockpitMeta(')), ctx);
+  const pv = {style:{}, classList:{toggle(){}}};
+  ctx.pvBox(pv, true, wheels, 'l');
+  assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 4);
+  ctx.pvBox(pv, true, wheels, 'r');
+  assert.match(pv.innerHTML, /<svg/);
+  ctx.simNav = true;
+  ctx.pvBox(pv, true, wheels, 'r');
+  assert.match(pv.innerHTML, /class="pv-nav"/);
+
+  vm.runInNewContext(pc.slice(pc.indexOf('function applyDashPreset('), pc.indexOf('const NAMES =')), ctx);
+  for (const side of ['l','r']) {
+    ctx.side = side;
+    for (const [,preset] of pc.matchAll(/data-preset="([^"]*)"/g)) {
+      ctx.dash = {show:false, r_show:false};
+      ctx.applyDashPreset(preset);
+      assert.equal(ctx.dash.show, side === 'l' && !!preset);
+      assert.equal(ctx.dash.r_show, side === 'r' && !!preset);
+      assert.equal((side === 'l' ? ctx.dash.items : ctx.dash.r_items).join(','), preset);
+      ctx.applyDashPreset('');
+      assert.equal(ctx.dash.show, side === 'l' && !!preset);
+      assert.equal(ctx.dash.r_show, side === 'r' && !!preset);
+    }
+  }
+}
+
 // Wired CarLife cluster mirror 8080 settings UI guard.
 {
   assert.ok(html.includes('id="ctrlCarLife"') && html.includes('id="tg_carlife_mirror"') && html.includes('id="carlife_crop"'), 'CarLife mirror settings UI present');

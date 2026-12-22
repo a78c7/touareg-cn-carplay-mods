@@ -749,7 +749,16 @@ let simNight = false, simNav = true, simAcc = false;
 let v23Cfg = {enabled: false, idle: false, vinylSkin: false, ultraSkin: false, themeAction: 'keep', themeCode: '', themeName: '', hasTheme: false, themeSize: 0};
 const CORE_IDS = ['fullscreen','carplay','hud','cluster','wifi','voice'];
 const curItems = () => side === 'l' ? dash.items : dash.r_items;
-const setCurItems = v => { if (side === 'l') dash.items = v; else dash.r_items = v; };
+function applyDashPreset(preset){
+  const items = preset ? preset.split(',') : [];
+  if (side === 'l') {
+    dash.items = items;
+    if (items.length) dash.show = true;
+  } else {
+    dash.r_items = items;
+    if (items.length) dash.r_show = true;
+  }
+}
 const NAMES = {install:'安装', uninstall:'卸载', skip:'不处理'};
 const NOW = {install:'U 盘当前：安装', uninstall:'U 盘当前：卸载', skip:'U 盘当前：未开启', missing:'缺少模块目录', mixed:'状态不完整'};
 
@@ -947,7 +956,14 @@ const SZ = [
 ];
 
 const tireKeys = ['tpfl','tpfr','tprl','tprr'];
-const isTireCard = list => list.length === 4 && tireKeys.every(k => list.includes(k));
+function tireLayout(list, d, side){
+  if (list.length !== 4 || !tireKeys.every(k => list.includes(k))) return '';
+  // Match dash_tire_card: a non-positive span selects the default 295 px width.
+  const {x=5, right=300, max_h=308, r_x=1620, r_right=1915, r_max_h=308} = d;
+  const width = side === 'l' ? right - x : r_right - r_x;
+  const height = side === 'l' ? max_h : r_max_h;
+  return height >= 272 && (width <= 0 || width >= 260) ? 'card' : 'list';
+}
 function tireCardPreview(){
   return `<svg viewBox="0 0 295 308" width="100%" height="100%" role="img" aria-label="四轮胎压图示例" fill="#f8fafc" text-anchor="middle" font-weight="700">
     <g transform="translate(147 52.5)">
@@ -991,7 +1007,7 @@ function pvBox(pv, show, list, sd){
   }
 
   pv.style.cssText = `padding:7px 10px;background:rgba(15,20,28,${alpha});border-top:2px solid ${acc};--pv-acc:${acc}`;
-  if (isTireCard(list)) {
+  if (tireLayout(list, dash, sd) === 'card') {
     pv.style.padding = '0';
     pv.innerHTML = tireCardPreview();
     return;
@@ -1078,7 +1094,9 @@ function renderDash(){
     return `<button type="button" class="chip${ix >= 0 ? ' sel' : ''}" data-k="${i.key}" title="${esc(i.note || '')}" ${ix < 0 && full ? 'disabled' : ''}>${ix >= 0 ? `<span class="ix">${ix + 1}</span>` : ''}${esc(plain(i.label))}</button>`;
   }).join('')}</div></div>`).join('');
   const sc = SZ[sizeClass(n || 1)];
-  $('count').innerHTML = isTireCard(items) ? '四轮胎压图 · 按轮位显示，混排时恢复列表' :
+  const layout = tireLayout(items, dash, side);
+  $('count').innerHTML = layout === 'card' ? '四轮胎压图 · 按轮位显示，混排时恢复列表' :
+    layout === 'list' ? '信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。' :
     n ? `<b>${n}</b> / ${S.maxRows} 项 · ${sc.name}` : `0 / ${S.maxRows} 项`;
   $('order').innerHTML = n ? items.map((k, ix) => {
     const i = item(k);
@@ -1249,9 +1267,7 @@ document.addEventListener('click', e => {
   if (b.dataset.del !== undefined) { L.splice(+b.dataset.del, 1); renderDash(); renderSummary(); return; }
   if (b.dataset.acc) { dash.accent = b.dataset.acc.toLowerCase(); renderDash(); renderSummary(); return; }
   if (b.dataset.preset !== undefined) {
-    setCurItems(b.dataset.preset ? b.dataset.preset.split(',') : []);
-    if (side === 'r' && curItems().length) dash.r_show = true;
-    if (side === 'l' && isTireCard(curItems())) dash.show = true;
+    applyDashPreset(b.dataset.preset);
     renderDash(); renderSummary(); return;
   }
 });
@@ -1467,7 +1483,7 @@ $('save').addEventListener('click', async () => {
   try {
     const r = await api('/api/apply', {
       features: sel,
-      dash: {keys_zoom: !!dash.keys_zoom, hide_offroad: !!dash.hide_offroad, life_keep: !!dash.life_keep, show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, x: 5, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on, radar_360_on: !!dash.radar_360_on, dash_overlay: !!dash.dash_overlay, dash_overlay_native: !!dash.dash_overlay_native, offroad_auto: dash.offroad_auto !== false},
+      dash: {keys_zoom: !!dash.keys_zoom, hide_offroad: !!dash.hide_offroad, life_keep: !!dash.life_keep, show: dash.show, bars: dash.bars !== false, smooth: dash.smooth !== false, accent: dash.accent || '#22d3ee', items: dash.items, r_show: dash.r_show, r_items: dash.r_items, y: 200, alpha: dash.alpha, tank_l: dash.tank_l, lat_flip: dash.lat_flip, car_up: dash.car_up, acc_up: dash.acc_up, amap_turn: Number(dash.amap_turn == null ? 3 : dash.amap_turn) ? 3 : 0, nav_box: Number(dash.nav_box == null ? 1 : dash.nav_box), nav_side: dash.nav_side === 'left' ? 'left' : 'right', nav_tz: dash.nav_tz == null ? 8 : dash.nav_tz, auto_ss_off: !!dash.auto_ss_off, turn_360_on: !!dash.turn_360_on, radar_360_on: !!dash.radar_360_on, dash_overlay: !!dash.dash_overlay, dash_overlay_native: !!dash.dash_overlay_native, offroad_auto: dash.offroad_auto !== false},
       v23: {enabled: !!v23Cfg.enabled, idle: !!v23Cfg.idle, vinylSkin: !!v23Cfg.vinylSkin, ultraSkin: !!v23Cfg.ultraSkin, themeAction: v23Cfg.themeAction || 'keep', themeCode: v23Cfg.themeAction === 'set' ? v23Cfg.themeCode : ''},
       wifi: collectWifi()
     });

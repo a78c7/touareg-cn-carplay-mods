@@ -144,6 +144,8 @@ static void test_http_security_and_routing(void) {
         assert(dc.acc_up == 55);
         assert(dc.car_up + dc.acc_up <= 90);
         assert(dc.tank_l == 90);
+        assert(dc.x == 5 && dc.right == 300 && dc.max_h == 308);
+        assert(dc.r_x == 1620 && dc.r_right == 1915 && dc.r_max_h == 308);
     }
 
     /* 2) Missing web.pin -> MUST fail-closed (503 pin_unconfigured), never allow access */
@@ -909,7 +911,9 @@ static void test_http_security_and_routing(void) {
         {
             char dconf[384];
             snprintf(dconf, sizeof(dconf), "%s/dash.conf", get_cluster_dir());
-            write_pin_file(dconf, "items=rpm,speed\nr_show=1\ncar_up=42\n");
+            write_pin_file(dconf, "items=rpm,speed\nr_show=1\ncar_up=42\n"
+                                  "info_x=41\nright=300\nmax_h=272 # left\n"
+                                  "r_info_x=1655\nr_right=0\nr_max_h=271\n");
             const char *req_trunc =
                 "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
                 "X-Requested-With: touareg-webui\r\nContent-Length: 48\r\n\r\nshow=0&bars=";
@@ -963,6 +967,9 @@ static void test_http_security_and_routing(void) {
             assert(strstr(dbuf2, "acc_up=0\n") != NULL);
             run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
             assert(strstr(resp, "\"car_up\":150,\"acc_up\":0") != NULL);
+            /* Hand-edited dimensions survive both dashboard saves and reach the phone. */
+            assert(strstr(resp, "\"x\":41,\"right\":300,\"max_h\":272") != NULL);
+            assert(strstr(resp, "\"r_x\":1655,\"r_right\":0,\"r_max_h\":271") != NULL);
 
             /* Issue #44: parse_dash_conf 读取手工篡改的超限配置时亦强钳位 */
             write_pin_file(dconf, "items=rpm,speed\ncar_up=135\nacc_up=40\n");

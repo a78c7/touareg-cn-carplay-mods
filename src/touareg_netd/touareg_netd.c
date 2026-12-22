@@ -1465,6 +1465,7 @@ typedef struct {
     char nav_side[16];
     char accent[12];
     int show, r_show, bars, smooth, car_up, acc_up, amap_turn, alpha, tank_l, lat_flip, nav_box, nav_tz;
+    int x, right, max_h, r_x, r_right, r_max_h; /* read-only layout from dash.conf */
     double trip_base;
 } dash_cfg_t;
 
@@ -1499,6 +1500,8 @@ static void parse_dash_conf(dash_cfg_t *c) {
     c->show = 1; c->r_show = 0; c->bars = 1; c->smooth = 1; c->car_up = 35; c->acc_up = 55;
     c->amap_turn = 3; c->alpha = 200; c->tank_l = 90; c->lat_flip = 0;
     c->nav_box = 1; c->nav_tz = 8;
+    c->x = 5; c->right = 300; c->max_h = 308;
+    c->r_x = 1620; c->r_right = 1915; c->r_max_h = 308;
     c->trip_base = 0.0;
     FILE *fp = fopen(dpath, "r");
     if (!fp) {
@@ -1523,6 +1526,12 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "r_items") == 0) snprintf(c->r_items, sizeof(c->r_items), "%s", v);
         else if (strcmp(k, "show") == 0) c->show = atoi(v);
         else if (strcmp(k, "r_show") == 0) c->r_show = atoi(v);
+        else if (!strcmp(k, "x") || !strcmp(k, "info_x")) sscanf(v, "%d", &c->x);
+        else if (!strcmp(k, "right")) sscanf(v, "%d", &c->right);
+        else if (!strcmp(k, "max_h")) sscanf(v, "%d", &c->max_h);
+        else if (!strcmp(k, "r_x") || !strcmp(k, "r_info_x")) sscanf(v, "%d", &c->r_x);
+        else if (!strcmp(k, "r_right")) sscanf(v, "%d", &c->r_right);
+        else if (!strcmp(k, "r_max_h")) sscanf(v, "%d", &c->r_max_h);
         else if (strcmp(k, "bars") == 0) c->bars = atoi(v);
         else if (strcmp(k, "smooth") == 0) c->smooth = atoi(v);
         else if (strcmp(k, "accent") == 0) norm_accent(v, c->accent);
@@ -2847,6 +2856,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d,\"cleared_await_reboot\":%d},"
         "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d,\"offroad_preview\":%d,\"offroad_shown\":%d},"
         "\"dash\":{\"items\":\"%s\",\"show\":%d,\"r_items\":\"%s\",\"r_show\":%d,\"bars\":%d,\"smooth\":%d,\"accent\":\"%s\","
+        "\"x\":%d,\"right\":%d,\"max_h\":%d,\"r_x\":%d,\"r_right\":%d,\"r_max_h\":%d,"
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
@@ -2876,6 +2886,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         file_exists(get_offroad_force_path()),
         file_exists("/tmp/v23_offroad_shown"),
         esc1, dc.show, esc2, dc.r_show, dc.bars, dc.smooth, dc.accent,
+        dc.x, dc.right, dc.max_h, dc.r_x, dc.r_right, dc.r_max_h,
         dc.car_up, dc.acc_up, dc.amap_turn, dc.alpha, dc.tank_l, dc.lat_flip, dc.trip_base,
         dc.nav_box, dc.nav_side, dc.nav_tz,
         wide_on, wide, view,

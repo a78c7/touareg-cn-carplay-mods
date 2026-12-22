@@ -254,6 +254,30 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	}
 }
 
+func TestDashPreviewGeometry(t *testing.T) {
+	p := pkg{Root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Dir(p.dashPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := p.readDash()
+	if d.X != 5 || d.Right != 300 || d.MaxH != 308 || d.RX != 1620 || d.RRight != 1915 || d.RMaxH != 308 {
+		t.Fatalf("unexpected default geometry: %+v", d)
+	}
+	const custom = "info_x=41\nright=300\nmax_h=272 # left\nr_info_x=1655\nr_right=0\nr_max_h=271\n"
+	if err := os.WriteFile(p.dashPath(), []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Applying a preset must not overwrite manual geometry with UI defaults.
+	d.Items = []string{"tpfl", "tpfr", "tprl", "tprr"}
+	if err := p.writeDash(d); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := p.readDash()
+	if !ok || got.X != 41 || got.Right != 300 || got.MaxH != 272 || got.RX != 1655 || got.RRight != 0 || got.RMaxH != 271 {
+		t.Fatalf("unexpected saved geometry: %+v", got)
+	}
+}
+
 func TestDashCarUpAccUpSumClamp(t *testing.T) {
 	tmp := t.TempDir()
 	upd := filepath.Join(tmp, "Mods", "VW_HUD_3_CarPlayCluster", "Update")
