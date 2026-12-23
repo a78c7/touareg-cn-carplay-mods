@@ -1,0 +1,70 @@
+# CNB Issue 事件轻量门铃通知（仅发送结构化元数据信号，不含正文与标题）
+# 私密接收地址与签名密钥放在私有密钥仓（不写入公开仓库）
+$:
+  issue.open: &cnb_issue_notify
+    - docker:
+        image: python:3.12-alpine
+      imports:
+        - https://cnb.cool/a78c7/touareg-cnb-secrets/-/blob/main/cnb-webhook.yml
+      stages:
+        - name: notify-issue-event
+          script: |
+            python3 - <<'PY'
+            import hashlib, hmac, json, os, re, sys, time, urllib.error, urllib.request
+
+            url = (os.environ.get("CNB_WEBHOOK_URL") or "").strip()
+            secret = (os.environ.get("CNB_WEBHOOK_SECRET") or "").strip()
+            if not url or not secret:
+                print("cnb-webhook: skipped (missing secret env)")
+                sys.exit(0)
+
+            def clean(val, limit=64):
+                return re.sub(r"[^A-Za-z0-9_.\-]", "", str(val or ""))[:limit]
+
+            ev = clean(os.environ.get("CNB_EVENT"), 40).lower()
+            repo = re.sub(r"[^A-Za-z0-9_.\-/]", "", str(os.environ.get("CNB_REPO_SLUG") or ""))[:80].lower()
+            sender = clean(os.environ.get("CNB_BUILD_USER"), 64).lower()
+            iid_raw = clean(os.environ.get("CNB_ISSUE_IID"), 16)
+            num = int(iid_raw) if iid_raw.isdigit() and int(iid_raw) > 0 else None
+            cid = clean(os.environ.get("CNB_COMMENT_ID"), 40)
+            bid = clean(os.environ.get("CNB_BUILD_ID"), 40)
+            delivery_id = clean(f"cnb-{ev}-{iid_raw}-{cid or bid}", 64)
+
+            body = json.dumps({
+                "event": ev,
+                "repo": repo,
+                "sender": sender,
+                "number": num,
+                "delivery_id": delivery_id,
+            }).encode("utf-8")
+            ts = str(int(time.time()))
+            sig = "sha256=" + hmac.new(
+                secret.encode("utf-8"),
+                ts.encode("utf-8") + b"." + body,
+                hashlib.sha256,
+            ).hexdigest()
+
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-CNB-Timestamp": ts,
+                    "X-CNB-Signature": sig,
+                    "User-Agent": "cnb-issue-notify/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    print(f"cnb-webhook: ok HTTP {resp.status}")
+            except urllib.error.HTTPError as e:
+                print(f"cnb-webhook: failed HTTP {e.code}")
+                sys.exit(1)
+            except Exception as e:
+                print(f"cnb-webhook: failed {type(e).__name__}")
+                sys.exit(1)
+            PY
+
+  issue.comment: *cnb_issue_notify
+  issue.reopen: *cnb_issue_notify
