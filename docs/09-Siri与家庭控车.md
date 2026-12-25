@@ -139,8 +139,8 @@
 
 | 服务与进程 | 监听端口 | 访问控制与加密边界 |
 | :--- | :---: | :--- |
-| **`vw_homekit`**（QNX ARMv7 原生 HAP-IP 守护进程） | **TCP `7100`**（默认）<br>mDNS `_hap._tcp` 仅广播于 CarPlay 网卡 | `accept()` 后立即校验 `peer_ip_allowed()`：生产模式（`g_allow_all_ips=0`）**仅放行本机 `127.0.0.1`、活跃 CarPlay 网卡（`bcm0`/`bcm1`/`carplay*`/`ncm*`）同子网及 CarPlay 固定网段（`10.174.189.*`、`10.173.189.*`、`169.254.*`）**；外部 Wi-Fi/热点/以太网/公网在 TCP 层直接 `close()` 拒绝，无口令后门。应用层全走 SRP-3072 配对握手、Ed25519/X25519 验签与 ChaCha20-Poly1305 AEAD 帧加密，回连 Java 后端硬编码本机 `127.0.0.1:6001`。 |
-| **`VoiceHttpServer`**（`VWVoiceClimate.jar`，OSGi 99 槽位） | **TCP `6001`** | 除 `/ping` 存活探测返回 `"ok"` 外，全部接口经 `isAuthorized()` 鉴权：CarPlay 私有链路及本机回环 `127.0.0.1`（供 `touareg_netd` `8080` 统一入口经 `web.pin` 口令 + CSRF 校验后内部反代 `/api/car/*`）默认放行（如需额外加口令可在车机建 `/mnt/app/eso/bin/apps/voice/require_token` 并配置 `http_token`）；非 CarPlay 的外部局域网（如 `192.168.*`）**默认直接返回 `403 Forbidden`**（仅开发者手动放置口令文件并携带 `?t=` 时放行）；车机热点网卡 `bcm2` 原厂 `pf` 防火墙默认亦不放行 `6001`；公网无条件拒绝。 |
+| **`vw_homekit`**（QNX ARMv7 原生 HAP-IP 守护进程） | **TCP `7100`**（默认）<br>mDNS `_hap._tcp` 仅广播于 CarPlay 网卡 | `accept()` 后立即校验 `peer_ip_allowed()`：生产模式（`g_allow_all_ips=0`）**仅放行本机 `127.0.0.1`、活跃 CarPlay 网卡（`bcm0`/`carplay*`/`ncm*`）同子网及 CarPlay 固定网段（`10.174.189.*`、`169.254.*`）**；外部 Wi-Fi/热点/以太网/公网在 TCP 层直接 `close()` 拒绝，无口令后门。应用层全走 SRP-3072 配对握手、Ed25519/X25519 验签与 ChaCha20-Poly1305 AEAD 帧加密，回连 Java 后端硬编码本机 `127.0.0.1:6001`。 |
+| **`VoiceHttpServer`**（`VWVoiceClimate.jar`，OSGi 99 槽位） | **TCP `6001`** | 除 `/ping` 存活探测返回 `"ok"` 外，全部接口经 `isAuthorized()` 鉴权：CarPlay 私有链路及本机回环 `127.0.0.1`（供 `touareg_netd` `8080` 统一入口经 `web.pin` 口令 + CSRF 校验后内部反代 `/api/car/*`）默认放行（如需额外加口令可在车机建 `/mnt/app/eso/bin/apps/voice/require_token` 并配置 `http_token`）；非 CarPlay 的外部局域网（如 `192.168.*`）**默认直接返回 `403 Forbidden`**（仅开发者手动放置口令文件并携带 `?t=` 时放行）；车机热点网卡 `bcm2` 原厂 `pf` 防火墙默认亦不放行 `6001`；公网无条件拒绝。原车移动热点 `bcm1`（`10.173.189.*`）按外部网络处理，不再默认放行。另按请求头拒绝手机上陌生网页发来的控车请求；快捷指令、`8080` 反代与「家庭」不受影响。 |
 
 ### 3.4 非 Apple MFi 认证声明
 
@@ -149,7 +149,9 @@
 ### 3.5 配对安全、自定义配对码与多车使用注意
 
 - **装完尽快完成本人首次配对**：`vw_homekit` 默认使用配对码 `202-61-129`（支持启动参数 `--pin <XXX-XX-XXX>` 自定义）。首次初始化 `/mnt/persist_new/vw_homekit/state.dat` 会通过 `/dev/urandom` 为本车生成独立的随机 Ed25519 身份密钥对；**一旦首位管理员 iPhone 完成配对，车机会立即锁定 `/pair-setup`（拒绝任何后续新配对请求，同时将 mDNS 状态位 `sf` 置 `0`）**。因此安装后请尽快用本人 iPhone 完成配对，避免未配对空窗期被同车他人抢配。
-- **如需重新配对（含离车误删「家庭」场景）**：请在连接 CarPlay 时在 iPhone「家庭」App 移除 `TouaregAC` 桥接器即可重置配对；若离车离线时误删了「家庭」或重装控车后因 `v25.4+` 默认保留 `/mnt/persist_new/vw_homekit/state.dat` 导致无法重新添加，通过 SSH 执行 `mount -uw /mnt/persist_new && rm -f /mnt/persist_new/vw_homekit/state.dat && sync` 后长按音量旋钮 10 秒重启车机，即可恢复待配对状态。
+- **如需重新配对（含离车误删「家庭」场景）**：请在连接 CarPlay 时在 iPhone「家庭」App 移除 `TouaregAC` 桥接器即可重置配对；若离车离线时误删了「家庭」或重装控车后因 `v25.4+` 默认保留 `/mnt/persist_new/vw_homekit/state.dat` 导致无法重新添加：
+  - **推荐（免电脑，`v25.4.4+`）**：挂 P 挡停稳，在手机打开 `http://10.174.189.1:8080` → **「设置 → 高级与排障 · 恢复与重启」** → 点 **「重置苹果家庭配对」** 并确认，等待约 5～10 秒自动重建全新身份后即可用配对码 `202-61-129` 重新添加（如仍搜不到可顺手点「软重启车机」）。
+  - **兜底（SSH / 旧版）**：通过 SSH 执行 `mount -uw /mnt/persist_new && rm -f /mnt/persist_new/vw_homekit/state.dat && sync` 后长按音量旋钮 10 秒重启车机，即可恢复待配对状态。
 - **单车 vs 多车说明**：
   - **单车（绝大多数车主）**：每台车各自生成独立随机 Ed25519 密钥对，不同车主之间互不影响；
   - **同一台 iPhone / 同一个 Apple ID 同时配对 ≥2 台装本模块的途锐**：由于 `vw_homekit.c` 默认固定了桥接器标识 `g_device_id = "14:72:A1:C0:71:00"`，两台车标识相同但公钥不同会导致 Apple HomeKit 身份冲突、`Pair-Verify` 校验失败。多车用户如需同时接入同一账号，请修改 `src/voice-climate/vw_homekit/vw_homekit.c` 中的 `g_device_id`（并可同步修改 `--pin`）自行交叉编译，或仅在主力车上配对 HomeKit。
@@ -188,7 +190,7 @@ sh src/voice-climate/build.sh
 
 ```text
 iPhone Siri / Apple「家庭」App / 快捷指令
-   │  无线 CarPlay (bcm0/bcm1) 或有线 CarPlay (USB NCM 169.254.x.y) 私有局域网
+   │  无线 CarPlay (bcm0)      或有线 CarPlay (USB NCM 169.254.x.y) 私有局域网
    │  mDNS 发现 (_hap._tcp.local) + HAP-IP R2 (SRP-3072 / Ed25519 / X25519 / ChaCha20-Poly1305)
    ▼
 [协议层 · 100% 车型无关] vw_homekit (纯 C + Monocypher，TCP :7100)

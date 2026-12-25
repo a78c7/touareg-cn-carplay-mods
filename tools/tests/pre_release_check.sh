@@ -33,7 +33,7 @@ echo "[7/7] vw_homekit HAP R2 E2E (23 scenarios + pair-setup cooldown, ASan + UB
 echo "=== [3/7] Static analysis (cppcheck across 12 C cores) ==="
 cppcheck --enable=warning,performance,portability \
   --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 \
-  -UMONOCYPHER_CPP_NAMESPACE \
+  --max-configs=1 -UTOUAREG_NETD_NO_MAIN -UMONOCYPHER_CPP_NAMESPACE \
   -I src/common -I src/touareg_netd -I src/cluster-probe -I src/cluster-probe/wired \
   -I src/voice-climate/vw_homekit \
   src/touareg_netd/touareg_netd.c \
@@ -55,6 +55,9 @@ node tools/tests/test_online_ota.cjs
 python3 -B tools/tests/test_ota_channels_and_shortcut.py
 python3 -B tools/tests/test_ota_pair.py
 python3 -B tools/tests/test_carlife_keep.py
+python3 -B tools/tests/test_boot_guard.py
+python3 -B tools/tests/test_layout_keep.py
+python3 -B tools/tests/test_wired_update.py
 
 echo "=== [4/7] Telemetry alignment, HTML DOM, VERSION/web_ui SHA-256, USB safety & slot-99 sandbox ==="
 python3 - <<'PY'
@@ -448,7 +451,7 @@ def test_voice_update_transaction():
         def installed():
             return tuple(p.read_bytes() if p.is_file() else None for p in (registry, jar, bridge, pairing))
 
-        def run(script, fail=""):
+        def run(script, fail="", before=None):
             src = script.replace("/mnt/", "./mnt/").replace("/tmp/", "./tmp/").replace("/dev/mnanda", "./dev/mnanda")
             wrappers = """
 mount() { [ "$FAIL" != mount ]; }
@@ -457,7 +460,7 @@ cp() { [ "$FAIL" != "cp:${3##*/}" ] || return 1; command cp "$@"; }
 mv() { [ "$FAIL" != "mv:${3##*/}" ] || return 1; command mv "$@"; }
 chmod() { [ "$FAIL" != "chmod:${2##*/}" ] || return 1; command chmod "$@"; }
 """
-            state = installed()
+            state = before or installed()
             result = subprocess.run(["/bin/sh"], input=wrappers+src, cwd=work, text=True,
                                     env=dict(PATH="/usr/bin:/bin", OEM="VW", MOD_PATH="./usb", FAIL=fail),
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -491,6 +494,29 @@ chmod() { [ "$FAIL" != "chmod:${2##*/}" ] || return 1; command chmod "$@"; }
         for failure in ("mount", "cp:bundles.properties.vc-new", "mv:VWVoiceClimate.jar.vc-prev",
                         "mv:vw_homekit.vc-prev", "mv:bundles.properties"):
             run(vc_un_sh, failure)
+        # 断电残留：安装断在复制/切换途中，卸载断在移走文件途中，重试都必须自动恢复。
+        def leftover(path, suffix, data):
+            path.with_name(path.name + suffix).write_bytes(data)
+        for script in (vc_inst_sh, vc_un_sh):
+            run(vc_inst_sh)
+            leftover(jar, ".vc-prev", b"half")
+            leftover(jar, ".vc-new", b"half")
+            leftover(bridge, ".vc-new", b"half")
+            leftover(registry, ".vc-new", b"half")
+            run(script)
+            assert installed() == (updated if script is vc_inst_sh else stock)
+            run(vc_inst_sh)
+            jar.rename(jar.with_name(jar.name + ".vc-prev"))
+            leftover(registry, ".vc-new", b"half")
+            run(script)
+            assert installed() == (updated if script is vc_inst_sh else stock)
+        # 移走文件后断电，接着安装又失败：必须回到断电前那份程序，不能丢。
+        run(vc_inst_sh)
+        jar.rename(jar.with_name(jar.name + ".vc-prev"))
+        src_new = (usb / jar.name).read_bytes()
+        (usb / jar.name).write_bytes(b"newer jar")
+        run(vc_inst_sh, "mv:vw_homekit", before=updated)
+        (usb / jar.name).write_bytes(src_new)
         run(vc_un_sh)
         assert installed() == stock
         run(vc_un_sh)
@@ -699,6 +725,7 @@ sh -n tools/shop-recovery/test_shop_recovery.sh
 sh -n tools/tests/run_c_tests.sh
 sh -n tools/tests/pre_release_check.sh
 bash -n tools/deploy_eth.sh
+bash -n tools/wired_update.sh
 find USB -name '*.sh' -print0 | xargs -0 -n1 sh -n
 sh tools/shop-recovery/test_shop_recovery.sh >/dev/null
 echo "shop-recovery 16-scenario sandbox test: PASSED"

@@ -177,7 +177,7 @@ quick_guide = f"""途锐 MH2p 开源全车增强套件 {v} — 必看说明与�
      -> 在发现列表中选择「TouaregAC」-> 弹非认证提示点「仍然添加」-> 输入默认配对码 202-61-129 即可完成 35 个配件配对。
   3) 【网页遥控面板 & 快捷指令】：装了 8080 控制台的车主直接在「途锐中控」http://touareg.local:8080 的「控车」页即可全车遥控、查看机油液位与保养里程，并一键下载 3 条快捷指令（「查车况」「途锐控车」「途锐下车查车快照」）；
      未装 8080 的车主也可继续打开原 http://touareg.local:6001/（或 http://10.174.189.1:6001/），3 条已签名快捷指令亦附在 U 盘「iPhone快捷指令/」目录。
-- 一键卸载还原：打开「改装设置」把要移除的功能点为「卸载」，保存后插车刷一次即可（卸载 99 槽位不影响 97 HUD 与 98 弹窗模块）。
+- 卸载：打开「改装设置」把要移除的功能点为「卸载」，保存后插车刷一次即可。对应功能和它改过的配置会撤掉，刷机底座（一小段开机脚本和 /mnt/ota/modkit 目录）会留在车上（卸载 99 槽位不影响 97 HUD 与 98 弹窗模块）。
 - 自定义皮肤与预览沙盒：Ultra 双主题大字皮肤、黑胶音乐皮肤与本地预览沙盒见 U 盘内「v23皮肤模板/」目录（默认关闭，按需选装或 8080 热上传）。
 - 如需借助 AI 助手辅助配置、定制仪表皮肤或排查日志，可直接让 AI 读取包内 AGENTS.md。
 
@@ -232,7 +232,7 @@ for d, dirs, fs in os.walk('USB'):
         rel_f = os.path.normpath(os.path.join(rel_d, f)).replace('\\', '/')
         if os.path.join(d,f) not in allowed or os.path.islink(os.path.join(d,f)) or f in FORBIDDEN_USB_FILES or f.lower().endswith(('.log','.csv')):
             dirty_hits.append(rel_f)
-        elif rel_f.startswith('Mods/') and rel_f != 'Mods/README.md':
+        elif rel_f.startswith('Mods/') and rel_f not in ('Mods/README.md', 'Mods/zz_BootGuard/Update/install.sh'):
             dirty_hits.append(rel_f)
 if dirty_hits:
     sys.exit('ERROR: refusing to pack dirty/private files inside USB/:\n  - ' + '\n  - '.join(sorted(dirty_hits)))

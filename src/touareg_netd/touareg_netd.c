@@ -15,7 +15,15 @@
  */
 #include "aeabi_shim.h"
 #include "touareg_state_shm.h"
+#ifdef __CPPCHECK__
+#include <stddef.h>
+#define OTA_VOICE_SHA "0000000000000000000000000000000000000000000000000000000000000000"
+#define OTA_HOME_SHA  "0000000000000000000000000000000000000000000000000000000000000000"
+static const unsigned char WEB_UI_HTML[] = { 0 };
+static const size_t WEB_UI_HTML_LEN = 1;
+#else
 #include "web_ui_data.h"
+#endif
 #include "ota_util.h"
 
 #include <arpa/inet.h>
@@ -74,7 +82,7 @@
 #define WPA_CTRL_IDS_PATH   "/tmp/wpa_ctrl_netids"
 
 #ifndef NETD_VERSION
-#define NETD_VERSION "v25.4.3"
+#define NETD_VERSION "v25.4.4"
 #endif
 
 static int g_dry_test = 0;
@@ -465,9 +473,19 @@ static const char *get_media_state_path(void) {
     return (p && p[0]) ? p : "/tmp/media.state";
 }
 
+static const char *get_homekit_state_path(void) {
+    const char *p = getenv("NETD_HOMEKIT_STATE_PATH");
+    return (p && p[0]) ? p : "/mnt/persist_new/vw_homekit/state.dat";
+}
+
 static const char *get_theme_live_seq_path(void) {
     const char *p = getenv("NETD_THEME_LIVE_SEQ_PATH");
     return (p && p[0]) ? p : "/tmp/v23_theme_live_seq";
+}
+
+static const char *get_theme_status_path(void) {
+    const char *p = getenv("NETD_THEME_STATUS_PATH");
+    return (p && p[0]) ? p : "/tmp/theme_status.json";
 }
 
 static const char *get_toggle_path(void) {
@@ -521,14 +539,14 @@ static uint64_t get_nav_watchdog_ms(void) {
     return (uint64_t)v;
 }
 
-/* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑明文，零隐私泄露） */
+/* 脱敏提炼 /tmp/media.state 状态摘要（绝不输出歌名/歌手/专辑/播放器名或标题长度，零隐私泄露） */
 static size_t append_media_state_summary(char *dst, size_t cap) {
     FILE *fp = fopen(get_media_state_path(), "r");
     if (!fp) {
         return clamp_snprintf(snprintf(dst, cap, "media_state: present=0\n"), cap);
     }
-    int active = 0, playing = 0, title_len = 0, cover_set = 0, cseq = 0, seq = 0;
-    char source[33] = "-", app[33] = "-";
+    int active = 0, playing = 0, title_set = 0, cover_set = 0, cseq = 0, seq = 0;
+    char source[33] = "-";
     char line[384];
     while (fgets(line, sizeof(line), fp)) {
         size_t ll = strlen(line);
@@ -537,24 +555,23 @@ static size_t append_media_state_summary(char *dst, size_t cap) {
         else if (strncmp(line, "playing=", 8) == 0) playing = atoi(line + 8);
         else if (strncmp(line, "cseq=", 5) == 0) cseq = atoi(line + 5);
         else if (strncmp(line, "seq=", 4) == 0) seq = atoi(line + 4);
-        else if (strncmp(line, "title=", 6) == 0) title_len = (int)strlen(line + 6);
+        else if (strncmp(line, "title=", 6) == 0) title_set = (line[6] != '\0') ? 1 : 0;
         else if (strncmp(line, "cover=", 6) == 0) cover_set = (line[6] != '\0') ? 1 : 0;
-        else if (strncmp(line, "source=", 7) == 0 || strncmp(line, "app=", 4) == 0) {
-            const char *v = (line[0] == 's') ? (line + 7) : (line + 4);
-            char *out = (line[0] == 's') ? source : app;
+        else if (strncmp(line, "source=", 7) == 0) {
+            const char *v = line + 7;
             size_t oi = 0;
             for (size_t i = 0; v[i] && oi < 32; i++) {
                 unsigned char ch = (unsigned char)v[i];
-                if (ch >= 0x20 && ch != 0x7f) out[oi++] = (char)ch;
+                if (ch >= 0x20 && ch != 0x7f) source[oi++] = (char)ch;
             }
-            out[oi] = '\0';
-            if (oi == 0) { out[0] = '-'; out[1] = '\0'; }
+            source[oi] = '\0';
+            if (oi == 0) { source[0] = '-'; source[1] = '\0'; }
         }
     }
     fclose(fp);
     return clamp_snprintf(snprintf(dst, cap,
-        "media_state: present=1 active=%d playing=%d source=%s app=%s title_len=%d cover_set=%d cseq=%d seq=%d\n",
-        active, playing, source, app, title_len, cover_set, cseq, seq), cap);
+        "media_state: present=1 active=%d playing=%d source=%s title_set=%d cover_set=%d cseq=%d seq=%d\n",
+        active, playing, source, title_set, cover_set, cseq, seq), cap);
 }
 
 static int dir_file_exists(const char *dir, const char *name) {
@@ -1465,6 +1482,7 @@ typedef struct {
     char nav_side[16];
     char accent[12];
     int show, r_show, bars, smooth, car_up, acc_up, amap_turn, alpha, tank_l, lat_flip, nav_box, nav_tz;
+    int x, right, max_h, r_x, r_right, r_max_h; /* read-only layout from dash.conf */
     double trip_base;
 } dash_cfg_t;
 
@@ -1499,6 +1517,8 @@ static void parse_dash_conf(dash_cfg_t *c) {
     c->show = 1; c->r_show = 0; c->bars = 1; c->smooth = 1; c->car_up = 35; c->acc_up = 55;
     c->amap_turn = 3; c->alpha = 200; c->tank_l = 90; c->lat_flip = 0;
     c->nav_box = 1; c->nav_tz = 8;
+    c->x = 5; c->right = 300; c->max_h = 308;
+    c->r_x = 1620; c->r_right = 1915; c->r_max_h = 308;
     c->trip_base = 0.0;
     FILE *fp = fopen(dpath, "r");
     if (!fp) {
@@ -1523,6 +1543,12 @@ static void parse_dash_conf(dash_cfg_t *c) {
         else if (strcmp(k, "r_items") == 0) snprintf(c->r_items, sizeof(c->r_items), "%s", v);
         else if (strcmp(k, "show") == 0) c->show = atoi(v);
         else if (strcmp(k, "r_show") == 0) c->r_show = atoi(v);
+        else if (!strcmp(k, "x") || !strcmp(k, "info_x")) sscanf(v, "%d", &c->x);
+        else if (!strcmp(k, "right")) sscanf(v, "%d", &c->right);
+        else if (!strcmp(k, "max_h")) sscanf(v, "%d", &c->max_h);
+        else if (!strcmp(k, "r_x") || !strcmp(k, "r_info_x")) sscanf(v, "%d", &c->r_x);
+        else if (!strcmp(k, "r_right")) sscanf(v, "%d", &c->r_right);
+        else if (!strcmp(k, "r_max_h")) sscanf(v, "%d", &c->r_max_h);
         else if (strcmp(k, "bars") == 0) c->bars = atoi(v);
         else if (strcmp(k, "smooth") == 0) c->smooth = atoi(v);
         else if (strcmp(k, "accent") == 0) norm_accent(v, c->accent);
@@ -1925,12 +1951,12 @@ static const char *USB_MOUNTS[] = {
 };
 
 static const char *SYS_LOG_ALLOW[] = {
+    "wifi_dev_persist.log", "touareg_netd.log",
     "cl_probe.log", "cl_wired.log", "carlife_probe.log", "clusterd.log", "cluster_fuse.log", "vwcn.log", "vwcn_persist.log",
     "dio_cluster.log", "dash.state", "cluster_cp.state", "cl_render_dbg", "cl_car_dbg",
     "v23_diag.log", "v23_cover.log", "v23_fallback_v22", "theme_status.json",
     "vw_popup_filter.log", "vw_voice_climate.log", "vw_homekit.log",
-    "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log",
-    "touareg_netd.log", "wifi_dev_persist.log", NULL
+    "wpa_bcm2.log", "hostapd_bcm0.log", "dhcp_bcm2.log", NULL
 };
 
 #define THEME_MAX_BYTES (128u * 1024u)
@@ -1973,22 +1999,6 @@ static int diag_buf_append_str(char *buf, size_t *l, size_t cap, const char *s) 
 
 static void diag_advance_snprintf(size_t *l, size_t cap, int n) {
     advance_snprintf(l, cap, n);
-}
-
-/* 若超长单行截断落在 UTF-8 多字节字符中间，回退到完整字符边界 */
-static size_t diag_utf8_trim_incomplete(const char *s, size_t n) {
-    if (n == 0) return 0;
-    size_t i = n;
-    while (i > 0 && (((unsigned char)s[i - 1]) & 0xC0u) == 0x80u) i--;
-    if (i == 0) return n;
-    unsigned char lead = (unsigned char)s[i - 1];
-    size_t need = 1;
-    if ((lead & 0x80u) == 0) need = 1;
-    else if ((lead & 0xE0u) == 0xC0u) need = 2;
-    else if ((lead & 0xF0u) == 0xE0u) need = 3;
-    else if ((lead & 0xF8u) == 0xF0u) need = 4;
-    if (n - (i - 1) < need) return i - 1;
-    return n;
 }
 
 /* 读取完整一行（上限 lcap-1）；超长行做 UTF-8 边界修剪后消费至 '\n' 防残片污染下一行 */
@@ -2702,17 +2712,18 @@ static void handle_diag_bundle(int fd, uint32_t bcm2_ip) {
         "Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods\n"
         "netd_version=" NETD_VERSION " ota_version=%s bcm0_ip=%s bcm2_ip=%s temp_dev_remain=%d\n"
         "wpa_mode: our=%d stock=%d ctrl_injected=%d ctrl_conn=%d auto_bcm2=%d\n"
-        "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d overlay_fused=%d offroad_fused=%d\n"
-        "toggles: disable=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d keys_zoom=%d hide_offroad=%d\n"
+        "safe_mode: manual=%d hmi=%d dio=%d cluster=%d render_fused=%d v23_fallback=%d overlay_fused=%d offroad_fused=%d cleared_await_reboot=%d\n"
+        "toggles: disable=%d audio_bap_off=%d siri_short=%d v23_mode=%d v23_idle=%d dash_overlay=%d v23_rate10=%d v23_fps20=%d auto_ss_off=%d turn_360_on=%d radar_360_on=%d no_online_main_user=%d offroad_auto=%d dash_overlay_native=%d keys_zoom=%d hide_offroad=%d\n"
         "offroad: preview=%d shown=%d\n"
         "carlife: installed=%d mirror_on=%d mirror_crop=%s mirror_active=%d mirror_fused=%d\n",
         ota_ver, bcm0_str, ipstr, get_temp_dev_remain_sec(),
         g_ps_wpa, g_ps_stock_wpa, g_ctrl_injected_cnt, g_ctrl_connected, file_exists(get_auto_bcm2_path()) ? 1 : 0,
-        dir_file_exists(cl_dir, "safe_mode"), file_exists("/tmp/vw_hmi_safe_mode"),
+        dir_file_exists(cl_dir, "safe_mode"), file_exists(get_hmi_safe_mode_path()),
         file_exists("/tmp/vw_dio_safe_mode"), file_exists("/tmp/vw_cluster_safe_mode"),
         file_exists("/tmp/cl_render_fused"), file_exists("/tmp/v23_fallback_v22"),
         file_exists("/tmp/dash_overlay_fused"), file_exists("/tmp/offroad_fused"),
-        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "siri_short"),
+        file_exists(get_safe_cleared_path()) ? 1 : 0,
+        dir_file_exists(cl_dir, "disable"), dir_file_exists(cl_dir, "audio_bap_off"), dir_file_exists(cl_dir, "siri_short"),
         dir_file_exists(cl_dir, "v23_mode"), dir_file_exists(cl_dir, "v23_idle"), dir_file_exists(cl_dir, "dash_overlay"), dir_file_exists(cl_dir, "v23_rate10"),
         dir_file_exists(cl_dir, "v23_fps20"), dir_file_exists(cl_dir, "auto_ss_off"),
         dir_file_exists(cl_dir, "turn_360_on"), dir_file_exists(cl_dir, "radar_360_on"),
@@ -2808,6 +2819,7 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
     int has_pf = g_dry_test ? 1 : ((file_exists(POPUP_FILTER_JAR) || file_exists(CLUSTER_NAV_JAR)) ? 1 : 0);
     snprintf(vc_jar_p, sizeof(vc_jar_p), "%s/eso/hmi/lsd/jars/VWVoiceClimate.jar", get_app_root());
     int has_vc = file_exists(vc_jar_p) ? 1 : 0;
+    int has_hk_state = file_exists(get_homekit_state_path()) ? 1 : 0;
     int ssh_on = g_dry_test ? 1 : (file_exists(WIFI_DIR "/no_ssh") ? 0 : 1);
     dash_cfg_t dc;
     parse_dash_conf(&dc);
@@ -2841,23 +2853,24 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         "\"temp_dev_active\":%d,\"temp_dev_remain\":%d,\"wpa_running\":%d,\"sshd_running\":%d,\"has_wpa_conf\":%d,\"auto_bcm2\":%d,\"stock_wpa\":%d,"
         "\"speed\":%.1f,\"odo\":%.1f,\"hdg\":%.1f,\"ssok\":%d,\"p360ok\":%d,\"incok\":%d,"
         "\"bc2\":{\"dist\":%.1f,\"min\":%d,\"spd\":%.1f,\"cons\":%.1f,\"cu\":%d},"
-        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"has_carlife_mod\":%d,\"ssh_enabled\":%d,"
+        "\"has_cluster_mod\":%d,\"has_popup_filter\":%d,\"has_voice_climate\":%d,\"has_homekit_state\":%d,\"has_carlife_mod\":%d,\"ssh_enabled\":%d,"
         "\"carlife\":{\"mirror_on\":%d,\"mirror_crop\":\"%s\",\"mirror_active\":%d,\"mirror_fused\":%d},"
         "\"clusterd\":%d,\"cl_render\":%d,\"dio_manager\":%d,\"wifi_count\":%d,"
         "\"safe_mode\":{\"manual\":%d,\"hmi\":%d,\"dio\":%d,\"cluster\":%d,\"render_fused\":%d,\"overlay_fused\":%d,\"offroad_fused\":%d,\"cleared_await_reboot\":%d},"
         "\"v23\":{\"fallback_v22\":%d,\"has_live\":%d,\"has_saved\":%d,\"offroad_preview\":%d,\"offroad_shown\":%d},"
         "\"dash\":{\"items\":\"%s\",\"show\":%d,\"r_items\":\"%s\",\"r_show\":%d,\"bars\":%d,\"smooth\":%d,\"accent\":\"%s\","
+        "\"x\":%d,\"right\":%d,\"max_h\":%d,\"r_x\":%d,\"r_right\":%d,\"r_max_h\":%d,"
         "\"car_up\":%d,\"acc_up\":%d,\"amap_turn\":%d,\"alpha\":%d,\"tank_l\":%d,\"lat_flip\":%d,\"trip_base\":%.1f,"
         "\"nav_box\":%d,\"nav_side\":\"%s\",\"nav_tz\":%d},"
         "\"cl\":{\"wide_on\":%d,\"wide\":%d,\"view\":%d},"
-        "\"toggles\":{\"disable\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"keys_zoom\":%d,\"hide_offroad\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"carlife_mirror\":%d,\"safe_mode\":%d},\"drive_logs\":[",
+        "\"toggles\":{\"disable\":%d,\"audio_bap_off\":%d,\"siri_short\":%d,\"v23_mode\":%d,\"v23_idle\":%d,\"dash_overlay\":%d,\"dash_overlay_native\":%d,\"offroad_auto\":%d,\"keys_zoom\":%d,\"hide_offroad\":%d,\"v23_rate10\":%d,\"v23_fps20\":%d,\"auto_ss_off\":%d,\"turn_360_on\":%d,\"radar_360_on\":%d,\"no_online_main_user\":%d,\"carlife_mirror\":%d,\"safe_mode\":%d},\"drive_logs\":[",
         esc_ov, has_ota_backup_files(), ota_pending(get_app_root()), telemetry_expected(),
         inventory, ota_voice_current(get_app_root()), g_ota_restart_required,
         bcm0_str, ipstr,
         temp_act, temp_rem, wpa_up, g_ps_sshd, has_wpa, auto_bcm2, g_ps_stock_wpa,
         tele.spd, tele.odo, tele.hdg, tele.ssok, tele.p360ok, tele.incok,
         tele.bc2_dist, tele.bc2_min, tele.bc2_spd, tele.bc2_cons, tele.bc2_cu,
-        has_cl, has_pf, has_vc, has_carlife, ssh_on,
+        has_cl, has_pf, has_vc, has_hk_state, has_carlife, ssh_on,
         dir_file_exists(clife_dir, "mirror_on"), clife_crop,
         file_exists("/tmp/carlife_mirror_active"), file_exists("/tmp/carlife_mirror_fused"),
         p_cld, p_ren, p_dio,
@@ -2876,10 +2889,12 @@ static void handle_status(int fd, uint32_t bcm2_ip) {
         file_exists(get_offroad_force_path()),
         file_exists("/tmp/v23_offroad_shown"),
         esc1, dc.show, esc2, dc.r_show, dc.bars, dc.smooth, dc.accent,
+        dc.x, dc.right, dc.max_h, dc.r_x, dc.r_right, dc.r_max_h,
         dc.car_up, dc.acc_up, dc.amap_turn, dc.alpha, dc.tank_l, dc.lat_flip, dc.trip_base,
         dc.nav_box, dc.nav_side, dc.nav_tz,
         wide_on, wide, view,
         dir_file_exists(cl_dir, "disable"),
+        dir_file_exists(cl_dir, "audio_bap_off"),
         dir_file_exists(cl_dir, "siri_short"),
         dir_file_exists(cl_dir, "v23_mode"),
         dir_file_exists(cl_dir, "v23_idle"),
@@ -4126,6 +4141,95 @@ static int ext_nav_watchdog_tick(uint64_t now_ms) {
     return -1;
 }
 
+static void ext_nav_clear_on_shutdown(void) {
+    if (!g_ext_nav_active) return;
+    const char *sp = get_cluster_cp_state_path();
+    if (file_starts_with_ext_nav(sp)) {
+        char clear_buf[512];
+        size_t clen = format_ext_nav_clear_frame(clear_buf, sizeof(clear_buf), (int64_t)diag_mono_ms(), 1);
+        (void)write_cluster_cp_state_inplace(sp, clear_buf, clen);
+    }
+    g_ext_nav_active = 0;
+}
+
+static uint64_t next_theme_live_seq(const char *seq_path) {
+    static uint64_t s_theme_live_seq = 0;
+    if (s_theme_live_seq == 0) {
+        uint64_t mono_ms = diag_mono_ms();
+        uint64_t wall_s = (uint64_t)time(NULL);
+        uint64_t pid = (uint64_t)(unsigned long)getpid();
+        s_theme_live_seq = ((mono_ms & 0xFFFFFFFFULL) << 20) ^
+                           ((wall_s & 0xFFFFULL) << 4) ^
+                           (pid & 0xFFFFULL);
+        if (s_theme_live_seq < 1024ULL) s_theme_live_seq += 1024ULL;
+        if (seq_path && seq_path[0]) {
+            FILE *sf = fopen(seq_path, "r");
+            if (sf) {
+                unsigned long long prev = 0;
+                if (fscanf(sf, "%llu", &prev) == 1 && prev == (unsigned long long)s_theme_live_seq) {
+                    s_theme_live_seq++;
+                }
+                fclose(sf);
+            }
+        }
+    }
+    s_theme_live_seq++;
+    if (s_theme_live_seq == 0) s_theme_live_seq = 1025ULL;
+    return s_theme_live_seq;
+}
+
+static int json_obj_complete(const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+    if (i >= n || s[i] != '{') return 0;
+    int depth = 0, in_str = 0, esc = 0;
+    size_t closed_at = 0;
+    for (; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (in_str) {
+            if (esc) { esc = 0; continue; }
+            if (c == '\\') { esc = 1; continue; }
+            if (c == '"') in_str = 0;
+            continue;
+        }
+        if (c == '"') { in_str = 1; continue; }
+        if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth < 0) return 0;
+            if (depth == 0) { closed_at = i + 1; break; }
+        }
+    }
+    if (depth != 0 || in_str || closed_at == 0) return 0;
+    for (size_t k = closed_at; k < n; k++) {
+        if (s[k] != ' ' && s[k] != '\t' && s[k] != '\r' && s[k] != '\n') return 0;
+    }
+    return 1;
+}
+
+/* 读取 /tmp/theme_status.json（兼容 QNX /tmp O_TRUNC 原地写窗口：遇 0 字节或半截 JSON 最多重试 3 次） */
+static int read_theme_status_json(const char *path, char *buf, size_t cap, size_t *out_len) {
+    if (!path || !buf || cap < 2 || !out_len) return -1;
+    *out_len = 0;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0) usleep(20000);
+        FILE *tf = fopen(path, "r");
+        if (!tf) {
+            if (errno == ENOENT) return 0;
+            continue;
+        }
+        size_t tn = fread(buf, 1, cap - 1, tf);
+        int fe = ferror(tf);
+        fclose(tf);
+        buf[tn] = '\0';
+        if (!fe && tn > 0 && json_obj_complete(buf, tn)) {
+            *out_len = tn;
+            return 1;
+        }
+    }
+    return -1;
+}
+
 static void handle_nav_push(int cfd, const char *req, const char *hdr_end,
                             const char *body, size_t body_len) {
     char xrw[64];
@@ -4454,19 +4558,19 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 send_json(cfd, 500, 0, "无法写入皮肤文件");
                 return 0;
             }
-            static unsigned long s_theme_live_seq = 0;
-            s_theme_live_seq++;
-            int sfd = open(get_theme_live_seq_path(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            const char *seq_path = get_theme_live_seq_path();
+            uint64_t live_seq = next_theme_live_seq(seq_path);
+            int sfd = open(seq_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
             if (sfd >= 0) {
                 char sb[32];
-                int sl = snprintf(sb, sizeof(sb), "%lu\n", s_theme_live_seq);
+                int sl = snprintf(sb, sizeof(sb), "%llu\n", (unsigned long long)live_seq);
                 if (sl > 0) (void)write_all_fd(sfd, sb, (size_t)sl, NULL);
                 close(sfd);
             }
             char v23_flag_path[384];
             get_v23_mode_path(v23_flag_path, sizeof(v23_flag_path));
             int v23_on = file_exists(v23_flag_path) ? 1 : 0;
-            nlog("theme live ok: bytes=%lu seq=%lu v23=%d", (unsigned long)clen, s_theme_live_seq, v23_on);
+            nlog("theme live ok: bytes=%lu seq=%llu v23=%d", (unsigned long)clen, (unsigned long long)live_seq, v23_on);
             if (v23_on) {
                 const char *jb = "{\"ok\":true,\"v23_mode_off\":false,\"msg\":\"已写入内存盘 /tmp/theme_live.js（0 次闪存写），约 1 秒热生效\"}";
                 send_resp(cfd, 200, "OK", "application/json; charset=utf-8", jb, strlen(jb));
@@ -4648,15 +4752,15 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         else if (strcmp(target, "/api/diag") == 0) { g_conn_keepalive = 0; handle_diag_bundle(cfd, bcm2_ip); }
         else if (strcmp(target, "/api/theme/status") == 0) {
             char tbuf[4096];
-            FILE *tf = fopen("/tmp/theme_status.json", "r");
-            if (tf) {
-                size_t tn = fread(tbuf, 1, sizeof(tbuf) - 1, tf);
-                fclose(tf);
-                tbuf[tn] = '\0';
+            size_t tn = 0;
+            int rc = read_theme_status_json(get_theme_status_path(), tbuf, sizeof(tbuf), &tn);
+            if (rc == 1) {
                 send_resp(cfd, 200, "OK", "application/json; charset=utf-8", tbuf, tn);
-            } else {
+            } else if (rc == 0) {
                 const char *defj = "{\"ok\":true,\"mode\":\"v22_classic\",\"theme_id\":\"default_classic\",\"theme_name\":\"v22.1 经典通道（未启用 v23）\",\"themes\":[]}";
                 send_resp(cfd, 200, "OK", "application/json; charset=utf-8", defj, strlen(defj));
+            } else {
+                send_json(cfd, 503, 0, "仪表状态文件正在写入，请稍后重试");
             }
         } else send_json(cfd, 404, 0, "未找到路径");
         return g_conn_keepalive;
@@ -4681,7 +4785,9 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
         } else if (strcmp(target, "/api/toggle") == 0) {
             char tname[32];
             form_get(body, "name", tname, sizeof(tname));
-            if (strcmp(tname, "safe_mode") == 0) is_rescue_post = 1;
+            if (strcmp(tname, "safe_mode") == 0) {
+                is_rescue_post = 1;
+            }
         } else if (strcmp(target, "/api/action") == 0) {
             char tact[32];
             form_get(body, "act", tact, sizeof(tact));
@@ -4689,7 +4795,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                 strcmp(tact, "temp_dev_on") == 0 ||
                 strcmp(tact, "temp_dev_off") == 0) {
                 is_rescue_post = 1;
-            } else if (strcmp(tact, "reboot_hu") == 0) {
+            } else if (strcmp(tact, "reboot_hu") == 0 ||
+                       strcmp(tact, "reset_homekit") == 0) {
                 is_maint_post = 1;
             }
         }
@@ -4726,6 +4833,7 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                              strcmp(name, "radar_360_on") == 0);
             if (!is_popup && !is_carlife_mirror && !is_flash_ab && !is_assist &&
                 strcmp(name, "disable") != 0 &&
+                strcmp(name, "audio_bap_off") != 0 &&
                 strcmp(name, "siri_short") != 0 &&
                 strcmp(name, "v23_mode") != 0 && strcmp(name, "v23_idle") != 0 &&
                 strcmp(name, "dash_overlay") != 0 && strcmp(name, "dash_overlay_native") != 0 &&
@@ -5123,6 +5231,50 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
                     nlog("reset_bc2: ok=%d tok=%s msg=%s", res_ok, tok, res_msg);
                     send_json(cfd, res_ok ? 200 : 500, res_ok, res_msg[0] ? res_msg : (res_ok ? "已发送原车累计（BC2）清零指令" : "原车累计（BC2）清零失败"));
                 }
+            } else if (strcmp(act, "reset_homekit") == 0) {
+                char cfm[16];
+                form_get(body, "confirm", cfm, sizeof(cfm));
+                if (strcmp(cfm, "1") != 0) {
+                    send_json(cfd, 400, 0, "请确认后再重置 Apple「家庭」配对");
+                    return g_conn_keepalive;
+                }
+                if (!maintenance_allowed(has_confirm_parked(req, hdr_end, body))) {
+                    send_json(cfd, 403, 0, "请挂 P 挡停稳，等待实时车速恢复为零后再重置 Apple「家庭」配对");
+                    return g_conn_keepalive;
+                }
+                const char *hk_state = get_homekit_state_path();
+                char hk_bin[384], vc_jar[384], hk_tmp[320];
+                snprintf(hk_bin, sizeof(hk_bin), "%s/eso/bin/vw_homekit", get_app_root());
+                snprintf(vc_jar, sizeof(vc_jar), "%s/eso/hmi/lsd/jars/VWVoiceClimate.jar", get_app_root());
+                int existed = file_exists(hk_state) ? 1 : 0;
+                if (!existed && !file_exists(hk_bin) && !file_exists(vc_jar)) {
+                    send_json(cfd, 404, 0, "当前车机未安装 Apple「家庭」控车模块，且未检测到配对状态文件");
+                    return g_conn_keepalive;
+                }
+                int tn = snprintf(hk_tmp, sizeof(hk_tmp), "%s.tmp", hk_state);
+                if (tn <= 0 || (size_t)tn >= sizeof(hk_tmp)) {
+                    send_json(cfd, 500, 0, "配对状态路径过长");
+                    return g_conn_keepalive;
+                }
+                if (!g_dry_test) {
+                    /* 先给 vw_homekit 发 SIGTERM（配合 !g_stop 守卫阻止退出前重写 state.dat），
+                     * 留 250ms 退出窗口后再删文件；VWVoiceClimate 守护线程会在约 5 秒后自动拉起重建全新未配对身份。 */
+                    run_const_cmd("slay -f vw_homekit >/dev/null 2>&1");
+                    usleep(250000);
+                    run_const_cmd("mount -uw /mnt/persist_new >/dev/null 2>&1");
+                }
+                int rc1 = unlink(hk_state);
+                int err1 = (rc1 != 0) ? errno : 0;
+                int rc2 = unlink(hk_tmp);
+                int err2 = (rc2 != 0) ? errno : 0;
+                if ((rc1 != 0 && err1 != ENOENT) || (rc2 != 0 && err2 != ENOENT)) {
+                    nlog("reset_homekit: unlink failed state=%s err1=%d err2=%d", hk_state, err1, err2);
+                    send_json(cfd, 500, 0, "清除配对状态文件失败，请确认已停稳后重试或软重启车机");
+                    return g_conn_keepalive;
+                }
+                if (!g_dry_test) sync();
+                nlog("reset_homekit: cleared %s (existed=%d)", hk_state, existed);
+                send_json(cfd, 200, 1, "已重置 Apple「家庭」配对状态（约 5～10 秒自动重建身份）。请先在 iPhone「家庭」移除旧 TouaregAC，再用配对码 202-61-129 重新添加；若仍搜不到请点「软重启车机」");
             } else if (strcmp(act, "reboot_hu") == 0) {
                 if (ota_pending(get_app_root())) {
                     send_json(cfd, 403, 0, "上次更新未完成，请先在停车后回滚恢复");
@@ -5159,12 +5311,8 @@ static int handle_http_one_req(int cfd, uint32_t bcm2_ip, uint32_t peer_ip, int 
             int ln = snprintf(line, sizeof(line), "%s\n", crop);
             mount_app_rw();
             (void)mkdir(cdir, 0755);
-            int ok = 0;
-            int fd = open(cpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd >= 0) {
-                if (ln > 0 && write(fd, line, (size_t)ln) == ln) ok = 1;
-                close(fd);
-            }
+            int ok = (ln > 0 && (size_t)ln < sizeof(line) &&
+                      ota_write_atomic(cpath, line, (size_t)ln, 0644) == 0);
             mount_app_ro();
             if (ok && !g_dry_test) unlink("/tmp/carlife_mirror_crop");
             send_json(cfd, ok ? 200 : 500, ok,
@@ -5718,16 +5866,7 @@ static void bcm2_ctrl_tick(uint64_t now, uint32_t cur_ip2, uint64_t unassoc_sinc
     int has_sock = (find_wpa_ctrl_path(IFACE_HOTSPOT, ctrl_sock, sizeof(ctrl_sock)) == 0);
 
     if (!want_temp) {
-        if (g_ext_nav_active) {
-        const char *sp = get_cluster_cp_state_path();
-        if (file_starts_with_ext_nav(sp)) {
-            char clear_buf[512];
-            size_t clen = format_ext_nav_clear_frame(clear_buf, sizeof(clear_buf), (int64_t)diag_mono_ms(), 1);
-            (void)write_cluster_cp_state_inplace(sp, clear_buf, clen);
-        }
-        g_ext_nav_active = 0;
-    }
-    if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
+        if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
             nlog("wpa_ctrl: temp_dev ended -> cleaning up %d injected network(s) (stock wpa kept alive)", g_ctrl_injected_cnt);
             wpa_ctrl_cleanup(has_sock ? ctrl_sock : NULL, "/var/run", WPA_CTRL_IDS_PATH, WPA_CTRL_STATE_PATH);
         } else if (g_ctrl_connected || file_exists(WPA_CTRL_STATE_PATH)) {
@@ -6094,6 +6233,7 @@ int main(void) {
         }
     }
 
+    ext_nav_clear_on_shutdown();
     if (g_ctrl_injected_cnt > 0 || file_exists(WPA_CTRL_IDS_PATH)) {
         char ctrl_sock[104];
         int has_sock = (find_wpa_ctrl_path(IFACE_HOTSPOT, ctrl_sock, sizeof(ctrl_sock)) == 0);

@@ -110,7 +110,7 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           test "$(git rev-list -n1 "refs/tags/$TAG")" = "$(git rev-parse HEAD)"
           python3 .github/scripts/sync_cnb.py \
             --mode release \

@@ -4,7 +4,7 @@ echo "=== Free & Open Source: https://github.com/a78c7/touareg-cn-carplay-mods (
 # VW MH2p: Offline Siri & Apple HomeKit Vehicle Control (VWVoiceClimate.jar + vw_homekit, Java 1.4 / J9 foun11)
 # - installs VWVoiceClimate.jar as HMI OSGi bundle 99 (orthogonal to 97 VWClusterNav and 98 VWPopupFilter)
 # - installs vw_homekit (/mnt/app/eso/bin/vw_homekit, TCP 7100 HAP-IP R2) and preserves existing /mnt/persist_new/vw_homekit/state.dat
-# - listens on TCP 6001 (HTTP/1.1 Keep-Alive) and mDNS touareg.local on CarPlay private interfaces (bcm0/bcm1/carplay*/ncm*)
+# - listens on TCP 6001 (HTTP/1.1 Keep-Alive) and mDNS touareg.local on CarPlay private interfaces (bcm0/carplay*/ncm*)
 
 B=/mnt/app/eso/hmi/lsd/config/bundles.properties
 JD=/mnt/app/eso/hmi/lsd/jars
@@ -160,12 +160,19 @@ fi
 
 mount -uw /mnt/app || { echo "ERROR: cannot mount app writable"; exit 1; }
 
-# 同分区文件才可重命名。上次若中途断电，保留现场，避免把旧程序备份覆盖掉。
+# 上次若中途断电，会留下 .vc-prev/.vc-new。只看事实自动收拾，不再要求人工删文件：
+#   安装时 .vc-prev 是正本的副本，正本一直在且完整，副本可能只写了一半，所以正本在就删副本；
+#   卸载时 .vc-prev 是改名移走的正本，正本不在说明移到一半，所以改名移回；.vc-new 从未生效，直接删。
 for dst in "$J" "$H" "$B"; do
-    if [ -d "$dst" ] || [ -e "$dst.vc-prev" ] || [ -e "$dst.vc-new" ]; then
-        echo "ERROR: check existing $dst and .vc-prev/.vc-new files before retrying"
+    if [ -d "$dst" ] || [ -d "$dst.vc-prev" ] || [ -d "$dst.vc-new" ]; then
+        echo "ERROR: $dst or its .vc-prev/.vc-new is a directory"
         exit 1
     fi
+    if [ -e "$dst.vc-prev" ] && [ ! -e "$dst" ]; then
+        echo "Recovering $dst from an interrupted run"
+        mv -f "$dst.vc-prev" "$dst" || { echo "ERROR: cannot recover $dst"; exit 1; }
+    fi
+    rm -f "$dst.vc-prev" "$dst.vc-new" || { echo "ERROR: cannot clean $dst leftovers"; exit 1; }
 done
 mkdir -p "$JD" /mnt/app/eso/bin || { echo "ERROR: cannot prepare application directories"; exit 1; }
 # 保留所有已有配对。不可在尚未挂载的空目录里创建伪持久化状态。

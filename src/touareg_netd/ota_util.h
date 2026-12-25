@@ -110,6 +110,26 @@ static void t_sha256_final_hex(t_sha256_t *s, char out_hex[65]) {
     out_hex[64] = '\0';
 }
 
+static ssize_t ota_read_eintr(int fd, void *buf, size_t n) {
+    ssize_t r;
+    do {
+        r = read(fd, buf, n);
+    } while (r < 0 && errno == EINTR);
+    return r;
+}
+
+static ssize_t ota_read_exact(int fd, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = ota_read_eintr(fd, p + got, n - got);
+        if (r < 0) return -1;
+        if (r == 0) return (got == 0) ? 0 : -1;
+        got += (size_t)r;
+    }
+    return (ssize_t)got;
+}
+
 static int t_sha256_file(const char *path, char out_hex[65]) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -1;
@@ -117,7 +137,7 @@ static int t_sha256_file(const char *path, char out_hex[65]) {
     t_sha256_init(&st);
     uint8_t buf[8192];
     ssize_t r;
-    while ((r = read(fd, buf, sizeof(buf))) > 0) t_sha256_update(&st, buf, (size_t)r);
+    while ((r = ota_read_eintr(fd, buf, sizeof(buf))) > 0) t_sha256_update(&st, buf, (size_t)r);
     close(fd);
     if (r < 0) return -1;
     t_sha256_final_hex(&st, out_hex);
@@ -215,7 +235,7 @@ static int ota_copy_atomic(const char *src, const char *dst, mode_t mode) {
     uint8_t buf[8192];
     ssize_t r;
     int ok = 1;
-    while ((r = read(sfd, buf, sizeof(buf))) > 0) {
+    while ((r = ota_read_eintr(sfd, buf, sizeof(buf))) > 0) {
         size_t off = 0;
         while (off < (size_t)r) {
             ssize_t w = write(dfd, buf + off, (size_t)r - off);
@@ -392,6 +412,11 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
         snprintf(msg, msz, "无法读取升级包属性");
         return -1;
     }
+    if (tar_st.st_size < 0 || (uint64_t)tar_st.st_size > (uint64_t)OTA_MAX_BYTES) {
+        close(fd);
+        snprintf(msg, msz, "升级包体积超过限制（上限 6 MB）");
+        return -4;
+    }
     size_t tar_size = (size_t)tar_st.st_size;
 
     int has_manifest = 0;
@@ -407,7 +432,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
 
     /* Pass 1: tar 结构校验 + 读取元数据到内存（0 字节写盘） */
     for (;;) {
-        ssize_t r = read(fd, hdr, 512);
+        ssize_t r = ota_read_exact(fd, hdr, 512);
         if (r == 0) break;
         if (r != 512) { snprintf(msg, msz, "升级包格式损坏（头截断）"); err = -2; break; }
         pos += 512;
@@ -468,7 +493,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
             if (fsz >= cap) { snprintf(msg, msz, "清单或签名文件过大"); err = -9; break; }
             size_t got = 0;
             while (got < fsz) {
-                ssize_t k = read(fd, dstb + got, fsz - got);
+                ssize_t k = ota_read_eintr(fd, dstb + got, fsz - got);
                 if (k <= 0) { err = -10; break; }
                 got += (size_t)k;
             }
@@ -476,7 +501,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
             if (err) { snprintf(msg, msz, "读取清单或签名失败"); break; }
             if (pad > 0) {
                 uint8_t skip[512];
-                if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
+                if (ota_read_exact(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
             }
             if (is_manifest) { meta->manifest_len = got; has_manifest = 1; }
             else if (is_sig) { sig_len = got; has_sig = 1; }
@@ -561,7 +586,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
     }
     if (!err) {
         for (;;) {
-            ssize_t r = read(fd, hdr, 512);
+            ssize_t r = ota_read_exact(fd, hdr, 512);
             if (r == 0) break;
             if (r != 512) { snprintf(msg, msz, "升级包格式损坏（头截断）"); err = -2; break; }
             int all_zero = 1;
@@ -597,7 +622,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
             size_t rem = fsz;
             while (rem > 0) {
                 size_t want = rem < sizeof(io_buf) ? rem : sizeof(io_buf);
-                ssize_t k = read(fd, io_buf, want);
+                ssize_t k = ota_read_eintr(fd, io_buf, want);
                 if (k <= 0) { err = -12; break; }
                 t_sha256_update(&cst, io_buf, (size_t)k);
                 rem -= (size_t)k;
@@ -605,7 +630,7 @@ static int ota_verify_tar_internal(const char *app_root, const char *tar_path,
             if (err) { snprintf(msg, msz, "校验升级包内容失败"); break; }
             if (pad > 0) {
                 uint8_t skip[512];
-                if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
+                if (ota_read_exact(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
             }
 
             char want_hex[65], got_hex[65];
@@ -968,7 +993,7 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
         uint8_t hdr[512];
         uint8_t io_buf[8192];
         for (;;) {
-            ssize_t r = read(fd, hdr, 512);
+            ssize_t r = ota_read_exact(fd, hdr, 512);
             if (r == 0) break;
             if (r != 512) { snprintf(msg, msz, "升级包格式损坏（头截断）"); err = -2; break; }
             int all_zero = 1;
@@ -1006,7 +1031,7 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
             size_t rem = fsz;
             while (rem > 0) {
                 size_t want = rem < sizeof(io_buf) ? rem : sizeof(io_buf);
-                ssize_t k = read(fd, io_buf, want);
+                ssize_t k = ota_read_eintr(fd, io_buf, want);
                 if (k <= 0) { err = -12; break; }
                 size_t woff = 0;
                 while (woff < (size_t)k) {
@@ -1025,7 +1050,7 @@ static int ota_apply_tar_with_keys(const char *app_root, const char *tar_path,
             if (err) { unlink(outp); snprintf(msg, msz, "解包暂存失败"); break; }
             if (pad > 0) {
                 uint8_t skip[512];
-                if (read(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
+                if (ota_read_exact(fd, skip, pad) != (ssize_t)pad) { snprintf(msg, msz, "升级包截断"); err = -14; break; }
             }
         }
         close(fd);
@@ -1198,23 +1223,27 @@ static int diag_starts_ci(const char *s, const char *pfx) {
     return 1;
 }
 
-static int diag_contains_ci(const char *hay, const char *ndl) {
+static const char *diag_find_ci(const char *hay, const char *ndl) {
     size_t nl = strlen(ndl);
-    if (!nl) return 1;
+    if (!nl) return hay;
     for (const char *p = hay; *p; p++) {
         size_t i = 0;
         while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)ndl[i])) i++;
-        if (i == nl) return 1;
+        if (i == nl) return p;
     }
-    return 0;
+    return NULL;
 }
 
-static int diag_is_mac17(const char *s) {
+static int diag_contains_ci(const char *hay, const char *ndl) {
+    return diag_find_ci(hay, ndl) != NULL;
+}
+
+static int diag_is_mac17_sep(const char *s, char sep) {
     for (int k = 0; k < 17; k++) {
         unsigned char c = (unsigned char)s[k];
         if (!c) return 0;
         if ((k % 3) == 2) {
-            if (c != ':') return 0;
+            if (c != (unsigned char)sep) return 0;
         } else {
             if (!isxdigit(c)) return 0;
         }
@@ -1222,7 +1251,199 @@ static int diag_is_mac17(const char *s) {
     return 1;
 }
 
-/* 脱敏 cl_probe.log SessionSetup pretty-print JSON 行中的 "deviceID" 与 "name" : "..."，
+/* 若超长单行截断落在 UTF-8 多字节字符中间，回退到完整字符边界 */
+static size_t diag_utf8_trim_incomplete(const char *s, size_t n) {
+    if (n == 0) return 0;
+    size_t i = n;
+    while (i > 0 && (((unsigned char)s[i - 1]) & 0xC0u) == 0x80u) i--;
+    if (i == 0) return n;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = 1;
+    if ((lead & 0x80u) == 0) need = 1;
+    else if ((lead & 0xE0u) == 0xC0u) need = 2;
+    else if ((lead & 0xF0u) == 0xE0u) need = 3;
+    else if ((lead & 0xF8u) == 0xF0u) need = 4;
+    if (n - (i - 1) < need) return i - 1;
+    return n;
+}
+
+static void diag_finalize_line(char *dst, size_t cap, size_t di, int had_nl) {
+    if (cap == 0) return;
+    if (di >= cap) di = cap - 1;
+    di = diag_utf8_trim_incomplete(dst, di);
+    if (had_nl && (di == 0 || dst[di - 1] != '\n')) {
+        if (di + 1 >= cap && cap >= 2) {
+            di = diag_utf8_trim_incomplete(dst, cap - 2);
+        }
+        if (di + 1 < cap) {
+            dst[di++] = '\n';
+        }
+    }
+    dst[di] = '\0';
+}
+
+static int diag_is_bonjour_hard_stop(unsigned char c) {
+    return c == '\n' || c == '\r' || c == '\t' ||
+           c == ':' || c == '=' || c == ';' || c == ',' ||
+           c == '[' || c == ']' || c == '<' || c == '>' ||
+           c == '"' || c == '|' || c == '/' || c == '{' || c == '}';
+}
+
+static int diag_is_bonjour_stopword(const char *w, size_t len) {
+    static const char *const stops[] = {
+        "resolved", "to", "from", "for", "on", "in", "at", "via", "host", "peer",
+        "service", "svc", "found", "added", "removed", "registered", "browsing",
+        "connecting", "connected", "query", "answer", "ptr", "srv", "txt",
+        "mdns", "bonjour", "airplay", "carplay", "client", "server", "device",
+        "target", "name", "of", "with", "by", "is", "was", "as", NULL
+    };
+    for (int i = 0; stops[i]; i++) {
+        size_t sl = strlen(stops[i]);
+        if (sl == len) {
+            size_t k = 0;
+            while (k < len && tolower((unsigned char)w[k]) == (unsigned char)stops[i][k]) k++;
+            if (k == len) return 1;
+        }
+    }
+    return 0;
+}
+
+/* 回溯吸收 Bonjour DNS-SD 设备名含空格/括号前缀（如 "Zhang San's " / "Zhang San (Work) "），
+ * 严守日志分隔符、时间戳/IP 与常见日志动词词边界，避免误伤前置日志标签。 */
+static size_t diag_rewind_bonjour_prefix(const char *dst, size_t di, int has_svc) {
+    size_t cur = di;
+    size_t floor_pos = (di > 128u) ? (di - 128u) : 0u;
+    int words = 0;
+    while (cur > floor_pos && words < 6) {
+        size_t p = cur;
+        while (p > floor_pos && dst[p - 1] == ' ') p--;
+        if (p == floor_pos) break;
+        if (dst[p - 1] == ')') {
+            size_t q = p - 1;
+            int found_open = 0;
+            while (q > floor_pos) {
+                q--;
+                unsigned char c = (unsigned char)dst[q];
+                if (c == '(') { found_open = 1; break; }
+                if (diag_is_bonjour_hard_stop(c) || c == ')') break;
+            }
+            if (!found_open) break;
+            cur = q;
+            words++;
+            continue;
+        }
+        if (diag_is_bonjour_hard_stop((unsigned char)dst[p - 1]) || dst[p - 1] == '(') break;
+        size_t we = p;
+        if (dst[we - 1] == '\'' &&
+            (we == 1 || dst[we - 2] == ' ' || diag_is_bonjour_hard_stop((unsigned char)dst[we - 2]))) {
+            break;
+        }
+        size_t ws = we;
+        int has_non_ascii = 0, has_apos = 0, has_upper = 0, has_alpha = 0, has_dot_or_dash = 0;
+        while (ws > floor_pos) {
+            unsigned char c = (unsigned char)dst[ws - 1];
+            if (c == ' ' || c == '(' || c == ')' || diag_is_bonjour_hard_stop(c)) break;
+            if (c == '\'') {
+                if (ws - 1 == floor_pos || dst[ws - 2] == ' ' ||
+                    dst[ws - 2] == '(' || diag_is_bonjour_hard_stop((unsigned char)dst[ws - 2])) {
+                    break;
+                }
+                has_apos = 1;
+            }
+            if (c >= 0x80) has_non_ascii = 1;
+            if (isupper(c)) has_upper = 1;
+            if (isalpha(c)) has_alpha = 1;
+            if (c == '.' || c == '-') has_dot_or_dash = 1;
+            ws--;
+        }
+        size_t wlen = we - ws;
+        if (wlen == 0) break;
+        /* 不吞时间戳残片（12:00:01）、日期（2026-12-23）或纯数字 IP（10.174.189.1） */
+        if (!has_alpha && !has_non_ascii &&
+            (has_dot_or_dash || (ws > floor_pos && dst[ws - 1] == ':'))) {
+            break;
+        }
+        if (diag_is_bonjour_stopword(dst + ws, wlen)) break;
+        if (!has_svc && words == 0 && !has_apos && !has_non_ascii && !has_upper) break;
+        cur = ws;
+        words++;
+    }
+    while (cur < di && dst[cur] == ' ') cur++;
+    return cur;
+}
+
+static int diag_is_uuid36(const char *s) {
+    for (int k = 0; k < 36; k++) {
+        unsigned char c = (unsigned char)s[k];
+        if (!c) return 0;
+        if (k == 8 || k == 13 || k == 18 || k == 23) {
+            if (c != '-') return 0;
+        } else {
+            if (!isxdigit(c)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int diag_is_hex12(const char *s) {
+    for (int k = 0; k < 12; k++) {
+        unsigned char c = (unsigned char)s[k];
+        if (!c || !isxdigit(c)) return 0;
+    }
+    return !isxdigit((unsigned char)s[12]);
+}
+
+static int diag_is_blank_rest(const char *s) {
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    return *s == '\0';
+}
+
+static void diag_append_str(char *dst, size_t cap, size_t *di, const char *s) {
+    for (size_t k = 0; s[k] && *di + 1 < cap; k++) dst[(*di)++] = s[k];
+}
+
+static int diag_is_word_delim(unsigned char c) {
+    return !isalnum(c) && c != '_';
+}
+
+static int diag_is_local_host_char(unsigned char c) {
+    return c >= 0x80 || isalnum(c) || c == '.' || c == '-' || c == '_' || c == '\\' || c == '\'';
+}
+
+/* 判断字符串是否包含 iAP2 原始十六进制字节流（4 组以上空格分隔字节，或 >=16 位连续 hex 串） */
+static int diag_has_hex_dump(const char *s) {
+    if (!s) return 0;
+    int pairs = 0;
+    for (size_t i = 0; s[i] && s[i] != '\n' && s[i] != '\r'; ) {
+        if (s[i] == ' ' || s[i] == '\t') {
+            i++;
+            continue;
+        }
+        /* 跳过 0x... 标量字面量（如 cap_mask=0x...），不将其误判为原始载荷转储 */
+        if (s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
+            i += 2;
+            while (isxdigit((unsigned char)s[i])) i++;
+            pairs = 0;
+            continue;
+        }
+        size_t j = i;
+        while (isxdigit((unsigned char)s[j])) j++;
+        size_t tok = j - i;
+        int at_end = (!s[j] || s[j] == ' ' || s[j] == '\t' || s[j] == '\n' || s[j] == '\r' || s[j] == ',');
+        if (tok == 2 && at_end) {
+            pairs++;
+            if (pairs >= 4) return 1;
+            i = j;
+            continue;
+        }
+        if (tok >= 16 && at_end) return 1;
+        pairs = 0;
+        i = (j > i) ? j : (i + 1);
+    }
+    return 0;
+}
+
+/* 脱敏 cl_probe.log SessionSetup pretty-print JSON 行中的 "deviceID" / "name" / 会话 UUID 等字段，
  * 避免误伤 theme_status.json 等紧凑单行 JSON 里的 "theme_name":"..." / "name":"..." 皮肤名。 */
 static int diag_sanitize_json_kv_line(const char *line, const char *p, char *dst, size_t cap) {
     const char *key_out = NULL;
@@ -1232,6 +1453,36 @@ static int diag_sanitize_json_kv_line(const char *line, const char *p, char *dst
         while (*q == ' ' || *q == '\t') q++;
         if (*q != ':') return 0;
         key_out = "deviceID";
+    } else if (diag_starts_ci(p, "\"streamConnectionID\"")) {
+        q = p + 20;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        key_out = "streamConnectionID";
+    } else if (diag_starts_ci(p, "\"sessionCorrelationUUID\"")) {
+        q = p + 24;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        key_out = "sessionCorrelationUUID";
+    } else if (diag_starts_ci(p, "\"sessionUUID\"")) {
+        q = p + 13;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        key_out = "sessionUUID";
+    } else if (diag_starts_ci(p, "\"screenUUID\"")) {
+        q = p + 12;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        key_out = "screenUUID";
+    } else if (diag_starts_ci(p, "\"macAddress\"") || diag_starts_ci(p, "\"btMacAddress\"")) {
+        /* 无冒号写法（1472A1C07100）不会命中下面的冒号 MAC 规则 */
+        size_t kl = diag_starts_ci(p, "\"macAddress\"") ? 12 : 14;
+        q = p + kl;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') return 0;
+        q++;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != '"' || !diag_is_hex12(q + 1)) return 0;
+        key_out = (kl == 12) ? "macAddress" : "btMacAddress";
     } else if (diag_starts_ci(p, "\"name\"")) {
         /* 仅匹配独立缩进行且冒号前带空白的 Apple ASPrintF 风格 `"name" : "..."`，
          * 不碰紧凑 JSON `"name":"..."` 及 `"theme_name":"..."`。 */
@@ -1261,43 +1512,156 @@ static int diag_sanitize_json_kv_line(const char *line, const char *p, char *dst
 }
 
 /* Redact sensitive lines (Wi-Fi PSK/SSID, PIN, SSH keys, nav destination/road names,
- * AirPlay device name/deviceID, MAC addresses, VIN/phone)
+ * AirPlay device name/deviceID/hostnames, HomeKit UUID/setup_hash, IPv6 fe80, MACs, VIN/phone)
  * into dst. Owners must still inspect exports before sharing. */
 static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
     if (!cap) return;
+    size_t in_len = strlen(line);
+    int had_nl = (in_len > 0 && line[in_len - 1] == '\n');
+    static const char *nav_empty_ok_prefixes[] = {
+        "destination:s:", "current_road:s:", "slot_0_road:s:", "slot_0_description:s:", NULL
+    };
     static const char *redact_prefixes[] = {
-        "destination:s:", "current_road:s:", "slot_0_road:s:", "slot_0_description:s:",
         "psk=", "ssid=", "password=", "pin=", "token=", "vin=", NULL
     };
     const char *p = line;
     while (*p == ' ' || *p == '\t') p++;
+    for (int i = 0; nav_empty_ok_prefixes[i]; i++) {
+        if (diag_starts_ci(p, nav_empty_ok_prefixes[i])) {
+            size_t plen = strlen(nav_empty_ok_prefixes[i]);
+            if (diag_is_blank_rest(p + plen)) {
+                snprintf(dst, cap, "%s", line);
+                diag_finalize_line(dst, cap, strlen(dst), had_nl);
+                return;
+            }
+            int indent = (int)(p - line);
+            if (indent > 64) indent = 64;
+            snprintf(dst, cap, "%.*s%s[REDACTED]\n", indent, line, nav_empty_ok_prefixes[i]);
+            diag_finalize_line(dst, cap, strlen(dst), 1);
+            return;
+        }
+    }
     for (int i = 0; redact_prefixes[i]; i++) {
         if (diag_starts_ci(p, redact_prefixes[i])) {
             int indent = (int)(p - line);
             if (indent > 64) indent = 64;
             snprintf(dst, cap, "%.*s%s[REDACTED]\n", indent, line, redact_prefixes[i]);
+            diag_finalize_line(dst, cap, strlen(dst), 1);
             return;
         }
     }
     /* Routing text can be present in any maneuver slot and in historical logs.
-     * Preserve the key only, never a free-form description or hex-encoded payload. */
+     * Preserve empty slots untouched; redact non-empty free-form descriptions. */
     if (diag_starts_ci(p, "slot_")) {
-        const char *q = p+5;
+        const char *q = p + 5;
         while (isdigit((unsigned char)*q)) q++;
         const char *sep = strchr(q, ':');
-        if (q>p+5 && *q=='_' && sep && sep-p<48 && diag_starts_ci(sep,":s:")) {
-            snprintf(dst,cap,"%.*s[REDACTED]\n",(int)(sep-p)+3,p);
+        if (q > p + 5 && *q == '_' && sep && sep - p < 48 && diag_starts_ci(sep, ":s:")) {
+            if (diag_is_blank_rest(sep + 3)) {
+                snprintf(dst, cap, "%s", line);
+                diag_finalize_line(dst, cap, strlen(dst), had_nl);
+                return;
+            }
+            int indent = (int)(p - line);
+            if (indent > 64) indent = 64;
+            snprintf(dst, cap, "%.*s%.*s[REDACTED]\n", indent, line, (int)(sep - p) + 3, p);
+            diag_finalize_line(dst, cap, strlen(dst), 1);
             return;
         }
     }
-    if (diag_contains_ci(line, "in_payload (RG)")) {
+    if (diag_contains_ci(line, "in_payload (RG)") || diag_contains_ci(line, "in_payload (first-seen)")) {
+        const char *tag = diag_contains_ci(line, "in_payload (first-seen)")
+            ? "in_payload (first-seen)" : "in_payload (RG)";
         const char *seq = strstr(line, "seq=");
-        size_t n = seq ? strspn(seq+4, "0123456789") : 0;
-        if (n && n<=8) snprintf(dst,cap,"in_payload (RG) [REDACTED] seq=%.*s\n",(int)n,seq+4);
-        else snprintf(dst,cap,"in_payload (RG) [REDACTED]\n");
+        size_t n = seq ? strspn(seq + 4, "0123456789") : 0;
+        if (n && n <= 8) snprintf(dst, cap, "%s [REDACTED] seq=%.*s\n", tag, (int)n, seq + 4);
+        else snprintf(dst, cap, "%s [REDACTED]\n", tag);
+        diag_finalize_line(dst, cap, strlen(dst), 1);
         return;
     }
-    if (diag_sanitize_json_kv_line(line, p, dst, cap)) return;
+    if (diag_contains_ci(line, "in_payload") || diag_contains_ci(line, "out_payload")) {
+        const char *pl = diag_find_ci(line, "in_payload");
+        if (!pl) pl = diag_find_ci(line, "out_payload");
+        const char *colon = pl ? strchr(pl, ':') : NULL;
+        if (colon && colon - line < 160) {
+            snprintf(dst, cap, "%.*s: [REDACTED]\n", (int)(colon - line), line);
+        } else {
+            snprintf(dst, cap, "%s [REDACTED]\n",
+                     diag_contains_ci(line, "out_payload") ? "out_payload" : "in_payload");
+        }
+        diag_finalize_line(dst, cap, strlen(dst), 1);
+        return;
+    }
+    /* iAP2 敏感原始载荷十六进制转储：0x1d01(Identify) / 0xaa01(MFi 证书) / 0xaa03(认证签名)
+     * / 0x4e09(手机名) / 0x4e0b(精确时间/时区) / 0x4e0e(MAC+24hex 标识)；保留不含 hex 载荷的元数据行 */
+    {
+        static const char *iap2_sens_ids[] = {
+            "0x1d01", "0xaa01", "0xaa03", "0x4e09", "0x4e0b", "0x4e0e", NULL
+        };
+        for (int k = 0; iap2_sens_ids[k]; k++) {
+            const char *hit = diag_find_ci(line, iap2_sens_ids[k]);
+            if (hit) {
+                const char *colon = strchr(hit, ':');
+                if (colon && diag_has_hex_dump(colon + 1)) {
+                    size_t pref = (size_t)(colon - line);
+                    if (pref > 160) pref = 160;
+                    snprintf(dst, cap, "%.*s: [REDACTED]\n", (int)pref, line);
+                    diag_finalize_line(dst, cap, strlen(dst), 1);
+                    return;
+                }
+            }
+        }
+    }
+    if (diag_contains_ci(line, "IDENTIFY(cinemo) orig")) {
+        snprintf(dst, cap, "IDENTIFY(cinemo) orig [REDACTED]\n");
+        diag_finalize_line(dst, cap, strlen(dst), 1);
+        return;
+    }
+    if (diag_contains_ci(line, "IdentificationRejected")) {
+        snprintf(dst, cap, "IdentificationRejected [REDACTED]\n");
+        diag_finalize_line(dst, cap, strlen(dst), 1);
+        return;
+    }
+    if (diag_sanitize_json_kv_line(line, p, dst, cap)) {
+        diag_finalize_line(dst, cap, strlen(dst), 1);
+        return;
+    }
+    /* clusterd.log: [ts] auto va N (app=<导航App名> nav=M) 隐藏导航 App 明文 */
+    {
+        const char *av = diag_find_ci(line, "auto va ");
+        const char *ap = av ? strstr(av, "(app=") : NULL;
+        if (ap) {
+            const char *val = ap + 5;
+            const char *end = strstr(val, " nav=");
+            if (!end) end = strchr(val, ')');
+            if (end && end > val) {
+                snprintf(dst, cap, "%.*s[REDACTED]%s", (int)(val - line), line, end);
+                diag_finalize_line(dst, cap, strlen(dst), had_nl);
+                return;
+            }
+        }
+    }
+    /* clusterd.log: resumed guidance: next maneuver now "<路名>" side N（保留日志前缀与 side） */
+    {
+        const char *m = line;
+        while (*m && !diag_starts_ci(m, "next maneuver now \"")) m++;
+        if (*m) {
+            const char *road = m + 19;
+            const char *end = diag_find_ci(road, "\" side ");
+            size_t n = end ? strspn(end + 7, "-0123456789") : 0;
+            if (end == road) {
+                snprintf(dst, cap, "%s", line);
+                diag_finalize_line(dst, cap, strlen(dst), had_nl);
+            } else if (n) {
+                snprintf(dst, cap, "%.*s[REDACTED]\" side %.*s\n", (int)(road - line), line, (int)n, end + 7);
+                diag_finalize_line(dst, cap, strlen(dst), 1);
+            } else {
+                snprintf(dst, cap, "%.*s[REDACTED]\"\n", (int)(road - line), line);
+                diag_finalize_line(dst, cap, strlen(dst), 1);
+            }
+            return;
+        }
+    }
     /* Redact inline sensitive markers (case-insensitive) */
     static const char *sensitive_ci[] = {
         "psk=", "pin=", "x-pin:", "password=", "token=", "private key", "ssh-ed25519", "chacha", "vin=",
@@ -1306,11 +1670,13 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
         /* Older MediaBridge logs have bare values, spaces, and arbitrary file paths. */
         "mediabridge: track [", "mediabridge: cover [", "mediabridge: wired carplay session token changed",
         "song=", "artist=", "title=", "album=", " cover=/",
-        "latitude=", "longitude=", "passphrase=", "authorization:", NULL
+        "latitude=", "longitude=", "passphrase=", "authorization:",
+        "cookie:", "set-cookie:", "$gpgga", "$gngga", "$bdgga", "$gbgga", "$gprmc", "$gnrmc", NULL
     };
     for (int i = 0; sensitive_ci[i]; i++) {
         if (diag_contains_ci(line, sensitive_ci[i])) {
             snprintf(dst, cap, "[REDACTED SENSITIVE LINE]\n");
+            diag_finalize_line(dst, cap, strlen(dst), 1);
             return;
         }
     }
@@ -1319,43 +1685,315 @@ static void diag_sanitize_line(const char *line, char *dst, size_t cap) {
         if (diag_starts_ci(sp, "ssid=") &&
             (sp == line || (!isalnum((unsigned char)sp[-1]) && sp[-1] != '_'))) {
             snprintf(dst, cap, "[REDACTED SENSITIVE LINE]\n");
+            diag_finalize_line(dst, cap, strlen(dst), 1);
             return;
         }
     }
-    /* Copy line while masking standalone 6-octet MAC addresses (XX:XX:XX:XX:XX:XX),
-     * 17-char VINs (e.g. WVG...), and 11-digit CN phone numbers */
+    /* Copy line while masking inline identifiers without destroying diagnostic context:
+     * - Inline/compact JSON "macAddress"/"btMacAddress"/"deviceID"
+     * - Device ("...") / connecting to iPhone: <name>
+     * - name='...' / name="..." / hostname= / uniqueID= / addr= / sessionUUID= / BTmacAddress= / usbdnet_mac= / mac=<12hex>
+     * - [MDNS] setup hash sh=<base64> (never touching dash.state sh=)
+     * - *.local / *.local. hostnames including space/paren Bonjour prefixes (preserving touareg.local)
+     * - IPv6 link-local fe80::... (preserving optional %iface)
+     * - 36-char RFC4122 UUIDs, 17-char colon/hyphen MACs, 17-char VINs (upper/lower), 11-digit CN phone numbers */
+    int is_mdns_line = diag_contains_ci(line, "[MDNS]") || diag_contains_ci(line, "setup_hash");
     size_t di = 0;
     for (size_t i = 0; line[i] && di + 1 < cap; ) {
-        if (isxdigit((unsigned char)line[i]) &&
-            (i == 0 || (!isxdigit((unsigned char)line[i - 1]) && line[i - 1] != ':')) &&
-            diag_is_mac17(line + i) &&
-            !isxdigit((unsigned char)line[i + 17]) && line[i + 17] != ':') {
-            const char *tag = "[REDACTED]";
-            for (size_t k = 0; tag[k] && di + 1 < cap; k++) dst[di++] = tag[k];
-            i += 17;
+        /* 0) Inline/compact JSON "macAddress" / "btMacAddress" / "deviceID" / stream & session UUIDs : "..." */
+        if (line[i] == '"') {
+            size_t jkl = 0;
+            if (diag_starts_ci(line + i, "\"macAddress\"")) jkl = 12;
+            else if (diag_starts_ci(line + i, "\"btMacAddress\"")) jkl = 14;
+            else if (diag_starts_ci(line + i, "\"deviceID\"")) jkl = 10;
+            else if (diag_starts_ci(line + i, "\"streamConnectionID\"")) jkl = 20;
+            else if (diag_starts_ci(line + i, "\"sessionCorrelationUUID\"")) jkl = 24;
+            else if (diag_starts_ci(line + i, "\"sessionUUID\"")) jkl = 13;
+            else if (diag_starts_ci(line + i, "\"screenUUID\"")) jkl = 12;
+            if (jkl > 0) {
+                size_t q = i + jkl;
+                while (line[q] == ' ' || line[q] == '\t') q++;
+                if (line[q] == ':') {
+                    q++;
+                    while (line[q] == ' ' || line[q] == '\t') q++;
+                    if (line[q] == '"') {
+                        for (size_t c = i; c <= q && di + 1 < cap; c++) dst[di++] = line[c];
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        size_t j = q + 1;
+                        while (line[j] && line[j] != '\n' && line[j] != '\r') {
+                            if (line[j] == '\\' && line[j + 1] && line[j + 1] != '\n' && line[j + 1] != '\r') {
+                                j += 2;
+                                continue;
+                            }
+                            if (line[j] == '"') {
+                                if (di + 1 < cap) dst[di++] = '"';
+                                j++;
+                                break;
+                            }
+                            j++;
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        /* 1) Device ("...") */
+        if (diag_starts_ci(line + i, "Device (\"") &&
+            (i == 0 || diag_is_word_delim((unsigned char)line[i - 1]))) {
+            diag_append_str(dst, cap, &di, "Device (\"[REDACTED]\")");
+            size_t j = i + 9;
+            while (line[j] && line[j] != '\n' && line[j] != '\r') {
+                if (line[j] == '\\' && line[j + 1] && line[j + 1] != '\n' && line[j + 1] != '\r') {
+                    j += 2;
+                    continue;
+                }
+                if (line[j] == '"' && line[j + 1] == ')') { j += 2; break; }
+                j++;
+            }
+            i = j;
             continue;
         }
+        /* 2) connecting to iPhone: <name> */
+        if (diag_starts_ci(line + i, "connecting to iPhone:") &&
+            (i == 0 || diag_is_word_delim((unsigned char)line[i - 1]))) {
+            diag_append_str(dst, cap, &di, "connecting to iPhone: [REDACTED]");
+            size_t j = i + 21;
+            while (line[j] == ' ' || line[j] == '\t') j++;
+            while (line[j] && line[j] != '\n' && line[j] != '\r' &&
+                   line[j] != ',' && line[j] != ';' && line[j] != '(' && line[j] != ')') {
+                j++;
+            }
+            i = j;
+            continue;
+        }
+        /* 3) Key=value inline redactions (word-bounded) */
+        if (i == 0 || diag_is_word_delim((unsigned char)line[i - 1])) {
+            static const char *kv_keys[] = {
+                "sessionCorrelationUUID=", "streamConnectionID=",
+                "BTmacAddress=", "usbdnet_mac=", "sessionUUID=", "uniqueID=",
+                "hostname=", "addr=", "name=", "odometer=", "odo=", NULL
+            };
+            int matched_kv = 0;
+            for (int k = 0; kv_keys[k]; k++) {
+                size_t kl = strlen(kv_keys[k]);
+                if (diag_starts_ci(line + i, kv_keys[k])) {
+                    /* name= 仅脱敏带引号的值（如 sloginfo name='...' / name="..."），避免误伤内部状态字段；
+                     * addr=0x... 内存指针地址放行以保留崩溃排查线索。 */
+                    const char *v = line + i + kl;
+                    if (strcmp(kv_keys[k], "name=") == 0 && *v != '\'' && *v != '"') break;
+                    if (strcmp(kv_keys[k], "addr=") == 0 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X')) break;
+                    for (size_t c = 0; c < kl && di + 1 < cap; c++) dst[di++] = line[i + c];
+                    size_t j = i + kl;
+                    if (line[j] == '\'' || line[j] == '"') {
+                        char qch = line[j++];
+                        if (di + 1 < cap) dst[di++] = qch;
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        while (line[j] && line[j] != '\n' && line[j] != '\r') {
+                            if (line[j] == '\\' && line[j + 1] && line[j + 1] != '\n' && line[j + 1] != '\r') {
+                                j += 2;
+                                continue;
+                            }
+                            if (line[j] == qch) {
+                                /* 兼容英文设备名内部撇号（如 name='John's iPhone' / name='O'Neil'） */
+                                if (qch == '\'' && isalnum((unsigned char)line[j + 1])) {
+                                    j++;
+                                    continue;
+                                }
+                                break;
+                            }
+                            j++;
+                        }
+                        if (line[j] == qch) {
+                            if (di + 1 < cap) dst[di++] = qch;
+                            j++;
+                        }
+                    } else {
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        while (line[j] && !isspace((unsigned char)line[j]) &&
+                               line[j] != ',' && line[j] != ';' && line[j] != ')' && line[j] != ']') {
+                            j++;
+                        }
+                    }
+                    i = j;
+                    matched_kv = 1;
+                    break;
+                }
+            }
+            if (matched_kv) continue;
+            /* 3a) vwcn.log "dash: odometer <number>" (space-separated odometer value) */
+            if (diag_starts_ci(line + i, "odometer ") && isdigit((unsigned char)line[i + 9])) {
+                diag_append_str(dst, cap, &di, "odometer [REDACTED]");
+                size_t j = i + 9;
+                while (isdigit((unsigned char)line[j]) || line[j] == '.') j++;
+                i = j;
+                continue;
+            }
+            /* 3a2) session=<token>=6+ / pairing=<token>=6+（保留 session=1 等短整型状态） */
+            if (diag_starts_ci(line + i, "session=") || diag_starts_ci(line + i, "pairing=")) {
+                size_t kl = 8;
+                size_t j = i + kl;
+                if (line[j] == '\'' || line[j] == '"') {
+                    char qch = line[j++];
+                    size_t vs = j;
+                    while (line[j] && line[j] != qch && line[j] != '\n' && line[j] != '\r') j++;
+                    if (j - vs >= 6) {
+                        for (size_t c = 0; c < kl && di + 1 < cap; c++) dst[di++] = line[i + c];
+                        if (di + 1 < cap) dst[di++] = qch;
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        if (line[j] == qch) {
+                            if (di + 1 < cap) dst[di++] = qch;
+                            j++;
+                        }
+                        i = j;
+                        continue;
+                    }
+                } else {
+                    size_t vs = j;
+                    while (line[j] && !isspace((unsigned char)line[j]) &&
+                           line[j] != ',' && line[j] != ';' && line[j] != ')' && line[j] != ']') {
+                        j++;
+                    }
+                    if (j - vs >= 6) {
+                        for (size_t c = 0; c < kl && di + 1 < cap; c++) dst[di++] = line[i + c];
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            /* 3b) mac=<12-hex> / mac='<12-hex>' / mac="<12-hex>" colonless MAC */
+            if (diag_starts_ci(line + i, "mac=")) {
+                size_t j = i + 4;
+                if (diag_is_hex12(line + j)) {
+                    for (size_t c = 0; c < 4 && di + 1 < cap; c++) dst[di++] = line[i + c];
+                    diag_append_str(dst, cap, &di, "[REDACTED]");
+                    i = j + 12;
+                    continue;
+                }
+                if ((line[j] == '\'' || line[j] == '"') && diag_is_hex12(line + j + 1) && line[j + 13] == line[j]) {
+                    char qch = line[j];
+                    for (size_t c = 0; c < 4 && di + 1 < cap; c++) dst[di++] = line[i + c];
+                    if (di + 1 < cap) dst[di++] = qch;
+                    diag_append_str(dst, cap, &di, "[REDACTED]");
+                    if (di + 1 < cap) dst[di++] = qch;
+                    i = j + 14;
+                    continue;
+                }
+            }
+            /* 3c) [MDNS] setup_hash sh=<token> (strictly scoped away from dash.state sh=) */
+            if (is_mdns_line && diag_starts_ci(line + i, "sh=")) {
+                for (size_t c = 0; c < 3 && di + 1 < cap; c++) dst[di++] = line[i + c];
+                diag_append_str(dst, cap, &di, "[REDACTED]");
+                size_t j = i + 3;
+                while (line[j] && !isspace((unsigned char)line[j]) &&
+                       line[j] != ',' && line[j] != ';' && line[j] != ')' && line[j] != ']') {
+                    j++;
+                }
+                i = j;
+                continue;
+            }
+            /* 3d) IPv6 link-local fe80:... (preserve optional %iface) */
+            if (diag_starts_ci(line + i, "fe80:") &&
+                (isxdigit((unsigned char)line[i + 5]) || line[i + 5] == ':')) {
+                diag_append_str(dst, cap, &di, "fe80::[REDACTED]");
+                size_t j = i + 5;
+                while (isxdigit((unsigned char)line[j]) || line[j] == ':') j++;
+                i = j;
+                continue;
+            }
+        }
+        /* 4) *.local / *.local. hostnames & Bonjour DNS-SD names (preserve touareg.local & bare _svc._tcp.local.) */
+        if (diag_is_local_host_char((unsigned char)line[i]) && line[i] != '\'' && line[i] != '_' &&
+            (i == 0 || !diag_is_local_host_char((unsigned char)line[i - 1]) || line[i - 1] == '\'')) {
+            size_t j = i;
+            while (line[j] && diag_is_local_host_char((unsigned char)line[j])) {
+                /* 遇到闭合单引号（后面紧跟分隔符/结尾）时停止，不把外部包裹引号吃进主机名 */
+                if (line[j] == '\'' && (!line[j + 1] || diag_is_word_delim((unsigned char)line[j + 1]))) break;
+                j++;
+            }
+            size_t tlen = j - i;
+            int has_dot_end = (tlen >= 7 && diag_starts_ci(line + j - 7, ".local."));
+            int has_bare_end = (!has_dot_end && tlen >= 6 && diag_starts_ci(line + j - 6, ".local"));
+            int paren_prefix = (line[i] == '.' && di > 0 && dst[di - 1] == ')');
+            if ((has_dot_end || has_bare_end) &&
+                (tlen > (size_t)(has_dot_end ? 7 : 6) || paren_prefix)) {
+                int is_touareg = ((tlen == 13 && diag_starts_ci(line + i, "touareg.local")) ||
+                                  (tlen == 14 && diag_starts_ci(line + i, "touareg.local.")));
+                if (!is_touareg) {
+                    /* Keep DNS-SD service suffix (e.g. ._carplay-ctrl._tcp.local.) for diagnostics */
+                    const char *svc = NULL;
+                    size_t s_start = paren_prefix ? i : (i + 1);
+                    for (size_t s = s_start; s + 1 < j; s++) {
+                        if (line[s] == '.' && line[s + 1] == '_') { svc = line + s; break; }
+                    }
+                    int has_owner_in_tok = (!paren_prefix && (!svc || svc > line + i));
+                    size_t rewound = diag_rewind_bonjour_prefix(dst, di, svc != NULL);
+                    if (has_owner_in_tok || rewound < di) {
+                        di = rewound;
+                        diag_append_str(dst, cap, &di, "[REDACTED]");
+                        if (svc) {
+                            for (const char *q = svc; q < line + j && di + 1 < cap; q++) dst[di++] = *q;
+                        } else {
+                            diag_append_str(dst, cap, &di, has_dot_end ? ".local." : ".local");
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        /* 5) Standalone 36-char RFC4122 UUID */
+        if (isxdigit((unsigned char)line[i]) &&
+            (i == 0 || (!isxdigit((unsigned char)line[i - 1]) && line[i - 1] != '-')) &&
+            diag_is_uuid36(line + i) &&
+            !isxdigit((unsigned char)line[i + 36]) && line[i + 36] != '-') {
+            diag_append_str(dst, cap, &di, "[REDACTED]");
+            i += 36;
+            continue;
+        }
+        /* 6) Standalone 17-char colon or hyphen MAC */
+        if (isxdigit((unsigned char)line[i])) {
+            int colon_mac = (i == 0 || (!isxdigit((unsigned char)line[i - 1]) && line[i - 1] != ':')) &&
+                            diag_is_mac17_sep(line + i, ':') &&
+                            !isxdigit((unsigned char)line[i + 17]) && line[i + 17] != ':';
+            int hyphen_mac = !colon_mac &&
+                             (i == 0 || (!isxdigit((unsigned char)line[i - 1]) && line[i - 1] != '-')) &&
+                             diag_is_mac17_sep(line + i, '-') &&
+                             !isxdigit((unsigned char)line[i + 17]) && line[i + 17] != '-';
+            if (colon_mac || hyphen_mac) {
+                diag_append_str(dst, cap, &di, "[REDACTED]");
+                i += 17;
+                continue;
+            }
+        }
+        /* 7) 11-digit CN phone or 17-char VIN (uppercase or lowercase, excluding I/O/Q) */
         if (isalnum((unsigned char)line[i]) && (i == 0 || !isalnum((unsigned char)line[i - 1]))) {
             size_t j = i;
-            int digits = 0, uppers = 0;
+            int digits = 0, letters = 0, vin_bad = 0;
             while (isalnum((unsigned char)line[j])) {
-                if (isdigit((unsigned char)line[j])) digits++;
-                if (isupper((unsigned char)line[j])) uppers++;
+                unsigned char c = (unsigned char)line[j];
+                if (isdigit(c)) digits++;
+                else if (isalpha(c)) {
+                    letters++;
+                    unsigned char lc = (unsigned char)tolower(c);
+                    if (lc == 'i' || lc == 'o' || lc == 'q') vin_bad = 1;
+                }
                 j++;
             }
             size_t tok_len = j - i;
             int is_cn_phone = (tok_len == 11 && digits == 11 && line[i] == '1' && line[i + 1] >= '3' && line[i + 1] <= '9');
-            int is_vin = (tok_len == 17 && uppers >= 3 && digits >= 4 && (uppers + digits == 17));
+            int is_hex_lit = (tok_len >= 2 && line[i] == '0' && (line[i + 1] == 'x' || line[i + 1] == 'X'));
+            int is_vin = (tok_len == 17 && !vin_bad && !is_hex_lit && letters >= 3 && digits >= 4 && (letters + digits == 17));
             if (is_cn_phone || is_vin) {
-                const char *tag = "[REDACTED]";
-                for (size_t k = 0; tag[k] && di + 1 < cap; k++) dst[di++] = tag[k];
+                diag_append_str(dst, cap, &di, "[REDACTED]");
                 i = j;
                 continue;
             }
         }
         dst[di++] = line[i++];
     }
-    dst[di] = '\0';
+    diag_finalize_line(dst, cap, di, had_nl);
 }
 
 #endif /* TOUAREG_OTA_UTIL_H */

@@ -28,7 +28,7 @@ import subprocess
 import uuid
 
 OBJ_REPL = "\ufffc"
-# 使用车机 mDNS 域名 touareg.local，自动兼容无线 bcm0(10.174.189.1)、bcm1(10.173.189.1) 与有线 CarPlay(169.254.x.y)
+# 使用车机 mDNS 域名 touareg.local，自动兼容无线 bcm0(10.174.189.1) 与有线 CarPlay(169.254.x.y)
 CAR_HOST = "touareg.local"
 
 
@@ -91,49 +91,57 @@ def wrap_workflow(actions, glyph=59446, color=463140863):
     }
 
 
-def build_check_car(host=CAR_HOST, port=6001):
-    """1. 查车况.shortcut（喊 3 字一步直达：固定发 {"q":"车况"}，免二次对话）"""
+def build_direct(command, title, out_name, host=CAR_HOST, port=6001):
+    """一句直达：喊快捷指令的名字即执行固定命令，免二次对话。"""
     u_http = new_uuid()
-    u_speak = new_uuid()
-    u_notify = new_uuid()
-
+    result = action_output(u_http, out_name)
     actions = [
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.downloadurl",
             "WFWorkflowActionParameters": {
                 "UUID": u_http,
-                "CustomOutputName": "车况播报",
+                "CustomOutputName": out_name,
                 "WFURL": f"http://{host}:{port}/voice",
                 "WFHTTPMethod": "POST",
                 "WFHTTPBodyType": "JSON",
                 "WFJSONValues": {
                     "WFSerializationType": "WFDictionaryFieldValue",
-                    "Value": {
-                        "WFDictionaryFieldValueItems": [
-                            dict_field_item("q", token_string(["车况"])),
-                        ]
-                    },
+                    "Value": {"WFDictionaryFieldValueItems": [dict_field_item("q", token_string([command]))]},
                 },
             },
         },
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.speaktext",
-            "WFWorkflowActionParameters": {
-                "UUID": u_speak,
-                "WFText": token_string([action_output(u_http, "车况播报")]),
-            },
+            "WFWorkflowActionParameters": {"UUID": new_uuid(), "WFText": token_string([result])},
         },
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
             "WFWorkflowActionParameters": {
-                "UUID": u_notify,
-                "WFNotificationActionTitle": "途锐查车况",
-                "WFNotificationActionBody": token_string([action_output(u_http, "车况播报")]),
+                "UUID": new_uuid(),
+                "WFNotificationActionTitle": title,
+                "WFNotificationActionBody": token_string([result]),
                 "WFNotificationActionSound": False,
             },
         },
     ]
     return wrap_workflow(actions, glyph=59771, color=4274264319)
+
+
+def build_check_car(host=CAR_HOST, port=6001):
+    """1. 查车况.shortcut（喊 3 字一步直达：固定发 {"q":"车况"}，免二次对话）"""
+    return build_direct("车况", "途锐查车况", "车况播报", host, port)
+
+
+# 一句直达口令：名字就是车主说的话。“家庭”里没有“档”，也不认识“前玻璃除雾”这个别名。
+DIRECT_COMMANDS = {
+    "座椅加热一档": "主驾座椅加热一档",
+    "座椅加热二档": "主驾座椅加热二档",
+    "座椅加热三档": "主驾座椅加热三档",
+    "座椅通风一档": "主驾座椅通风一档",
+    "座椅通风二档": "主驾座椅通风二档",
+    "座椅通风三档": "主驾座椅通风三档",
+    "开前玻璃除雾": "打开前挡除雾",
+}
 
 
 def build_ai_voice_control(host=CAR_HOST, port=6001):
@@ -389,6 +397,8 @@ def main():
     emit_and_sign("查车况.shortcut", build_check_car(), out_dirs)
     emit_and_sign("途锐控车.shortcut", build_ai_voice_control(), out_dirs)
     emit_and_sign("途锐下车查车快照.shortcut", build_parked_snapshot(), out_dirs)
+    for name, command in DIRECT_COMMANDS.items():
+        emit_and_sign(f"{name}.shortcut", build_direct(command, "途锐控车", "执行结果"), out_dirs)
     print(f"OK [signed shortcuts ready]: {out_dir}")
 
 

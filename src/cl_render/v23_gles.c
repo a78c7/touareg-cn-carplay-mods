@@ -2439,10 +2439,16 @@ static void v23_render_classic_c(v23_gl_ctx_t *gc) {
 /* 纯 C 全屏 5 区专业越野仪表渲染器（零 QuickJS，严格复用 v23_op_* 原语与安全区规范） */
 #include "v23_offroad.h"
 
-/* ---- 写出 /tmp/theme_status.json 原地覆写（严禁 /tmp rename；target_fps 由主循环直接传入） ---- */
+/* 皮肤加载有了结果（首帧渲染成功、失败或内容没变）就加一。和 pid 拼成 load_id，
+ * 网页据此分清状态文件里写的是刚传的皮肤，还是上一次留下的。 */
+static unsigned g_v23_theme_loads;
+static v23_status_cache_t g_v23_status_cache;
+
+/* ---- 写出 /tmp/theme_status.json 原地覆写（严禁 /tmp rename；单缓冲整写后 ftruncate + 变更/低频心跳门控） ---- */
 static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_t *gc,
                                   const char *source, int fallback, const char *err_msg,
-                                  int target_fps, int fps, int map_fps) {
+                                  int target_fps, int fps, int map_fps,
+                                  uint64_t now_ms, int force) {
     char id_e[128], name_e[192], err_e[512], sh_e[384], src_e[64];
     int has_user = (cur_sb && cur_sb->entry_count > 0);
     int base_cnt = has_user ? cur_sb->entry_count : 1;
@@ -2477,13 +2483,31 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
 
     const char *mfmt = gc->map_rgb565 ? "rgb565" : "rgbx8888";
 
+    char core_buf[1200];
+    int cn = snprintf(core_buf, sizeof(core_buf),
+        "%u|%d|%d|%d|%d|%d|%d|%u|%u|%u|%d|%s|%s|%s|%s|%s",
+        g_v23_theme_loads,
+        (!is_manual_offr && fallback) ? 1 : 0,
+        idx, total_cnt,
+        gc->cur_bus.sys_night ? 1 : 0,
+        gc->offroad_active ? 1 : 0,
+        gc->media.cover_valid ? 1 : 0,
+        (unsigned)g_shm_overrun_cnt,
+        (unsigned)g_v23_probe.traps,
+        (unsigned)g_v23_probe.shield_events,
+        target_fps,
+        src_e, id_e, name_e, err_e, sh_e);
+    if (cn < 0) cn = 0;
+    else if ((size_t)cn >= sizeof(core_buf)) cn = (int)(sizeof(core_buf) - 1u);
+    uint64_t core_hash = v23_fnv1a64(core_buf, (size_t)cn);
+
     char buf[4096];
     int o = snprintf(buf, sizeof(buf),
         "{\"ok\":%s,\"mode\":\"v23_gles60\",\"engine_ver\":\"%s\",\"target_fps\":%d,\"always_clear\":false,\"nvwsi_fifo\":false,\"gl_finish\":false,\"gl_finish_ms\":0.00,\"map_slots\":%d,\"map_fb_bufs\":%d,\"win_bufs\":%d,"
         "\"map_fmt\":\"%s\",\"map_roi\":\"%dx%d\",\"map_roi_mode\":false,\"map_copy_ms\":%.1f,\"map_up_ms\":%.1f,\"shm_overruns\":%u,"
         "\"glitch_traps\":%u,\"shield_blocked\":%u,\"shield_events\":%u,"
         "\"media_cover\":%d,\"media_dec_ok\":%u,\"media_dec_fail\":%u,"
-        "\"source\":\"%s\",\"theme_id\":\"%s\",\"theme_name\":\"%s\","
+        "\"load_id\":\"%ld-%u\",\"source\":\"%s\",\"theme_id\":\"%s\",\"theme_name\":\"%s\","
         "\"active_idx\":%d,\"theme_count\":%d,\"compile_ms\":%.2f,\"fps\":%d,\"map_fps\":%d,"
         "\"map_zero_copy\":false,\"night\":%s,\"offroad\":%s,\"fallback\":%s,\"error\":%s%s%s,\"shader_error\":%s%s%s,\"themes\":[",
         ((is_manual_offr || !fallback) && (!err_msg || !err_msg[0])) ? "true" : "false",
@@ -2493,7 +2517,7 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         mfmt, gc->map_w, gc->map_h, (double)gc->map_copy_ms, (double)gc->map_up_ms_ema, (unsigned)g_shm_overrun_cnt,
         (unsigned)g_v23_probe.traps, (unsigned)g_v23_probe.shield_blocked, (unsigned)g_v23_probe.shield_events,
         gc->media.cover_valid ? 1 : 0, (unsigned)gc->media.decode_cnt, (unsigned)gc->media.decode_fail_cnt,
-        src_e, id_e, name_e, idx, total_cnt,
+        (long)getpid(), g_v23_theme_loads, src_e, id_e, name_e, idx, total_cnt,
         cur_sb ? cur_sb->last_compile_ms : 0.0, fps, map_fps,
         gc->cur_bus.sys_night ? "true" : "false",
         gc->offroad_active ? "true" : "false",
@@ -2531,10 +2555,9 @@ static void v23_write_status_json(const v23_sandbox_t *cur_sb, const v23_gl_ctx_
         int n = snprintf(buf + o, rem, "]}\n");
         if (n > 0) o += ((size_t)n < rem) ? n : (int)(rem - 1u);
     }
-    int fd = open("/tmp/theme_status.json", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0) {
-        (void)write(fd, buf, (size_t)o);
-        close(fd);
+    if (o > 0) {
+        (void)v23_status_write_if_needed(&g_v23_status_cache, "/tmp/theme_status.json",
+                                         buf, (size_t)o, core_hash, now_ms, 10000ULL, force);
     }
 }
 
@@ -3019,6 +3042,7 @@ static int v23_run_gl_loop(int run_mode) {
     v23_diag("[10] pure-C classic renderer ready (QuickJS lazy on demand)");
 
     int using_user = 0;
+    int pending_theme_load = 0;
     int fallback_active = 0;
     size_t loaded_user_len = 0;
     uint64_t loaded_user_hash = 0;
@@ -3078,9 +3102,10 @@ static int v23_run_gl_loop(int run_mode) {
                        access("/tmp/v23_fps20", F_OK) == 0) ? 20 : 30);
     uint64_t frame_us = (target_fps > 35) ? 16667ULL : ((target_fps < 25) ? 50000ULL : 33333ULL);
 
-    v23_write_status_json(NULL, gc, cur_source, fallback_active, cur_err, target_fps, target_fps, with_carplay_map ? 20 : 0);
-
+    memset(&g_v23_status_cache, 0, sizeof(g_v23_status_cache));
     uint64_t t_start = v23_now_us(), t_prev = t_start;
+    v23_write_status_json(NULL, gc, cur_source, fallback_active, cur_err, target_fps, target_fps, with_carplay_map ? 20 : 0, t_start / 1000ULL, 1);
+
     uint64_t last_hot_ms = 0, last_dash_ms = 0, last_fps_us = t_start, last_stat_ms = 0;
     int fps_frames = 0, fps_map_frames = 0, meas_fps = target_fps, meas_map_fps = with_carplay_map ? 20 : 0;
     uint64_t last_flip_us = 0;
@@ -3140,7 +3165,10 @@ static int v23_run_gl_loop(int run_mode) {
                         if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                         v23_diag("theme reload skipped (unchanged hash=%016llx sz=%llu src=%s)",
                                  (unsigned long long)fhash, (unsigned long long)flen, load_src);
-                        v23_write_status_json(user_sb, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                        if (!pending_theme_load) {
+                            g_v23_theme_loads++;
+                            v23_write_status_json(user_sb, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
+                        }
                         free(fcode);
                         skipped_same_hash = 1;
                     } else {
@@ -3150,6 +3178,7 @@ static int v23_run_gl_loop(int run_mode) {
                             user_sb = NULL;
                         }
                         using_user = 0;
+                        pending_theme_load = 0;
                         loaded_user_len = 0; loaded_user_hash = 0;
                         fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
                         snprintf(cur_source, sizeof(cur_source), "%s", load_src);
@@ -3190,13 +3219,11 @@ static int v23_run_gl_loop(int run_mode) {
                             } else {
                                 const v23_file_sig_t *lsig = (act == V23_WATCH_LOAD_LIVE) ? &live_sig : &saved_sig;
                                 using_user = 1;
+                                pending_theme_load = 1;
                                 loaded_user_len = flen;
                                 loaded_user_hash = fhash;
                                 v23_compile_user_shader(gc, &user_sb->metas[0]);
-                                char bm[200];
-                                snprintf(bm, sizeof(bm), "已热加载 v23 皮肤：%s（共 %d 套）", user_sb->metas[0].name, user_sb->entry_count);
-                                v23_set_banner(gc, bm, 0, 3);
-                                v23_diag("theme loaded ok: %s (%d entries, cpu=%.1fms wall=%.1fms, src=%s mt=%lld sz=%llu ino=%llu)",
+                                v23_diag("theme compiled ok (awaiting frame 1): %s (%d entries, cpu=%.1fms wall=%.1fms, src=%s mt=%lld sz=%llu ino=%llu)",
                                          user_sb->metas[0].name, user_sb->entry_count,
                                          (double)user_sb->guard.last_cpu_us / 1000.0,
                                          (double)user_sb->guard.last_wall_us / 1000.0, load_src,
@@ -3212,6 +3239,7 @@ static int v23_run_gl_loop(int run_mode) {
                         user_sb = NULL;
                     }
                     using_user = 0;
+                    pending_theme_load = 0;
                     v23_media_teardown(gc);
                     loaded_user_len = 0; loaded_user_hash = 0;
                     fallback_active = 0; slow_frames = 0; timeout_streak = 0; cur_err[0] = '\0';
@@ -3228,7 +3256,11 @@ static int v23_run_gl_loop(int run_mode) {
                     if (with_carplay_map && gc->map_ever_flipped) {
                         v23_upload_map_slot(gc, gc->map_active_slot);
                     }
-                    v23_write_status_json(using_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                    /* 编译成功的自定义皮肤延后到首帧 render_frame() 正常通过或熔断后再递增 load_id 落盘 */
+                    if (!pending_theme_load) {
+                        g_v23_theme_loads++;
+                        v23_write_status_json(using_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
+                    }
                 }
             }
         }
@@ -3319,6 +3351,7 @@ static int v23_run_gl_loop(int run_mode) {
                         /* -1 表示暂时切回纯 C 默认经典版，同步释放音乐解码线程与封面纹理 */
                         manual_offroad = 0;
                         gc->offroad_manual = 0;
+                        pending_theme_load = 0;
                         if (has_user) {
                             fallback_active = 1;
                             v23_media_teardown(gc);
@@ -3353,7 +3386,9 @@ static int v23_run_gl_loop(int run_mode) {
                     if (with_carplay_map && gc->map_ever_flipped) {
                         v23_upload_map_slot(gc, gc->map_active_slot);
                     }
-                    v23_write_status_json(has_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                    if (!pending_theme_load) {
+                        v23_write_status_json(has_user ? user_sb : NULL, gc, cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
+                    }
                 }
             }
         }
@@ -3518,13 +3553,17 @@ static int v23_run_gl_loop(int run_mode) {
                     }
                 } else {
                     fallback_active = 1;
+                    if (pending_theme_load) {
+                        pending_theme_load = 0;
+                        g_v23_theme_loads++;
+                    }
                     v23_media_teardown(gc);
                     if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                     snprintf(cur_err, sizeof(cur_err), "%s", user_sb->last_err);
                     char bm[320];
                     snprintf(bm, sizeof(bm), "AI 皮肤运行异常（%.180s）· 已自动回退内置默认皮肤", cur_err);
                     v23_set_banner(gc, bm, 2, 8);
-                    v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, target_fps, meas_fps, meas_map_fps);
+                    v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
                     v23_diag("theme runtime error: %s", cur_err);
                     gl_ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                     gl_Clear(GL_COLOR_BUFFER_BIT);
@@ -3535,6 +3574,17 @@ static int v23_run_gl_loop(int run_mode) {
                 }
             } else {
                 timeout_streak = 0;
+                if (pending_theme_load) {
+                    pending_theme_load = 0;
+                    g_v23_theme_loads++;
+                    int aidx = (user_sb->active_idx >= 0 && user_sb->active_idx < user_sb->entry_count) ? user_sb->active_idx : 0;
+                    char bm[200];
+                    snprintf(bm, sizeof(bm), "已热加载 v23 皮肤：%s（共 %d 套）", user_sb->metas[aidx].name, user_sb->entry_count);
+                    v23_set_banner(gc, bm, 0, 3);
+                    v23_write_status_json(user_sb, gc, cur_source, 0, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
+                    v23_diag("theme frame 1 ok -> published load_id=%ld-%u (%s)",
+                             (long)getpid(), g_v23_theme_loads, user_sb->metas[aidx].name);
+                }
                 if (js_us > 32000ULL) {
                     if (++slow_frames >= 60) {
                         fallback_active = 1;
@@ -3542,7 +3592,7 @@ static int v23_run_gl_loop(int run_mode) {
                         if (boot_sentinel_active) { unlink("/tmp/v23_theme_loading"); boot_sentinel_active = 0; }
                         snprintf(cur_err, sizeof(cur_err), "连续 60 帧 JS 耗时超 32ms，掉帧看门狗已熔断回退默认皮肤");
                         v23_set_banner(gc, cur_err, 2, 8);
-                        v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, target_fps, meas_fps, meas_map_fps);
+                        v23_write_status_json(user_sb, gc, cur_source, 1, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 1);
                         v23_diag("theme watchdog fallback (>32ms x 60)");
                     }
                 } else {
@@ -3599,10 +3649,10 @@ static int v23_run_gl_loop(int run_mode) {
             meas_map_fps = (int)((double)fps_map_frames / sec + 0.5);
             fps_frames = 0; fps_map_frames = 0; last_fps_us = t_now;
         }
-        if (now_ms - last_stat_ms >= 2000ULL) {
+        if (!pending_theme_load && now_ms - last_stat_ms >= 2000ULL) {
             last_stat_ms = now_ms;
             v23_write_status_json(using_user ? user_sb : NULL, gc,
-                                  cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps);
+                                  cur_source, fallback_active, cur_err, target_fps, meas_fps, meas_map_fps, now_ms, 0);
         }
     }
 

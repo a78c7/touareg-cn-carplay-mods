@@ -1443,6 +1443,34 @@ final class VehicleExtController {
         }
     }
 
+    /** 明确恢复空气悬挂标准高度：若处于装卸最低模式一并退出，再关闭举升模式（退出异常高度不受车速拦截）。 */
+    String restoreSuspensionStandard() {
+        if (driveSvc == null) return "空气悬架服务尚未就绪";
+        if (!isAirSuspensionSupported()) return "本车未配备空气悬架";
+        synchronized (writeLock) {
+            boolean wasLoading;
+            synchronized (stateLock) {
+                wasLoading = suspensionLoadingOn;
+            }
+            try {
+                if (wasLoading) {
+                    VoiceLog.log("EXT restoreSuspensionStandard: clear loading mode");
+                    callOn(driveSvc, driveCls, "setSuspensionControlLoadingMode",
+                        new Class[] { Boolean.TYPE }, new Object[] { Boolean.FALSE });
+                    synchronized (stateLock) { suspensionLoadingOn = false; }
+                }
+                VoiceLog.log("EXT restoreSuspensionStandard: clear lift mode");
+                callOn(driveSvc, driveCls, "setSuspensionControlLiftMode",
+                    new Class[] { Boolean.TYPE }, new Object[] { Boolean.FALSE });
+                synchronized (stateLock) { suspensionLiftOn = false; }
+                return "空气悬挂已恢复标准高度";
+            } catch (Throwable t) {
+                VoiceLog.log("EXT restoreSuspensionStandard err: " + t);
+                return "空气悬挂控制失败";
+            }
+        }
+    }
+
     /* ======================== 4. 自动启停 ======================== */
 
     String setStartStopDisabled(boolean disabled) {

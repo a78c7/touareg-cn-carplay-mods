@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -315,17 +316,43 @@ func pubKeyFingerprint(pubLine string) string {
 	return "SHA256:" + strings.TrimRight(base64.StdEncoding.EncodeToString(sum[:]), "=")
 }
 
+func desktopKeyDirCandidates(home, goos string, getenv func(string) string) []string {
+	var cands []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		for _, prev := range cands {
+			if prev == p {
+				return
+			}
+		}
+		cands = append(cands, p)
+	}
+	if goos == "windows" {
+		// Windows 开启 OneDrive 桌面同步时，用户实际看到的桌面在 OneDrive 下，%USERPROFILE%\Desktop 可能是空的。
+		for _, envKey := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} {
+			if od := strings.TrimSpace(getenv(envKey)); od != "" {
+				add(filepath.Join(od, "Desktop"))
+				add(filepath.Join(od, "桌面"))
+			}
+		}
+		add(filepath.Join(home, "OneDrive", "Desktop"))
+		add(filepath.Join(home, "OneDrive", "桌面"))
+		add(filepath.Join(home, "Desktop"))
+	} else {
+		add(filepath.Join(home, "Desktop"))
+	}
+	return cands
+}
+
 func saveKeyToDesktop(privPEM, pubLine string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return ""
 	}
 	base := home
-	for _, cand := range []string{
-		filepath.Join(home, "Desktop"),
-		filepath.Join(home, "OneDrive", "Desktop"),
-		filepath.Join(home, "OneDrive", "桌面"),
-	} {
+	for _, cand := range desktopKeyDirCandidates(home, runtime.GOOS, os.Getenv) {
 		if isDir(cand) {
 			base = cand
 			break
@@ -339,14 +366,34 @@ func saveKeyToDesktop(privPEM, pubLine string) string {
 	pubPath := filepath.Join(outDir, "touareg_ed25519.pub")
 	guidePath := filepath.Join(outDir, "无线连接说明.txt")
 
-	if err := os.WriteFile(privPath, []byte(privPEM), 0o600); err != nil {
-		return ""
+	type stagedFile struct {
+		tmp  string
+		dst  string
+		data []byte
+		perm os.FileMode
 	}
-	if err := os.WriteFile(pubPath, []byte(pubLine), 0o644); err != nil {
-		return ""
+	files := []stagedFile{
+		{tmp: privPath + ".tmp", dst: privPath, data: []byte(privPEM), perm: 0o600},
+		{tmp: pubPath + ".tmp", dst: pubPath, data: []byte(pubLine), perm: 0o644},
+		{tmp: guidePath + ".tmp", dst: guidePath, data: []byte(buildWifiGuide(outDir)), perm: 0o644},
 	}
-	if err := os.WriteFile(guidePath, []byte(buildWifiGuide(outDir)), 0o644); err != nil {
-		return ""
+	cleanup := func() {
+		for _, f := range files {
+			_ = os.Remove(f.tmp)
+		}
+	}
+	// 先全部写入临时文件再逐个替换，避免写到一半失败留下私钥与公钥错配的半成品
+	for _, f := range files {
+		if err := os.WriteFile(f.tmp, f.data, f.perm); err != nil {
+			cleanup()
+			return ""
+		}
+	}
+	for _, f := range files {
+		if err := os.Rename(f.tmp, f.dst); err != nil {
+			cleanup()
+			return ""
+		}
 	}
 	return outDir
 }

@@ -4,13 +4,19 @@
 // java -cp out/test:out/classes:out/stubs vwcn.HudReliabilityTest
 package vwcn;
 
+import de.vw.mib.asl.framework.api.dsiproxy.DSIProxy;
 import de.vw.mib.display.DisplayManagementService;
 import de.vw.mib.display.DisplayManagementResponse;
+import de.vw.mib.genericevents.Target;
 import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import org.dsi.ifc.base.DSIBase;
+import org.dsi.ifc.base.DSIListener;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
 
@@ -121,6 +127,8 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
 
     private static int opens, closes, popups, shows, lastDisplay, assertions;
     private static boolean takeoverInPopup;
+    private static Runnable onShowDisplayablesHook;
+    private static Runnable onSetUpdateRateHook;
     private static final High high = new High();
     private static final Mid mid = new Mid();
     private static final HudReliabilityTest fake = new HudReliabilityTest();
@@ -138,11 +146,22 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
     public ServiceReference getServiceReference(String key) { return this; }
     public Object getService(ServiceReference ref) { return this; }
     public boolean ungetService(ServiceReference ref) { return true; }
-    public void setUpdateRate(int id, int rate, DisplayManagementResponse response) {}
+    public void setUpdateRate(int id, int rate, DisplayManagementResponse response) {
+        Runnable hook = onSetUpdateRateHook;
+        if (hook != null) {
+            onSetUpdateRateHook = null;
+            hook.run();
+        }
+    }
     public void showDisplayables(int id, int[] ids) {
         check(id == 4, "only cluster allowed");
         shows++;
         lastDisplay = ids[0];
+        Runnable hook = onShowDisplayablesHook;
+        if (hook != null) {
+            onShowDisplayablesHook = null;
+            hook.run();
+        }
     }
     private static void check(boolean b, String s) {
         assertions++;
@@ -772,14 +791,139 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
             check(Rebind.hold == null && Rebind.userNative && tmpFlag.exists(),
                 "[33] after pending disarmed yields to user");
 
+            // #56: 冷启 34~37s isOemMapClusterReady() 提前就绪后，46~47s 原厂仍可能推空列表 []
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L,
+                "re-arm for #56 early OEM probe + late []");
+            Rebind.completeIdleOemProbe();
+            check(!Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L,
+                "completeIdleOemProbe disarms probe but keeps empty-list guard");
+            Rebind.handleClusterDisplayables(new int[0]);
+            check(Rebind.idleBootReassertOnce && Rebind.restoreNeeded && !Rebind.userNative
+                && Rebind.hold != null && !tmpFlag.exists(),
+                "late [] at 46~47s after early probe still re-asserts idle");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+            // 同窗口若收到手动 [33]，因为 idleBootPending 已为 false，立刻让权
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative && Rebind.idleBootEmptyGuardUntilMono == 0L,
+                "explicit [33] after early probe still yields immediately");
+
+            // #56: 冷启途中先收到完整 [58,33] 或先行 [33] 补发，再遇晚到 [] 仍不得误退回原车
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm for [58,33] then late []");
+            Rebind.handleClusterDisplayables(new int[] { 58, 33 });
+            check(!Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L,
+                "[58,33] stops probe but keeps empty-list guard");
+            Rebind.handleClusterDisplayables(new int[0]);
+            check(Rebind.idleBootReassertOnce && Rebind.restoreNeeded && !Rebind.userNative && Rebind.hold != null,
+                "late [] after [58,33] still re-asserts idle");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+
+            Rebind.userNative = false;
+            check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm for [33] then late []");
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(!Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L,
+                "first [33] stops probe but keeps empty-list guard");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+            Rebind.handleClusterDisplayables(new int[0]);
+            check(Rebind.idleBootReassertOnce && Rebind.restoreNeeded && !Rebind.userNative && Rebind.hold != null,
+                "late [] after first [33] still re-asserts idle");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+
             Rebind.userNative = false;
             check(Rebind.rebind("vis1;idle58,33") && Rebind.idleBootPending, "re-arm for non-33 OEM page");
             Rebind.handleClusterDisplayables(new int[] { 12 });
-            check(!Rebind.idleBootPending && Rebind.hold == null && Rebind.userNative,
+            check(!Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono == 0L
+                && Rebind.hold == null && Rebind.userNative,
                 "non-[33] OEM page always yields even during cold-boot");
+
+            // #56 真实 clusterd 序列（无 vis1）：idle58,33;rate30;st 在 800ms 睡眠窗内收到 [] 不得清空 hold/置 userNative
+            Rebind.userNative = false;
+            onShowDisplayablesHook = new Runnable() {
+                public void run() {
+                    Rebind.handleClusterDisplayables(new int[0]);
+                }
+            };
+            check(Rebind.rebind("idle58,33;rate30;st"), "real clusterd idle58,33;rate30;st completes");
+            check(Rebind.hold != null && !Rebind.userNative && !tmpFlag.exists()
+                && Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L
+                && Rebind.idleBootReassertOnce && Rebind.restoreNeeded,
+                "[] arriving inside 800ms idle58,33;rate30;st window is guarded");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+
+            // #56 真实 clusterd 序列：800ms 睡眠窗内（rate30 阶段、st 执行前）收到 [33] 仅消费单次补发，
+            // 且后续 st 异常不得重新武装 idleBootPending；再次手动 [33] 立即让权
+            Rebind.userNative = false;
+            onSetUpdateRateHook = new Runnable() {
+                public void run() {
+                    Rebind.handleClusterDisplayables(new int[] { 33 });
+                }
+            };
+            check(Rebind.rebind("idle58,33;rate30;st"), "real clusterd idle58,33;rate30;st with [33] in rate30");
+            check(Rebind.hold != null && !Rebind.userNative && !tmpFlag.exists()
+                && !Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L
+                && Rebind.idleBootReassertOnce && Rebind.restoreNeeded,
+                "[33] inside 800ms window schedules one-shot re-assert and st does not re-arm pending");
+            Rebind.idleBootReassertOnce = false;
+            Rebind.restoreNeeded = false;
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative && tmpFlag.exists()
+                && Rebind.idleBootEmptyGuardUntilMono == 0L,
+                "second [33] after 800ms-window [33] yields immediately");
+
+            // 并发手动切页竞态：isOemMapClusterReady 探测期间用户手动切到 [12]/[33]，
+            // completeIdleOemProbe(h) 与 showClusterDisplayablesIfHeld(h, true) 必须拒绝覆盖
+            Rebind.userNative = false;
+            check(Rebind.rebind("idle58,33") && Rebind.idleBootPending, "arm idle for concurrent probe race");
+            int[] staleHold = Rebind.hold;
+            Rebind.handleClusterDisplayables(new int[] { 12 });
+            check(Rebind.hold == null && Rebind.userNative, "manual [12] clears hold");
+            int showsBefore = shows;
+            check(!Rebind.completeIdleOemProbe(staleHold), "completeIdleOemProbe rejects stale hold after [12]");
+            check(!Rebind.showClusterDisplayablesIfHeld(staleHold, true),
+                "showClusterDisplayablesIfHeld never clobbers manual [12]");
+            check(shows == showsBefore, "zero showDisplayables calls after manual [12]");
+
+            // 并发手动切 [33]（已确认 [58,33] 后）同样不得被旧引用覆写
+            Rebind.userNative = false;
+            check(Rebind.rebind("idle58,33") && Rebind.idleBootEmptyGuardUntilMono > 0L, "arm idle for [33] race");
+            int[] staleHold33 = Rebind.hold;
+            Rebind.handleClusterDisplayables(new int[] { 58, 33 });
+            Rebind.handleClusterDisplayables(new int[] { 33 });
+            check(Rebind.hold == null && Rebind.userNative && Rebind.idleBootEmptyGuardUntilMono == 0L,
+                "manual [33] clears hold and empty guard");
+            showsBefore = shows;
+            check(!Rebind.showClusterDisplayablesIfHeld(staleHold33, true),
+                "showClusterDisplayablesIfHeld never clobbers manual [33]");
+            check(shows == showsBefore, "zero showDisplayables calls after manual [33]");
+
+            // 无并发切页时，completeIdleOemProbe(h) + showClusterDisplayablesIfHeld(h, true) 正常补发并保留 60s 守卫
+            Rebind.userNative = false;
+            check(Rebind.rebind("idle58,33") && Rebind.idleBootPending, "arm idle for clean probe completion");
+            int[] liveIdleHold = Rebind.hold;
+            showsBefore = shows;
+            check(Rebind.completeIdleOemProbe(liveIdleHold), "completeIdleOemProbe succeeds when hold still active");
+            check(!Rebind.idleBootPending && Rebind.idleBootEmptyGuardUntilMono > 0L,
+                "probe completion clears pending and keeps 60s empty guard");
+            check(Rebind.showClusterDisplayablesIfHeld(liveIdleHold, true) && shows == showsBefore + 1,
+                "showClusterDisplayablesIfHeld re-asserts active idle hold");
+
+            // hold58,33（启动 CarPlay）与 overlay58,33 必须立即清零 idleBootEmptyGuardUntilMono
+            check(Rebind.rebind("hold58,33") && !Rebind.idleMode && Rebind.idleBootEmptyGuardUntilMono == 0L,
+                "hold58,33 clears idleBootEmptyGuardUntilMono");
+            check(Rebind.rebind("idle58,33") && Rebind.idleBootEmptyGuardUntilMono > 0L, "re-arm idle before overlay");
+            check(Rebind.rebind("overlay58,33") && !Rebind.idleMode && Rebind.idleBootEmptyGuardUntilMono == 0L,
+                "overlay58,33 clears idleBootEmptyGuardUntilMono");
 
             Rebind.rebind("unhold");
         } finally {
+            onShowDisplayablesHook = null;
+            onSetUpdateRateHook = null;
             Rebind.nativeFlagFile = prevFlag;
             tmpFlag.delete();
         }
@@ -812,6 +956,740 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         oemF.setBoolean(null, false);
         Rebind.userNative = Rebind.toggleRequested = false;
         Rebind.streamHold = null;
+    }
+
+    // ==================== AudioBapBridge 模拟桩与单测 ====================
+
+    public interface MockDpObserver {
+        void datapoolValueChanged(int propId);
+    }
+
+    public static final class MockAslDatapool {
+        int comp1470 = 6;
+        int conn2910062 = 2;
+        final List<Integer> registeredProps = new ArrayList<Integer>();
+        MockDpObserver lastObserver;
+
+        public int getInteger(int propId, int defVal) {
+            if (propId == 1470) return comp1470;
+            if (propId == 2910062) return conn2910062;
+            return defVal;
+        }
+
+        public void registerObserver(int propId, MockDpObserver obs) {
+            registeredProps.add(Integer.valueOf(propId));
+            lastObserver = obs;
+        }
+
+        public void unregisterObserver(int propId, MockDpObserver obs) {
+            registeredProps.remove(Integer.valueOf(propId));
+        }
+
+        void setAndNotify(int comp, int conn) {
+            comp1470 = comp;
+            conn2910062 = conn;
+            if (lastObserver != null) {
+                lastObserver.datapoolValueChanged(1470);
+            }
+        }
+    }
+
+    public static final class MockBapString {
+        String content = "";
+        boolean empty = true;
+
+        public MockBapString setContent(String s) {
+            content = (s == null) ? "" : s;
+            empty = content.length() == 0;
+            return this;
+        }
+
+        public void setEmptyString() {
+            content = "";
+            empty = true;
+        }
+
+        public boolean equalTo(MockBapString o) {
+            return o != null && empty == o.empty && content.equals(o.content);
+        }
+    }
+
+    public static final class MockCurrentStationInfoStatus {
+        public final MockBapString primaryInformation = new MockBapString();
+        public int pi_Type;
+        public final MockBapString secondaryInformation = new MockBapString();
+        public int si_Type;
+        public final MockBapString tertiaryInformation = new MockBapString();
+        public int ti_Type;
+        public final MockBapString quaternaryInformation = new MockBapString();
+        public int qi_Type;
+
+        MockCurrentStationInfoStatus copy() {
+            MockCurrentStationInfoStatus c = new MockCurrentStationInfoStatus();
+            c.primaryInformation.setContent(primaryInformation.content);
+            c.primaryInformation.empty = primaryInformation.empty;
+            c.pi_Type = pi_Type;
+            c.secondaryInformation.setContent(secondaryInformation.content);
+            c.secondaryInformation.empty = secondaryInformation.empty;
+            c.si_Type = si_Type;
+            c.tertiaryInformation.setContent(tertiaryInformation.content);
+            c.tertiaryInformation.empty = tertiaryInformation.empty;
+            c.ti_Type = ti_Type;
+            c.quaternaryInformation.setContent(quaternaryInformation.content);
+            c.quaternaryInformation.empty = quaternaryInformation.empty;
+            c.qi_Type = qi_Type;
+            return c;
+        }
+
+        boolean equalTo(MockCurrentStationInfoStatus o) {
+            return o != null
+                && primaryInformation.equalTo(o.primaryInformation) && pi_Type == o.pi_Type
+                && secondaryInformation.equalTo(o.secondaryInformation) && si_Type == o.si_Type
+                && tertiaryInformation.equalTo(o.tertiaryInformation) && ti_Type == o.ti_Type
+                && quaternaryInformation.equalTo(o.quaternaryInformation) && qi_Type == o.qi_Type;
+        }
+    }
+
+    public static final class MockPlayPositionStatus {
+        public int timePosition = 65535;
+        public int totalPlayTime = 65535;
+    }
+
+    public static final class MockStationHandleStatus {
+        public int fsgHandle = -1;
+    }
+
+    public static final class MockActiveSourceStatus {
+        public int sourceType = 37;
+    }
+
+    public interface MockPropertyListener {
+        boolean statusProperty(Object entity, Object prop);
+    }
+
+    public interface MockStageContext {
+        MockPropertyListener getPropertyListener(Object ctrl);
+    }
+
+    // 精确复现原厂 Function.context 为父类 protected 字段、子类 CurrentStationInfoChinaJp 继承的层次结构
+    public static class MockStageBase {
+        protected MockStageContext context;
+        public void setDelegate(MockStageContext ctx) {
+            this.context = ctx;
+        }
+    }
+
+    public static final class MockStage extends MockStageBase {
+        final int fctId;
+        MockStage(int fctId, MockStageContext initCtx) {
+            this.fctId = fctId;
+            this.context = initCtx;
+        }
+        boolean emitStatus(Object entity) {
+            MockPropertyListener pl = context.getPropertyListener(this);
+            return pl.statusProperty(entity, null);
+        }
+    }
+
+    public static final class MockBapDataPool implements MockStageContext {
+        final MockStage s16 = new MockStage(16, this);
+        final MockStage s21 = new MockStage(21, this);
+        final MockStage s22 = new MockStage(22, this);
+        final MockStage s52 = new MockStage(52, this);
+
+        MockCurrentStationInfoStatus lastCsi;
+        int csiTotalCalls;
+        int csiUniqueFrames;
+        MockPlayPositionStatus lastPp;
+        MockStationHandleStatus lastHandle;
+        MockActiveSourceStatus lastSource;
+
+        public MockStage getStage(int fctId) {
+            if (fctId == 16) return s16;
+            if (fctId == 21) return s21;
+            if (fctId == 22) return s22;
+            if (fctId == 52) return s52;
+            return null;
+        }
+
+        // 每次调用返回全新 PropertyListener（复现原厂 AbstractBAPDataPool 陷阱 #2）
+        public MockPropertyListener getPropertyListener(Object ctrl) {
+            return new MockPropertyListener() {
+                public boolean statusProperty(Object entity, Object prop) {
+                    if (entity instanceof MockCurrentStationInfoStatus) {
+                        MockCurrentStationInfoStatus st = (MockCurrentStationInfoStatus) entity;
+                        csiTotalCalls++;
+                        if (lastCsi == null || !st.equalTo(lastCsi)) {
+                            csiUniqueFrames++;
+                            lastCsi = st.copy();
+                        }
+                        return true;
+                    }
+                    if (entity instanceof MockPlayPositionStatus) {
+                        lastPp = (MockPlayPositionStatus) entity;
+                        return true;
+                    }
+                    if (entity instanceof MockStationHandleStatus) {
+                        lastHandle = (MockStationHandleStatus) entity;
+                        return true;
+                    }
+                    if (entity instanceof MockActiveSourceStatus) {
+                        lastSource = (MockActiveSourceStatus) entity;
+                        return true;
+                    }
+                    return false;
+                }
+            };
+        }
+    }
+
+    public static final class MockAudioSdLcu {
+        final MockBapDataPool dp = new MockBapDataPool();
+        public MockBapDataPool getContextDataPool() { return dp; }
+    }
+
+    public static final class MockBapDispatcher {
+        final MockAudioSdLcu lcu = new MockAudioSdLcu();
+        final List<Integer> refreshedFctIds = new ArrayList<Integer>();
+
+        public MockAudioSdLcu getLogicalControlUnit(int lsgId) {
+            return (lsgId == 49) ? lcu : null;
+        }
+
+        public void processDatapoolChangeWithThreadChange(int lsgId, int fctId, int updateId) {
+            check(lsgId == 49 && updateId == -1, "refresh must target LSG 49 with updateId=-1");
+            refreshedFctIds.add(Integer.valueOf(fctId));
+        }
+    }
+
+    public static final class MockResourceLocator {
+        public int id = -1;
+        public String url;
+        public MockResourceLocator(String url) {
+            if (url == null) throw new IllegalArgumentException("null url");
+            this.url = url;
+        }
+    }
+
+    public interface MockKombiPicService extends DSIBase {
+        void responseCoverArt(long id, int addrType, int srcType, int coverArtType, MockResourceLocator rl);
+    }
+
+    public interface MockKombiPicListener extends DSIListener {
+        void indicationCoverArt(long id, int addrType, int srcType);
+    }
+
+    public interface MockDsiInterceptor {
+        boolean before(String serviceName, int instanceId, int methodIndex, Object[] args);
+        void after(String serviceName, int instanceId, int methodIndex, Object[] args);
+    }
+
+    public static final class CoverCallRecord {
+        final long id;
+        final int addrType;
+        final int srcType;
+        final int coverArtType;
+        final String url;
+        CoverCallRecord(long id, int addrType, int srcType, int coverArtType, String url) {
+            this.id = id;
+            this.addrType = addrType;
+            this.srcType = srcType;
+            this.coverArtType = coverArtType;
+            this.url = url;
+        }
+    }
+
+    public static final class MockDsiProxy implements DSIProxy, MockKombiPicService {
+        final List<CoverCallRecord> calls = new ArrayList<CoverCallRecord>();
+        MockKombiPicListener registeredLsn;
+        MockDsiInterceptor registeredInter;
+        boolean throwOnCoverNormal;
+
+        public DSIBase getService(Target target, Class serviceClass) {
+            return (serviceClass == MockKombiPicService.class) ? this : null;
+        }
+
+        public void addResponseListener(Target t, Class lsnCls, DSIListener lsn) {
+            if (lsnCls == MockKombiPicListener.class) registeredLsn = (MockKombiPicListener) lsn;
+        }
+
+        public void removeResponseListener(Target t, Class lsnCls, DSIListener lsn) {
+            if (registeredLsn == lsn) registeredLsn = null;
+        }
+
+        public void addServiceInterceptor(Class svcCls, MockDsiInterceptor inter) {
+            if (svcCls == MockKombiPicService.class) registeredInter = inter;
+        }
+
+        public void removeServiceInterceptor(Class svcCls, MockDsiInterceptor inter) {
+            if (registeredInter == inter) registeredInter = null;
+        }
+
+        public void responseCoverArt(long id, int addrType, int srcType, int coverArtType, MockResourceLocator rl) {
+            Object[] args = new Object[] {
+                Long.valueOf(id), Integer.valueOf(addrType), Integer.valueOf(srcType),
+                Integer.valueOf(coverArtType), rl
+            };
+            if (registeredInter != null) {
+                boolean proceed = registeredInter.before(
+                    "org.dsi.ifc.kombipictureserver.DSIKombiPictureServer", 0, 0, args);
+                if (!proceed) return;
+            }
+            if (throwOnCoverNormal && ((Integer) args[3]).intValue() == 1) {
+                throw new RuntimeException("simulated kombi fault");
+            }
+            MockResourceLocator finRl = (MockResourceLocator) args[4];
+            calls.add(new CoverCallRecord(
+                ((Long) args[0]).longValue(),
+                ((Integer) args[1]).intValue(),
+                ((Integer) args[2]).intValue(),
+                ((Integer) args[3]).intValue(),
+                finRl != null ? finRl.url : null
+            ));
+            if (registeredInter != null) {
+                registeredInter.after(
+                    "org.dsi.ifc.kombipictureserver.DSIKombiPictureServer", 0, 0, args);
+            }
+        }
+    }
+
+    public static final class MockAccess {
+        final boolean val1174;
+        MockAccess(boolean v) { val1174 = v; }
+        public boolean getBoolean(int id) { return id == 1174 && val1174; }
+    }
+
+    public static final class MockTrackData {
+        public String title;
+        public String artist;
+        public String album;
+        public long duration;
+        MockTrackData(String t, String ar, String al, long d) {
+            title = t; artist = ar; album = al; duration = d;
+        }
+    }
+
+    public static final class MockCoverUrl {
+        public String url;
+        MockCoverUrl(String u) { url = u; }
+    }
+
+    public interface FakeAdaptCb {
+        void onSuccess(Object access);
+    }
+
+    private static MockCurrentStationInfoStatus makeOemCsi(String pi) {
+        MockCurrentStationInfoStatus st = new MockCurrentStationInfoStatus();
+        st.primaryInformation.setContent(pi);
+        st.pi_Type = 72;
+        st.secondaryInformation.setEmptyString();
+        st.si_Type = 0;
+        st.tertiaryInformation.setEmptyString();
+        st.ti_Type = 5;
+        st.quaternaryInformation.setEmptyString();
+        st.qi_Type = 5;
+        return st;
+    }
+
+    private static void audioBapBridgeTests() throws Throwable {
+        File origOffFile = AudioBapBridge.audioBapOffFile;
+        File origPersistOffFile = AudioBapBridge.audioBapPersistOffFile;
+        File origModeFile = AudioBapBridge.coverArtModeFile;
+        File tmpDir = new File(System.getProperty("java.io.tmpdir"), "vwcn_audiobap_test_" + System.nanoTime());
+        tmpDir.mkdirs();
+        File offFile = new File(tmpDir, "audio_bap_off");
+        File persistOffFile = new File(tmpDir, "persist_audio_bap_off");
+        File modeFile = new File(tmpDir, "coverart_mode");
+        File validJpg = new File(tmpDir, "cover_0.jpg");
+        File validPng = new File(tmpDir, "cover_1.PNG");
+        File badExtFile = new File(tmpDir, "cover_bad.webp");
+        File emptyJpg = new File(tmpDir, "cover_empty.jpg");
+        writeText(validJpg, "FAKEJPEGDATA12345");
+        writeText(validPng, "FAKEPNGDATA67890");
+        writeText(badExtFile, "FAKEWEBPDATA");
+        writeText(emptyJpg, "");
+
+        try {
+            // (a) cleanBapText(): 控制字符清洗、<=73 截断与高代理项保护
+            check("".equals(AudioBapBridge.cleanBapText(null, 73)), "cleanBapText null -> empty");
+            check("".equals(AudioBapBridge.cleanBapText("   \r\n\t ", 73)), "cleanBapText whitespace -> empty");
+            check("Hello   World".equals(AudioBapBridge.cleanBapText("\u0001\u0007Hello\r\n\tWorld\u007F", 73)),
+                "cleanBapText strips ctrl chars and maps cr/lf/tab to space");
+            StringBuffer longSb = new StringBuffer();
+            for (int i = 0; i < 85; i++) longSb.append('A');
+            check(AudioBapBridge.cleanBapText(longSb.toString(), 73).length() == 73,
+                "cleanBapText truncates to <= 73 chars");
+            StringBuffer emojiBoundary = new StringBuffer();
+            for (int i = 0; i < 72; i++) emojiBoundary.append('B');
+            emojiBoundary.append('\uD83C').append('\uDFB5'); // musical note surrogate pair
+            String cleanedEmoji = AudioBapBridge.cleanBapText(emojiBoundary.toString(), 73);
+            check(cleanedEmoji.length() == 72, "cleanBapText never splits high surrogate at index 72");
+
+            // 搭建完整模拟环境
+            MediaBridge.clearSource("carplay");
+            AudioBapBridge.resetForTest();
+            AudioBapBridge.audioBapOffFile = offFile;
+            AudioBapBridge.audioBapPersistOffFile = persistOffFile;
+            AudioBapBridge.coverArtModeFile = modeFile;
+            MockAslDatapool dp = new MockAslDatapool();
+            MockBapDispatcher disp = new MockBapDispatcher();
+            MockDsiProxy dsi = new MockDsiProxy();
+            AudioBapBridge.setTestEnvironment(
+                dp, disp, dsi,
+                MockKombiPicService.class, MockKombiPicListener.class,
+                MockDsiInterceptor.class, MockResourceLocator.class,
+                new String[] { "responseCoverArt", "responseStationArt" },
+                true
+            );
+            AudioBapBridge.setTestAdapt1174(AudioBapBridge.ADAPT_TRUE);
+            AudioBapBridge.forcePollPeriodicForTest();
+
+            check(dp.registeredProps.contains(Integer.valueOf(1470))
+                && dp.registeredProps.contains(Integer.valueOf(2910062)),
+                "ASLDatapoolObserver registered on 1470 and 2910062");
+            check(disp.lcu.dp.s21.context != disp.lcu.dp, "stage 21 delegate wrapped");
+            check(disp.lcu.dp.s52.context != disp.lcu.dp, "stage 52 delegate wrapped");
+            check(disp.lcu.dp.s22.context != disp.lcu.dp, "stage 22 delegate wrapped in c1");
+            check(disp.lcu.dp.s16.context == disp.lcu.dp, "stage 16 untouched in c1");
+            check(dsi.registeredLsn != null && dsi.registeredInter != null, "DSI listener & interceptor registered");
+
+            // (b) Stage 21 拦截、防 200ms 反刷打架、非 CarPlay/空标题透传、热关闭与阿语重挂
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Bohemian Rhapsody", "Queen", "A Night at the Opera", 354000L), Integer.valueOf(1)
+            });
+            AudioBapBridge.poll();
+            check(disp.refreshedFctIds.contains(Integer.valueOf(21)), "track change triggers stage 21 refresh");
+
+            // 模拟原厂 200ms 定时器连续 5 次下发 "Apple CarPlay"：必须每次在 origPL 之前原地改写且去重为 1 帧（零打架）
+            disp.lcu.dp.csiTotalCalls = 0;
+            disp.lcu.dp.csiUniqueFrames = 0;
+            disp.lcu.dp.lastCsi = null;
+            for (int r = 0; r < 5; r++) {
+                disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            }
+            check(disp.lcu.dp.csiTotalCalls == 5 && disp.lcu.dp.csiUniqueFrames == 1,
+                "5x 200ms OEM refreshes deduplicate to 1 unique CarPlay frame (zero fight-back)");
+            check("Bohemian Rhapsody".equals(disp.lcu.dp.lastCsi.primaryInformation.content)
+                && disp.lcu.dp.lastCsi.pi_Type == 72, "s21 primary=title, pi_Type=72");
+            check("Queen".equals(disp.lcu.dp.lastCsi.secondaryInformation.content)
+                && disp.lcu.dp.lastCsi.si_Type == 73, "s21 secondary=artist, si_Type=73");
+            check("A Night at the Opera".equals(disp.lcu.dp.lastCsi.tertiaryInformation.content)
+                && disp.lcu.dp.lastCsi.ti_Type == 74, "s21 tertiary=album, ti_Type=74");
+            check(disp.lcu.dp.lastCsi.quaternaryInformation.empty
+                && disp.lcu.dp.lastCsi.qi_Type == 5, "s21 quaternary empty, qi_Type=5");
+
+            // 缺省歌手与专辑时 si_Type=0 / ti_Type=5 且清空串
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Solo Track", "", "", 120000L), Integer.valueOf(1)
+            });
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Solo Track".equals(disp.lcu.dp.lastCsi.primaryInformation.content)
+                && disp.lcu.dp.lastCsi.secondaryInformation.empty && disp.lcu.dp.lastCsi.si_Type == 0
+                && disp.lcu.dp.lastCsi.tertiaryInformation.empty && disp.lcu.dp.lastCsi.ti_Type == 5,
+                "empty artist/album sets empty string and si=0/ti=5");
+
+            // 非 CarPlay 音源（FM=1、BT/SD=2、Android Auto 2910062=3）100% 透传
+            dp.comp1470 = 1;
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("FM 98.5"));
+            check("FM 98.5".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "FM 1470=1 passthrough");
+            dp.comp1470 = 2;
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("BT Track"));
+            check("BT Track".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "BT/SD 1470=2 passthrough");
+            dp.comp1470 = 6; dp.conn2910062 = 3;
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Android Auto"));
+            check("Android Auto".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "AA 2910062=3 passthrough");
+            dp.conn2910062 = 2;
+
+            // CarPlay 歌名为空时 100% 透传原厂 "Apple CarPlay"
+            MediaBridge.clearSource("carplay");
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Apple CarPlay".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "empty title passthrough");
+
+            // 恢复曲目并测试 /tmp/vwcn_audio_bap_off 热关闭与恢复
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Live Song", "Singer", "LP", 210000L), Integer.valueOf(1)
+            });
+            writeText(offFile, "1\n");
+            AudioBapBridge.forcePollPeriodicForTest();
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Apple CarPlay".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "audio_bap_off passthrough");
+            offFile.delete();
+            AudioBapBridge.forcePollPeriodicForTest();
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Live Song".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "audio_bap re-enabled");
+
+            // 模拟阿语切换 resetBindingFactory() 重置 stage21.context 后自动重挂
+            disp.lcu.dp.s21.setDelegate(disp.lcu.dp);
+            check(disp.lcu.dp.s21.context == disp.lcu.dp, "simulated Arabic reset cleared proxyCtx");
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(disp.lcu.dp.s21.context != disp.lcu.dp, "poll re-attached stage 21 after Arabic reset");
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Live Song".equals(disp.lcu.dp.lastCsi.primaryInformation.content), "re-attached stage 21 rewrites");
+
+            // (c) Stage 52 PlayPosition 钳位与透传
+            MediaBridge.onCallback("carplay", "updatePlayposition", new Object[] { Long.valueOf(45000L), Integer.valueOf(1) });
+            MockPlayPositionStatus pp = new MockPlayPositionStatus();
+            disp.lcu.dp.s52.emitStatus(pp);
+            check(disp.lcu.dp.lastPp.timePosition == 45 && disp.lcu.dp.lastPp.totalPlayTime == 210,
+                "s52 normal 45s/210s");
+
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Long Track", "A", "B", 99999000L), Integer.valueOf(1)
+            });
+            MediaBridge.onCallback("carplay", "updatePlayposition", new Object[] { Long.valueOf(99999000L), Integer.valueOf(1) });
+            pp = new MockPlayPositionStatus();
+            disp.lcu.dp.s52.emitStatus(pp);
+            check(disp.lcu.dp.lastPp.timePosition == 65534 && disp.lcu.dp.lastPp.totalPlayTime == 65534,
+                "s52 clamps overflow to 65534");
+
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Short", "A", "B", 500L), Integer.valueOf(1)
+            });
+            MediaBridge.onCallback("carplay", "updatePlayposition", new Object[] { Long.valueOf(0L), Integer.valueOf(1) });
+            pp = new MockPlayPositionStatus();
+            disp.lcu.dp.s52.emitStatus(pp);
+            check(disp.lcu.dp.lastPp.timePosition == 0 && disp.lcu.dp.lastPp.totalPlayTime == 1,
+                "s52 clamps sub-second dur to 1s");
+
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Stream", "A", "B", 0L), Integer.valueOf(1)
+            });
+            pp = new MockPlayPositionStatus();
+            disp.lcu.dp.s52.emitStatus(pp);
+            check(disp.lcu.dp.lastPp.timePosition == 65535 && disp.lcu.dp.lastPp.totalPlayTime == 65535,
+                "s52 durMs<=0 passes through 65535 untouched");
+
+            // (d) Layer C: 1174=false 休眠、c1 / c2:19 / off / force_c1、文件校验、拦截器覆写、切源清图与 shutdown 还原
+            // 先测试真实 AdaptionRespHandler.onSuccess(false) -> Layer C 休眠
+            InvocationHandler adaptHandler = new AudioBapBridge.AdaptionRespHandler();
+            Method mOnSucc = FakeAdaptCb.class.getMethod("onSuccess", Object.class);
+            adaptHandler.invoke(null, mOnSucc, new Object[] { new MockAccess(false) });
+            MediaBridge.onCallback("carplay", "updateCoverArtUrl", new Object[] {
+                new MockCoverUrl("file://" + validJpg.getAbsolutePath()), Integer.valueOf(1)
+            });
+            dsi.calls.clear();
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(AudioBapBridge.getActiveCoverPathForTest() == null && dsi.calls.isEmpty(),
+                "adapt 1174=false keeps Layer C dormant");
+            check(disp.lcu.dp.s22.context == disp.lcu.dp && disp.lcu.dp.s16.context == disp.lcu.dp,
+                "adapt 1174=false leaves stage 16 & 22 unhooked");
+
+            // force_c1 覆盖 1174=false 休眠
+            writeText(modeFile, "force_c1\n");
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(validJpg.getAbsolutePath().equals(AudioBapBridge.getActiveCoverPathForTest()),
+                "force_c1 overrides adapt 1174=false");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).srcType == 37 && dsi.calls.get(0).coverArtType == 1,
+                "force_c1 pushes responseCoverArt(src=37, NORMAL=1)");
+
+            // 切回正常 1174=true + 默认 c1 模式
+            modeFile.delete();
+            adaptHandler.invoke(null, mOnSucc, new Object[] { new MockAccess(true) });
+            AudioBapBridge.forcePollPeriodicForTest();
+            int h1 = AudioBapBridge.getActiveCoverHandleForTest();
+            check(h1 >= 1 && h1 <= 65534, "c1 assigns valid rotating coverHandle");
+            check(disp.lcu.dp.s16.context == disp.lcu.dp, "c1 never touches stage 16");
+            MockStationHandleStatus sh = new MockStationHandleStatus();
+            disp.lcu.dp.s22.emitStatus(sh);
+            check(disp.lcu.dp.lastHandle.fsgHandle == h1, "c1 stage 22 provides coverHandle");
+
+            // 非法扩展名 (.webp) 与 0 字节文件被拒并清图
+            dsi.calls.clear();
+            MediaBridge.onCallback("carplay", "updateCoverArtUrl", new Object[] {
+                new MockCoverUrl(badExtFile.getAbsolutePath()), Integer.valueOf(1)
+            });
+            AudioBapBridge.poll();
+            check(AudioBapBridge.getActiveCoverPathForTest() == null, "bad ext .webp rejected");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).coverArtType == 0 && dsi.calls.get(0).url == null,
+                "rejecting cover sends NOPICTURE clear");
+
+            MediaBridge.onCallback("carplay", "updateCoverArtUrl", new Object[] {
+                new MockCoverUrl(emptyJpg.getAbsolutePath()), Integer.valueOf(1)
+            });
+            AudioBapBridge.poll();
+            check(AudioBapBridge.getActiveCoverPathForTest() == null, "0-byte jpg rejected");
+
+            // 重新推有效 PNG 并验证 DSIProxyInterceptor 原地覆写原厂 NOPICTURE / DEFAULT
+            dsi.calls.clear();
+            MediaBridge.onCallback("carplay", "updateCoverArtUrl", new Object[] {
+                new MockCoverUrl(validPng.getAbsolutePath()), Integer.valueOf(1)
+            });
+            AudioBapBridge.poll();
+            int hPng = AudioBapBridge.getActiveCoverHandleForTest();
+            check(hPng != h1 && hPng >= 1, "new cover rotates coverHandle");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).id == (long) hPng && dsi.calls.get(0).srcType == 37
+                && dsi.calls.get(0).coverArtType == 1 && validPng.getAbsolutePath().equals(dsi.calls.get(0).url),
+                "c1 pushes valid PNG cover");
+
+            // 模拟原厂 CoverArt 反刷 NOPICTURE 与 DEFAULT -> 拦截器原地覆写为 CarPlay 封面
+            dsi.calls.clear();
+            dsi.responseCoverArt(-1L, 0, 0, 0, null);
+            dsi.responseCoverArt((long) hPng, 0, 255, 2, null);
+            check(dsi.calls.size() == 2, "both OEM calls proceed in-place");
+            for (int i = 0; i < 2; i++) {
+                CoverCallRecord rec = dsi.calls.get(i);
+                check(rec.id == (long) hPng && rec.addrType == 0 && rec.srcType == 37
+                    && rec.coverArtType == 1 && validPng.getAbsolutePath().equals(rec.url),
+                    "DSIProxyInterceptor overrides OEM NOPICTURE/DEFAULT #" + i);
+            }
+
+            // 非 responseCoverArt 方法 (methodIndex=1 -> responseStationArt) 绝不被篡改
+            Object[] stationArtArgs = new Object[] {
+                Long.valueOf(99L), Integer.valueOf(0), Integer.valueOf(1), Integer.valueOf(0), null
+            };
+            dsi.registeredInter.before("org.dsi.ifc.kombipictureserver.DSIKombiPictureServer", 0, 1, stationArtArgs);
+            check(((Integer) stationArtArgs[3]).intValue() == 0 && stationArtArgs[4] == null,
+                "interceptor never mutates responseStationArt");
+
+            // 切到 c2:19 (USB) 模式：stage 16 映射 sourceType=19，且推送 srcType=19
+            dsi.calls.clear();
+            writeText(modeFile, "c2:19\n");
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(disp.lcu.dp.s16.context != disp.lcu.dp, "c2 wraps stage 16");
+            MockActiveSourceStatus as = new MockActiveSourceStatus();
+            disp.lcu.dp.s16.emitStatus(as);
+            check(disp.lcu.dp.lastSource.sourceType == 19, "c2:19 maps ActiveSource.sourceType=19");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).srcType == 19 && dsi.calls.get(0).coverArtType == 1,
+                "c2:19 pushes cover with srcType=19");
+
+            // 切源 1470: 6 -> 2 (BT/SD)：立即发 NOPICTURE(0, null)，且原厂 BT responseCoverArt 100% 透传
+            dsi.calls.clear();
+            dp.setAndNotify(2, 2);
+            AudioBapBridge.poll();
+            check(AudioBapBridge.getActiveCoverPathForTest() == null, "source switch clears activeCoverPath");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).id == -1L && dsi.calls.get(0).coverArtType == 0
+                && dsi.calls.get(0).url == null, "source switch sends NOPICTURE clear");
+            as = new MockActiveSourceStatus(); as.sourceType = 22;
+            disp.lcu.dp.s16.emitStatus(as);
+            check(disp.lcu.dp.lastSource.sourceType == 22, "stage 16 passthrough on BT source");
+            dsi.calls.clear();
+            dsi.responseCoverArt(77L, 0, 22, 0, null);
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).coverArtType == 0 && dsi.calls.get(0).url == null,
+                "interceptor passes through OEM NOPICTURE untouched on BT source");
+
+            // 切回 CarPlay (1470=6)，再热切 mode=off -> 清图并还原 stage 16 & 22
+            dp.setAndNotify(6, 2);
+            AudioBapBridge.poll();
+            check(validPng.getAbsolutePath().equals(AudioBapBridge.getActiveCoverPathForTest()),
+                "returning to CarPlay restores cover");
+            dsi.calls.clear();
+            writeText(modeFile, "off\n");
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(AudioBapBridge.getActiveCoverPathForTest() == null, "mode=off clears cover");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).coverArtType == 0 && dsi.calls.get(0).url == null,
+                "mode=off sends NOPICTURE clear");
+            check(disp.lcu.dp.s16.context == disp.lcu.dp && disp.lcu.dp.s22.context == disp.lcu.dp,
+                "mode=off restores stage 16 & 22 delegates");
+
+            // 重新开启 c2 后先测试 8080 持久化 audio_bap_off 同时关停 Layer A + Layer C，再恢复并测 shutdown()
+            writeText(modeFile, "c2\n");
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(disp.lcu.dp.s16.context != disp.lcu.dp && disp.lcu.dp.s22.context != disp.lcu.dp,
+                "c2 active before persist off");
+            dsi.calls.clear();
+            writeText(persistOffFile, "1\n");
+            AudioBapBridge.refreshConfig();
+            AudioBapBridge.forcePollPeriodicForTest();
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Apple CarPlay".equals(disp.lcu.dp.lastCsi.primaryInformation.content),
+                "persistent audio_bap_off passes through Layer A");
+            check(AudioBapBridge.getActiveCoverPathForTest() == null
+                && disp.lcu.dp.s16.context == disp.lcu.dp && disp.lcu.dp.s22.context == disp.lcu.dp,
+                "persistent audio_bap_off also disables Layer C and restores stage 16 & 22");
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).coverArtType == 0 && dsi.calls.get(0).url == null,
+                "persistent audio_bap_off sends NOPICTURE clear");
+            persistOffFile.delete();
+            AudioBapBridge.refreshConfig();
+            AudioBapBridge.forcePollPeriodicForTest();
+            check(disp.lcu.dp.s16.context != disp.lcu.dp && disp.lcu.dp.s22.context != disp.lcu.dp
+                && validPng.getAbsolutePath().equals(AudioBapBridge.getActiveCoverPathForTest()),
+                "c2 active before shutdown");
+            dsi.calls.clear();
+            disp.refreshedFctIds.clear();
+            AudioBapBridge.shutdown();
+            check(dsi.calls.size() == 1 && dsi.calls.get(0).coverArtType == 0 && dsi.calls.get(0).url == null,
+                "shutdown sends NOPICTURE clear");
+            check(disp.lcu.dp.s16.context == disp.lcu.dp && disp.lcu.dp.s21.context == disp.lcu.dp
+                && disp.lcu.dp.s22.context == disp.lcu.dp && disp.lcu.dp.s52.context == disp.lcu.dp,
+                "shutdown restores all 4 stage delegates (16/21/22/52)");
+            check(dsi.registeredLsn == null && dsi.registeredInter == null,
+                "shutdown unregisters DSI listener & interceptor");
+            check(dp.registeredProps.isEmpty(), "shutdown unregisters ASLDatapoolObserver");
+            check(disp.refreshedFctIds.contains(Integer.valueOf(16))
+                && disp.refreshedFctIds.contains(Integer.valueOf(21))
+                && disp.refreshedFctIds.contains(Integer.valueOf(22))
+                && disp.refreshedFctIds.contains(Integer.valueOf(52)),
+                "shutdown refreshes LSG 49 FctIDs 16/21/22/52");
+
+            // (e) CoverArt 熔断器：3 次异常后自动关闭封面并还原 16/22，但绝不影响 Layer A 曲目文本与进度！
+            modeFile.delete();
+            MediaBridge.clearSource("carplay");
+            AudioBapBridge.resetForTest();
+            AudioBapBridge.audioBapOffFile = offFile;
+            AudioBapBridge.audioBapPersistOffFile = persistOffFile;
+            AudioBapBridge.coverArtModeFile = modeFile;
+            dp = new MockAslDatapool();
+            disp = new MockBapDispatcher();
+            dsi = new MockDsiProxy();
+            dsi.throwOnCoverNormal = true;
+            AudioBapBridge.setTestEnvironment(
+                dp, disp, dsi,
+                MockKombiPicService.class, MockKombiPicListener.class,
+                MockDsiInterceptor.class, MockResourceLocator.class,
+                new String[] { "responseCoverArt" },
+                true
+            );
+            AudioBapBridge.setTestAdapt1174(AudioBapBridge.ADAPT_TRUE);
+            MediaBridge.onCallback("carplay", "updateNowPlayingData", new Object[] {
+                new MockTrackData("Resilient Song", "Band", "Record", 180000L), Integer.valueOf(1)
+            });
+            MediaBridge.onCallback("carplay", "updatePlayposition", new Object[] { Long.valueOf(30000L), Integer.valueOf(1) });
+            AudioBapBridge.forcePollPeriodicForTest();
+
+            // 连续触发 3 次封面推送异常 -> 前 2 次不跳闸，第 3 次熔断器跳闸
+            for (int err = 1; err <= 3; err++) {
+                File f = (err % 2 == 1) ? validJpg : validPng;
+                MediaBridge.onCallback("carplay", "updateCoverArtUrl", new Object[] {
+                    new MockCoverUrl(f.getAbsolutePath()), Integer.valueOf(1)
+                });
+                AudioBapBridge.poll();
+                if (err < 3) {
+                    check(!AudioBapBridge.isCoverTripped(), "breaker stays closed before 3rd error (#" + err + ")");
+                }
+            }
+            check(AudioBapBridge.isCoverTripped(), "CoverArt circuit breaker trips after 3 errors");
+            AudioBapBridge.poll(); // 消费 pendingCoverTeardown 还原 stage 16/22
+            check(AudioBapBridge.getActiveCoverPathForTest() == null, "tripped breaker clears active cover");
+            check(disp.lcu.dp.s22.context == disp.lcu.dp && disp.lcu.dp.s16.context == disp.lcu.dp,
+                "tripped breaker restores stage 16 & 22");
+
+            // 熔断后 Layer A Stage 21 与 Stage 52 依然 100% 正常工作！
+            disp.lcu.dp.s21.emitStatus(makeOemCsi("Apple CarPlay"));
+            check("Resilient Song".equals(disp.lcu.dp.lastCsi.primaryInformation.content)
+                && "Band".equals(disp.lcu.dp.lastCsi.secondaryInformation.content)
+                && "Record".equals(disp.lcu.dp.lastCsi.tertiaryInformation.content),
+                "Layer A Stage 21 text unaffected after CoverArt breaker trip");
+            pp = new MockPlayPositionStatus();
+            disp.lcu.dp.s52.emitStatus(pp);
+            check(disp.lcu.dp.lastPp.timePosition == 30 && disp.lcu.dp.lastPp.totalPlayTime == 180,
+                "Layer A Stage 52 PlayPosition unaffected after CoverArt breaker trip");
+
+            AudioBapBridge.shutdown();
+            MediaBridge.clearSource("carplay");
+        } finally {
+            AudioBapBridge.resetForTest();
+            AudioBapBridge.audioBapOffFile = origOffFile;
+            AudioBapBridge.audioBapPersistOffFile = origPersistOffFile;
+            AudioBapBridge.coverArtModeFile = origModeFile;
+            offFile.delete();
+            persistOffFile.delete();
+            modeFile.delete();
+            validJpg.delete();
+            validPng.delete();
+            badExtFile.delete();
+            emptyJpg.delete();
+            tmpDir.delete();
+        }
     }
 
     public interface ZoomApi { void incrementZoomIndex(); }
@@ -895,6 +1773,7 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
         rebindIdleNativeFlag();
         bc2ResetReflection();
         extNavBridge();
+        audioBapBridgeTests();
         extraDsiProtocol();
         dashEnumsAndSentinels();
         guidance();

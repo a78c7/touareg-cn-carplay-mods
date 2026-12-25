@@ -5,7 +5,7 @@
  * 关键加固点：
  *   1. 严格校验 getifaddrs / if_nametoindex / IP_ADD_MEMBERSHIP / IP_MULTICAST_IF 返回值，
  *      任何一项失败绝不伪报 Ready，立即释放套接字并返回失败，交由主循环用单调时钟重试；
- *   2. 默认 auto 模式自动发现所有 CarPlay 专用网卡（无线 bcm0/bcm1、有线 carplayX/ncmX），
+ *   2. 默认 auto 模式自动发现所有 CarPlay 专用网卡（无线 bcm0、有线 carplayX/ncmX），
  *      读取每张网卡的真实动态 IPv4 与掩码，严格排除 bcm2（外部热点）与 ecmX（4G 蜂窝）；
  *   3. 周期性 hap_mdns_refresh() 监控网卡上线/掉线/IP 变化/if_index 变化与 sendto 报错，
  *      车机冷启后 bcm0 延迟上线、hostapd 重启或插拔有线 CarPlay 均可秒级自愈重加组并宣告。
@@ -46,9 +46,9 @@ static void put32(uint8_t *p, uint32_t v) {
 
 static int is_carplay_iface_name(const char *name) {
     if (!name || !name[0]) return 0;
-    /* 严格白名单：仅允许无线 CarPlay AP (bcm0/bcm1) 与有线 CarPlay 网卡 (carplayX/ncmX) */
-    /* 明确排除 bcm2 (外部热点)、ecmX (4G 蜂窝)、mmxX、loX 等非 CarPlay 网卡 */
-    if (strcmp(name, "bcm0") == 0 || strcmp(name, "bcm1") == 0) return 1;
+    /* 严格白名单：仅允许无线 CarPlay AP (bcm0) 与有线 CarPlay 网卡 (carplayX/ncmX) */
+    /* 明确排除 bcm1 (原车移动热点，乘客可连)、bcm2 (外部热点)、ecmX (4G 蜂窝)、mmxX、loX 等非 CarPlay 网卡 */
+    if (strcmp(name, "bcm0") == 0) return 1;
     if (strncmp(name, "carplay", 7) == 0) return 1;
     if (strncmp(name, "ncm", 3) == 0) return 1;
     return 0;
@@ -656,7 +656,7 @@ int hap_mdns_peer_allowed_v6(const hap_mdns_t *m, const struct sockaddr_in6 *pee
         uint8_t b1 = (uint8_t)((h >> 16) & 0xFF);
         uint8_t b2 = (uint8_t)((h >> 8) & 0xFF);
         if (b0 == 127) return 1;
-        if (b0 == 10 && (b1 == 174 || b1 == 173) && b2 == 189) return 1;
+        if (b0 == 10 && b1 == 174 && b2 == 189) return 1;
         if (b0 == 169 && b1 == 254) return 1;
         return 0;
     }
@@ -772,7 +772,7 @@ int hap_mdns_init(
     int ncand = scan_target_interfaces(m, cand, HAP_MDNS_MAX_IFS);
     if (ncand <= 0) {
         if (m->auto_mode) {
-            printf("[MDNS] Waiting for CarPlay interface (bcm0/bcm1/carplay*/ncm*), none UP yet (err=%d)\n",
+            printf("[MDNS] Waiting for CarPlay interface (bcm0/carplay*/ncm*), none UP yet (err=%d)\n",
                    ncand < 0 ? errno : 0);
         } else {
             printf("[MDNS] Target interface %s (ip=%s) not UP/matched yet (if_idx=%u)\n",
@@ -800,7 +800,7 @@ int hap_mdns_refresh(hap_mdns_t *m) {
             close_sockets_only(m);
         } else if (!m->log_wait_suppressed) {
             printf("[MDNS] Still waiting for %s interface...\n",
-                   m->auto_mode ? "CarPlay (bcm0/bcm1/carplay*/ncm*)" : m->req_iface);
+                   m->auto_mode ? "CarPlay (bcm0/carplay*/ncm*)" : m->req_iface);
             m->log_wait_suppressed = 1;
         }
         return 0;

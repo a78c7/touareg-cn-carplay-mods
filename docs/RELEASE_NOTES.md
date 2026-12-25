@@ -1,5 +1,69 @@
 # 版本说明（发布时自动取对应版本的一节作为 Release 说明）
 
+## v25.4.4
+
+### 车主速览
+
+- **原厂仪表「音频」页支持显示 CarPlay 歌曲，左右框新增四轮胎压图**：连接 CarPlay 放歌时，原厂 12 寸仪表「音频」页可同步显示歌名、歌手、专辑与专辑封面，切回原车广播或其他音源后自动让权恢复原厂显示（手机控制台「设置 → 高级与排障」提供免重启关闭开关）；仪表左/右信息框只选四轮胎压时自动切为俯视车轮廓四轮胎压图（感谢车友 `@Ekosedon` 贡献）；同时改进冷启动待机皮肤容易被原车地图顶掉、手机上传皮肤误报成功及窄屏温度框溢出问题。
+- **语音控车与苹果「家庭」更懂日常说法，手机端支持一键重置家庭配对**：在手机控制台「设置 → 高级与排障」新增「重置苹果家庭配对」按钮，删除配件或换机后免电脑 SSH 即可停稳一键清空重配；调整「家庭」中座椅加热/通风与空调风量的调节步长并增加矛盾指令防误关保护；同时修好问句误触发、悬架/驾驶模式听串和后排座椅提醒，阻止陌生网页借机控车。
+- **无线 SSH、转向 360 与首次刷机更稳、诊断日志隐私保护更严**：修复无线调试偶发密钥被拒或后台服务未起的问题（兼容 Windows OneDrive 桌面路径与带 UTF-8 文件头的公钥），修复转弯 360 退回时偶发多弹一次画面的隐患；首次刷机前先校验剩余空间并保护原车开机程序，重刷 U 盘默认保留已调好的信息框布局，保存自定义皮肤前先自动体检；一键诊断包进一步收紧隐私脱敏（移除播放软件名与歌名长度并覆盖更多握手载荷与设备标识）。
+- **实车验证与已知问题**：基础模块升级与无线 CarPlay 仪表、控车及 8080 控制台已在实车和 Apple Silicon Mac 完成验证；本版新增的原厂仪表「音频」页 CarPlay 曲目与封面适配、四轮胎压图、手机一键重置「家庭」配对、「家庭」档位步长与防误关保护，以及无线 SSH / 转向 360 修复已完成离线全栈单测与字节码门禁，欢迎车友升级实测反馈（原厂音频页若遇兼容异常可在 8080「高级与排障」一键关闭，无需回滚）。偶发 0.1 秒整屏瞬闪仍在独立排查中，本版未改仪表渲染底层。
+- **怎么升级**：已装新版控制台的车友，在手机「设置 → 软件更新」直接在线升级并停车重启；首次安装或更新电脑「改装设置」工具与刷机保护底座请下载**完整包**。
+
+<details>
+<summary>选包、完整改动明细与门禁验证说明</summary>
+
+### 下载和安装
+
+请用本页附件或[备用镜像](https://cnb.cool/a78c7/touareg-cn-carplay-mods/-/releases)，核对同版本 `SHA256SUMS.txt` 中的摘要。不要选 GitHub 的 Source code。操作前备份原版本和配置，停稳挂 P 挡并保持供电稳定。
+
+- **完整包** `touareg-cn-carplay-mods-v25.4.4.zip` 用于首次安装，或更新皮肤模板、安装脚本、刷机保护底座和电脑工具。全部解压到空白 FAT32 U 盘根目录，在电脑上运行「改装设置」保存并自检通过后再插车。
+- **兼容包** `touareg-ota-v25.4.4.tar` 含六项，只更新已装的仪表、导航、控制台及弹窗相关程序。
+- **扩展包** `touareg-ota-plus-v25.4.4.tar` 含八项，供新版控制台且已完整安装 Siri、家庭控车的车辆使用。
+
+### 本版修复与增强明细
+
+- **原厂 12 寸仪表「音频」页 CarPlay 曲目与解耦式专辑封面适配（`src/hud-java/vwcn/{AudioBapBridge.java,MediaBridge.java,Activator.java,ServiceWorker.java}` + `HudReliabilityTest.java`）**：
+  - 新增纯 Java 1.4 零独立线程 `AudioBapBridge`：以 ASL Datapool 声源（`1470 == 6` 且 `2910062 == 2`）为硬门禁，在 BAP `AudioSD`（LSG 49）委托层拦截 `CurrentStationInfo`（FctID 21）与 `PlayPosition`（FctID 52），原地填充 CarPlay 歌名/歌手/专辑与播放进度，并在 `MediaBridge` 增加零分配快照读取与 `trackSeq` 跟踪；
+  - 专辑封面链路解耦并通过 `ServiceWorker` 执行文件校验与 3 次异常熔断，支持 8080「设置 → 高级与排障」一键开关（`audio_bap_off`，2 秒内同步关闭曲目与封面层免重启）以及 `/tmp/vwcn_audio_bap_off`、`/tmp/vwcn_coverart_mode` 热切换；切回非 CarPlay 声源或停止播放时自动发送 `NOPICTURE` 并让权恢复原厂委托；修复 `resolveDsiMethodName` 与跨线程状态可见性竞态。
+- **HomeKit 座椅加热/通风与空调风量步长改造及矛盾指令防误关保护（`src/voice-climate/vw_homekit/vw_homekit.c` + `test_hap_e2e.py`）**：
+  - 将座椅加热/通风、方向盘加热与空调风量 `RotationSpeed` 的 `minStep` 改为标准步长 `1`，`pct_to_seat3_level()` 兼容 Siri 直发 `1/2/3` 档位映射；
+  - 对座椅/方向盘加热、空调风量与氛围灯新增同包矛盾指令保护（`On=true` 且 `RotationSpeed=0` / `Brightness=0` 时保持开启或默认档位，不误关设备）；
+  - 持久化状态文件升级至 `v4`（`SCHEMA_CONFIG_MIN=8` / `HAP_SCHEMA_REV=8`），支持 `v1/v2/v3 -> v4` 无损迁移并自动递增 `c#`，已有配对无需删除重配即可刷新配件属性。
+- **冷启动待机皮肤 60 秒独立空列表守卫与并发修复（`#32`/`#56`，`src/hud-java/vwcn/Rebind.java` + `HudReliabilityTest.java`）**：
+  - 新增独立 `idleBootEmptyGuardUntilMono` 60 秒守卫与 `completeIdleOemProbe()`，并在发送 `idle58,33` 及 800 ms 等待窗之前提前布防，同时以 `RESTORE_LOCK` 串行化恢复路径，避免 `44～47 s` 晚到空列表 `[]` 或冷启窗口竞态顶回原车地图，且保留手动双击 `OK` 或切换原车页的即时让权。
+- **8080 一键重置 Apple「家庭」配对与 `vw_homekit` 优雅退出防重存（`src/touareg_netd/` + `src/voice-climate/vw_homekit/vw_homekit.c` + `docs/09-Siri与家庭控车.md`）**：
+  - 在 8080 控制台「设置 → 高级与排障 · 恢复与重启」新增「重置苹果家庭配对」按钮（Tier-2 驻车维护接口 `POST /api/action` `act=reset_homekit`，需 `X-Pin` + `X-Requested-With` + `confirm=1` + 驻车/安全模式门禁，未装模块且无状态文件时隐藏按钮并返回 404）；
+  - `vw_homekit.c` 在 `state_save()` 与启动同步/主循环补齐 `!g_stop` 守卫，收到 `SIGTERM` 退出时不覆写刚删的 `state.dat`，随后由守护线程自动拉起重建全新未配对身份。
+- **仪表左右信息框四轮胎压示意图（合入社区 PR #64，感谢 `@Ekosedon`，`src/cl_render/dash.c` + `src/touareg_netd/` + `tools/configurator/` + `tools/preview/` + `docs/04-仪表信息框.md`）**：
+  - 当左/右信息框只选 `tpfl,tpfr,tprl,tprr` 四项且框体尺寸不小于 `260 × 272` 时，自动切为俯视车轮廓 + 四轮压值 + 异常告警高亮示意图；框体不足或开启导航卡片让位时自动退回列表模式；手机 8080 端、桌面「改装设置」与在线预览器同步新增「四轮胎压图」预设并保留手改框体尺寸。
+- **诊断包隐私脱敏进一步收口、转向 360 退出态防误触与无线 SSH 修复（`#49`/`#70`/`CNB#2`/`CNB#4`，`src/touareg_netd/` + `src/hud-java/vwcn/TurnAssist360.java` + `USB/未选模块/VW_WiFi_Dev/` + `tools/configurator/wifi.go`）**：
+  - `touareg_netd.c` 中 `append_media_state_summary()` 移除 `app=` 与 `title_len=`，改为布尔 `title_set=`；`SYS_LOG_ALLOW` 将 `wifi_dev_persist.log` 与 `touareg_netd.log` 提至最前防止大诊断包截断；
+  - `ota_util.h` 补齐通用 `in_payload`/`out_payload` 及 `0x1d01`/`0xaa01`/`0xaa03`/`0x4e09`/`0x4e0b`/`0x4e0e` 十六进制载荷脱敏、`streamConnectionID`/`sessionCorrelationUUID`/`sessionUUID`/`screenUUID`、`clusterd.log` `auto va N (app=...)`、`$BDGGA`/`$GBGGA`/`$GPRMC`/`$GNRMC` NMEA 帧、`odo=`/`odometer` 与长值 `session=`/`pairing=` 脱敏（保留 `session=1`/`pairings=1` 等计数字段）；
+  - `TurnAssist360.java` 在进入原厂视频后清除 `radarUpgradedFromOps` 并增加 `!seenParkingActiveAfterOpen` 守卫，避免 360 退回瞬间误触发无雷达兜底；
+  - `VW_WiFi_Dev` `Update`/`Persist` 脚本剥离公钥 UTF-8 BOM 并校验 SSH 公钥前缀、统一 `/usr/sbin/sshd` 与 `/mnt/app/armle/usr/sbin/sshd` 路径、对经校验的非符号链接 `authorized_keys` 显式加 `-o StrictModes=no` 并校验 `sshd` 启动退出码、追加目录权限诊断日志；`tools/configurator/wifi.go` 在 Windows 优先检测 OneDrive 桌面并改为 `.tmp` 原子写盘；
+  - 修正文档中仪表设置项文案（原车选单「空」）、`D#35` 引注及 `docs/09` 一键重置说明。
+- **诊断包隐私脱敏加固、外部导航修复与 8080 皮肤加载校验（`#49`/`D#61`，`src/touareg_netd/` + `src/cl_render/v23_gles.c`）**：
+  - `diag_sanitize_line()` 补齐 `sloginfo` 手机名与含空格/括号的 Bonjour `*.local.` 主机名、`vw_homekit` 配对 UUID 与 mDNS `sh=`、IPv6 `fe80::`、内联 JSON `macAddress`/`btMacAddress`/`deviceID`、连字符及 12 位无冒号 MAC、小写 17 位 VIN、`Cookie`/`Set-Cookie`、NMEA GPS 行以及 `cl_wired` 握手十六进制载荷脱敏（保留 `touareg.local` 与 `dash.state` `sh=` 不误伤，空路名不再误打 `[REDACTED]`）；
+  - 修复 `bcm2_ctrl_tick()` 在关闭临时热点时误清外部导航 `g_ext_nav_active` 的遗留问题；补齐 `ota_util.h` `EINTR` 重试与体积上限校验、`POST /api/carlife` 原子写盘；
+  - 仪表皮肤上传改为首帧渲染完成后再推进 `load_id` 公布状态，服务端增加 `/tmp/theme_status.json` 读撕裂重试与 `s_theme_live_seq` 重启去重，前端严格比对 `source` 通道且不再把 `before === null` 误判为成功；修复 320～390 px 窄屏 `.t-box` 溢出；「重设网页口令」更名「重新输入口令」；
+  - 偶发 0.1 秒瞬闪（`#14`）不进本版生产渲染路径，已剔除未证实的试验开关与高频轮询钩子。
+- **家庭与语音控车安全与语义加固（`src/voice-climate/`）**：
+  - `VoiceParser.java` 修正过去式问句（「你关了空调吗」）、裸词/非悬架高度（「标准高度」「大灯高度降低」）、`MODE_NOUNS` 误把悬架切换改写为驾驶模式、Siri 句末标点与多子句、「因为」误触档位方向及缺失连接词；支持恢复标准高度时同步退出装载模式；
+  - `VoiceHttpServer.java` 校验 `Host`/`Origin`/`Referer`，并将 `/probe_all_vo` 纳入浏览器 GET 防护；`bcm1`（`10.173.189.*`，含 IPv6 映射地址）按外部网络拒绝；
+  - `vw_homekit` 删除或降级最后一个管理员时清空残留配对、重置 mDNS 状态并断开旧会话，启动时无管理员自动清理，补齐连接关闭守卫与敏感内存清零；
+  - `VW_VoiceClimate` 装卸脚本支持断电残留 `.vc-prev`/`.vc-new` 自动恢复。
+- **首次刷机保护、布局保留与桌面「改装设置」皮肤体检（`USB/` + `tools/configurator/` + `tools/preview/`）**：
+  - 新增 `USB/Mods/zz_BootGuard/Update/install.sh`：底座替换开机程序前先双份试写校验，并拦截 0 字节 `servicemgrmibhigh.sh`，防止空间耗尽导致原车开机程序损坏；
+  - `VW_HUD_3_CarPlayCluster` 重刷默认保留车上原有 `dash.conf` 布局（`dash_keep.conf`），卸载同步清理 `safe_mode` 与临时标记；
+  - `tools/configurator/skincheck` 使用 `wazero` 解释器引擎运行车机同源 QuickJS 沙盒（避免未签名桌面二进制申请 RWX/`MAP_JIT` 内存页），修复 `bus.cond.*` 掩码、专辑封面可见性判断、`BAD_TEXT` 对品牌词 `Infinity` 的误拦与输出缓冲钳位，并将仅在部分场景空白的 CarPlay 专属/纯音乐皮肤降级为软警告；同步补全 `skincheck/` 的 CC BY-NC-SA 4.0 许可豁免及 `wasi-libc`/LLVM `compiler-rt` 第三方声明；
+  - 皮肤预览器默认停车状态（`0 km/h · P`），修正 `VW_WiFi_Dev` `authorized_keys` 校验及多处文档/文案细节。
+- **有线直连调试与门禁加固（`tools/wired_update.sh` + `tools/check_qnx_sh.py` + `tools/tests/`）**：
+  - `tools/wired_update.sh` 补齐写入失败自动清理并挂回只读、真实墙钟超时、SSH 端口转发就绪探测、`/mnt/app` 与 `/mnt/ota` 双分区空间门禁、`iopkt_base_cores` 刷新与陈旧 `safe_mode` 清理、部分回滚全模块校验、`carsh` 显式 QNX `PATH` 及 macOS `axbridge` 自动检测；
+  - `tools/check_qnx_sh.py` 默认纳入 `tools/wired_update.sh` 并识别 `"$SSH"` 与 `car`/`carsh` 远端命令段；`test_boot_guard.py` 与 `test_wired_update.py` 兼容 macOS 与 Linux；恢复完整 `AGENTS.md`。
+
+</details>
+
 ## v25.4.3
 
 ### 车主速览

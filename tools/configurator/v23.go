@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,8 @@ type v23ApplyReq struct {
 	UltraSkin   bool   `json:"ultraSkin,omitempty"`
 	ThemeAction string `json:"themeAction"` // "keep" | "set" | "clear" | "vinyl" | "ultra"
 	ThemeCode   string `json:"themeCode,omitempty"`
+
+	AcceptSkinWarnings bool `json:"acceptSkinWarnings,omitempty"` // 车主看过体检警告后仍要保存
 }
 
 func embeddedVinylTheme() ([]byte, error) {
@@ -159,7 +162,39 @@ func validateV23(r v23ApplyReq) error {
 	if !strings.Contains(stripped, "render") && !strings.Contains(stripped, "THEMES") {
 		return fmt.Errorf("自定义皮肤缺少 THEMES 数组或 render(ctx, bus) 函数")
 	}
-	return nil
+	err := checkSkin(r.ThemeCode)
+	var is *skinIssue
+	if errors.As(err, &is) && !is.Hard && r.AcceptSkinWarnings {
+		return nil
+	}
+	return err
+}
+
+// keptThemeWarning 检查 U 盘里原有、这次没换的皮肤。只提醒，不挡车主保存别的设置（车机自己会退回默认仪表）。
+func (p pkg) keptThemeWarning(r v23ApplyReq) string {
+	if !r.Enabled || (r.ThemeAction != "" && r.ThemeAction != "keep") || r.VinylSkin || r.UltraSkin || p.v23Dir() == "" {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(p.v23Dir(), "themes_user", "my_theme.js"))
+	if err != nil || len(b) == 0 {
+		return ""
+	}
+	return skinWarning(validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: string(b)}))
+}
+
+func skinWarning(err error) string {
+	if err == nil {
+		return ""
+	}
+	head, msg := "上车后可能显示不正常，或退回默认仪表", err.Error()
+	var is *skinIssue
+	if errors.As(err, &is) {
+		_, msg, _ = strings.Cut(is.brief(), "\n")
+		if !is.Hard {
+			head = "能运行，但有几处可能看不清或显示不全"
+		}
+	}
+	return "⚠️ U 盘里的自定义皮肤" + head + "。其他设置不受影响，可以换成修好的皮肤，或恢复默认皮肤。\n" + msg
 }
 
 func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
@@ -191,7 +226,7 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 			return logs, err
 		}
 		r.Enabled = true
-		logs = append(logs, fmt.Sprintf("黑胶音乐皮肤（选装）：已写入公开版双主题 vinyl_music_theme.js（%.1f KB，含约 0.5 秒歌词延迟；方向盘双击 OK 键可在经典导航地图 ↔ 黑胶音乐间切换）", float64(len(vb))/1024.0))
+		logs = append(logs, fmt.Sprintf("黑胶音乐皮肤（选装）：已写入公开版双主题 vinyl_music_theme.js（%.1f KB，含约 0.5 秒歌词延迟；方向盘上下键可在经典导航地图 ↔ 黑胶音乐间切换）", float64(len(vb))/1024.0))
 	case "ultra":
 		ub, err := embeddedUltraTheme()
 		if err != nil {
@@ -204,7 +239,7 @@ func (p pkg) writeV23(r v23ApplyReq) ([]string, error) {
 			return logs, err
 		}
 		r.Enabled = true
-		logs = append(logs, fmt.Sprintf("Ultra 双主题大字皮肤（选装）：已写入 ultra_dual_theme.js（%.1f KB，全元素 ≥24px 大字高对比度，含约 0.5 秒歌词延迟；方向盘双击 OK 键可在全屏地图 ↔ 大封面黑胶音乐间切换）", float64(len(ub))/1024.0))
+		logs = append(logs, fmt.Sprintf("Ultra 双主题大字皮肤（选装）：已写入 ultra_dual_theme.js（%.1f KB，全元素 ≥24px 大字高对比度，含约 0.5 秒歌词延迟；方向盘上下键可在全屏地图 ↔ 大封面黑胶音乐间切换）", float64(len(ub))/1024.0))
 	case "set":
 		if err := os.MkdirAll(userDir, 0o755); err != nil {
 			return logs, err

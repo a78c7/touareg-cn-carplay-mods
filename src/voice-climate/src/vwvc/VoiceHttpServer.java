@@ -17,12 +17,14 @@ import java.util.Hashtable;
  * 途锐语音控车局域网 HTTP 服务（TCP 6001，Java 1.4 / IBM J9 foun11 兼容）。
  *
  * 物理网卡安全隔离策略：
- *   1. CarPlay 私有链路（无线 bcm0/bcm1、有线 carplay0、本机 127.0.0.1）：
+ *   1. CarPlay 私有链路（无线 bcm0、有线 carplay0、本机 127.0.0.1）：
  *      iPhone 必须先经过中控屏蓝牙配对与 CarPlay 授权才能接入该链路，默认免手工口令，扫码即用；
  *      若存在 /mnt/app/eso/bin/apps/voice/require_token，则同样强制校验 ?t=...。
- *   2. 车外 Wi-Fi / 局域网（如 bcm2 连上手机热点或外部 192.168.*）：
+ *   2. 原车移动热点 bcm1、车外 Wi-Fi / 局域网（如 bcm2 连上手机热点或外部 192.168.*）：
  *      默认直接 403 拒绝；仅当配置了 /tmp/vw_voice_dev_token 或 /mnt/app/eso/bin/apps/voice/http_token
  *      且请求携带匹配口令 ?t=... 时才放行（方便开发者远程调试，绝不对路人暴露）。
+ *   3. 手机上的陌生网页（见 webRequestRejectReason）：
+ *      网页发出的请求与车主本人来自同一部手机，只看网卡分不出来，因此再按请求头拒绝跨站请求。
  */
 final class VoiceHttpServer implements Runnable {
     static final int DEFAULT_PORT = 6001;
@@ -128,6 +130,53 @@ final class VoiceHttpServer implements Runnable {
         return expected != null && givenTok != null && expected.equals(givenTok);
     }
 
+    /** 本控制页的请求都带这个头；跨站网页要带它必须先过 CORS 预检，而本服务从不应答预检。 */
+    static final String PAGE_HEADER = "x-touareg-page";
+
+    /**
+     * 判断请求是否来自陌生网页。返回 null 表示放行，否则返回拒绝原因。
+     *
+     * 快捷指令、8080 反代和 vw_homekit 都不是网页：不带 Origin / Referer，只用 POST 控车或 GET 读取，不受影响。
+     *   - Host 必须是 IP、localhost 或 .local 名字：公网域名改指向车机（DNS 重绑定）时 Host 仍是那个域名；
+     *   - 浏览器跨站 POST 一定带 Origin，值与 Host 不符即拒绝；
+     *   - 浏览器跨站 GET（图片、跳转）可能什么都不带，因此浏览器用 GET 控车时必须带本页专用头。
+     */
+    static String webRequestRejectReason(String method, String path, String host, String origin,
+                                         String referer, String userAgent, boolean fromOwnPage) {
+        if (host != null && !isLocalHostName(host)) return "host";
+        if (origin != null && !isSameSite(origin, host)) return "origin";
+        boolean opensPage = "/".equals(path) || "/index.html".equals(path) || path.startsWith("/shortcut");
+        if (opensPage) return null;
+        if (referer != null && referer.length() > 0 && !isSameSite(referer, host)) return "referer";
+        boolean protectedGet = "/ac".equals(path) || "/ext".equals(path) || "/voice".equals(path)
+            || "/probe_all_vo".equals(path) || "/probe_all_vo/".equals(path);
+        if (protectedGet && !"POST".equals(method) && !fromOwnPage && userAgent != null && userAgent.startsWith("Mozilla/")) {
+            return "browser-get";
+        }
+        return null;
+    }
+
+    private static boolean isSameSite(String url, String host) {
+        if (host == null || !url.startsWith("http://")) return false;
+        String rest = url.substring(7);
+        int slash = rest.indexOf('/');
+        return host.equals(slash >= 0 ? rest.substring(0, slash) : rest);
+    }
+
+    private static boolean isLocalHostName(String host) {
+        if (host.startsWith("[")) return true; // IPv6 字面量
+        int colon = host.indexOf(':');
+        String name = (colon >= 0) ? host.substring(0, colon) : host;
+        if (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        if ("localhost".equals(name) || name.endsWith(".local")) return true;
+        if (name.length() == 0) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (ch != '.' && (ch < '0' || ch > '9')) return false;
+        }
+        return true;
+    }
+
     private static String loadToken() {
         String[] paths = new String[] { DEV_TOKEN_PATH, PERSIST_TOKEN_PATH };
         for (int i = 0; i < paths.length; i++) {
@@ -220,6 +269,11 @@ final class VoiceHttpServer implements Runnable {
             int contentLength = 0;
             String contentType = "";
             String connHdr = "";
+            String host = null;
+            String origin = null;
+            String referer = null;
+            String userAgent = "";
+            boolean fromOwnPage = false;
             int hcnt = 0;
             while (hcnt < 40) {
                 String h = readAsciiLine(in);
@@ -235,6 +289,16 @@ final class VoiceHttpServer implements Runnable {
                         contentType = hv.toLowerCase();
                     } else if ("connection".equals(hk)) {
                         connHdr = hv.toLowerCase();
+                    } else if ("host".equals(hk)) {
+                        host = hv.toLowerCase();
+                    } else if ("origin".equals(hk)) {
+                        origin = hv.toLowerCase();
+                    } else if ("referer".equals(hk)) {
+                        referer = hv.toLowerCase();
+                    } else if ("user-agent".equals(hk)) {
+                        userAgent = hv;
+                    } else if (PAGE_HEADER.equals(hk)) {
+                        fromOwnPage = true;
                     }
                 }
             }
@@ -285,6 +349,14 @@ final class VoiceHttpServer implements Runnable {
                     VoiceLog.log("HTTP 403 denied peer=" + peerIp + " path=" + path + " ifs=[" + ifs + "]");
                     sendResponse(out, "403 Forbidden", "text/plain; charset=utf-8",
                         "仅允许本车 CarPlay 私有链路访问（若已开启手机热点，请改用无线 CarPlay 地址 http://10.174.189.1:6001/）", false);
+                    break;
+                }
+
+                String webReject = webRequestRejectReason(method, path, host, origin, referer, userAgent, fromOwnPage);
+                if (webReject != null) {
+                    VoiceLog.log("HTTP 403 web request path=" + path + " reason=" + webReject);
+                    sendResponse(out, "403 Forbidden", "text/plain; charset=utf-8",
+                        "已拒绝其他网页发来的控车请求，请用车机控制页或快捷指令操作", false);
                     break;
                 }
 
@@ -751,6 +823,7 @@ final class VoiceHttpServer implements Runnable {
         h.append("</div><script>");
         h.append("var tok=new URLSearchParams(location.search).get('t'),C={};");
         h.append("function u(p){return tok?(p+(p.indexOf('?')>=0?'&':'?')+'t='+encodeURIComponent(tok)):p;}");
+        h.append("function req(p,o){o=o||{};o.headers=o.headers||{};o.headers['X-Touareg-Page']='1';return fetch(u(p),o);}");
         h.append("function showRes(msg,ok){var e=document.getElementById('out');e.textContent=msg;e.className='res'+(ok===false?' err':'');}");
         h.append("function vis(id,show){var e=document.getElementById(id);if(e)e.classList.toggle('hide',!show);}");
         h.append("function on(id,yes){var e=document.getElementById(id);if(e)e.classList.toggle('on',!!yes);}");
@@ -784,17 +857,17 @@ final class VoiceHttpServer implements Runnable {
         h.append("vis('btnHudSnow',!!(C.hasHud&&C.hasHudSnow));on('btnHudSnow',C.hudSnowMode);txt('sHudSnow',C.hudSnowMode?'雪地蓝':'默认色');");
         h.append("vis('btnSS',!!C.hasStartStop);on('btnSS',!C.startStopOff);txt('sSS',C.startStopOff?'已关闭':'已开启');");
         h.append("vis('secChassis',!!(C.hasAirSuspension||C.hasHud||C.hasStartStop));}");
-        h.append("function loadCaps(){fetch(u('/caps')).then(function(r){return r.json();}).then(function(j){C=j||{};renderCaps();}).catch(function(){});");
-        h.append("fetch(u('/status')).then(function(r){return r.text();}).then(function(t){txt('st',t);}).catch(function(){});}");
-        h.append("function ext(k,v){fetch(u('/ext'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({k:k,v:v})})");
+        h.append("function loadCaps(){req('/caps').then(function(r){return r.json();}).then(function(j){C=j||{};renderCaps();}).catch(function(){});");
+        h.append("req('/status').then(function(r){return r.text();}).then(function(t){txt('st',t);}).catch(function(){});}");
+        h.append("function ext(k,v){req('/ext',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({k:k,v:v})})");
         h.append(".then(function(r){return r.json();}).then(function(j){showRes(j.reply||'已执行',j.ok!==false);setTimeout(loadCaps,220);})");
         h.append(".catch(function(){showRes('请求失败，请检查车机连接',false);});}");
-        h.append("function togAc(k,v){fetch(u('/ac?k='+encodeURIComponent(k)+'&v='+(v?'1':'0'))).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('空调请求失败',false);});}");
+        h.append("function togAc(k,v){req('/ac?k='+encodeURIComponent(k)+'&v='+(v?'1':'0')).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('空调请求失败',false);});}");
         h.append("function stepTemp(z,d){var k=z===1?'drvTempC':'psgTempC',cur=C[k]||22;var nxt=Math.max(16,Math.min(28,Math.round((cur+d)*2)/2));C[k]=nxt;renderCaps();");
-        h.append("fetch(u('/ac?k='+(z===1?'drv_temp_delta':'psg_temp_delta')+'&v='+d.toFixed(1))).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('调温请求失败，请检查车机连接',false);});}");
-        h.append("function cycSeat(k,cur){var nxt=cur>0?(cur-1):3;fetch(u('/ac?k='+encodeURIComponent(k)+'&v='+nxt)).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('座椅请求失败，请检查车机连接',false);});}");
+        h.append("req('/ac?k='+(z===1?'drv_temp_delta':'psg_temp_delta')+'&v='+d.toFixed(1)).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('调温请求失败，请检查车机连接',false);});}");
+        h.append("function cycSeat(k,cur){var nxt=cur>0?(cur-1):3;req('/ac?k='+encodeURIComponent(k)+'&v='+nxt).then(function(r){return r.text().then(function(t){showRes(t,r.ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('座椅请求失败，请检查车机连接',false);});}");
         h.append("function send(){var s=document.getElementById('q').value;if(!s)return;");
-        h.append("fetch(u('/voice'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:s})})");
+        h.append("req('/voice',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:s})})");
         h.append(".then(function(r){return r.text().then(function(t){var ok=r.ok&&!/失败|未配备|尚未就绪|不支持|拦截|没听懂/.test(t);showRes('回复：'+t,ok);});}).then(function(){setTimeout(loadCaps,220);}).catch(function(){showRes('语音请求失败，请检查车机连接',false);});}");
         h.append("if(tok){['dl_ai','dl_snap'].forEach(function(id){var a=document.getElementById(id);if(a)a.href=u(a.getAttribute('href'));});}");
         h.append("loadCaps();</script></body></html>");

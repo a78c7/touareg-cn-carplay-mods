@@ -169,7 +169,7 @@
 - 中控仍有黑边：在 iPhone 的 CarPlay 设置里「忽略此车」，再重新连接。
 - 开机停在原车地图：断开并重连一次 CarPlay。
 - 升到 P2878 后无线连不上：勾选「升 P2878 无线 5GHz 修复」，手机和车机都忽略后重连，见 [#7](https://github.com/a78c7/touareg-cn-carplay-mods/issues/7)。
-- 地图被两侧表盘挡住：在车机「设置 → 组合仪表」里关闭表盘。仍有遮挡或箭头异常见 [#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)。
+- 地图被两侧表盘挡住：在车机「数字驾驶舱」（旧版路径「设置 → 组合仪表」）里把两侧仪表信息设为「空」。仍有遮挡或箭头异常见 [#44](https://github.com/a78c7/touareg-cn-carplay-mods/issues/44)。
 
 </details>
 
@@ -205,7 +205,8 @@
 <details>
 <summary><b>怎么卸载？</b></summary>
 
-- 在「改装设置」里把功能点成「卸载」，保存后插车刷一次，即可还原。
+- 在「改装设置」里把功能点成「卸载」，保存后插车刷一次，对应功能和它改过的配置会撤掉。
+- 卸载不等于恢复出厂：刷机底座会留在车上，也就是一小段开机脚本（它负责启动原车开机程序）和 `/mnt/ota/modkit` 目录。底座不影响原车功能，但检查时能看出来刷过机。
 - 卸载「导航上 HUD」会同时卸载依赖它的仪表地图、短按 Siri 和部分弹窗屏蔽。
 - v25.4 起，卸载 Siri 控车默认保留家庭配对。卸载手机途锐中控会丢失升级备份。
 
@@ -296,4 +297,4 @@
 
 本项目完全免费开源，**严禁商用、转售、付费代刷或商业捆绑**；如花钱购得请立即退款。仓库不含任何原厂受版权保护文件，与大众汽车（Volkswagen）、奥迪、保时捷、宾利、兰博基尼、Apple、Google、高德、百度无官方关联，刷机风险与质保影响由使用者自负（Volkswagen、Touareg 为 Volkswagen AG 注册商标；CarPlay、HomeKit、Siri 为 Apple Inc. 注册商标，HomeKit 桥接模块 `vw_homekit` 为独立非商业 HAP-IP 实现，非 Apple MFi 官方认证配件）。
 
-独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](docs/licenses/LICENSE.ADDITIONAL-TERMS.md)**；`src/cl_render/` 及其编译产物 `cl_render`（含编译编入的 `src/common/*.h` 双许可部分）与上游模块遵循 **[CC BY-NC-SA 4.0](docs/licenses/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）；`docs/` 文档文字遵循 **CC BY-SA 4.0**；完整第三方声明见 **[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)**。
+独立原创组件遵循 **[PolyForm Noncommercial 1.0.0](LICENSE) + [非商业附加条款](docs/licenses/LICENSE.ADDITIONAL-TERMS.md)**；`src/cl_render/` 及其编译产物 `cl_render`（含编译编入的 `src/common/*.h` 双许可部分）、`tools/configurator/skincheck/`（含 `skincheck.c`、`skincheck.wasm`）与上游模块遵循 **[CC BY-NC-SA 4.0](docs/licenses/CC-BY-NC-SA-4.0.md)**（不叠加附加条款）；`docs/` 文档文字遵循 **CC BY-SA 4.0**；完整第三方声明见 **[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md)**。

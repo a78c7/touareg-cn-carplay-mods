@@ -116,6 +116,8 @@ type dashConf struct {
 	Accent  string   `json:"accent"`
 	Items   []string `json:"items"`
 	X       int      `json:"x"`
+	Right   int      `json:"right"`
+	MaxH    int      `json:"max_h"`
 	Y       int      `json:"y"`
 	Alpha   int      `json:"alpha"`
 	TankL   int      `json:"tank_l"`
@@ -124,6 +126,9 @@ type dashConf struct {
 	// v19: right box (keys r_show / r_items in dash.conf; position r_x / r_y / r_right stays as in the file)
 	RShow  bool     `json:"r_show"`
 	RItems []string `json:"r_items"`
+	RX     int      `json:"r_x"`
+	RRight int      `json:"r_right"`
+	RMaxH  int      `json:"r_max_h"`
 	// v19.2+: car icon on the CarPlay cluster map (read by cl_render / clusterd from dash.conf)
 	CarUp    int `json:"car_up"`    // rows the map is always moved up (0-150; 0-90 lossless crop, 91-150 extra shift with soft bottom fade)
 	AccUp    int `json:"acc_up"`    // extra rows while adaptive cruise control is on (0-90; car_up + acc_up <= 150)
@@ -141,6 +146,7 @@ type dashConf struct {
 	KeysZoom          bool `json:"keys_zoom"`
 	HideOffroad       bool `json:"hide_offroad"`
 	LifeKeep          bool `json:"life_keep"`
+	KeepCar           bool `json:"keep_car"`     // 车上已有信息框布局时不覆盖（dash_keep.conf 与 dash.conf 内容相同即生效）
 	OffroadAuto       bool `json:"offroad_auto"` // 越野模式自动展开全屏越野仪表（offroad_auto / offroad_auto_off，默认开启）
 }
 
@@ -169,6 +175,11 @@ func defaultDash() dashConf {
 		Accent:      "#22d3ee",
 		Items:       []string{"power", "torque", "g", "rpm", "oil", "gearbox"},
 		X:           5,
+		Right:       300,
+		MaxH:        308,
+		RX:          1620,
+		RRight:      1915,
+		RMaxH:       308,
 		Y:           200,
 		Alpha:       200,
 		TankL:       90,
@@ -283,6 +294,10 @@ func (p pkg) dashPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash.conf")
 }
 
+func (p pkg) dashKeepPath() string {
+	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "dash_keep.conf")
+}
+
 func (p pkg) switchOffPath() string {
 	return filepath.Join(p.modPath("VW_HUD_3_CarPlayCluster"), "Update", "switch_off")
 }
@@ -383,6 +398,9 @@ func (p pkg) readDash() (dashConf, bool) {
 	if err != nil {
 		return d, false
 	}
+	if k, e := os.ReadFile(p.dashKeepPath()); e == nil && len(k) > 0 && string(k) == string(b) {
+		d.KeepCar = true // dash.conf 若被手工改过，两份内容不同，以手工改的为准
+	}
 	for _, line := range strings.Split(string(b), "\n") {
 		k, v, ok := confKV(line)
 		if !ok {
@@ -442,6 +460,26 @@ func (p pkg) readDash() (dashConf, bool) {
 		case "x", "info_x":
 			if nerr == nil {
 				d.X = n
+			}
+		case "right":
+			if nerr == nil {
+				d.Right = n
+			}
+		case "max_h":
+			if nerr == nil {
+				d.MaxH = n
+			}
+		case "r_x", "r_info_x":
+			if nerr == nil {
+				d.RX = n
+			}
+		case "r_right":
+			if nerr == nil {
+				d.RRight = n
+			}
+		case "r_max_h":
+			if nerr == nil {
+				d.RMaxH = n
 			}
 		case "y", "info_y":
 			if nerr == nil {
@@ -536,7 +574,7 @@ func (p pkg) writeDash(d dashConf) error {
 		{"bars", strconv.Itoa(bars)},
 		{"smooth", strconv.Itoa(smooth)},
 		{"accent", normAccent(d.Accent)},
-		{"x", "5"},
+		// x/right/max_h on both sides are preview-only. Preserve manual settings.
 		{"y", "200"},
 		{"alpha", strconv.Itoa(clamp(d.Alpha, 0, 255))},
 		{"tank_l", strconv.Itoa(clamp(d.TankL, 0, 200))},
@@ -551,7 +589,7 @@ func (p pkg) writeDash(d dashConf) error {
 		{"nav_tz", strconv.Itoa(clamp(d.NavTz, -12, 14))},
 	}
 	obsolete := map[string]bool{"media_box": true, "ultra_theme": true, "rpm_bar": true, "toast": true}
-	aliases := map[string]string{"info": "show", "info_x": "x", "info_y": "y", "info_alpha": "alpha"}
+	aliases := map[string]string{"info": "show", "info_y": "y", "info_alpha": "alpha"}
 	done := map[string]bool{}
 	var out []string
 	text := strings.ReplaceAll(string(b), "\r\n", "\n")
@@ -590,7 +628,15 @@ func (p pkg) writeDash(d dashConf) error {
 			out = append(out, kv.k+"="+kv.v)
 		}
 	}
-	if err := writeFileSync(path, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
+	conf := []byte(strings.Join(out, "\n") + "\n")
+	if err := writeFileSync(path, conf, 0o644); err != nil {
+		return err
+	}
+	if d.KeepCar {
+		if err := writeFileSync(p.dashKeepPath(), conf, 0o644); err != nil {
+			return err
+		}
+	} else if err := os.Remove(p.dashKeepPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	for key, on := range map[string]bool{"keys_zoom": d.KeysZoom, "hide_offroad": d.HideOffroad} {
@@ -825,6 +871,11 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 	if err != nil {
 		return log, wout, err
 	}
+	if r.Features["cluster"] == "install" {
+		if w := p.keptThemeWarning(r.V23); w != "" {
+			log = append(log, w)
+		}
+	}
 	if r.Features["carlife"] == "install" {
 		if err := p.setOption("VW_FullScreenCarLife", "keep_view", r.Dash.LifeKeep); err != nil {
 			return log, wout, err
@@ -858,6 +909,11 @@ func (p pkg) apply(r applyReq) ([]string, wifiApplyOut, error) {
 					}
 				}
 				return strings.Join(out, "、")
+			}
+			if r.Dash.KeepCar {
+				log = append(log, "信息框布局：车上已有布局时保留车上的，下面的布局只用于第一次安装")
+			} else {
+				log = append(log, "信息框布局：用下面的布局覆盖车上现有的")
 			}
 			if r.Dash.Show {
 				log = append(log, "左边信息框："+names(r.Dash.Items))

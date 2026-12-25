@@ -17,11 +17,13 @@
 #define V23_THEME_WATCH_H
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* 固化皮肤缺失防抖轮数（250ms × 4 ≈ 1 秒连续确认缺失才回退内置版，防 /mnt/app 瞬态抖动闪屏） */
 #define V23_SAVED_MISS_DEBOUNCE 4
@@ -331,6 +333,70 @@ static inline v23_sel_action_t v23_sel_watch_poll(v23_sel_watch_t *sw,
         if (is_num_out)  *is_num_out  = 1;
     }
     return V23_SEL_ABS;
+}
+
+/* ---- /tmp/theme_status.json 防撕裂单次覆写 + 变更/低频心跳门控（QNX /tmp 禁 rename） ---- */
+typedef struct {
+    int      written;
+    uint64_t last_write_ms;
+    uint64_t last_core_hash;
+    uint64_t last_full_hash;
+    size_t   last_full_len;
+} v23_status_cache_t;
+
+static inline int v23_write_tmp_no_trunc(const char *path, const char *buf, size_t len) {
+    if (!path || !buf || len == 0u) return -1;
+    /* QNX /tmp (/dev/shmem) 不支持 rename()；避免 O_TRUNC 先清零，单次整块写满后再 ftruncate 裁尾 */
+    int fd = open(path, O_WRONLY | O_CREAT, 0666);
+    if (fd < 0) return -1;
+    (void)fchmod(fd, 0666);
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t wn = write(fd, buf + off, len - off);
+        if (wn < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (wn == 0) {
+            close(fd);
+            return -1;
+        }
+        off += (size_t)wn;
+    }
+    if (ftruncate(fd, (off_t)len) < 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static inline int v23_status_write_if_needed(v23_status_cache_t *c,
+                                             const char *path,
+                                             const char *buf,
+                                             size_t len,
+                                             uint64_t core_hash,
+                                             uint64_t now_ms,
+                                             uint64_t heartbeat_ms,
+                                             int force) {
+    if (!c || !path || !buf || len == 0u) return 0;
+    uint64_t full_hash = v23_fnv1a64(buf, len);
+    int core_changed = (!c->written || core_hash != c->last_core_hash);
+    int full_changed = (!c->written || len != c->last_full_len || full_hash != c->last_full_hash);
+    int hb_due = (c->written && heartbeat_ms > 0ULL && now_ms >= c->last_write_ms &&
+                  (now_ms - c->last_write_ms) >= heartbeat_ms);
+    if (!force && !core_changed && !(hb_due && full_changed)) {
+        if (hb_due) c->last_write_ms = now_ms;
+        return 0;
+    }
+    if (v23_write_tmp_no_trunc(path, buf, len) != 0) return -1;
+    c->written = 1;
+    c->last_write_ms = now_ms;
+    c->last_core_hash = core_hash;
+    c->last_full_hash = full_hash;
+    c->last_full_len = len;
+    return 1;
 }
 
 #endif /* V23_THEME_WATCH_H */

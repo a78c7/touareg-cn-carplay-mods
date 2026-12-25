@@ -459,3 +459,66 @@ ifconfig() {
 		}
 	})
 }
+
+func TestDesktopKeyDirCandidatesWindowsVsUnix(t *testing.T) {
+	env := map[string]string{
+		"OneDrive":         `C:\Users\alice\OneDrive`,
+		"OneDriveConsumer": `C:\Users\alice\OneDrive`,
+	}
+	winCands := desktopKeyDirCandidates(`C:\Users\alice`, "windows", func(k string) string { return env[k] })
+	if len(winCands) < 3 {
+		t.Fatalf("expected >=3 windows candidates, got %v", winCands)
+	}
+	if !strings.Contains(winCands[0], "OneDrive") {
+		t.Fatalf("windows must prioritize OneDrive desktop over local Desktop, got %v", winCands)
+	}
+	if !strings.HasSuffix(winCands[len(winCands)-1], "Desktop") || strings.Contains(winCands[len(winCands)-1], "OneDrive") {
+		t.Fatalf("windows fallback should end with plain Desktop, got %v", winCands)
+	}
+	macCands := desktopKeyDirCandidates("/home/alice", "darwin", func(k string) string { return env[k] })
+	if len(macCands) != 1 || macCands[0] != filepath.Join("/home/alice", "Desktop") {
+		t.Fatalf("darwin must only target ~/Desktop, got %v", macCands)
+	}
+}
+
+func TestWifiUpdateStripsBomAndRejectsInvalidAuthorizedKeys(t *testing.T) {
+	scriptPath := filepath.Join("..", "..", "USB", "未选模块", "VW_WiFi_Dev", "Update", "install.sh")
+	raw, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatalf("read Update/install.sh: %v", err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `\357\273\277`) || !strings.Contains(s, "ssh-ed25519") {
+		t.Fatalf("Update/install.sh must strip UTF-8 BOM and validate SSH key prefixes")
+	}
+
+	// Simulate the exact awk filter from Update/install.sh on a BOM-prefixed key + junk line
+	tmp := t.TempDir()
+	akFile := filepath.Join(tmp, "authorized_keys")
+	content := "\xef\xbb\xbfssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyData owner@car\r\n# comment\r\nnot-a-valid-key\r\n"
+	if err := os.WriteFile(akFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awkCmd := `awk 'NR==1{b="\357\273\277"; if(index($0,b)==1)$0=substr($0,length(b)+1)} {sub(/\r$/,""); sub(/^[ \t]+/,"")} /^$/ || /^#/ {next} !/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[ \t]+[A-Za-z0-9+\/=]+/ {next} /VW_WiFi_Dev_Managed/ {print $0; next} {print $0 " VW_WiFi_Dev_Managed"}' "$1"`
+	out, err := exec.Command("sh", "-c", awkCmd, "sh", akFile).CombinedOutput()
+	if err != nil {
+		t.Fatalf("awk filter failed: %v\n%s", err, string(out))
+	}
+	got := strings.TrimSpace(string(out))
+	want := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyData owner@car VW_WiFi_Dev_Managed"
+	if got != want {
+		t.Fatalf("unexpected filtered authorized_keys:\ngot:  %q\nwant: %q", got, want)
+	}
+
+	persistPath := filepath.Join("..", "..", "USB", "未选模块", "VW_WiFi_Dev", "Persist", "install.sh")
+	pRaw, err := os.ReadFile(persistPath)
+	if err != nil {
+		t.Fatalf("read Persist/install.sh: %v", err)
+	}
+	ps := string(pRaw)
+	for _, wantSub := range []string{"StrictModes=no", "sshd failed to start", "/mnt/app/armle/usr/sbin/sshd"} {
+		if !strings.Contains(ps, wantSub) {
+			t.Fatalf("Persist/install.sh missing %q", wantSub)
+		}
+	}
+}

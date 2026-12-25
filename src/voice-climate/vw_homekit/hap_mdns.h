@@ -27,7 +27,7 @@ typedef struct {
 typedef struct {
     int u4_fd;
     int u6_fd;
-    int auto_mode;          /* 1: 自动发现 bcm0/bcm1/carplayX/ncmX; 0: 指定单网卡 */
+    int auto_mode;          /* 1: 自动发现 bcm0/carplayX/ncmX; 0: 指定单网卡 */
     char req_iface[32];     /* 请求的网卡名（"auto"/"none"/具体网卡名） */
     char req_ip[32];        /* 可选：显式指定的 IPv4（"auto" 或空表示自动读取） */
     uint16_t mdns_port;     /* 默认 5353，测试时可通过 --mdns-port 覆盖 */
@@ -57,7 +57,7 @@ typedef struct {
 /*
  * 初始化 mDNS 广播器：
  * - iface_name 为 NULL 或 "none"：静默禁用模式（返回 0, enabled=0，供单测使用）
- * - iface_name 为 "auto"：动态发现全部 CarPlay 专用网卡（bcm0 / bcm1 / carplayX / ncmX）
+ * - iface_name 为 "auto"：动态发现全部 CarPlay 专用网卡（bcm0 / carplayX / ncmX）
  * - iface_name 为具体网卡名：严格校验该网卡存在且组播加入成功
  * 仅当至少 1 张网卡真实完成 IPv4 bind + IP_ADD_MEMBERSHIP + IP_MULTICAST_IF 时返回 0 且 enabled=1；
  * 否则关闭套接字、置 enabled=0 并返回 -1，由主循环单调时钟重试。

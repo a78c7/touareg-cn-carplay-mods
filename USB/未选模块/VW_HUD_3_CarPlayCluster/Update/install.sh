@@ -101,8 +101,22 @@ oldv=""
 if [ "$HAD_CLUSTER" = "1" ]; then
     oldv=$(awk '/^trip_base=/{ sub(/\r$/, ""); v=$0 } END{ print v }' "$D/dash.conf") || cluster_failed trip_base
 fi
-awk -v kv="$oldv" 'kv != "" && /^trip_base=0\r?$/ { print kv; next } { print }' "$MOD_PATH/dash.conf" > "$D/dash.conf.cluster-new" &&
-    [ -s "$D/dash.conf.cluster-new" ] && chmod 644 "$D/dash.conf.cluster-new" || cluster_failed dash.conf
+# dash_keep.conf is a copy of dash.conf made when the owner chose to keep the layout already tuned on the
+# car. If the two differ, dash.conf was edited afterwards and that edit wins. Without the file the USB layout wins.
+KEEP_LAYOUT=0
+if [ "$HAD_CLUSTER" = "1" ] && [ -s "$MOD_PATH/dash_keep.conf" ] &&
+   [ "$(cat "$MOD_PATH/dash_keep.conf")" = "$(cat "$MOD_PATH/dash.conf")" ] &&
+   [ -n "$(awk '/^items=/{ print "y"; exit }' "$D/dash.conf")" ]; then
+    KEEP_LAYOUT=1
+fi
+if [ "$KEEP_LAYOUT" = "1" ]; then
+    cp -v "$D/dash.conf" "$D/dash.conf.cluster-new" || cluster_failed dash.conf
+    echo "dash.conf: keeping the layout already on this car"
+else
+    awk -v kv="$oldv" 'kv != "" && /^trip_base=0\r?$/ { print kv; next } { print }' "$MOD_PATH/dash.conf" > "$D/dash.conf.cluster-new" || cluster_failed dash.conf
+    echo "dash.conf: using the layout on this USB drive"
+fi
+[ -s "$D/dash.conf.cluster-new" ] && chmod 644 "$D/dash.conf.cluster-new" || cluster_failed dash.conf
 
 # Upstream may copy Persist even after an Update error. Keep older Persist
 # disabled too, until all renames and configuration writes are durable.

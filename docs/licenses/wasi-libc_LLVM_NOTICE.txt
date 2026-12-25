@@ -1,0 +1,65 @@
+wasi-libc & LLVM compiler-rt Third-Party License Notice
+=======================================================
+
+`tools/configurator/skincheck/skincheck.wasm` is compiled targeting `wasm32-wasi`
+and statically links runtime components from `wasi-libc` and LLVM `compiler-rt`.
+
+1. wasi-libc (https://github.com/WebAssembly/wasi-libc)
+   - Original wasi-libc code is licensed under the Apache License v2.0 with LLVM
+     Exceptions (full Apache License 2.0 text is provided in `wazero_Apache-2.0.txt`;
+     the LLVM Exception text is included in Section 4 below).
+   - Portions derived from `musl` are licensed under the MIT License (full notice
+     and license text are provided in `musl_MIT.txt`).
+   - Portions derived from `cloudlibc` are licensed under the BSD 2-Clause License
+     (included in Section 3 below).
+
+2. LLVM compiler-rt (https://llvm.org/)
+   - Licensed under the Apache License v2.0 with LLVM Exceptions (see
+     `wazero_Apache-2.0.txt` and Section 4 below).
+
+-------------------------------------------------------------------------------
+3. cloudlibc License (BSD 2-Clause)
+-------------------------------------------------------------------------------
+
+Copyright (c) 2015-2017 Nuxi, https://nuxi.nl/
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+4. LLVM Exceptions to the Apache 2.0 License
+-------------------------------------------------------------------------------
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.

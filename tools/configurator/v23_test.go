@@ -39,7 +39,7 @@ func TestV23ConfigRoundTrip(t *testing.T) {
 	}
 
 	// Allow comments mentioning forbidden APIs (just like my_theme.js header instructions)
-	goodTheme := "/* 禁止使用 window / eval */\nconst THEMES = [{ id: 's1', name: '红黑运动', render(ctx, bus) { ctx.clear(0,0,0,1); } }];\n"
+	goodTheme := "/* 禁止使用 window / eval */\nconst THEMES = [{ id: 's1', name: '红黑运动', render(ctx, bus) { ctx.clear(0,0,0,1); ctx.text(bus.gear, 960, 340, { size: 72 }); } }];\n"
 	if err := validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: goodTheme}); err != nil {
 		t.Fatalf("unexpected validation err: %v", err)
 	}

@@ -487,6 +487,7 @@ final class TurnAssist360 implements InvocationHandler {
                 if (ownerSource == OWNER_RADAR) {
                     if (nativeVideoOn) {
                         seenParkingActiveAfterOpen = true;
+                        radarUpgradedFromOps = false;
                     }
                 } else if (nativeOn) {
                     seenParkingActiveAfterOpen = true;
@@ -494,7 +495,7 @@ final class TurnAssist360 implements InvocationHandler {
 
                 // 护栏 1 已在关闭守卫前统一处理。
                 if (ownerSource == OWNER_RADAR && radarUpgradedFromOps && !radarUpgradeFallbackSent
-                    && !nativeVideoOn && pendingReq == REQ_NONE
+                    && !seenParkingActiveAfterOpen && !nativeVideoOn && pendingReq == REQ_NONE
                     && (now - openedAtMs) >= RADAR_UPGRADE_VERIFY_MS) {
                     // 护栏 2：从 OPS 雷达条发 showParkingPopup 800ms 后摄像头未亮，补发 setPDCPLASystemState 兜底唤醒
                     radarUpgradeFallbackSent = true;

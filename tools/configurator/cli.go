@@ -10,6 +10,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -207,7 +208,13 @@ func (p pkg) verifyContents() verifyReport {
 			} else if len(b) == 0 {
 				rep.Errors = append(rep.Errors, "自定义皮肤 themes_user/my_theme.js 为空文件（0 字节，可能是上次未安全弹出写残），请重新写入")
 			} else if err := validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: string(b)}); err != nil {
-				rep.Errors = append(rep.Errors, "自定义皮肤校验未通过："+err.Error())
+				// 体检问题只提醒：车机会自己退回默认仪表，不该挡住其他设置和弹出 U 盘。
+				var is *skinIssue
+				if errors.As(err, &is) {
+					rep.Warnings = append(rep.Warnings, skinWarning(err))
+				} else {
+					rep.Errors = append(rep.Errors, "自定义皮肤校验未通过："+err.Error())
+				}
 			}
 			if isFile(filepath.Join(dir, "v23_off")) && !isFile(filepath.Join(dir, "v23_mode")) {
 				rep.Warnings = append(rep.Warnings, "U 盘存在自定义皮肤 my_theme.js，但 v23 已被显式关闭（v23_off），上车将运行 v22.1 经典通道")
@@ -277,6 +284,7 @@ func printCLIUsage(w io.Writer) {
   --vinyl-skin <on|off>  选装公开版黑胶音乐皮肤（默认关闭保持经典全屏导航+原版左右框；开启自动装入 vinyl_music_theme.js 并启用 v23_mode，注意：CarPlay 歌词存在约 0.5 秒延迟）
   --ultra-skin <on|off>  选装 Ultra 双主题大字皮肤（≥24px 高对比度大字：全屏地图 + 苹果大封面黑胶音乐，默认关闭；开启自动装入 ultra_dual_theme.js 并启用 v23_mode）
   --deploy-theme <路径>  校验并写入自定义 themes_user/my_theme.js，自动启用 hud+cluster+v23_mode（保留现有 dash.conf）
+  --allow-skin-warnings  车主看过体检警告仍要安装时，与 --deploy-theme 一起用（跑不起来的皮肤仍会拦下）
   --v23 <on|off>         显式开启或关闭 v23 自定义皮肤引擎
   --v23-idle <on|off>    开启或关闭无地图流 / 断联待机皮肤（未连 CarPlay 或连单屏盒子时显示待机皮肤；on 会联动启用 v23_mode）
   --clear-theme          清除 U 盘自定义皮肤 themes_user/my_theme.js
@@ -310,6 +318,7 @@ func runCLI(args []string) int {
 		vinylSkinFlag         string
 		ultraSkinFlag         string
 		deployTheme           string
+		allowSkinWarnings     bool
 		v23Flag               string
 		v23IdleFlag           string
 		clearTheme            bool
@@ -336,6 +345,7 @@ func runCLI(args []string) int {
 	fs.StringVar(&vinylSkinFlag, "vinyl-skin", "", "选装公开版黑胶音乐皮肤（约 0.5 秒歌词延迟）：on | off")
 	fs.StringVar(&ultraSkinFlag, "ultra-skin", "", "选装 Ultra 双主题大字皮肤（≥24px 高对比度大字）：on | off")
 	fs.StringVar(&deployTheme, "deploy-theme", "", "校验并部署自定义 v23 皮肤 .js")
+	fs.BoolVar(&allowSkinWarnings, "allow-skin-warnings", false, "车主确认后，带着体检警告安装皮肤")
 	fs.StringVar(&v23Flag, "v23", "", "开启或关闭 v23：on | off")
 	fs.StringVar(&v23IdleFlag, "v23-idle", "", "开启或关闭无地图流待机皮肤（v23_idle）：on | off")
 	fs.BoolVar(&clearTheme, "clear-theme", false, "清除 U 盘自定义皮肤")
@@ -467,8 +477,13 @@ func runCLI(args []string) int {
 			return 1
 		}
 		themeCode = string(b)
-		if verr := validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: themeCode}); verr != nil {
-			emitCLIError(jsonFlag, "皮肤校验失败："+verr.Error())
+		if verr := validateV23(v23ApplyReq{Enabled: true, ThemeAction: "set", ThemeCode: themeCode, AcceptSkinWarnings: allowSkinWarnings}); verr != nil {
+			msg := "皮肤校验失败：" + verr.Error()
+			var is *skinIssue
+			if errors.As(verr, &is) && !is.Hard {
+				msg += "\n\n如果车主看过以上问题仍要安装，加上 --allow-skin-warnings 重新运行。请先问车主，不要替车主决定。"
+			}
+			emitCLIError(jsonFlag, msg)
 			return 1
 		}
 	}
@@ -805,6 +820,7 @@ func runCLI(args []string) int {
 			req.UltraSkin = false
 			req.ThemeAction = "set"
 			req.ThemeCode = themeCode
+			req.AcceptSkinWarnings = allowSkinWarnings
 		}
 		if clearTheme {
 			req.VinylSkin = false

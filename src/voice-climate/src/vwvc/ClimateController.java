@@ -832,6 +832,12 @@ final class ClimateController implements Runnable {
     String adjustSeatHeatRelative(int zone, int delta) {
         int cur;
         synchronized (stateLock) { cur = (zone == 2) ? psgSeatHeat : drvSeatHeat; }
+        boolean equipped = (zone == 2) ? hasPsgSeatHeat : hasDrvSeatHeat;
+        if (dsiSvc != null && equipped) {
+            String who = (zone == 2) ? "副驾座椅加热" : "主驾座椅加热";
+            if (delta > 0 && cur >= 3) return who + "已经是最高3档";
+            if (delta < 0 && cur <= 0) return who + "已经关闭";
+        }
         int target = clamp(cur + delta, 0, 3);
         return setSeatHeat(zone, target);
     }
@@ -864,6 +870,12 @@ final class ClimateController implements Runnable {
     String adjustSeatVentRelative(int zone, int delta) {
         int cur;
         synchronized (stateLock) { cur = (zone == 2) ? psgSeatVent : drvSeatVent; }
+        boolean equipped = (zone == 2) ? hasPsgSeatVent : hasDrvSeatVent;
+        if (dsiSvc != null && equipped) {
+            String who = (zone == 2) ? "副驾座椅通风" : "主驾座椅通风";
+            if (delta > 0 && cur >= 3) return who + "已经是最高3档";
+            if (delta < 0 && cur <= 0) return who + "已经关闭";
+        }
         int target = clamp(cur + delta, 0, 3);
         return setSeatVent(zone, target);
     }

@@ -35,6 +35,7 @@ public class Activator implements BundleActivator {
             MonoTick.start();
             Bridge.startThread();
             Rebind.start(ctx);
+            try { AudioBapBridge.init(ctx); } catch (Throwable t) { Log.log("audiobap init err: " + t); }
             ServiceWorker.start();
             Log.log("VWClusterNav " + BuildInfo.VERSION + " started (4 daemon threads: vwcn-io, vwcn-bridge, vwcn-rebind, vwcn-svc)");
         } catch (Throwable t) {
@@ -49,6 +50,7 @@ public class Activator implements BundleActivator {
             Bridge.stopThread();
             Rebind.stopThread();
             ServiceWorker.stopThread();
+            try { AudioBapBridge.shutdown(); } catch (Throwable t) { Log.log("audiobap stop err: " + t); }
             OriginalGps.stop();
             MonoTick.stopThread();
             Log.flushNow();

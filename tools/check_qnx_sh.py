@@ -4,7 +4,7 @@ tools/check_qnx_sh.py — 途锐 MH2p (QNX 6.6) 车机脚本与宿主侧 SSH 部
 
 核查范围：
   1. 无参运行：自动校验仓库内全部车机端脚本（USB/**/*.sh、tools/shop-recovery/VW_*/**/*.sh）
-     与仓库宿主侧 SSH 推车脚本（tools/deploy_eth.sh）；
+     与仓库宿主侧 SSH 推车脚本（tools/deploy_eth.sh、tools/wired_update.sh）；
   2. 传入任意文件/目录参数：按 --mode auto|qnx|host 自动分类并校验（适用于主仓及任意独立实验目录）；
   3. --self-test：运行内置正反例回归自测，校验拦截器自身无退化。
 
@@ -22,6 +22,7 @@ tools/check_qnx_sh.py — 途锐 MH2p (QNX 6.6) 车机脚本与宿主侧 SSH 部
     - 连接车机老 SSH 时必须包含 HostKeyAlgorithms=+ssh-rsa 与 PubkeyAcceptedAlgorithms=+ssh-rsa；
     - 凡调用 scp 必须显式带 -O（否则新版 OpenSSH 默认切 SFTP，车机无 sftp-server 直接失败）；
     - 严禁直接 scp 覆盖车机 /mnt/app/ 下运行中的 .so 或程序（需先写 .new/.tmp 再 mv -f）；
+    - 严禁未加花括号的 `$var` 紧跟非 ASCII UTF-8 字符（如 `$ax_bin，`），macOS 自带 bash 3.2 在 `set -u` 下会把后续 UTF-8 字节吞进变量名触发 unbound variable 崩溃（请统一写成 `${var}`）；
     - 自动抽取脚本内发往车机执行的远端代码段（@qnx-remote-begin..end、ssh heredoc、ssh 行内命令），
       逐条套用上述全部 QNX 车机端红线扫描；
     - 强制通过 bash -n / sh -n 语法校验。
@@ -62,6 +63,10 @@ GREP_BRE_ALT_RE = re.compile(r"(?:^|[|;&$(`\s])grep\b(?![^\n;|&]*\s-[a-zA-Z]*E\b
 REMOUNT_RO_RE = re.compile(r"\bmount\s+-ur\s+/mnt/(?:app|system)\b")
 
 # 判断宿主侧脚本是否为面向途锐/MH2p 车机的 SSH 推送/调试脚本
+HOST_SSH_CALL_RE = re.compile(
+    r'(?:^|[|;&$(`\s])(?:ssh|scp|"?\$(?:SSH|\{SSH(?::-[^}]*)?\})"?)(?=$|[\s;|&)`])',
+    re.M,
+)
 HOST_CAR_MARKERS = (
     "172.16.250.248",
     "10.174.189.1",
@@ -357,14 +362,26 @@ def extract_remote_segments_from_host_script(lines):
             s = s.replace('\\"', '"').replace("\\$", "$")
             extracted.append((idx, s))
 
-    # B) Heredoc 块：ssh / run_hu ... <<'EOF' 或 <<EOF
+    # B) Heredoc 块：ssh / run_hu / car / carsh ... <<'EOF' 或 <<EOF
     while i < n:
         ln = i + 1
         line = lines[i]
         if ln in marked_lines:
             i += 1
             continue
-        m_hd = re.search(r"\b(?:ssh|run_hu)\b[^\n]*<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line)
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            i += 1
+            continue
+        # 跳过封装函数定义行本身（如 `car() { ... }` / `carsh() { ... }`）
+        if re.match(r"^(?:car|carsh|run_hu)\s*\(\)", stripped):
+            i += 1
+            continue
+
+        m_hd = re.search(
+            r"(?:^|[|;&$(`\s])(?:ssh|run_hu|car|carsh)\b[^\n]*<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?",
+            line,
+        )
         if m_hd:
             delim = m_hd.group(1)
             i += 1
@@ -374,11 +391,50 @@ def extract_remote_segments_from_host_script(lines):
             i += 1
             continue
 
-        # C) 行内/多行字符串 ssh ... "cmd..." 或 ssh ... 'cmd...'
-        if re.search(r"(?:^|[|;&$(`\s])(?:ssh|run_hu)\b", line) and not line.strip().startswith("#"):
-            # 定位最后一个顶层引号参数（典型模式：ssh $SSH_OPTS "root@$IP" "<remote_cmd>"）
-            m_user_host = re.search(r"(?:root@|\$CAR_USER@|\$\{CAR_USER\}@)[^\s\"']+[\"']?\s+", line)
-            search_start = m_user_host.end() if m_user_host else 0
+        # B2) 管道送入 carsh 的单行/多行 `{ ... } | carsh` 或 `say/echo ... | carsh` 命令块
+        if stripped.startswith("{"):
+            j = i
+            found_pipe_carsh = False
+            while j < n and j - i < 40:
+                if re.search(r"\}\s*\|\s*carsh\b", lines[j]):
+                    found_pipe_carsh = True
+                    break
+                if j > i and lines[j].strip().startswith("{"):
+                    break
+                j += 1
+            if found_pipe_carsh:
+                for k in range(i, j + 1):
+                    kln = k + 1
+                    if kln in marked_lines:
+                        continue
+                    for m_say in re.finditer(r"(?:^|[|;&$(`\s{])(?:say|echo|printf)\s+(['\"])(.*?)\1", lines[k]):
+                        seg_txt = m_say.group(2)
+                        if m_say.group(1) == '"':
+                            seg_txt = seg_txt.replace('\\"', '"').replace("\\$", "$")
+                        extracted.append((kln, seg_txt))
+                i = j + 1
+                continue
+        elif re.search(r"\|\s*carsh\b", line):
+            for m_say in re.finditer(r"(?:^|[|;&$(`\s{])(?:say|echo|printf)\s+(['\"])(.*?)\1", line):
+                seg_txt = m_say.group(2)
+                if m_say.group(1) == '"':
+                    seg_txt = seg_txt.replace('\\"', '"').replace("\\$", "$")
+                extracted.append((ln, seg_txt))
+            i += 1
+            continue
+
+        # C) 行内/多行字符串 ssh / run_hu / car ... "cmd..." 或 'cmd...'
+        m_call = re.search(r"(?:^|[|;&$(`\s{])(?P<fn>ssh|run_hu|car)\b(?!\s*\(\))", line)
+        if m_call:
+            fn = m_call.group("fn")
+            if fn == "ssh":
+                m_user_host = re.search(
+                    r"(?:root@|\$CAR_USER@|\$\{CAR_USER\}@)[^\s\"']+[\"']?\s+",
+                    line[m_call.end() :],
+                )
+                search_start = (m_call.end() + m_user_host.end()) if m_user_host else m_call.end()
+            else:
+                search_start = m_call.end()
             tail = line[search_start:].lstrip()
             if tail and tail[0] in ('"', "'"):
                 q = tail[0]
@@ -417,12 +473,122 @@ def extract_remote_segments_from_host_script(lines):
                             # 忽略纯变量展开如 "$REMOTE_CMD"（已由 @qnx-remote-begin 处理）
                             if re.fullmatch(r"\s*\$[A-Za-z_][A-Za-z0-9_]*\s*", stxt):
                                 continue
+                            # 忽略 `car '/bin/ksh -s'` 解释器启动参数本身
+                            if re.fullmatch(r"\s*/bin/(?:k)?sh(?:\s+-s)?\s*", stxt):
+                                continue
                             extracted.append((sln, stxt))
                     i = cur_i + 1
                     continue
         i += 1
 
     return extracted
+
+
+HEREDOC_START_RE = re.compile(
+    r"(?<!<)<<(?!<)(-?)\s*(?:'([A-Za-z_][A-Za-z0-9_]*)'|\"([A-Za-z_][A-Za-z0-9_]*)\"|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def find_unbraced_var_before_nonascii(lines):
+    """检测宿主侧 shell 脚本中会被展开的未加花括号 `$var<非ASCII>`（macOS bash 3.2 set -u 会将后续 UTF-8 字节拼进变量名导致 unbound variable）。
+    正确忽略注释、单引号字面量、反斜杠转义 `\\$` 及带引号 heredoc（`<<'EOF'` / `<<"EOF"`）。
+    返回 [(lineno, var_token, next_char, line_text), ...]。
+    """
+    hits = []
+    heredoc_delim = None
+    heredoc_quoted = False
+    heredoc_strip_tabs = False
+    in_sq = False
+    in_dq = False
+
+    for lineno, line in enumerate(lines, 1):
+        if heredoc_delim is not None:
+            cmp_line = line.lstrip("\t") if heredoc_strip_tabs else line
+            if cmp_line.strip() == heredoc_delim:
+                heredoc_delim = None
+                heredoc_quoted = False
+                heredoc_strip_tabs = False
+                continue
+            if heredoc_quoted or "# qnx-sh-ok" in line:
+                continue
+            # 未加引号的 heredoc 会由宿主 bash 展开变量
+            esc = False
+            i = 0
+            n = len(line)
+            while i < n:
+                ch = line[i]
+                if esc:
+                    esc = False
+                    i += 1
+                    continue
+                if ch == "\\":
+                    esc = True
+                    i += 1
+                    continue
+                if ch == "$" and i + 1 < n and line[i + 1].isascii() and (line[i + 1].isalpha() or line[i + 1] == "_"):
+                    j = i + 2
+                    while j < n and line[j].isascii() and (line[j].isalnum() or line[j] == "_"):
+                        j += 1
+                    if j < n and ord(line[j]) >= 0x80:
+                        hits.append((lineno, line[i:j], line[j], line.strip()))
+                    i = j
+                    continue
+                i += 1
+            continue
+
+        skip_line = "# qnx-sh-ok" in line
+        pending_hd = None
+        esc = False
+        i = 0
+        n = len(line)
+        while i < n:
+            ch = line[i]
+            if esc:
+                esc = False
+                i += 1
+                continue
+            if ch == "\\" and not in_sq:
+                esc = True
+                i += 1
+                continue
+            if ch == "'" and not in_dq:
+                in_sq = not in_sq
+                i += 1
+                continue
+            if ch == '"' and not in_sq:
+                in_dq = not in_dq
+                i += 1
+                continue
+            if ch == "#" and not in_sq and not in_dq:
+                if i == 0 or line[i - 1].isspace() or line[i - 1] in ";|&(":
+                    break
+            if not in_sq and not in_dq and pending_hd is None and ch == "<":
+                m_hd = HEREDOC_START_RE.match(line, i)
+                if m_hd:
+                    strip_tabs = m_hd.group(1) == "-"
+                    if m_hd.group(2) is not None:
+                        pending_hd = (m_hd.group(2), True, strip_tabs)
+                    elif m_hd.group(3) is not None:
+                        pending_hd = (m_hd.group(3), True, strip_tabs)
+                    else:
+                        pending_hd = (m_hd.group(4), False, strip_tabs)
+                    i = m_hd.end()
+                    continue
+            if not skip_line and not in_sq and ch == "$":
+                if i + 1 < n and line[i + 1].isascii() and (line[i + 1].isalpha() or line[i + 1] == "_"):
+                    j = i + 2
+                    while j < n and line[j].isascii() and (line[j].isalnum() or line[j] == "_"):
+                        j += 1
+                    if j < n and ord(line[j]) >= 0x80:
+                        hits.append((lineno, line[i:j], line[j], line.strip()))
+                    i = j
+                    continue
+            i += 1
+
+        if not in_sq and not in_dq and pending_hd is not None:
+            heredoc_delim, heredoc_quoted, heredoc_strip_tabs = pending_hd
+
+    return hits
 
 
 def check_host_script(path: str, raw: bytes, txt: str):
@@ -433,8 +599,8 @@ def check_host_script(path: str, raw: bytes, txt: str):
     if b"\r\n" in raw:
         errors.append(f"{path}: 包含 CRLF 行尾（请改为 LF）")
 
-    # 1) 若脚本使用 ssh/scp 连车机，必须包含老 SSH RSA 算法选项
-    uses_ssh = bool(re.search(r"(?:^|[|;&$(`\s])(?:ssh|scp)\b", txt, re.M))
+    # 1) 若脚本使用 ssh/scp/"$SSH" 连车机，必须包含老 SSH RSA 算法选项
+    uses_ssh = bool(HOST_SSH_CALL_RE.search(txt))
     if uses_ssh:
         if "HostKeyAlgorithms=+ssh-rsa" not in txt or "PubkeyAcceptedAlgorithms=+ssh-rsa" not in txt:
             errors.append(
@@ -464,6 +630,14 @@ def check_host_script(path: str, raw: bytes, txt: str):
                     errors.append(
                         f"{path}:{ln}: 禁止直接 `scp` 覆盖车机 `/mnt/app` 运行中 `.so`/二进制（易触发 QNX Resource busy，请先传 `.new` 再 `mv -f`）: {seg.strip()}"
                     )
+
+    # 2.5) macOS bash 3.2 兼容检查：严禁未加花括号的 $var 紧跟非 ASCII UTF-8 字符（set -u 下会触发 unbound variable）
+    for ln, var_tok, nx_ch, snippet in find_unbraced_var_before_nonascii(lines):
+        braced = "${" + var_tok[1:] + "}"
+        errors.append(
+            f"{path}:{ln}: 未加花括号的 `{var_tok}` 紧跟非 ASCII 字符 `{nx_ch}`"
+            f"（macOS bash 3.2 在 `set -u` 下会报 unbound variable，请改写为 `{braced}`）: {snippet}"
+        )
 
     # 3) 抽取远端车机执行命令并跑全套 QNX 禁令
     remote_lines = extract_remote_segments_from_host_script(lines)
@@ -504,7 +678,7 @@ def detect_mode(path: str, txt: str) -> str:
     norm = path.replace("\\", "/")
     if "/USB/" in norm or norm.startswith("USB/") or "/VW_Shop" in norm:
         return "qnx"
-    if re.search(r"(?:^|[|;&$(`\s])(?:ssh|scp)\b", txt, re.M) and any(m in txt for m in HOST_CAR_MARKERS):
+    if HOST_SSH_CALL_RE.search(txt) and any(m in txt for m in HOST_CAR_MARKERS):
         return "host"
     return "qnx"
 
@@ -526,9 +700,10 @@ def collect_default_targets(repo: str):
             for f in sorted(fs):
                 if f.endswith(".sh"):
                     targets.append((os.path.join(root, f), "qnx"))
-    deploy_eth = os.path.join(repo, "tools", "deploy_eth.sh")
-    if os.path.isfile(deploy_eth):
-        targets.append((deploy_eth, "host"))
+    for host_name in ("deploy_eth.sh", "wired_update.sh"):
+        host_p = os.path.join(repo, "tools", host_name)
+        if os.path.isfile(host_p):
+            targets.append((host_p, "host"))
     return targets
 
 
@@ -597,6 +772,71 @@ def run_self_test() -> int:
             'ssh $SSH_OPTS "root@$CAR_IP" "cat > /mnt/app/foo.so.new && mv -f /mnt/app/foo.so.new /mnt/app/foo.so" < ./foo.so\n'
             "ssh $SSH_OPTS \"root@$CAR_IP\" <<'EOF'\n"
             '(trap "" HUP; exec /mnt/app/bar </dev/null >/dev/null 2>&1) &\n'
+            "EOF\n",
+            0,
+        ),
+        (
+            "bad_host_car_wrapper_remote_cmds",
+            "host",
+            "#!/usr/bin/env bash\n"
+            'HOST="172.16.250.248"\n'
+            'SSH=${WIRED_SSH:-ssh}\n'
+            'OPTS=(-p 2012 -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)\n'
+            'car() { "$SSH" "${OPTS[@]}" "root@$HOST" "$@"; }\n'
+            'carsh() { car \'/bin/ksh -s\'; }\n'
+            'car "wc -l /tmp/a.log"\n'
+            "carsh <<'EOF'\n"
+            "nohup /mnt/app/foo >/dev/null 2>&1 &\n"
+            "mv /tmp/a /tmp/b\n"
+            "EOF\n"
+            "{ say 'sed -i s/a/b/ /mnt/app/x'; } | carsh\n",
+            4,  # 远端 wc + nohup + mv /tmp + piped sed -i 全部拦截
+        ),
+        (
+            "good_host_car_wrapper_clean",
+            "host",
+            "#!/usr/bin/env bash\n"
+            'HOST="172.16.250.248"\n'
+            'SSH=${WIRED_SSH:-ssh}\n'
+            'OPTS=(-p 2012 -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)\n'
+            'car() { "$SSH" "${OPTS[@]}" "root@$HOST" "$@"; }\n'
+            'carsh() { car \'/bin/ksh -s\'; }\n'
+            'LOCAL_BYTES=$(wc -c < ./foo.so)\n'
+            'car "ls -l /mnt/app/foo.so"\n'
+            "carsh <<'EOF'\n"
+            "awk 'END{print NR+0}' /tmp/a.log\n"
+            "EOF\n",
+            0,
+        ),
+        (
+            "bad_host_unbraced_var_nonascii",
+            "host",
+            "#!/usr/bin/env bash\n"
+            "set -u\n"
+            'OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)\n'
+            'ax_bin="/tmp/axbridge"\n'
+            'VER="v25.4.4"\n'
+            'echo "提示：检测到本机 $ax_bin，但无免密 sudo"\n'
+            "echo $VER中文后缀\n"
+            "cat <<EOF\n"
+            "模板 $ax_bin，未加花括号\n"
+            "EOF\n",
+            3,  # 双引号、裸展开、未加引号 heredoc 里的 $var<非ASCII> 全部拦截
+        ),
+        (
+            "good_host_braced_and_quoted_nonascii",
+            "host",
+            "#!/usr/bin/env bash\n"
+            "set -u\n"
+            'OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)\n'
+            'ax_bin="/tmp/axbridge"\n'
+            '# 注释里写 $ax_bin，不应误报\n'
+            'echo "提示：检测到本机 ${ax_bin}，安全"\n'
+            "echo '单引号字面量 $ax_bin，不展开'\n"
+            'echo "转义 \\$ax_bin，不展开"\n'
+            'echo "$HOME/Desktop/途锐无线SSH密钥"\n'
+            "cat <<'EOF'\n"
+            "带引号 heredoc $ax_bin，宿主不展开\n"
             "EOF\n",
             0,
         ),

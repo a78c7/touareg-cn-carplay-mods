@@ -15,7 +15,7 @@
 | **15 寸中控画面** | 居中缩框 `1152×592`，协议仅请求 `1024×480`，黑边大且发糊 | **点对点满屏零黑边**：`skin3` 画布扩至 `1673×748` + 手机端协商 `1664×736`（16px 宏块对齐）直通输出 **【途锐特有】** |
 | **帧率与流畅度** | 默认低帧率，手机端往往不响应旧版 `98311` 帧率参数 | 主动下发 `0x0001800C`（`98316`）真帧率控制，默认 `1664×736@20fps`（实测稳定 `19.9~20.0 fps`、`~2.6 Mbps`，手机发热可控；可通过 `res.conf` 调整） **【MH2p 通用】** |
 | **现代 CarLife+ 防崩** | 遇新版未知指令或 `13–19 KB` PNG 转向图包会触发 `SIGABRT` 黑屏闪退 | **`CConnectManager::readCmdData` 防崩护盾**：包头层安全抽干未知消息与 `0x10031/33/34` 问题包，原生零崩溃 protobuf wire 解析 `0x00010030` **【MH2p 通用】** |
-| **挡风玻璃 HUD 导航** | 原厂无 CarLife HUD 导航支持 | 主动完成 `0x00018043 -> 0x00010044 -> 0x00018045` 订阅握手，74 项转向码映射至 iAP2 写入 `/tmp/cluster_cp.state`（需同时勾选「导航上 HUD」即 `VWClusterNav_v6.jar`） **【途锐特有】** |
+| **挡风玻璃 HUD 导航** | 原厂无 CarLife HUD 导航支持 | 主动完成 `0x00018043 -> 0x00010044 -> 0x00018045` 订阅握手，74 项转向码映射至 iAP2 写入 `/tmp/cluster_cp.state`（需同时勾选「导航上 HUD」即 `VWClusterNav_v6.jar`；**仅手机端「百度 CarLife+」内置百度导航会下发 `0x00010030`，独立版高德/百度地图不走该协议**） **【途锐特有】** |
 | **拔线自动清 HUD** | 拔线时 `smartphone_integrator` 直接 `SIGKILL` 杀进程，状态文件易残留 | `SPAWN_SETSID \| SPAWN_NOZOMBIE` 派生剥离 `LD_PRELOAD` 的独立守护子进程 + `/proc/self/exefile` 门禁，拔线约 1 秒自动写入 `DEACTIVATE` 清 HUD **【MH2p 通用】** |
 | **仪表激活弹窗屏蔽** | 导航时原厂仪表反复弹出「导航已在移动设备上激活」 | 掩码 `ModuleStatus` 中 `NAVI=1 -> 0`，不再打断仪表显示 **【MH2p 通用】** |
 | **蓝牙听歌防抢焦点** | 手机端上报媒体状态时易强占车机媒体焦点顶掉蓝牙音乐 | 内置可选 `bt_audio_lock` 开关，掩码 `ModuleStatus(MUSIC=1 -> 0)` 并拦截 `mediaRegisterInit/Resume`，保持 `VW BT` 音乐不断线、USB PCM 导航播报照常直通 **【MH2p 通用】** |
@@ -26,7 +26,7 @@
 
 ## 2. 核心架构与修改边界
 
-本模块**不分发任何大众原厂文件**，所有改动在车机本地原地完成且支持一键 100% 无损卸载还原：
+本模块**不分发任何大众原厂文件**，所有改动在车机本地原地完成，卸载时撤回本模块改过的内容（刷机底座会留在车上，见首页「怎么卸载」）：
 
 1. **皮肤视图补丁（统一多 Profile `src/vhpatch/vhpatch.c` + `carlife_fullscreen.patch`）** **【途锐特有】**
    - 自 `v25.0` 起已不再维护独立的 `vhpatch_carlife.c` 源码，改为与全屏 CarPlay 共用同一套多 Profile 源码 [`src/vhpatch/vhpatch.c`](../src/vhpatch/vhpatch.c)（由 `src/carlife/build.sh` 编译产出 `vhpatch_carlife`，按 `argv[0]` 文件名或 `--profile=carlife` 自动启用 CarLife Profile）。
@@ -95,4 +95,4 @@ sh src/carlife/build.sh
   - 现代 CarLife+ 导航全程零 `SIGABRT` 闪退，原厂「导航已在移动设备上激活」弹窗彻底静默；
   - 配合 `VWClusterNav_v6.jar` 时挡风玻璃 HUD 转向箭头与距离同步正常，物理拔线约 1 秒内自动清除 HUD 无残留；
   - 开启 `bt_audio_lock` 后蓝牙听歌（`VW BT`）持续播放不被抢焦点，USB 导航语音正常混音播报；
-  - U 盘一键卸载后 `viewhandler.zip`、`skin3/info.txt`、`smartphone_integrator.json` 及运行配置 100% 原地还原。
+  - U 盘一键卸载后 `viewhandler.zip`、`skin3/info.txt`、`smartphone_integrator.json` 及运行配置都回到安装前的内容（只指本模块改过的文件，刷机底座仍留在车上）。

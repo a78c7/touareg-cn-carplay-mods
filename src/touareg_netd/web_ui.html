@@ -72,12 +72,12 @@ body.dark .c-stat.err{background:rgba(248,113,113,.16);border-color:rgba(248,113
 body.dark .c-res.ok{background:rgba(52,211,153,.14);border-color:rgba(52,211,153,.35)}
 .c-res.err{background:#fef2f2;border-color:#fecaca;color:var(--err)}
 body.dark .c-res.err{background:rgba(248,113,113,.15);border-color:rgba(248,113,113,.4)}
-.t-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
-.t-box{background:var(--card2);border:1px solid var(--bd);border-radius:12px;padding:10px;text-align:center}
+.t-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.t-box{min-width:0;background:var(--card2);border:1px solid var(--bd);border-radius:12px;padding:10px 8px;text-align:center}
 .t-box .tl{font-size:12px;color:var(--mut);margin-bottom:6px;font-weight:600}
 .t-ctl{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.t-ctl button{width:40px;height:40px;border-radius:10px;border:1px solid var(--bd);background:var(--btn-bg);color:var(--tx);font-size:20px;font-weight:700;cursor:pointer}
-.t-ctl span{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.t-ctl button{flex:0 0 40px;padding:0;width:40px;height:40px;border-radius:10px;border:1px solid var(--bd);background:var(--btn-bg);color:var(--tx);font-size:20px;font-weight:700;cursor:pointer}
+.t-ctl span{min-width:0;font-size:clamp(17px,5.6vw,22px);font-weight:800;font-variant-numeric:tabular-nums}
 .c-g2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .c-g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .c-g4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
@@ -100,7 +100,7 @@ body.dark .c-res.err{background:rgba(248,113,113,.15);border-color:rgba(248,113,
 .sc-btn{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;padding:11px 12px;border-radius:11px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);cursor:pointer;margin-top:8px}
 .sc-btn b{font-size:13.5px}.sc-btn span{font-size:11.5px;color:var(--mut)}
 /* 仪表配置 */
-.side-bar{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.side-bar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}
 .side-btn{padding:9px 8px;border-radius:10px;border:1px solid var(--bd);background:var(--card2);color:var(--mut);font-size:13.5px;font-weight:650;cursor:pointer;text-align:center}
 .side-btn.on{background:var(--sub-bg);border-color:var(--acc);color:var(--acc)}
 .presets{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
@@ -153,17 +153,17 @@ body.dark .bcard-tag{color:var(--lv-acc);border-color:transparent}
 .b-trk{height:8px;border-radius:99px;background:var(--trk);overflow:hidden}
 .b-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#38bdf8,var(--lv-acc));transition:width .16s linear}
 .b-fill.red{background:linear-gradient(90deg,#fb923c,#ef4444)}
-.b-kv{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.b-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .b-mini{background:var(--bmini-bg);border:1px solid var(--bmini-bd);border-radius:11px;padding:8px 10px;min-width:0}
 .b-mini .k{font-size:11px;color:var(--b-mut);white-space:nowrap}.b-mini .v{font-size:17px;font-weight:750;color:var(--b-ink);font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap}
 .b-t3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
-.b-whl{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.b-whl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .b-gbox{display:flex;align-items:center;gap:12px}
 .b-gdisc{position:relative;width:80px;height:80px;border-radius:50%;border:1px solid var(--bd);background:radial-gradient(circle,rgba(31,111,235,.06) 0 45%,transparent 46%);flex-shrink:0}
 .b-gdisc::before{content:"";position:absolute;left:50%;top:4px;bottom:4px;width:1px;background:var(--bd)}
 .b-gdisc::after{content:"";position:absolute;top:50%;left:4px;right:4px;height:1px;background:var(--bd)}
 .b-gdot{position:absolute;left:50%;top:50%;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;background:var(--lv-acc);box-shadow:0 0 10px var(--lv-acc);transition:transform .14s linear}
-.b-flags{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.b-flags{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .b-flg{padding:6px 8px;border-radius:9px;border:1px solid var(--bmini-bd);background:var(--bmini-bg);font-size:11.5px;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;color:var(--b-mut)}
 .b-flg.on{border-color:var(--lv-acc);color:var(--b-ink);background:var(--sub-bg);font-weight:600}
 .b-flg.hot{border-color:#ef4444;color:#b91c1c;background:#fef2f2;font-weight:700}
@@ -222,14 +222,25 @@ body.dark{color-scheme:dark}
 #verTxt:empty{display:none}
 #verTxt,#otaVerBadge{white-space:normal;overflow-wrap:anywhere}
 .hdr-l{min-width:0}
-@media(max-width:380px){
+@media(max-width:390px){
   main{padding-left:10px;padding-right:10px}
   .tabs{padding-left:10px;padding-right:10px}
+  #p-car .card{padding:10px}
+  .t-row{gap:6px}
+  .t-box{padding:8px 5px}
+  .t-ctl{gap:4px}
+  .t-ctl button{flex:0 0 34px;width:34px;height:36px;font-size:18px}
+  .t-ctl span{font-size:clamp(14.5px,4.5vw,19px);white-space:nowrap}
+}
+@media(max-width:380px){
   #p-set .card{padding:12px}
   #row_offroad_auto{align-items:flex-start}
   #row_offroad_auto>div{flex-direction:column-reverse}
-  #p-set .adv-sub .row{flex-wrap:wrap}
+  #p-set .adv-sub .row,#ctrlCarLife .row,#p-dash .row{flex-wrap:wrap}
   #p-set .adv-sub .row>label{flex:1 1 125px}
+  #ctrlCarLife .row>label,#p-dash .row>label{flex:1 1 150px;min-width:0}
+  #row_carlife_crop select{max-width:100%!important}
+  #p-dash .row>div{max-width:100%;flex-wrap:wrap}
   #p-set .adv-sub .row>input[type=number]{min-width:76px}
   .pwa-tip{font-size:11.5px}
 }
@@ -452,7 +463,7 @@ body.dark{color-scheme:dark}
             <span>仪表皮肤与越野视图</span>
             <span class="sub-tag">默认上下键切换</span>
           </h2>
-          <div id="v23NetStatus" class="sub" style="margin-bottom:8px">上下键默认切皮肤，可在电脑「改装设置」里改成缩放。双击 OK 切原车地图。</div>
+          <div id="v23NetStatus" class="sub" style="margin-bottom:8px">上下键默认切皮肤，可在「设置 → 仪表与投屏」在线切换为缩放。双击 OK 切原车地图。</div>
           <div id="v23ThemeBar" class="actions" style="margin:0 0 8px;display:none"></div>
           <div class="actions" style="margin-top:6px">
             <button class="btn sm pri write-act" type="button" onclick="doAct('toggle_map')">切换仪表地图 (CarPlay ↔ 原车)</button>
@@ -493,6 +504,7 @@ body.dark{color-scheme:dark}
             <button type="button" class="btn sm" data-p="torque,rpm,g,oil,cons">推荐 5 项大字</button>
             <button type="button" class="btn sm" data-p="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
             <button type="button" class="btn sm" data-p="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
+            <button type="button" class="btn sm" data-p="tpfl,tpfr,tprl,tprr" title="用俯视图显示四个车轮的实时胎压值">四轮胎压图</button>
             <button type="button" class="btn sm" data-p="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
             <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
             <button type="button" class="btn sm dan" data-p="">清空</button>
@@ -724,9 +736,11 @@ body.dark{color-scheme:dark}
           <button class="btn sm write-act" type="button" onclick="doAct('restart_render')">刷新仪表画面</button>
           <button class="btn sm write-act" type="button" onclick="doAct('restart_carplay')">重连 CarPlay</button>
           <button class="btn sm write-act" type="button" id="btnAdvClearSafe" onclick="doAct('clear_safe_mode')">重置安全模式基线</button>
+          <button class="btn sm dan" type="button" id="btnResetHomekit" onclick="confirmResetHomekit()" hidden disabled>重置苹果家庭配对</button>
           <button class="btn sm dan write-act" type="button" id="btnOtaRollback" disabled>回滚上一版 OTA 备份</button>
         </div>
         <div class="row cl-only-adv"><label>停用仪表地图<span class="sub">下次重启生效，不卸载模块</span></label><input type="checkbox" id="tg_disable" class="write-act" onchange="doToggle('disable',this.checked)"></div>
+        <div class="row cl-only-adv"><label>停用原厂音频页 CarPlay 曲目/封面<span class="sub">勾上后约 2 秒切回原厂音频页默认显示，免重启</span></label><input type="checkbox" id="tg_audio_bap_off" class="write-act" onchange="doToggle('audio_bap_off',this.checked)"></div>
         <div class="row cl-only-adv"><label>白闪 A/B 排查：10Hz 合成器<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_rate10" class="write-act" onchange="doToggle('v23_rate10',this.checked)"></div>
         <div class="row cl-only-adv"><label>白闪 A/B 排查：20fps 刷屏<span class="sub">仅白闪排查用，软重启生效</span></label><input type="checkbox" id="tg_v23_fps20" class="write-act" onchange="doToggle('v23_fps20',this.checked)"></div>
         <div class="row"><label>手动安全模式<span class="sub">重启后暂停部分改装功能，导航插件仍可能运行。不会恢复原厂配置。</span></label><input type="checkbox" id="tg_safe_mode" class="write-act" onchange="doToggle('safe_mode',this.checked)"></div>
@@ -759,7 +773,7 @@ body.dark{color-scheme:dark}
         <div id="sshBox" class="code" style="margin-top:6px">ssh -i touareg_ed25519 -p 2012 root@touareg.local</div>
         <div class="actions">
           <button class="btn sm" type="button" onclick="copyText(document.getElementById('sshBox').textContent)">复制 SSH 命令</button>
-          <button class="btn sm" type="button" onclick="resetPin()">重设网页口令</button>
+          <button class="btn sm" type="button" onclick="resetPin()">重新输入口令</button>
         </div>
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:7px">
           <div class="sub">新增备用 Wi-Fi 热点（自动兼容 iPhone 弯撇号与中文名）：</div>
@@ -1224,13 +1238,26 @@ function renderSideTabs(){
   tl.textContent='左信息框'+(lOn?` (${L.length}项)`:' (关)');
   tr.textContent='右信息框'+(rOn?` (${R.length}项)`:' (关)');
 }
+const tireKeys = ['tpfl','tpfr','tprl','tprr'];
+function tireLayout(list, d, side){
+  if (list.length !== 4 || !tireKeys.every(k => list.includes(k))) return '';
+  // Match dash_tire_card: a non-positive span selects the default 295 px width.
+  const {x=5, right=300, max_h=308, r_x=1620, r_right=1915, r_max_h=308} = d;
+  const width = side === 'l' ? right - x : r_right - r_x;
+  const height = side === 'l' ? max_h : r_max_h;
+  return height >= 272 && (width <= 0 || width >= 260) ? 'card' : 'list';
+}
+
 function renderEditor(){
   const arr=curSide==='l'?L:R,on=curSide==='l'?lOn:rOn;
   renderSideTabs();
   $('sideEnable').checked=on;
   $('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
   $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
-  $('sizeBadge').textContent=`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  const layout=tireLayout(arr,(S&&S.dash)||{},curSide);
+  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(layout==='card') $('sideEnableSub').textContent='车头朝上，按实际轮位显示。加选其他项目后恢复列表。同侧导航卡优先显示。';
+  if(layout==='list') $('sideEnableSub').textContent='信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。';
   const sel=$('selList');sel.innerHTML='';
   if(!arr.length){
     const e=document.createElement('div');e.className='sub';e.textContent='尚未选择项目，点击下方标签添加';sel.appendChild(e);
@@ -1501,6 +1528,13 @@ function confirmReboot(){
   const msg=noSpd?'当前未读取到车速信号，请务必确认已挂 P 挡停稳！\n确定软重启车机（约 35 秒）？':'确认软重启车机？请先确保车辆已挂 P 挡停稳（约 35 秒）。';
   if(confirm(msg))doActWithOpts('reboot_hu',{confirm_parked:'1'},{'X-Confirm-Parked':'1'});
 }
+function confirmResetHomekit(){
+  if(busy||otaCheckBusy||!S||!otaParked(S)||!(S.has_voice_climate||S.has_homekit_state))return;
+  const noSpd=S.speed<0;
+  const msg=(noSpd?'当前未读取到车速信号，请务必确认已挂 P 挡停稳！\n\n':'')+
+    '确认重置 Apple「家庭」配对状态？\n\n将清空车机内全部 HomeKit 配对记录（含已共享成员），约 5～10 秒后自动重建新身份。\n重置后请先在 iPhone「家庭」移除旧 TouaregAC，再用配对码 202-61-129 重新添加；如仍搜不到请点「软重启车机」。';
+  if(confirm(msg))doActWithOpts('reset_homekit',{confirm:'1',confirm_parked:'1'},{'X-Confirm-Parked':'1'});
+}
 async function pollBadgeOnly(){
   if(document.hidden||busy||otaCheckBusy||$('pinModal').classList.contains('on'))return;
   try{
@@ -1561,6 +1595,7 @@ async function loadStatus(){
     $('r360Hint').textContent=no360?'本车未配备原厂 360 全景，已自动禁用':'低速前进且前方雷达发声时请求开启。';
 
     $('tg_disable').checked=!!tg.disable;
+    $('tg_audio_bap_off').checked=!!tg.audio_bap_off;
     $('tg_siri_short').checked=!!tg.siri_short;
     $('tg_v23_mode').checked=!!tg.v23_mode;
     $('tg_v23_idle').checked=!!tg.v23_idle;
@@ -2025,6 +2060,12 @@ function otaControls(j){
   $('btnOtaRestart').disabled=$('btnAdvReboot').disabled=locked||!otaRebootAllowed(j)||!!j.ota_pending;
   $('btnOtaRollback').textContent=j.ota_pending?'恢复未完成的操作':'回滚上一版 OTA 备份';
   $('btnOtaRollback').disabled=locked||!otaRollbackAllowed(j)||(!j.has_ota_backup&&!j.ota_pending);
+  const hkBtn=$('btnResetHomekit');
+  if(hkBtn){
+    const hasHk=!!(j.has_voice_climate||j.has_homekit_state);
+    hkBtn.hidden=!hasHk;
+    hkBtn.disabled=locked||!otaParked(j)||!hasHk;
+  }
   setTxt('otaHint',blocked||($('otaChannel').value==='beta'?'测试版可能不稳定。没有更新的测试版时会列出正式版。':'点击后由手机联网检查。只更新已装模块，不会自动重启。'));
   if(otaOffer&&(otaOffer.from!==otaCurrent(j)||j.ota_pending||restart||otaVoice(j)!==otaOffer.voice))otaClear();
 }
@@ -2181,22 +2222,62 @@ async function selectV23Theme(idx,label){
   catch(e){$('v23ThemeMsg').textContent='✗ 切换失败：'+e.message;toast('切换失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 }
+/* 上传成功只说明文件到了车机，皮肤能不能画要看仪表程序的加载结果。 */
+function themeSyntaxError(code){try{new Function(code);return '';}catch(e){return e instanceof SyntaxError?(e.message||'语法错误'):'';}}
+async function readThemeStatus(){
+  try{const r=await fetch('/api/theme/status',{headers:{'X-Pin':PIN},cache:'no-store'});return r.ok?await r.json():null;}catch(_){return null;}
+}
+function themeVerdict(before,st,wantSrc){
+  if(!st||!st.load_id||!before||before.load_id===st.load_id)return null;
+  if(wantSrc){if(st.source!==wantSrc)return null;}
+  else if(st.source!=='live_ram'&&st.source!=='saved_user')return null;
+  if(st.fallback||st.error)return {ok:false,msg:'皮肤没有加载成功，仪表已退回默认：'+(st.error||'原因未知')};
+  return {ok:true,msg:'仪表已经加载：'+(st.theme_name||'自定义皮肤')};
+}
+async function waitThemeVerdict(before,wantSrc,tries=8,gap=500){
+  let base=before;
+  for(let i=0;i<tries;i++){
+    await new Promise(r=>setTimeout(r,gap));
+    const st=await readThemeStatus();
+    if(!st)continue;
+    if(!base){
+      /* 上传前没读到旧状态时，先把首次读到的状态作为基线，绝不把残留旧 load_id 当成新皮肤成功 */
+      base=st;
+      continue;
+    }
+    const v=themeVerdict(base,st,wantSrc);
+    if(v)return v;
+  }
+  return null;
+}
 async function uploadV23Theme(endpoint,label){
   if(busy)return;
   const f=$('v23ThemeFile').files[0];
   if(!f)return toast('请先选择 my_theme.js 皮肤文件');
   if(f.size===0||f.size>131072)return toast('皮肤文件需在 1 B ～ 128 KB 之间');
   busy=true;if(S)updateHeaderStatus(S);
-  const msgEl=$('v23ThemeMsg');msgEl.textContent='正在'+label+'...';
+  const msgEl=$('v23ThemeMsg');msgEl.style.color='';msgEl.textContent='正在'+label+'...';
   try{
+    const bad=themeSyntaxError(await f.text());
+    if(bad)throw new Error('皮肤代码有语法错误，没有上传（'+bad+'）');
+    const wantSrc=endpoint==='/api/theme/live'?'live_ram':(endpoint==='/api/theme/save'?'saved_user':'');
+    const before=await readThemeStatus();
     const r=await fetch(endpoint,{method:'POST',headers:{'X-Pin':PIN,'X-Requested-With':'touareg-webui','Content-Type':'text/javascript; charset=utf-8'},body:f});
     const j=await r.json().catch(()=>({ok:false,msg:'HTTP '+r.status}));
     if(r.status===401||j.need_pin){$('pinErr').textContent=j.msg||'请输入口令';$('pinModal').classList.add('on');throw new Error(j.msg||'需要口令');}
     if(!r.ok||!j.ok)throw new Error(j.msg||('HTTP '+r.status));
     if(j.auto_enabled_v23){$('tg_v23_mode').checked=true;if(S&&S.toggles)S.toggles.v23_mode=1;}
-    msgEl.style.color=j.v23_mode_off?'var(--warn)':'var(--ok)';
-    msgEl.textContent='✓ '+(j.msg||'成功');toast(j.msg||'成功');
-    loadStatus();setTimeout(loadV23ThemeStatus,1100);
+    msgEl.style.color='var(--warn)';
+    if(j.v23_mode_off){msgEl.textContent=j.msg||'文件已传到车机，还没有开启自定义皮肤';toast('文件已传到车机');}
+    else{
+      msgEl.textContent='文件已传到车机，正在等仪表加载...';
+      const v=await waitThemeVerdict(before,wantSrc,j.auto_enabled_v23?24:8,500);
+      if(v&&!v.ok)throw new Error(v.msg);
+      if(v){msgEl.style.color='var(--ok)';msgEl.textContent='✓ '+v.msg;toast(v.msg);}
+      else if(j.auto_enabled_v23&&j.msg){msgEl.textContent=j.msg;toast('已保存并自动开启 v23，请按提示操作');}
+      else{msgEl.textContent='文件已传到车机，但仪表还没有加载它。连上 CarPlay 让仪表显示地图后，再看这里的状态。';toast('已传到车机，尚未确认加载');}
+    }
+    loadStatus();loadV23ThemeStatus();
   }catch(e){msgEl.style.color='var(--err)';msgEl.textContent='✗ 失败：'+e.message;toast('失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 }
@@ -2204,7 +2285,7 @@ $('btnThemeLive').onclick=()=>uploadV23Theme('/api/theme/live','内存热试跑'
 $('btnThemeSave').onclick=()=>uploadV23Theme('/api/theme/save','固化保存');
 $('btnThemeReset').onclick=async()=>{
   if(busy)return;busy=true;if(S)updateHeaderStatus(S);
-  try{const j=await postForm('/api/theme/select',{act:'reset'});$('v23ThemeMsg').textContent='✓ '+(j.msg||'已恢复内置默认经典');toast(j.msg||'已恢复默认');loadStatus();setTimeout(loadV23ThemeStatus,800);}
+  try{const j=await postForm('/api/theme/select',{act:'reset'});$('v23ThemeMsg').textContent='✓ '+(j.msg||'已恢复内置默认经典');toast(j.msg||'已恢复默认');loadStatus();setTimeout(loadV23ThemeStatus,1500);}
   catch(e){toast('恢复失败: '+e.message);}
   finally{busy=false;if(S)updateHeaderStatus(S);}
 };

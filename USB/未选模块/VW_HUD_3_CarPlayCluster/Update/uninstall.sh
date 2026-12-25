@@ -34,10 +34,10 @@ cp -v /tmp/si_cluster.json "$SI.new" && chmod 644 "$SI.new" && mv -f "$SI.new" "
 }
 rm -f /tmp/si_cluster.json
 sync
-rm -fv $D/auto_ss_off $D/turn_360_on $D/radar_360_on $D/cl_probe.so $D/cl_render $D/clusterd $D/disable $D/switch_off $D/keys_zoom $D/hide_offroad $D/triple_off $D/ka_off $D/zoom_flip $D/v23_mode $D/v23_idle $D/dash_overlay $D/dash_overlay_native $D/offroad_auto $D/gles60_mode $D/tire_ref.state $D/dio_base_cores $D/render_base_cores $D/cl.conf $D/cl.conf.default $D/cl.sh $D/dash.conf /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/theme_live.js /tmp/theme_status.json /tmp/v23_fallback_v22 /tmp/v23_theme_loading /tmp/dash_overlay_fused /tmp/offroad_fused /tmp/offroad_force /tmp/offroad_dismiss /tmp/v23_offroad_shown /dev/shmem/touareg_dash_shm || { echo "ERROR: cluster removal incomplete"; exit 1; }
+rm -fv $D/auto_ss_off $D/turn_360_on $D/radar_360_on $D/cl_probe.so $D/cl_render $D/clusterd $D/disable $D/safe_mode $D/switch_off $D/keys_zoom $D/hide_offroad $D/triple_off $D/ka_off $D/zoom_flip $D/v23_mode $D/v23_idle $D/dash_overlay $D/dash_overlay_native $D/dash_overlay_opt $D/win58_only $D/flash_low $D/v23_rate10 $D/v23_fps20 $D/offroad_auto $D/gles60_mode $D/tire_ref.state $D/dio_base_cores $D/render_base_cores $D/cl.conf $D/cl.conf.default $D/cl.sh $D/dash.conf /tmp/vw_dio_safe_mode /tmp/vw_cluster_safe_mode /tmp/cl_flash_ring.log /tmp/cl_flash_marks.log /tmp/cl_flash_mark_req /tmp/cl_flash_ab /tmp/flash_low /tmp/ultra_theme /tmp/media_cp.state /tmp/rdk_probe.log /tmp/theme_live.js /tmp/theme_status.json /tmp/v23_fallback_v22 /tmp/v23_theme_loading /tmp/dash_overlay_fused /tmp/offroad_fused /tmp/offroad_force /tmp/offroad_dismiss /tmp/v23_offroad_shown /dev/shmem/touareg_dash_shm || { echo "ERROR: cluster removal incomplete"; exit 1; }
 rm -rf $D/bak_v14 $D/bak_v15 $D/bak_pre_v21 $D/v15 $D/dm $D/themes_user
 for f in cl_probe.so cl_render clusterd cl.sh cl.conf.default cl.conf dash.conf; do
-    rm -f "$D/$f.cluster-new" || exit 1
+    rm -f "$D/$f.cluster-new" "$D/$f.wired-new" || exit 1
 done
 rm -f "$D/.usb_install_pending" "$SI.cluster-new" || exit 1
 rmdir $D 2>/dev/null

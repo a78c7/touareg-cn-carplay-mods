@@ -26,6 +26,7 @@ func seedPayload(t *testing.T, root string) {
 		}
 	}
 	seed("smartphone_env.awk")
+	seed(filepath.Join("Mods", bootGuardDir, "Update", "install.sh"))
 	for _, s := range modkitFiles {
 		seed(s)
 	}
@@ -192,5 +193,45 @@ func TestWiFiPendingOTAGuard(t *testing.T) {
 		if strings.Index(s, op) < write {
 			t.Fatal("unsafe uninstall operation before guard", op)
 		}
+	}
+}
+
+func TestBootGuardRequired(t *testing.T) {
+	p := pkg{Root: makeFakeUSB(t)}
+	if e := os.Rename(p.path("Mods", bootGuardDir), p.path("moved")); e != nil {
+		t.Fatal(e)
+	}
+	if e := p.beginUpdate(map[string]string{"carplay": "install"}); e == nil || !strings.Contains(e.Error(), bootGuardDir) {
+		t.Fatalf("flash enabled without the boot guard: %v", e)
+	}
+}
+
+func TestKeepCarLayoutMarker(t *testing.T) {
+	p := pkg{Root: makeFakeUSB(t)}
+	if d, _ := p.readDash(); d.KeepCar {
+		t.Fatal("kept without a marker")
+	}
+	d := defaultDash()
+	d.KeepCar = true
+	if e := p.writeDash(d); e != nil {
+		t.Fatal(e)
+	}
+	a, _ := os.ReadFile(p.dashPath())
+	b, _ := os.ReadFile(p.dashKeepPath())
+	if got, _ := p.readDash(); !got.KeepCar || string(a) != string(b) {
+		t.Fatal("marker not written")
+	}
+	if e := os.WriteFile(p.dashPath(), append(a, []byte("alpha=99\n")...), 0644); e != nil {
+		t.Fatal(e)
+	}
+	if got, _ := p.readDash(); got.KeepCar {
+		t.Fatal("hand-edited layout would be ignored on the car")
+	}
+	d.KeepCar = false
+	if e := p.writeDash(d); e != nil || isFile(p.dashKeepPath()) {
+		t.Fatalf("marker left behind: %v", e)
+	}
+	if d, _ := (pkg{Root: filepath.Join("..", "..", "USB")}).readDash(); !d.KeepCar {
+		t.Fatal("shipped package must keep the layout already on the car")
 	}
 }

@@ -16,10 +16,10 @@ import java.util.Vector;
  * 纯 Java 1.4（J9 -jcl:foun11 兼容）轻量级 RFC 6762 双栈（IPv4 + IPv6 链路本地）mDNS / Bonjour 应答器。
  *
  * 目标：
- *   - 在车机 CarPlay 专用网卡（无线 bcm0/bcm1、有线 carplay0/ncm*）上响应 `touareg.local.` 解析；
+ *   - 在车机 CarPlay 专用网卡（无线 bcm0、有线 carplay0/ncm*）上响应 `touareg.local.` 解析；
  *   - 同时支持 IPv4（10.x.y.1 / 169.254.x.y）与有线 CarPlay IPv6 链路本地（fe80::，AAAA 记录），
  *     iPhone 均可免配置直连 `http://touareg.local:6001`；
- *   - 仅应答来自 CarPlay 专用网卡的查询，严格拦截车外 Wi-Fi（bcm2）或 4G（ecm0）；
+ *   - 仅应答来自 CarPlay 专用网卡的查询，严格拦截原车移动热点（bcm1）、车外 Wi-Fi（bcm2）或 4G（ecm0）；
  *   - 同时提供实时 CarPlay 网卡子网与 IPv6 scope 隔离判断（供 VoiceHttpServer 做物理网卡隔离）。
  */
 final class MdnsResponder implements Runnable {
@@ -92,7 +92,7 @@ final class MdnsResponder implements Runnable {
     }
 
     /**
-     * 判断访问客户端是否来自本车 CarPlay 私有链路（无线 bcm0/bcm1、有线 carplay0/ncm*、或本机 127.0.0.1 / ::1）。
+     * 判断访问客户端是否来自本车 CarPlay 私有链路（无线 bcm0、有线 carplay0/ncm*、或本机 127.0.0.1 / ::1）。
      * 同时兼容 IPv4、IPv4-mapped IPv6（::ffff:a.b.c.d）以及有线 CarPlay 链路本地 IPv6（fe80::%carplay0）。
      */
     boolean isCarPlayPeer(InetAddress peer) {
@@ -190,7 +190,7 @@ final class MdnsResponder implements Runnable {
         }
 
         // 2) 静态兜底：已知途锐无线/有线 CarPlay 专用网段（不含 192.168.* 外部局域网）
-        if (b0 == 10 && (b1 == 174 || b1 == 173) && b2 == 189) return true;
+        if (b0 == 10 && b1 == 174 && b2 == 189) return true;
         if (b0 == 169 && b1 == 254) return true;
         return false;
     }
@@ -448,9 +448,9 @@ final class MdnsResponder implements Runnable {
     static boolean isCarPlayInterfaceName(String name) {
         if (name == null) return false;
         String lower = name.toLowerCase();
-        // 仅允许大众 MH2p 无线 CarPlay AP（bcm0/bcm1）和有线 CarPlay 网卡（carplay0/ncm/usb）
-        // 明确排除 bcm2（外部热点客户端）和 ecm0（4G 蜂窝）
-        if ("bcm0".equals(lower) || "bcm1".equals(lower)) return true;
+        // 仅允许大众 MH2p 无线 CarPlay AP（bcm0）和有线 CarPlay 网卡（carplay0/ncm/usb）
+        // 明确排除 bcm1（原车移动热点，乘客可连，原厂只在 bcm0 上跑 CarPlay）、bcm2（外部热点客户端）和 ecm0（4G 蜂窝）
+        if ("bcm0".equals(lower)) return true;
         if (lower.startsWith("carplay")) return true;
         if (lower.startsWith("ncm")) return true;
         return false;

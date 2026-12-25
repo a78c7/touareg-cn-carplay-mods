@@ -108,6 +108,9 @@ func (p pkg) setUsbMode(mode string) ([]string, error) {
 	}
 }
 
+// 底座改开机入口前的保险：按名字排在所有模块之后运行，空间不够或备份不完整就让底座停手
+const bootGuardDir = "zz_BootGuard"
+
 var moduleFiles = map[string][]string{
 	"VW_FullScreenCarPlay":    {"common.sh", "fullscreen.patch", "vhpatch"},
 	"VW_FullScreenCarLife":    {"common.sh", "carlife_fullscreen.patch", "vhpatch_carlife", "carlife_probe.so"},
@@ -193,6 +196,10 @@ func (p pkg) checkPlan(want map[string]string) error {
 				return fmt.Errorf("%s 的卸载标记异常，请重新解压", d)
 			}
 		}
+	}
+	known[bootGuardDir] = true
+	if err := requireFile(p.path("Mods", bootGuardDir, "Update", "install.sh")); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(p.path("Mods"))
 	if err != nil && !os.IsNotExist(err) {

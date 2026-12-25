@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -603,22 +604,58 @@ def main():
         ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
         assert ch[(2, 10)] is True and ch[(2, 11)] == 100
 
-        print("[8/21] 座椅加热：整档 minStep=33 & Siri 相对调低/调高精准 3->2->1->2->3 ...")
-        # 校验 /accessories 元数据 minStep
+        print("[8/21] 座椅加热：minStep=1、Siri 直传 1/2/3 档 & 相对调低/调高 + On=1&spd=0 防误关 ...")
+        # 校验 /accessories 元数据 minStep 均为标准百分比步长 1（杜绝 minStep=33/14 把 1/2/3 档归零）
         for a in db["accessories"]:
-            if a["aid"] in (2, 6, 7, 8):
+            if a["aid"] in (2, 6, 7, 8, 12):
                 spd_c = [c for c in a["services"][1]["characteristics"] if c["iid"] == 11][0]
-                assert spd_c["minStep"] == 33, f"aid {a['aid']} minStep={spd_c['minStep']}"
-            elif a["aid"] == 12:
-                spd_c = [c for c in a["services"][1]["characteristics"] if c["iid"] == 11][0]
-                assert spd_c["minStep"] == 14, f"aid 12 minStep={spd_c['minStep']}"
-        for spd, exp in [(66, 66), (33, 33), (58, 66), (92, 100)]:
+                assert spd_c["minStep"] == 1, f"aid {a['aid']} minStep={spd_c['minStep']}"
+        for spd, exp in [(66, 66), (33, 33), (58, 66), (92, 100),
+                         (1, 33), (2, 66), (3, 100), (1, 33), (3, 100), (2, 66),
+                         (4, 33), (34, 33), (35, 66), (75, 66), (76, 100), (35, 33)]:
             st, _ = cli.request("PUT", "/characteristics",
                                 json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": spd}]}).encode())
             assert st == 204
             st, rb = cli.request("GET", "/characteristics?id=2.11")
             got = json.loads(rb.decode())["characteristics"][0]["value"]
             assert got == exp, f"spd={spd} expected {exp}, got {got}"
+
+        # Siri 同包 On=1 + RotationSpeed=0.0 防误关回归：
+        # 1) 当前 2 档 (66%) 时收到 On=1 + spd=0.0 -> 必须保持 2 档（绝不关掉）
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": 66}]}).encode())
+        assert st == 204
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 2, "iid": 10, "value": True},
+            {"aid": 2, "iid": 11, "value": 0.0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+        ch2 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch2[(2, 10)] is True and ch2[(2, 11)] == 66, f"SEAT3 On=1+spd=0 from lvl2 failed: {ch2}"
+        # 2) On=0 仍然干净关闭到 0 档
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 2, "iid": 10, "value": False}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+        ch2 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch2[(2, 10)] is False and ch2[(2, 11)] == 0, f"SEAT3 On=0 failed: {ch2}"
+        # 3) 当前 0 档时收到 On=1 + spd=0.0（含反序 spd 在前）-> 必须打开到默认 3 档 (100%)
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 2, "iid": 11, "value": 0.0},
+            {"aid": 2, "iid": 10, "value": True},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+        ch2 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch2[(2, 10)] is True and ch2[(2, 11)] == 100, f"SEAT3 On=1+spd=0 from lvl0 failed: {ch2}"
+        # 4) 仅滑块拉到 spd=0.0（不带 On=1）-> 仍然干净关闭到 0 档
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 2, "iid": 11, "value": 0.0}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=2.10,2.11")
+        ch2 = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch2[(2, 10)] is False and ch2[(2, 11)] == 0, f"SEAT3 spd=0 without On failed: {ch2}"
 
         # 3 档相对步进防粘连回归（#14-5，同 pct_to_seat3_level 逻辑覆盖座椅与方向盘加热）：
         # 3 档(100%) 下 Siri 说“调低一点”发 85% -> 必须降到 2 档(66%)；
@@ -649,6 +686,17 @@ def main():
         st, rb = cli.request("GET", "/characteristics?id=6.11,7.11,8.11")
         ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
         assert ch[(6, 11)] == 33 and ch[(7, 11)] == 100 and ch[(8, 11)] == 66
+        # 全部其余座椅加热/通风配件 (aid=6/7/8) 收到 On=1 + spd=0.0 时均不得误关，保持原档位
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 6, "iid": 10, "value": True}, {"aid": 6, "iid": 11, "value": 0.0},
+            {"aid": 7, "iid": 10, "value": True}, {"aid": 7, "iid": 11, "value": 0.0},
+            {"aid": 8, "iid": 10, "value": True}, {"aid": 8, "iid": 11, "value": 0.0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=6.10,6.11,7.10,7.11,8.10,8.11")
+        ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch[(6, 10)] is True and ch[(6, 11)] == 33 and ch[(7, 10)] is True and ch[(7, 11)] == 100 and ch[(8, 10)] is True and ch[(8, 11)] == 66, \
+            f"SEAT3 aids 6/7/8 On=1+spd=0 regression failed: {ch}"
 
         print("[10/21] 空调风速 (1~7档) + 全部开关 (前后除雾/内循环/空气净化/独立空调制冷 A/C) ...")
         st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
@@ -672,6 +720,37 @@ def main():
         st, rb = cli.request("GET", "/characteristics?id=35.10")
         assert json.loads(rb.decode())["characteristics"][0]["value"] is True
 
+        # ACC_ACFAN (aid=12) Siri 同包 On=1 + RotationSpeed=0.0 防误关回归：
+        # 1) 空调开启 7 档 (100%) 时收到 On=1 + spd=0.0 -> 绝不能关掉空调或把风速归零！
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 12, "iid": 10, "value": True},
+            {"aid": 12, "iid": 11, "value": 0.0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=12.10,12.11,3.11,5.11")
+        ch_fan = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_fan[(12, 10)] is True and ch_fan[(12, 11)] == 100 and ch_fan[(3, 11)] == 3 and ch_fan[(5, 11)] == 3, \
+            f"ACFAN On=1+spd=0 killed AC: {ch_fan}"
+        # 2) 仅 spd=0.0（不带 On=1）仍可干净关闭空调，随后在关闭状态下收到 On=1 + spd=0.0 应重新打开 hvac_on=1
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 12, "iid": 11, "value": 0.0}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=12.10,3.11")
+        ch_fan = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_fan[(12, 10)] is False and ch_fan[(3, 11)] == 0, f"ACFAN spd=0 without On did not turn off: {ch_fan}"
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 12, "iid": 10, "value": True},
+            {"aid": 12, "iid": 11, "value": 0.0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=3.11,5.11")
+        ch_fan = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_fan[(3, 11)] == 3 and ch_fan[(5, 11)] == 3, f"ACFAN On=1+spd=0 from off did not enable HVAC: {ch_fan}"
+        # 恢复满档供后续用例使用
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 12, "iid": 11, "value": 100}]}).encode())
+        assert st == 204
+
         print("[11/21] v2.0 氛围灯 (On/Brightness/Hue/Sat) + 新增 8 个扩展开关读写 ...")
         st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
             {"aid": 15, "iid": 10, "value": True},
@@ -693,6 +772,32 @@ def main():
         ch = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
         assert ch[(15, 10)] is True and ch[(15, 11)] == 85
         assert abs(ch[(15, 12)] - 28.0) < 0.2 and abs(ch[(15, 13)] - 92.0) < 0.2
+        # 氛围灯 On=1 + Brightness=0 防误关（保持 85%）；单独 Brightness=0 仍正常关灯；关灯态 On=1 + Brightness=0 恢复亮灯
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 15, "iid": 10, "value": True},
+            {"aid": 15, "iid": 11, "value": 0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=15.10,15.11")
+        ch_amb = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_amb[(15, 10)] is True and ch_amb[(15, 11)] == 85, f"Ambient On=1+br=0 turned off: {ch_amb}"
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 15, "iid": 11, "value": 0}]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=15.10,15.11")
+        ch_amb = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_amb[(15, 10)] is False and ch_amb[(15, 11)] == 0, f"Ambient br=0 without On failed: {ch_amb}"
+        st, _ = cli.request("PUT", "/characteristics", json.dumps({"characteristics": [
+            {"aid": 15, "iid": 10, "value": True},
+            {"aid": 15, "iid": 11, "value": 0},
+        ]}).encode())
+        assert st == 204
+        st, rb = cli.request("GET", "/characteristics?id=15.10,15.11")
+        ch_amb = {(x["aid"], x["iid"]): x["value"] for x in json.loads(rb.decode())["characteristics"]}
+        assert ch_amb[(15, 10)] is True and ch_amb[(15, 11)] == 70, f"Ambient On=1+br=0 from off failed: {ch_amb}"
+        st, _ = cli.request("PUT", "/characteristics",
+                            json.dumps({"characteristics": [{"aid": 15, "iid": 11, "value": 85}]}).encode())
+        assert st == 204
         assert ch[(16, 10)] is True and ch[(17, 10)] is True
         assert ch[(18, 10)] is True and ch[(19, 10)] is False
         assert ch[(20, 10)] is True and ch[(21, 10)] is False and ch[(22, 10)] is True and ch[(23, 10)] is True and ch[(29, 10)] is True
@@ -778,17 +883,18 @@ def main():
         st, _ = cli2.request("GET", "/characteristics?id=2.10,5.13,15.11,24.10,28.10")
         assert st == 200
 
-        print("[15/21] 模拟旧版 v1 / v2 state.dat 升级 -> 自动无损升至 v3 (64-bit cap_mask) 且保留已有配对免重配 ...")
+        print("[15/21] 模拟旧版 v1 / v2 / v3 state.dat 升级 -> 自动无损升至 v4 (schema_rev=8) 并强制 c# 刷新且保留配对 ...")
         cli2.close()
         proc.terminate()
         proc.wait(timeout=3)
-        # 1) 验证当前 v3 布局并降写回真实 v1 布局（ver=1, c#=3, 去掉末尾 8B cap_mask_lo/hi）
+        # 1) 验证当前 v4 布局并降写回真实 v1 布局（ver=1, c#=3, 去掉末尾 12B cap_mask_lo/hi + schema_rev）
         with open(state_file, "rb") as sf:
             raw_sf = bytearray(sf.read())
         magic, ver, old_cn, npair = struct.unpack_from("<IIII", raw_sf, 0)
-        assert magic == 0x5657484B and ver == 3 and old_cn == 7 and npair == 1, \
-            f"Unexpected v3 state header: magic={hex(magic)} ver={ver} c#={old_cn} pair={npair}"
-        v1_sf = bytearray(raw_sf[:-8])
+        schema_rev = struct.unpack_from("<I", raw_sf, len(raw_sf) - 4)[0]
+        assert magic == 0x5657484B and ver == 4 and old_cn == 8 and schema_rev == 8 and npair == 1, \
+            f"Unexpected v4 state header: magic={hex(magic)} ver={ver} c#={old_cn} rev={schema_rev} pair={npair}"
+        v1_sf = bytearray(raw_sf[:-12])
         struct.pack_into("<I", v1_sf, 4, 1)  # version = 1
         struct.pack_into("<I", v1_sf, 8, 3)  # config_num = 3
         with open(state_file, "wb") as sf:
@@ -798,18 +904,50 @@ def main():
         with open(state_file, "rb") as sf:
             upgraded_raw = sf.read()
         _, ver2, upgraded_cn, npair2 = struct.unpack_from("<IIII", upgraded_raw, 0)
-        assert ver2 == 3 and upgraded_cn == 7 and npair2 == 1 and len(upgraded_raw) == len(raw_sf), \
-            f"Expected v3/c#=7/1 pairing after v1 upgrade, got ver={ver2} c#={upgraded_cn} pair={npair2} len={len(upgraded_raw)}"
-        # 2) 验证真实 v2 state.dat（ver=2, c#=19, 4B cap_mask）无损兼容加载并保留配对与 c#
+        rev2 = struct.unpack_from("<I", upgraded_raw, len(upgraded_raw) - 4)[0]
+        assert ver2 == 4 and upgraded_cn == 8 and rev2 == 8 and npair2 == 1 and len(upgraded_raw) == len(raw_sf), \
+            f"Expected v4/c#=8/rev=8/1 pairing after v1 upgrade, got ver={ver2} c#={upgraded_cn} rev={rev2} pair={npair2} len={len(upgraded_raw)}"
+        # 2) 验证真实 v2 state.dat（ver=2, c#=19, 4B cap_mask）迁移至 v4 时自动 c#++ (19->20) 以刷新 minStep:1 且保留配对
         proc.terminate()
         proc.wait(timeout=3)
-        v2_sf = bytearray(raw_sf[:-4])
+        v2_sf = bytearray(raw_sf[:-8])
         struct.pack_into("<I", v2_sf, 4, 2)   # version = 2
         struct.pack_into("<I", v2_sf, 8, 19)  # config_num = 19
         with open(state_file, "wb") as sf:
             sf.write(v2_sf)
         proc = spawn()
         wait_tcp_ready(port)
+        with open(state_file, "rb") as sf:
+            up_v2 = sf.read()
+        _, ver_v2, cn_v2, np_v2 = struct.unpack_from("<IIII", up_v2, 0)
+        rev_v2 = struct.unpack_from("<I", up_v2, len(up_v2) - 4)[0]
+        assert ver_v2 == 4 and cn_v2 == 20 and rev_v2 == 8 and np_v2 == 1, \
+            f"Expected v2(c#=19)->v4(c#=20,rev=8), got ver={ver_v2} c#={cn_v2} rev={rev_v2} pair={np_v2}"
+        # 3) 验证真实 v3 state.dat（ver=3, c#=11, 8B cap_mask）迁移至 v4 时强制 c#++ (11->12)，再次重启不再重复递增
+        proc.terminate()
+        proc.wait(timeout=3)
+        v3_sf = bytearray(raw_sf[:-4])
+        struct.pack_into("<I", v3_sf, 4, 3)   # version = 3
+        struct.pack_into("<I", v3_sf, 8, 11)  # config_num = 11 (already >= 8)
+        with open(state_file, "wb") as sf:
+            sf.write(v3_sf)
+        proc = spawn()
+        wait_tcp_ready(port)
+        with open(state_file, "rb") as sf:
+            up_v3 = sf.read()
+        _, ver_v3, cn_v3, np_v3 = struct.unpack_from("<IIII", up_v3, 0)
+        rev_v3 = struct.unpack_from("<I", up_v3, len(up_v3) - 4)[0]
+        assert ver_v3 == 4 and cn_v3 == 12 and rev_v3 == 8 and np_v3 == 1, \
+            f"Expected v3(c#=11)->v4(c#=12,rev=8), got ver={ver_v3} c#={cn_v3} rev={rev_v3} pair={np_v3}"
+        proc.terminate()
+        proc.wait(timeout=3)
+        proc = spawn()
+        wait_tcp_ready(port)
+        with open(state_file, "rb") as sf:
+            re_v4 = sf.read()
+        _, ver_re, cn_re, np_re = struct.unpack_from("<IIII", re_v4, 0)
+        assert ver_re == 4 and cn_re == 12 and np_re == 1, \
+            f"v4 restart must keep c#=12 idempotent, got ver={ver_re} c#={cn_re} pair={np_re}"
         cli2 = do_pair_verify(port, ios_id, ios_sk, acc_id, acc_pk)
         st, _ = cli2.request("GET", "/accessories")
         assert st == 200
@@ -837,7 +975,9 @@ def main():
     run_low_trim_backend_tests(binary, pin)
     run_pair_lockout_tests(binary, pin)
     run_hardening_regression_tests(binary, pin)
-    print("\n✅ ALL 26/26 PRODUCTION HAP R2 v2.4 + HARDENING (CL OVERFLOW / R-FLAG / SLOW-CLIENT TIMEOUT) + PAIR-SETUP COOLDOWN + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
+    run_pairing_removal_tests(binary)
+    run_admin_demotion_and_bcm1_tests(binary)
+    print("\n✅ ALL 30/30 PRODUCTION HAP R2 v2.4 + HARDENING (CL OVERFLOW / R-FLAG / SLOW-CLIENT TIMEOUT) + ADMIN DEMOTION / PERM BITMASK / BCM1 V6 + PAIR-SETUP COOLDOWN + 7-MODE + LOW-TRIM FILTER + LATCH + EVENT + MDNS SELF-HEAL TESTS PASSED!")
 
 
 def build_dns_ptr_query(name: str, txid: int = 0x4242, unicast_qu: bool = True) -> bytes:
@@ -969,7 +1109,7 @@ def run_mdns_regression_tests(binary: str, pin: str):
         assert txid == 0x5A5A, f"Unexpected txid: {hex(txid)}"
         assert flags == 0x8400, f"Unexpected flags: {hex(flags)}"
         assert an == 5, f"Expected 5 answer records (PTR/SRV/TXT/A + touareg.local A), got {an}"
-        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"\x07touareg\x05local", b"sf=1", b"c#=7", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
+        for tok in (b"TouaregAC", b"_hap", b"touareg-hk", b"\x07touareg\x05local", b"sf=1", b"c#=8", b"ci=2", b"pv=1.1", b"md=TouaregAC"):
             assert tok in rsp, f"Missing {tok!r} in mDNS response"
         ip_raw = socket.inet_aton(ip_str)
         assert rsp.endswith(ip_raw), f"A record IP mismatch: expected tail {ip_raw.hex()}, got {rsp[-4:].hex()}"
@@ -1533,6 +1673,266 @@ def run_hardening_regression_tests(binary: str, pin: str):
                 proc.kill()
         if os.path.exists(state_file):
             os.remove(state_file)
+
+
+def run_pairing_removal_tests(binary: str) -> None:
+    """移除最后一个管理员后必须能重新配对；旧版本留下的「只剩成员」状态启动时自愈。"""
+    print("[27/28] 移除最后一个管理员：清空成员、断开旧会话、可重新配对 ...")
+    raw = lambda k: k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    def rm(cli, who):
+        return tlv_decode(cli.request("POST", "/pairings", tlv_encode(
+            [(TLV_STATE, 1), (0, 4), (1, who)]), "application/pairing+tlv8")[1])
+
+    def add(cli, who, key, perm):
+        d = tlv_decode(cli.request("POST", "/pairings", tlv_encode(
+            [(TLV_STATE, 1), (0, 3), (1, who), (3, raw(key)), (0x0B, perm)]), "application/pairing+tlv8")[1])
+        assert 7 not in d, d
+
+    def is_dead(cli):
+        try:
+            return cli.request("GET", "/characteristics?id=2.10")[0] != 200
+        except (ConnectionError, OSError):
+            return True
+
+    fd, state = tempfile.mkstemp(prefix="hap_rm_")
+    os.close(fd)
+    os.remove(state)
+    port = 17115
+    args = [binary, "--iface", "none", "--bind", "127.0.0.1", "--port", str(port), "--state", state, "--mock"]
+    proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    try:
+        wait_tcp_ready(port)
+        own, own2, fam = (Ed25519PrivateKey.generate() for _ in range(3))
+        acc = do_pair_setup(port, "202-61-129", "OWNER", own)
+        c1 = do_pair_verify(port, "OWNER", own, *acc)
+        add(c1, b"OWNER2", own2, b"\x01")
+        add(c1, b"FAMILY", fam, b"\x00")
+        c2 = do_pair_verify(port, "OWNER2", own2, *acc)
+        m = do_pair_verify(port, "FAMILY", fam, *acc)
+        # 还有另一个管理员时，只断开被移除的人，成员照常可用
+        assert 7 not in rm(c2, b"OWNER")
+        assert is_dead(c1), "removed admin session must be closed"
+        assert m.request("GET", "/characteristics?id=2.10")[0] == 200
+        assert 7 not in rm(c2, b"OWNER2")
+        assert is_dead(c2) and is_dead(m), "all sessions must close after last admin removed"
+        new = Ed25519PrivateKey.generate()
+        acc2 = do_pair_setup(port, "202-61-129", "NEWOWNER", new)
+        c3 = do_pair_verify(port, "NEWOWNER", new, *acc2)
+        add(c3, b"FAMILY", fam, b"\x00")
+        assert c3.request("GET", "/characteristics?id=2.10")[0] == 200
+        c3.close()
+
+        print("[28/28] 旧版遗留「只剩成员」的 state.dat 启动即自愈 ...")
+        proc.terminate()
+        proc.wait(timeout=3)
+        blob = open(state, "rb").read()
+        at = blob.index(b"NEWOWNER") + 64 + 32          # pairing_entry_t: id[64] ltpk[32] perm
+        assert blob[at] == 1, "pairing_entry_t layout changed"
+        with open(state, "wb") as f:
+            f.write(blob[:at] + b"\x00" + blob[at + 1:])
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        wait_tcp_ready(port)
+        do_pair_verify(port, "AGAIN", new, *do_pair_setup(port, "202-61-129", "AGAIN", new)).close()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=3)
+        if os.path.exists(state):
+            os.remove(state)
+
+
+def run_admin_demotion_and_bcm1_tests(binary: str) -> None:
+    """[29/30] 管理员降权死锁修复 + perm 位宽一致(perm & 0x01) + mDNS sf=1；[30/30] hap_mdns_peer_allowed_v6 拒绝 bcm1 IPv4-mapped。"""
+    print("[29/30] ADD_PAIRING 降权最后管理员清空配对/刷新会话/重置 mDNS sf=1 + perm&0x01 一致性 ...")
+    raw = lambda k: k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+
+    def add_or_update(cli, who, key, perm):
+        return tlv_decode(cli.request("POST", "/pairings", tlv_encode(
+            [(TLV_STATE, 1), (0, 3), (1, who), (3, raw(key)), (0x0B, perm)]), "application/pairing+tlv8")[1])
+
+    def list_pairings(cli):
+        return tlv_decode(cli.request("POST", "/pairings", tlv_encode(
+            [(TLV_STATE, 1), (0, 5)]), "application/pairing+tlv8")[1])
+
+    def rm_pairing(cli, who):
+        return tlv_decode(cli.request("POST", "/pairings", tlv_encode(
+            [(TLV_STATE, 1), (0, 4), (1, who)]), "application/pairing+tlv8")[1])
+
+    def is_dead(cli):
+        try:
+            return cli.request("GET", "/characteristics?id=2.10")[0] != 200
+        except (ConnectionError, OSError):
+            return True
+
+    fd, state = tempfile.mkstemp(prefix="hap_demote_")
+    os.close(fd)
+    os.remove(state)
+    port = 17117
+    args = [binary, "--iface", "none", "--bind", "127.0.0.1", "--port", str(port), "--state", state, "--mock"]
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        wait_tcp_ready(port)
+        own, own2, fam, ext_admin = (Ed25519PrivateKey.generate() for _ in range(4))
+        acc = do_pair_setup(port, "202-61-129", "OWNER", own)
+        c1 = do_pair_verify(port, "OWNER", own, *acc)
+        assert TLV_ERROR not in add_or_update(c1, b"OWNER2", own2, b"\x01")
+        assert TLV_ERROR not in add_or_update(c1, b"FAMILY", fam, b"\x00")
+        c2 = do_pair_verify(port, "OWNER2", own2, *acc)
+        m = do_pair_verify(port, "FAMILY", fam, *acc)
+
+        # 29a) 降权非最后一个管理员：OWNER2 现有加密会话保留读权限，但立即丧失 /pairings 管理权（刷新 c->is_admin）
+        assert TLV_ERROR not in add_or_update(c1, b"OWNER2", own2, b"\x00")
+        assert c2.request("GET", "/characteristics?id=2.10")[0] == 200
+        assert list_pairings(c2).get(TLV_ERROR) == b"\x02", "Demoted admin session must immediately lose /pairings access"
+        assert m.request("GET", "/characteristics?id=2.10")[0] == 200
+
+        # 29b) 降权最后一个管理员：清空全部成员、落盘 0 配对、断开全部旧会话、重置 mDNS sf=1、无需重启即可重新配对
+        assert TLV_ERROR not in add_or_update(c1, b"OWNER", own, b"\x00")
+        assert is_dead(c1) and is_dead(c2) and is_dead(m), "All sessions must close after last admin demoted"
+        with open(state, "rb") as sf:
+            raw_sf = sf.read()
+        _, _, _, npair = struct.unpack_from("<IIII", raw_sf, 0)
+        assert npair == 0, f"Expected num_pairings=0 after last admin demotion, got {npair}"
+
+        # 立即重新配对 + 29c) perm=0x03 (perm & 0x01) 在 Pair-Verify 与 pairings_clear_if_no_admin 中一致视作管理员
+        new_own = Ed25519PrivateKey.generate()
+        acc2 = do_pair_setup(port, "202-61-129", "OWNER3", new_own)
+        c3 = do_pair_verify(port, "OWNER3", new_own, *acc2)
+        assert TLV_ERROR not in add_or_update(c3, b"ADMIN_EXT", ext_admin, b"\x03")
+        c_ext = do_pair_verify(port, "ADMIN_EXT", ext_admin, *acc2)
+        assert TLV_ERROR not in list_pairings(c_ext), "perm=0x03 must have admin privileges via (perm & 0x01)"
+        assert TLV_ERROR not in rm_pairing(c_ext, b"OWNER3")
+        assert is_dead(c3)
+        assert TLV_ERROR not in list_pairings(c_ext), "perm=0x03 sole admin must remain paired and active"
+        c_ext.close()
+
+        proc.terminate()
+        out, _ = proc.communicate(timeout=3)
+        assert "Last admin demoted" in out, f"Missing last-admin-demoted log:\n{out}"
+        assert "[MDNS] State updated: sf=1" in out, f"Missing mDNS sf=1 reset log:\n{out}"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+        if os.path.exists(state):
+            os.remove(state)
+
+    print("[30/30] hap_mdns_peer_allowed_v6 拒绝 bcm1 (::ffff:10.173.189.*) 并放行 bcm0 / wired / loopback ...")
+    hk_dir = os.path.dirname(os.path.abspath(__file__))
+    hap_mdns_c = os.path.join(hk_dir, "hap_mdns.c")
+    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    assert os.path.exists(hap_mdns_c), f"hap_mdns.c not found at {hap_mdns_c}"
+    if cc:
+        harness = r'''
+#include "hap_mdns.h"
+#include <arpa/inet.h>
+#include <stdio.h>
+#include <string.h>
+
+void crypto_sha512(uint8_t hash[64], const uint8_t *message, size_t message_size) {
+    (void)message; (void)message_size;
+    memset(hash, 0, 64);
+}
+
+static int check_v6(const char *addr_str, int expect) {
+    struct sockaddr_in6 sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin6_family = AF_INET6;
+    if (inet_pton(AF_INET6, addr_str, &sa.sin6_addr) != 1) {
+        fprintf(stderr, "inet_pton failed: %s\n", addr_str);
+        return 1;
+    }
+    hap_mdns_t m;
+    memset(&m, 0, sizeof(m));
+    int got = hap_mdns_peer_allowed_v6(&m, &sa);
+    if (got != expect) {
+        fprintf(stderr, "MISMATCH %s: got=%d expect=%d\n", addr_str, got, expect);
+        return 1;
+    }
+    return 0;
+}
+
+int main(void) {
+    int err = 0;
+    err |= check_v6("::1", 1);
+    err |= check_v6("::ffff:127.0.0.1", 1);
+    err |= check_v6("::ffff:10.174.189.2", 1);
+    err |= check_v6("::ffff:10.173.189.9", 0);
+    err |= check_v6("::ffff:169.254.10.20", 1);
+    err |= check_v6("::ffff:192.168.1.50", 0);
+    return err;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="hap_v6_test_") as td:
+            src_p = os.path.join(td, "test_v6_acl.c")
+            bin_p = os.path.join(td, "test_v6_acl")
+            with open(src_p, "w", encoding="utf-8") as f:
+                f.write(harness)
+            subprocess.check_call([cc, "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter",
+                                   "-I", hk_dir, src_p, hap_mdns_c, "-o", bin_p])
+            subprocess.check_call([bin_p])
+    else:
+        src_txt = open(hap_mdns_c, encoding="utf-8").read()
+        assert "b1 == 173" not in src_txt, "hap_mdns.c still allows b1 == 173 (bcm1)!"
+
+    # Test SIGTERM + state.dat removal (8080 reset_homekit lifecycle):
+    # After SIGTERM, vw_homekit must exit cleanly without recreating a deleted state.dat,
+    # and the next launch initializes a fresh unpaired identity.
+    with tempfile.TemporaryDirectory(prefix="hap_reset_test_") as td:
+        def _pick_free_port():
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            p = s.getsockname()[1]
+            s.close()
+            return p
+
+        st_path = os.path.join(td, "state.dat")
+        log_path = os.path.join(td, "hk.log")
+        port = _pick_free_port()
+        p1 = subprocess.Popen(
+            [binary, "--mock", "--iface", "none", "--bind", "127.0.0.1",
+             "--port", str(port), "--state", st_path, "--log", log_path],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            wait_tcp_ready(port)
+            assert os.path.exists(st_path), "initial state.dat not created"
+            old_bytes = open(st_path, "rb").read()
+            p1.terminate()
+            rc = p1.wait(timeout=5)
+            assert rc == 0, f"expected clean SIGTERM exit 0, got {rc}"
+        finally:
+            if p1.poll() is None:
+                p1.kill()
+                p1.wait(timeout=3)
+
+        os.unlink(st_path)
+        assert not os.path.exists(st_path)
+
+        port2 = _pick_free_port()
+        p2 = subprocess.Popen(
+            [binary, "--mock", "--iface", "none", "--bind", "127.0.0.1",
+             "--port", str(port2), "--state", st_path, "--log", log_path],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            wait_tcp_ready(port2)
+            assert os.path.exists(st_path), "restarted vw_homekit did not recreate state.dat"
+            new_bytes = open(st_path, "rb").read()
+            assert new_bytes != old_bytes, "reset identity should generate a new Ed25519 keypair"
+            log_txt = open(log_path, encoding="utf-8", errors="replace").read()
+            assert log_txt.count("Initialized new accessory identity") >= 2, log_txt
+            p2.terminate()
+            assert p2.wait(timeout=5) == 0
+        finally:
+            if p2.poll() is None:
+                p2.kill()
+                p2.wait(timeout=3)
+    print("[PASS] SIGTERM clean shutdown (!g_stop guard) & state.dat reset generates fresh identity")
 
 
 if __name__ == "__main__":

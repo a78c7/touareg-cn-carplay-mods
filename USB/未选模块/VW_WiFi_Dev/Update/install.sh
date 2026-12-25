@@ -216,11 +216,29 @@ if [ ! -f "$MOD_PATH/touareg_netd" ]; then
 fi
 
 SSH_MODE=1
-if [ -f "$MOD_PATH/no_ssh" ] || [ ! -f "$MOD_PATH/authorized_keys" ]; then
+if [ -f "$MOD_PATH/no_ssh" ] || [ ! -s "$MOD_PATH/authorized_keys" ]; then
     SSH_MODE=0
+else
+    _ak_cnt=$(awk '
+        NR == 1 { sub(/^\357\273\277/, "") }
+        { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
+        /^$/ || /^#/ { next }
+        /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[ \t]+[A-Za-z0-9+\/=]+/ { c++; next }
+        { bad++ }
+        END { print (c+0) " " (bad+0) }
+    ' "$MOD_PATH/authorized_keys" 2>/dev/null)
+    _ak_good=$(echo "$_ak_cnt" | awk '{print $1+0}')
+    _ak_bad=$(echo "$_ak_cnt" | awk '{print $2+0}')
+    if [ "${_ak_bad:-0}" -gt 0 ]; then
+        echo "warn: ignored $_ak_bad invalid line(s) in authorized_keys"
+    fi
+    if [ "${_ak_good:-0}" -eq 0 ]; then
+        echo "warn: authorized_keys has no valid SSH public key line; disabling SSH mode"
+        SSH_MODE=0
+    fi
 fi
 if [ "$SSH_MODE" -eq 1 ]; then
-    if [ ! -x /mnt/app/armle/usr/sbin/sshd ]; then
+    if [ ! -x /usr/sbin/sshd ] && [ ! -x /mnt/app/armle/usr/sbin/sshd ]; then
         echo "abort: sshd not found"
         exit 0
     fi
@@ -278,15 +296,18 @@ if [ "$SSH_MODE" -eq 1 ]; then
     else
         echo "keep existing host key"
     fi
-    # 同步写入隔离公钥文件 $D/authorized_keys（仅供无线临时 SSH 专用，彻底隔离二手车可能残留的陌生公钥）
-    awk '{
-        sub(/\r$/, "")
-        if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) next
-        if ($0 ~ /VW_WiFi_Dev_Managed/) print $0
-        else print $0 " VW_WiFi_Dev_Managed"
-    }' "$MOD_PATH/authorized_keys" > "$D/authorized_keys.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    # 同步写入隔离公钥文件 $D/authorized_keys（剥离 UTF-8 BOM 与 CRLF，仅保留合法 SSH 公钥行）
+    awk '
+        NR == 1 { b = "\357\273\277"; if (index($0, b) == 1) $0 = substr($0, length(b) + 1) }
+        { sub(/\r$/, ""); sub(/^[ \t]+/, "") }
+        /^$/ || /^#/ { next }
+        !/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[ \t]+[A-Za-z0-9+\/=]+/ { next }
+        /VW_WiFi_Dev_Managed/ { print $0; next }
+        { print $0 " VW_WiFi_Dev_Managed" }
+    ' "$MOD_PATH/authorized_keys" > "$D/authorized_keys.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
     chmod 600 "$D/authorized_keys.new" || { echo "ERROR: WiFi update write failed"; exit 1; }
     mv -f "$D/authorized_keys.new" "$D/authorized_keys" || { echo "ERROR: WiFi update write failed"; exit 1; }
+    ls -ld /mnt/app /mnt/app/eso /mnt/app/eso/bin /mnt/app/eso/bin/apps "$D" "$D/authorized_keys" 2>/dev/null || true
     # 兼容保留 /mnt/app/root/.ssh/authorized_keys 同步（确保既有有线/回滚链路零中断）
     mkdir -p "$SSH_DIR"
     chmod 700 "$SSH_DIR"
@@ -316,7 +337,7 @@ else
 fi
 
 ls /mnt/crashlogs/core/io-pkt-v6-hc*.core.gz 2>/dev/null | awk 'END{print NR+0}' > "$D/iopkt_base_cores"
-echo "v25.4.3" > "$D/ota_version" || { echo "ERROR: WiFi update write failed"; exit 1; }
+echo "v25.4.4" > "$D/ota_version" || { echo "ERROR: WiFi update write failed"; exit 1; }
 rm -f "$D/disable"
 sync
 # 注意：绝不能在此执行 mount -ur /mnt/app，上游 modkit_install.sh 后续仍需写入 /mnt/app/eso/bin/servicemgrmibhigh

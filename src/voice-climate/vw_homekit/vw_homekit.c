@@ -9,7 +9,7 @@
  * v2.1 升级特性：
  *   - 动态扩容 dynbuf：彻底根治配件增多时的 JSON 响应截断/溢出风险
  *   - 真正 HAP R2 EVENT/1.0 200 OK 事件推送：支持 ev=true/false 订阅，跨连接写回与后台 2s 轮询变更主动推送
- *   - 配件架构版本自动自增（SCHEMA_CONFIG_MIN=7）：保留老配对记录自动 c#++，已有 iPhone 无需删重配自动拉取新配件
+ *   - 配件架构版本自动自增（SCHEMA_CONFIG_MIN=8 / HAP_SCHEMA_REV=8）：保留老配对记录自动 c#++，已有 iPhone 无需删重配自动拉取新配件/新属性
  *   - 全车 28 配件覆盖（保留原 aid 1~14 空调/座椅/除雾/风速/净化不变，严格避开锁类需解锁服务）：
  *       15: 氛围灯 (Lightbulb On/Brightness/Hue/Saturation)
  *       16~17: 主/副驾座椅按摩 (Switch)
@@ -53,7 +53,8 @@
 #define CONN_BUF_CAP      32768
 #define HAP_FRAME_MAX     1024
 #define SEND_TIMEOUT_MS   1500
-#define SCHEMA_CONFIG_MIN 7 /* c#=7: 新增 aid=35 独立空调制冷(A/C)开关（解耦整套空调总开关），老配对免重配自动刷新 */
+#define SCHEMA_CONFIG_MIN 8 /* c#=8: 座椅/方向盘加热与空调风速 RotationSpeed minStep 改为 1（修复 Siri 档位被 iOS 归零），老配对免重配自动刷新 */
+#define HAP_SCHEMA_REV    8 /* 持久化 schema 版本号：旧版 state.dat (v1/v2/v3 或更低 rev) 迁移时强制 c#++（哪怕原 c# 已 >= SCHEMA_CONFIG_MIN） */
 /* aid 24~28 为依赖 /tmp/dash.state 的遥测传感器（未连 CarPlay / 切原车地图 / 冷车机油未到50度时可能暂缺值） */
 #define SENSOR_AID_MASK   ((1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) | (1ULL << 28))
 /* aid 15~23 及 aid 29~34 为依赖 extViewOptsReady 的扩展控车配件 */
@@ -190,6 +191,8 @@ typedef struct {
 
     int encrypted;
     int is_admin;
+    char controller_id[64];     /* pair-verify 通过的 iPhone 标识，移除配对时据此断开旧会话 */
+    int close_after_response;
     int write_failed;
     uint8_t rx_key[32];
     uint8_t tx_key[32];
@@ -272,6 +275,7 @@ static int g_allow_all_ips = 0;
 static uint8_t g_acc_ltsk[64];
 static uint8_t g_acc_ltpk[32];
 static uint32_t g_config_num = SCHEMA_CONFIG_MIN;
+static uint32_t g_schema_rev = HAP_SCHEMA_REV;
 static uint64_t g_saved_cap_mask = 0;
 static uint64_t g_pending_shrink_mask = 0;
 static int g_pending_shrink_hits = 0;
@@ -406,13 +410,27 @@ typedef struct {
     pairing_entry_t pairings[MAX_PAIRINGS];
     uint32_t cap_mask_lo; /* bits 0..31，与 v2 同偏移 */
     uint32_t cap_mask_hi; /* bits 32..63，支持 aid 32..63 */
+} state_file_v3_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t config_num;
+    uint32_t num_pairings;
+    uint8_t acc_ltsk[64];
+    uint8_t acc_ltpk[32];
+    pairing_entry_t pairings[MAX_PAIRINGS];
+    uint32_t cap_mask_lo; /* bits 0..31，与 v2/v3 同偏移 */
+    uint32_t cap_mask_hi; /* bits 32..63，支持 aid 32..63 */
+    uint32_t schema_rev;  /* 配件属性 schema 版本（用于触发老配对免重配刷新 /accessories） */
 } state_file_t;
 
 static void state_save(void) {
+    if (g_stop) return;
     state_file_t sf;
     memset(&sf, 0, sizeof(sf));
     sf.magic = STATE_MAGIC;
-    sf.version = 3;
+    sf.version = 4;
     sf.config_num = g_config_num;
     sf.num_pairings = (uint32_t)g_num_pairings;
     memcpy(sf.acc_ltsk, g_acc_ltsk, 64);
@@ -420,6 +438,7 @@ static void state_save(void) {
     memcpy(sf.pairings, g_pairings, sizeof(g_pairings));
     sf.cap_mask_lo = (uint32_t)(g_saved_cap_mask & 0xFFFFFFFFu);
     sf.cap_mask_hi = (uint32_t)(g_saved_cap_mask >> 32);
+    sf.schema_rev = g_schema_rev;
 
     char tmp_path[280];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", g_state_path);
@@ -452,10 +471,25 @@ static void state_save(void) {
     }
     crypto_wipe(&sf, sizeof(sf));
     if (saved) {
-        rename(tmp_path, g_state_path);
+        if (rename(tmp_path, g_state_path) != 0) {
+            printf("[STATE] rename(%s -> %s) failed: %s\n", tmp_path, g_state_path, strerror(errno));
+            unlink(tmp_path);
+        }
     } else {
         unlink(tmp_path);
     }
+}
+
+/* HAP 规范：最后一个管理员移除后，其余成员配对必须一并清空，否则 /pair-setup 永远回 Unavailable，
+ * 而成员又无权移除自己，只能 SSH 删 state.dat 才能重新添加。返回清掉的成员数。 */
+static int pairings_clear_if_no_admin(void) {
+    int left = g_num_pairings;
+    for (int i = 0; i < g_num_pairings; i++) {
+        if (g_pairings[i].perm & 0x01) return 0;
+    }
+    g_num_pairings = 0;
+    memset(g_pairings, 0, sizeof(g_pairings));
+    return left;
 }
 
 static void state_load_or_init(void) {
@@ -465,36 +499,56 @@ static void state_load_or_init(void) {
         memset(&sf, 0, sizeof(sf));
         size_t nread = fread(&sf, 1, sizeof(sf), fp);
         fclose(fp);
-        int ok_v3 = (nread == sizeof(state_file_t) && sf.magic == STATE_MAGIC && sf.version == 3 && sf.num_pairings <= MAX_PAIRINGS);
+        int ok_v4 = (nread == sizeof(state_file_t) && sf.magic == STATE_MAGIC && sf.version == 4 && sf.num_pairings <= MAX_PAIRINGS);
+        int ok_v3 = (nread >= sizeof(state_file_v3_t) && sf.magic == STATE_MAGIC && sf.version == 3 && sf.num_pairings <= MAX_PAIRINGS);
         int ok_v2 = (nread >= sizeof(state_file_v2_t) && sf.magic == STATE_MAGIC && sf.version == 2 && sf.num_pairings <= MAX_PAIRINGS);
         int ok_v1 = (nread >= sizeof(state_file_v1_t) && sf.magic == STATE_MAGIC && sf.version == 1 && sf.num_pairings <= MAX_PAIRINGS);
-        if (ok_v3 || ok_v2 || ok_v1) {
-            g_config_num = sf.config_num ? sf.config_num : 1;
+        if (ok_v4 || ok_v3 || ok_v2 || ok_v1) {
+            uint32_t sf_ver = sf.version;
+            uint32_t loaded_schema_rev = ok_v4 ? sf.schema_rev : 0u;
+            g_config_num = sf.config_num ? sf.config_num : 1u;
             g_num_pairings = (int)sf.num_pairings;
             memcpy(g_acc_ltsk, sf.acc_ltsk, 64);
             memcpy(g_acc_ltpk, sf.acc_ltpk, 32);
             memcpy(g_pairings, sf.pairings, sizeof(g_pairings));
-            if (ok_v3) {
+            if (ok_v4 || ok_v3) {
                 g_saved_cap_mask = ((uint64_t)sf.cap_mask_hi << 32) | (uint64_t)sf.cap_mask_lo;
             } else if (ok_v2) {
                 g_saved_cap_mask = (uint64_t)sf.cap_mask_lo;
             } else {
                 g_saved_cap_mask = 0;
             }
-            /* 配件列表升级时自动递增 c#，已配对 iPhone 无需删除重配即可自动拉取全部新配件 */
-            if (g_config_num < SCHEMA_CONFIG_MIN) {
+            crypto_wipe(&sf, sizeof(sf));
+            /* 配件列表或属性 schema（如 RotationSpeed minStep）升级时自动递增 c#，
+             * 已配对 iPhone 无需删除重配即可自动重新拉取 /accessories。 */
+            if (loaded_schema_rev < HAP_SCHEMA_REV) {
                 uint32_t old_cn = g_config_num;
-                g_config_num = SCHEMA_CONFIG_MIN;
+                if (g_config_num < SCHEMA_CONFIG_MIN) {
+                    g_config_num = SCHEMA_CONFIG_MIN;
+                } else {
+                    g_config_num++;
+                    if (g_config_num > 65535u || g_config_num == 0u) g_config_num = 1u;
+                }
+                g_schema_rev = HAP_SCHEMA_REV;
                 state_save();
-                printf("[STATE] Upgraded config_num c#=%u -> c#=%u (kept %d pairings)\n",
+                printf("[STATE] Upgraded v%u->v4 schema_rev %u->%u: c#=%u -> c#=%u (kept %d pairings)\n",
+                       (unsigned)sf_ver, (unsigned)loaded_schema_rev, (unsigned)g_schema_rev,
                        (unsigned)old_cn, (unsigned)g_config_num, g_num_pairings);
             } else {
-                printf("[STATE] Loaded %s (v%u): pairings=%d c#=%u cap_mask=0x%016llx\n",
-                       g_state_path, (unsigned)sf.version, g_num_pairings, (unsigned)g_config_num,
-                       (unsigned long long)g_saved_cap_mask);
+                g_schema_rev = loaded_schema_rev;
+                printf("[STATE] Loaded %s (v%u rev=%u): pairings=%d c#=%u cap_mask=0x%016llx\n",
+                       g_state_path, (unsigned)sf_ver, (unsigned)g_schema_rev, g_num_pairings,
+                       (unsigned)g_config_num, (unsigned long long)g_saved_cap_mask);
+            }
+            /* 自愈旧版本留下的「只剩成员、没有管理员」死锁状态 */
+            int stale = pairings_clear_if_no_admin();
+            if (stale > 0) {
+                state_save();
+                printf("[STATE] No admin pairing left; cleared %d stale member pairing(s), ready to pair again\n", stale);
             }
             return;
         }
+        crypto_wipe(&sf, sizeof(sf));
     }
 
     uint8_t seed[32];
@@ -502,6 +556,7 @@ static void state_load_or_init(void) {
     crypto_ed25519_key_pair(g_acc_ltsk, g_acc_ltpk, seed);
     crypto_wipe(seed, sizeof(seed));
     g_config_num = SCHEMA_CONFIG_MIN;
+    g_schema_rev = HAP_SCHEMA_REV;
     g_saved_cap_mask = 0;
     g_num_pairings = 0;
     memset(g_pairings, 0, sizeof(g_pairings));
@@ -522,6 +577,10 @@ static int pairing_upsert(const char *id, const uint8_t ltpk[32], uint8_t perm) 
     if (idx >= 0) {
         if (memcmp(g_pairings[idx].ltpk, ltpk, 32) != 0) return -1;
         g_pairings[idx].perm = perm;
+        int cleared = pairings_clear_if_no_admin();
+        if (cleared > 0) {
+            printf("[PAIRINGS] Last admin demoted; cleared %d pairing(s)\n", cleared);
+        }
         state_save();
         return 0;
     }
@@ -541,6 +600,11 @@ static void pairing_remove(const char *id) {
         g_pairings[i] = g_pairings[i + 1];
     }
     g_num_pairings--;
+    memset(&g_pairings[g_num_pairings], 0, sizeof(g_pairings[0]));
+    int members = pairings_clear_if_no_admin();
+    if (members > 0) {
+        printf("[PAIRINGS] Last admin removed; cleared %d member pairing(s)\n", members);
+    }
     state_save();
 }
 
@@ -1021,7 +1085,8 @@ static void handle_pair_verify(hap_conn_t *c, const uint8_t *body, size_t body_l
         c->rx_count = 0;
         c->tx_count = 0;
         c->encrypted = 1;
-        c->is_admin = (g_pairings[pidx].perm == 0x01);
+        c->is_admin = ((g_pairings[pidx].perm & 0x01) != 0);
+        snprintf(c->controller_id, sizeof(c->controller_id), "%s", (const char *)ios_id);
         c->pv_in_progress = 0;
         c->dec_len = 0;
         crypto_wipe(c->pv_shared, sizeof(c->pv_shared));
@@ -1035,6 +1100,24 @@ static void handle_pair_verify(hap_conn_t *c, const uint8_t *body, size_t body_l
 }
 
 /* ======================== /pairings ======================== */
+
+static void sync_sessions_after_pairing_change(hap_conn_t *cur) {
+    /* 配对已不存在的会话立即断开（当前请求方等本次响应发完再断）；仍保留的会话实时刷新 is_admin 权限位 */
+    for (int i = 0; i < MAX_CONNS; i++) {
+        hap_conn_t *oc = &g_conns[i];
+        if (oc->fd < 0 || !oc->encrypted) continue;
+        int pidx = pairing_find(oc->controller_id);
+        if (pidx < 0) {
+            if (oc == cur) cur->close_after_response = 1;
+            else conn_close_reason(oc, "pairing_removed");
+        } else {
+            oc->is_admin = ((g_pairings[pidx].perm & 0x01) != 0);
+        }
+    }
+    if (g_num_pairings == 0) {
+        hap_mdns_update_state(&g_mdns, 0, g_config_num);
+    }
+}
 
 static void handle_pairings(hap_conn_t *c, const uint8_t *body, size_t body_len) {
     if (!c->encrypted || !c->is_admin) {
@@ -1068,6 +1151,7 @@ static void handle_pairings(hap_conn_t *c, const uint8_t *body, size_t body_len)
         if (rc == -2) { send_tlv_error(c, 0x02, HAP_ERR_MAX_PEERS); return; }
         printf("[PAIRINGS] Added controller: %s perm=%u (total=%d)\n", (const char *)id, perm, g_num_pairings);
         conn_send_http(c, "200 OK", "application/pairing+tlv8", resp, rw.len);
+        sync_sessions_after_pairing_change(c);
         return;
     }
 
@@ -1082,9 +1166,7 @@ static void handle_pairings(hap_conn_t *c, const uint8_t *body, size_t body_len)
         pairing_remove((const char *)id);
         printf("[PAIRINGS] Removed controller: %s (remaining=%d)\n", (const char *)id, g_num_pairings);
         conn_send_http(c, "200 OK", "application/pairing+tlv8", resp, rw.len);
-        if (g_num_pairings == 0) {
-            hap_mdns_update_state(&g_mdns, 0, g_config_num);
-        }
+        sync_sessions_after_pairing_change(c);
         return;
     }
 
@@ -1253,9 +1335,12 @@ static int seat3_level_to_pct(int lvl) {
 }
 
 /* 结合当前档位 cur (0..3) 将 HomeKit 百分比映射为 3 档设备档位：
- * 解决 Siri 在 3 档说“调低一点”下发 85%~90% 或在 1 档说“调高一点”下发 40%~45% 时档位纹丝不动的问题。 */
+ * 1) minStep=1 下 Siri 识别“1档/2档/3档”直接下发 1/2/3 时精准映射为对应档位；
+ * 2) 解决 Siri 在 3 档说“调低一点”下发 85%~90% 或在 1 档说“调高一点”下发 40%~45% 时档位纹丝不动的问题。 */
 static int pct_to_seat3_level(double pct, int cur) {
     if (pct <= 0.5) return 0;
+    if (pct >= 1.5 && pct <= 2.5) return 2;
+    if (pct > 2.5 && pct <= 3.5) return 3;
     if (pct >= 96.0) return 3;
     if (cur == 3 && pct >= 67.0 && pct <= 95.0) return 2;
     if (cur == 1 && pct >= 35.0 && pct <= 50.0) return 2;
@@ -1419,7 +1504,7 @@ static void handle_get_accessories(hap_conn_t *c) {
                 "{\"iid\":8,\"type\":\"40\",\"primary\":true,\"characteristics\":["
                   "{\"iid\":9,\"type\":\"23\",\"perms\":[\"pr\"],\"format\":\"string\",\"value\":\"%s\"},"
                   "{\"iid\":10,\"type\":\"25\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"bool\",\"value\":%s},"
-                  "{\"iid\":11,\"type\":\"29\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":33,\"value\":%d}"
+                  "{\"iid\":11,\"type\":\"29\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":1,\"value\":%d}"
                 "]}",
                 d->name, lvl > 0 ? "true" : "false", pct);
         } else if (d->kind == ACC_ACFAN) {
@@ -1428,9 +1513,9 @@ static void handle_get_accessories(hap_conn_t *c) {
                 "{\"iid\":8,\"type\":\"40\",\"primary\":true,\"characteristics\":["
                   "{\"iid\":9,\"type\":\"23\",\"perms\":[\"pr\"],\"format\":\"string\",\"value\":\"%s\"},"
                   "{\"iid\":10,\"type\":\"25\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"bool\",\"value\":%s},"
-                  "{\"iid\":11,\"type\":\"29\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":%d,\"value\":%d}"
+                  "{\"iid\":11,\"type\":\"29\",\"perms\":[\"pr\",\"pw\",\"ev\"],\"format\":\"float\",\"unit\":\"percentage\",\"minValue\":0,\"maxValue\":100,\"minStep\":1,\"value\":%d}"
                 "]}",
-                d->name, (g_car.hvac_on && g_car.fan_level > 0) ? "true" : "false", acfan_min_step(), pct);
+                d->name, (g_car.hvac_on && g_car.fan_level > 0) ? "true" : "false", pct);
         } else if (d->kind == ACC_THERMO) {
             double tc = get_thermo_temp(d->aid);
             int on = get_thermo_on(d->aid);
@@ -1946,9 +2031,18 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
                     const char *k = get_seat3_key(aid);
                     int cur = get_seat3_level(aid);
                     int target = cur;
-                    if (has_on && !on_val) target = 0;
-                    else if (has_spd) target = pct_to_seat3_level(spd_val, cur);
-                    else if (has_on && on_val) target = (cur == 0) ? 3 : cur;
+                    if (has_on && !on_val) {
+                        target = 0;
+                    } else if (has_spd && spd_val <= 0.5 && has_on && on_val) {
+                        /* Siri 同包下发 On=1 + RotationSpeed=0.0 时绝不能误关掉：0 档开默认 3 档，已开启保持当前档位 */
+                        target = (cur == 0) ? 3 : cur;
+                        printf("[HAP_SET] aid=%d (%s) contradiction on=1 + spd=%.1f (cur=%d) -> keep/default %s=%d\n",
+                               aid, d->name, spd_val, cur, k, target);
+                    } else if (has_spd) {
+                        target = pct_to_seat3_level(spd_val, cur);
+                    } else if (has_on && on_val) {
+                        target = (cur == 0) ? 3 : cur;
+                    }
                     char vbuf[16];
                     snprintf(vbuf, sizeof(vbuf), "%d", target);
                     printf("[HAP_SET] aid=%d (%s) on=%d/%d spd=%d/%.1f -> %s=%s\n",
@@ -1956,16 +2050,24 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
                     wrc = car_bridge_set(&g_car, k, vbuf);
                 } else { /* ACC_ACFAN */
                     if (has_on && !on_val) {
-                        printf("[HAP_SET] aid=%d (%s) OFF -> hvac_on=0\n", aid, d->name);
+                        printf("[HAP_SET] aid=%d (%s) on=%d/%d spd=%d/%.1f -> hvac_on=0\n",
+                               aid, d->name, has_on, on_val, has_spd, spd_val);
                         wrc = car_bridge_set(&g_car, "hvac_on", "0");
+                    } else if (has_spd && spd_val <= 0.5 && has_on && on_val) {
+                        /* Siri 同包下发 On=1 + RotationSpeed=0.0 时绝不能关掉空调或把风速归零 */
+                        printf("[HAP_SET] aid=%d (%s) contradiction on=1 + spd=%.1f (hvac_on=%d fan=%d) -> hvac_on=1\n",
+                               aid, d->name, spd_val, g_car.hvac_on, g_car.fan_level);
+                        wrc = car_bridge_set(&g_car, "hvac_on", "1");
                     } else if (has_spd) {
                         int lvl = pct_to_acfan_level(spd_val);
                         char vbuf[16];
                         snprintf(vbuf, sizeof(vbuf), "%d", lvl);
-                        printf("[HAP_SET] aid=%d (%s) spd=%.1f -> fan_level=%s\n", aid, d->name, spd_val, vbuf);
+                        printf("[HAP_SET] aid=%d (%s) on=%d/%d spd=%d/%.1f -> fan_level=%s\n",
+                               aid, d->name, has_on, on_val, has_spd, spd_val, vbuf);
                         wrc = car_bridge_set(&g_car, "fan_level", vbuf);
                     } else if (has_on && on_val) {
-                        printf("[HAP_SET] aid=%d (%s) ON -> hvac_on=1\n", aid, d->name);
+                        printf("[HAP_SET] aid=%d (%s) on=%d/%d spd=%d/%.1f -> hvac_on=1\n",
+                               aid, d->name, has_on, on_val, has_spd, spd_val);
                         wrc = car_bridge_set(&g_car, "hvac_on", "1");
                     }
                 }
@@ -2008,7 +2110,14 @@ static void handle_put_characteristics(hap_conn_t *c, const uint8_t *body, size_
                         snprintf(hsbuf, sizeof(hsbuf), "%.1f,%.1f", h_val, s_val);
                         if (car_bridge_set_ext(&g_car, "ambient_hs", hsbuf) != 0) wrc = -1;
                     }
-                    if (has_br) {
+                    if (has_br && br_val <= 0 && has_on && on_val) {
+                        /* Siri 同包下发 On=1 + Brightness=0 时绝不能被 0% 误关氛围灯 */
+                        printf("[HAP_SET] aid=%d (%s) contradiction on=1 + br=%d (cur_on=%d cur_br=%d) -> keep/on ambient\n",
+                               aid, d->name, br_val, g_car.ambient_on, g_car.ambient_brightness);
+                        if ((!has_h && !has_s) || g_car.ambient_brightness <= 0) {
+                            if (car_bridge_set_ext(&g_car, "ambient_on", "1") != 0) wrc = -1;
+                        }
+                    } else if (has_br) {
                         char bbuf[16];
                         snprintf(bbuf, sizeof(bbuf), "%d", br_val);
                         if (car_bridge_set_ext(&g_car, "ambient_brightness", bbuf) != 0) wrc = -1;
@@ -2197,7 +2306,7 @@ static int process_http_buffer(hap_conn_t *c, uint8_t *buf, size_t *len_ptr) {
 
         int was_encrypted = c->encrypted;
         dispatch_http_request(c, method, target, buf + hdr_len + 4, cl);
-        if (c->write_failed) return -1;
+        if (c->write_failed || c->close_after_response) return -1;
 
         size_t rem = *len_ptr - total_req;
         if (rem > 0) memmove(buf, buf + total_req, rem);
@@ -2253,6 +2362,9 @@ static void conn_close_reason(hap_conn_t *c, const char *reason) {
     crypto_wipe(c->pv_shared, sizeof(c->pv_shared));
     crypto_wipe(c->pv_enc_key, sizeof(c->pv_enc_key));
     c->encrypted = 0;
+    c->is_admin = 0;
+    c->controller_id[0] = '\0';
+    c->close_after_response = 0;
     c->write_failed = 0;
     c->raw_len = 0;
     c->dec_len = 0;
@@ -2264,7 +2376,6 @@ static int peer_ip_allowed(uint32_t peer_ip_be, const char *ip) {
     if (strcmp(ip, "127.0.0.1") == 0) return 1;
     if (hap_mdns_peer_allowed(&g_mdns, peer_ip_be)) return 1;
     if (strncmp(ip, "10.174.189.", 11) == 0) return 1;
-    if (strncmp(ip, "10.173.189.", 11) == 0) return 1;
     if (strncmp(ip, "169.254.", 8) == 0) return 1;
     return 0;
 }
@@ -2443,7 +2554,13 @@ static void accept_into_slot(int cfd, const char *ipbuf, int64_t now, const char
     printf("[%s] Accepted %s (slot=%d)\n", proto_tag, ipbuf, slot);
 }
 
+static const char *conn_fail_reason(const hap_conn_t *c, const char *def) {
+    if (c->close_after_response) return "pairing_removed";
+    return c->write_failed ? "send_timeout" : def;
+}
+
 static void handle_conn_read(hap_conn_t *c) {
+    if (!c || c->fd < 0) return;
     if (c->raw_len >= CONN_BUF_CAP - 1) {
         conn_close_reason(c, "buf_full");
         return;
@@ -2459,12 +2576,12 @@ static void handle_conn_read(hap_conn_t *c) {
 
     if (!c->encrypted) {
         int rc = process_http_buffer(c, c->raw_buf, &c->raw_len);
-        if (rc < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "http_err"); return; }
+        if (rc < 0) { conn_close_reason(c, conn_fail_reason(c, "http_err")); return; }
         if (rc == 1 && c->raw_len > 0) {
-            if (process_encrypted_frames(c) < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "decrypt_err"); return; }
+            if (process_encrypted_frames(c) < 0) { conn_close_reason(c, conn_fail_reason(c, "decrypt_err")); return; }
         }
     } else {
-        if (process_encrypted_frames(c) < 0) { conn_close_reason(c, c->write_failed ? "send_timeout" : "decrypt_err"); return; }
+        if (process_encrypted_frames(c) < 0) { conn_close_reason(c, conn_fail_reason(c, "decrypt_err")); return; }
     }
 }
 
@@ -2532,7 +2649,12 @@ int main(int argc, char **argv) {
             if (car_bridge_refresh(&g_car) == 0 && g_car.view_opts_ready) {
                 if (g_car.ext_view_opts_ready || tries >= 12) break;
             }
+            if (g_stop) break;
             usleep(500000);
+        }
+        if (g_stop) {
+            printf("[VW_HOMEKIT] Interrupted during startup; clean exit.\n");
+            return 0;
         }
         sync_caps_and_maybe_bump_config(0);
         printf("[CAR] Caps synced: ready=%d viewOpts=%d extViewOpts=%d accs=%d row2=%d swh=%d airCare=%d "
@@ -2693,6 +2815,7 @@ int main(int argc, char **argv) {
         }
 
         int r = poll(pfds, (nfds_t)nfds, 1000);
+        if (g_stop) break;
         int64_t now = mono_sec();
 
         for (int i = 0; i < MAX_V6_PROXIES; i++) {

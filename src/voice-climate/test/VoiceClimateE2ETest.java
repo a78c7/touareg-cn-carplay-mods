@@ -164,13 +164,16 @@ public final class VoiceClimateE2ETest {
             MockDsiEnv.calls.toString());
         assertReply("高配后排24度", ctrl, "后排空调调到24度", "后排温度已设为24度", 3); // ensureRow2On + z3 + z4
 
+        testSpokenPrecision(ctrl);
+
         // 恢复双区配置做 HTTP 测试
         MockDsiEnv.pushTouaregCn2ZoneViewOptions();
 
         // 9. 物理网卡安全隔离测试
         MdnsResponder mdns = new MdnsResponder();
         check("CarPlay peer bcm0", mdns.isCarPlayPeer(InetAddress.getByName("10.174.189.2")), "bcm0");
-        check("CarPlay peer bcm1", mdns.isCarPlayPeer(InetAddress.getByName("10.173.189.9")), "bcm1");
+        check("Reject OEM hotspot bcm1", !mdns.isCarPlayPeer(InetAddress.getByName("10.173.189.9")), "bcm1");
+        check("Reject OEM hotspot v6 scope bcm1", !mdns.isCarPlayPeerV6Scope("bcm1"), "v6-bcm1");
         check("CarPlay peer wired", mdns.isCarPlayPeer(InetAddress.getByName("169.254.10.20")), "carplay0");
         check("CarPlay peer lo", mdns.isCarPlayPeer(InetAddress.getByName("127.0.0.1")), "lo");
         check("CarPlay peer lo v6", mdns.isCarPlayPeer(InetAddress.getByName("::1")), "lo6");
@@ -214,6 +217,7 @@ public final class VoiceClimateE2ETest {
             check("HTTP GET /voice?q=UTF-8", getEnc.indexOf("空调风量已调到3档") >= 0, getEnc);
 
             // 12. HTTP/1.1 Keep-Alive 单连接连续复用 15 次 + 并发第二连接无阻塞验证
+            testWebRequestGuard(testPort);
             testKeepAliveReuse(testPort);
         } finally {
             srv.stop();
@@ -234,6 +238,8 @@ public final class VoiceClimateE2ETest {
         testVehicleHealth(ctrl);
         testReadback();
         testV255AuditFixes(mdns);
+        testOwnerPhrasing();
+        testV2544AuditRegressions();
         System.out.println("=== VWVoiceClimate E2E: PASS=" + passCount + " FAIL=" + failCount + " ===");
         if (failCount > 0) System.exit(1);
     }
@@ -1826,12 +1832,121 @@ public final class VoiceClimateE2ETest {
         ext.cleanup();
     }
 
+    /** 车主日常说法：三档升降、别名、客气话，以及听不懂时绝不动车。 */
+    private static void testOwnerPhrasing() throws Exception {
+        ClimateController ctrl = new ClimateController();
+        ctrl.bindForTest();
+        MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+        MockDsiEnv.pushHighSpec4ZoneSwhViewOptions();
+        MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 15, 0);
+        String[] fn = { "座椅加热", "座椅通风" };
+        for (int f = 0; f < 2; f++) {
+            for (int cur = 0; cur <= 3; cur++) {
+                String[][] step = { { "升", "1" }, { "加", "1" }, { "调高", "1" }, { "降", "-1" }, { "减", "-1" }, { "调低", "-1" } };
+                for (int k = 0; k < step.length; k++) {
+                    for (int n = 1; n <= 2; n++) {
+                        MockDsiEnv.pushInitialState(true, 120, 120, 3, 0, 0);
+                        if (f == 0) ctrl.setSeatHeat(1, cur); else ctrl.setSeatVent(1, cur);
+                        MockDsiEnv.clearCalls();
+                        int want = Math.max(0, Math.min(3, cur + n * Integer.parseInt(step[k][1])));
+                        String q = fn[f] + step[k][0] + (n == 1 ? "一" : "两") + (k % 2 == 0 ? "档" : "挡");
+                        String expect = want == cur ? "已经" : (want == 0 ? "已关闭" : "已调到" + want + "档");
+                        assertReply("三档升降 当前" + cur, ctrl, q, expect, want == cur ? 0 : 1);
+                    }
+                }
+            }
+        }
+        String[][] ok = {
+            { "座椅加热一挡", "座椅加热已调到1档" }, { "座椅加热二挡", "座椅加热已调到2档" }, { "座椅通风三挡", "座椅通风已调到3档" },
+            { "开前玻璃除雾", "前挡除雾已打开" }, { "关前玻璃除雾", "前挡除雾已关闭" }, { "副驾调到二十六度", "副驾温度已设为26度" },
+            { "打开运动驾驶", "运动模式" }, { "切换到舒适驾驶", "舒适模式" }, { "切换到越野", "越野模式" }, { "打开个性驾驶", "个性" },
+            { "可以把座椅加热打开吗", "座椅加热已调到3档" }, { "能不能帮我把空调调到24度", "主驾温度已设为24度" },
+            { "太冷了把座椅加热打开", "主驾座椅加热已调到3档" }, { "副驾太热了", "副驾温度已调低2度" },
+            { "空调26度风大一点", "主驾温度已设为26度，空调风量已调到4档" }, { "取消按摩", "按摩已关闭" },
+            { "关闭座椅加热，打开雨刮", "没听懂“打开雨刮”" },
+            { "座椅加热降低为1档", "主驾座椅加热已调到1档" }, { "座椅加热减少到2档", "主驾座椅加热已调到2档" },
+            { "座椅通风调低至1档", "主驾座椅通风已调到1档" }, { "加热座椅", "主驾座椅加热已调到3档" },
+            { "天气太热了把空调打开", "空调已打开" }, { "快点把空调打开", "空调已打开" }, { "赶紧打开空调", "空调已打开" },
+            { "打开空调谢谢", "空调已打开" }, { "温度调高两度谢谢", "主驾温度已调高2度" }, { "温度调到24度左右", "主驾温度已设为24度" },
+            { "全车24度", "主驾温度已设为24度" }, { "可以主驾26度副驾24度", "主驾温度已设为26度，副驾温度已设为24度" }
+        };
+        for (int i = 0; i < ok.length; i++) {
+            MockDsiEnv.pushInitialState(true, 120, 120, 3, 1, 1);
+            MockDsiEnv.clearCalls();
+            assertReply("车主说法", ctrl, ok[i][0], ok[i][1], -1);
+        }
+        String[] none = {
+            "座椅加热5档", "方向盘加热四档", "风速调到九档", "调到35度", "空调调到10度", "运动驾驶", "可以升高悬架吗", "能不能切换运动驾驶",
+            "车身升高", "降低速度", "减速", "把车速调高一点", "导航去空调维修店", "打开空调滤芯", "今天外面24度", "我想喝热一点的水",
+            "播放高一点", "加一下微信", "外面太冷了", "孩子有点热", "座椅加热开了吗", "空调开着吗", "取消导航", "离开运动驾驶"
+        };
+        for (int i = 0; i < none.length; i++) {
+            MockDsiEnv.pushInitialState(true, 120, 120, 3, 1, 1);
+            MockDsiEnv.clearCalls();
+            String reply = VoiceParser.parseAndExecute(none[i], ctrl);
+            check("不猜 [" + none[i] + "]", MockDsiEnv.callCount() == 0, reply + " calls=" + MockDsiEnv.calls);
+        }
+    }
+
     private static void assertReply(String name, ClimateController ctrl, String input, String expectSub, int expectCalls) {
         MockDsiEnv.clearCalls();
         String rep = VoiceParser.parseAndExecute(input, ctrl);
         int calls = MockDsiEnv.callCount();
         boolean ok = rep != null && rep.indexOf(expectSub) >= 0 && (expectCalls < 0 || calls == expectCalls);
         check(name + " [" + input + "]", ok, "reply=" + rep + " calls=" + calls + " (expectSub=" + expectSub + " expectCalls=" + expectCalls + ")");
+    }
+
+    /** 口语精度：百分比个位数、后排座椅、降回标准高度、关小、座椅冷热感受。 */
+    private static void testSpokenPrecision(ClimateController ctrl) {
+        MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 255, 2);
+        String[][] cases = new String[][] {
+            { "把氛围灯亮度调到百分之三十五", "氛围灯亮度已调到35%", "lightIllum(1,35)" },
+            { "氛围灯亮度百分之八", "氛围灯亮度已调到8%", "lightIllum(1,8)" },
+            { "氛围灯亮度百分之百", "氛围灯亮度已调到100%", "lightIllum(1,100)" },
+            { "把抬头显示亮度调到百分之二十五", "抬头显示亮度已调到25%", "hudBright(25)" },
+            { "风量调到百分之三十五", "空调风量已调到2档", "fan(1,2)" },
+            { "加热后排座椅", "后排座椅暂不支持", null },
+            { "后排座椅通风", "后排座椅暂不支持", null },
+            { "左后座椅加热打开", "后排座椅暂不支持", null },
+            { "关闭前后座椅", "座椅加热和通风已全部关闭", "seatHeat(2,0,0)" },
+            { "主驾和副驾座椅加热打开", "副驾座椅加热已调到3档", "seatHeat(2,1,6)" },
+            { "打开后挡风玻璃加热", "后挡加热已打开", "rearDefrost(true)" },
+            { "悬架降回标准高度", "空气悬挂已恢复标准高度", "suspLift(false)" },
+            { "降回标准高度", "未执行操作", null },
+            { "座椅高度调高", "未执行操作", null },
+            { "座椅加热关小一点", "主驾座椅加热已调到1档", "seatHeat(1,1,2)" },
+            { "风量关小一点", "空调风量已调到3档", "fan(1,3)" },
+            { "把风关小一点", "空调风量已调到3档", "fan(1,3)" },
+            { "空调关小一点", "空调风量已调到3档", "fan(1,3)" },
+            { "空调开大一点", "空调风量已调到5档", "fan(1,5)" },
+            { "空调温度关小一点", "主驾温度已调低", "temp(1,1" },
+            { "氛围灯关小一点", "氛围灯亮度已调到", "lightIllum(1," },
+            { "座椅按摩关小一点", "1档", "massage(1,1,1)" },
+            { "关闭空调", "空调已关闭", "row(1,false)" },
+            { "座椅太热了", "主驾座椅加热已调到1档", "seatHeat(1,1,2)" },
+            { "座椅太热了，温度调到24度", "主驾座椅加热已调到1档，主驾温度已设为24度", "temp(1,140)" },
+            { "副驾座椅有点冷", "副驾座椅加热已调到3档", "seatHeat(2,1,6)" },
+            { "太热了", "主驾温度已调低2度", "temp(1,100)" },
+            { "太冷了把座椅加热打开", "主驾座椅加热已调到3档", "[seatHeat(1,1,6)]" },
+            { "太冷了座椅加热打开", "主驾座椅加热已调到3档", "[seatHeat(1,1,6)]" },
+            { "太冷了，把座椅加热打开", "主驾座椅加热已调到3档", "[seatHeat(1,1,6)]" },
+            { "太热了把座椅通风打开", "未配备主驾座椅通风", null },
+            { "太热座椅通风关掉", "未配备主驾座椅通风", null },
+            { "太热了把座椅加热关掉", "主驾座椅加热已关闭", "[seatHeat(1,0,0)]" },
+            { "副驾有点冷把座椅加热打开", "副驾座椅加热已调到3档", "[seatHeat(2,1,6)]" },
+            { "座椅加热太热了", "主驾座椅加热已调到1档", "[seatHeat(1,1,2)]" },
+            { "座椅加热太冷了", "主驾座椅加热已调到3档", "[seatHeat(1,1,6)]" }
+        };
+        for (int i = 0; i < cases.length; i++) {
+            MockDsiEnv.pushInitialState(true, 120, 120, 4, 2, 2);
+            MockDsiEnv.clearCalls();
+            String rep = VoiceParser.parseAndExecute(cases[i][0], ctrl);
+            String calls = MockDsiEnv.calls.toString();
+            boolean ok = rep != null && rep.indexOf(cases[i][1]) >= 0
+                && (cases[i][2] == null ? MockDsiEnv.callCount() == 0 : calls.indexOf(cases[i][2]) >= 0);
+            check("口语精度 [" + cases[i][0] + "]", ok, "reply=" + rep + " calls=" + calls);
+        }
+        MockDsiEnv.pushInitialState(true, 120, 120, 4, 2, 2);
     }
 
     private static void testMdnsPackets() {
@@ -1872,6 +1987,222 @@ public final class VoiceClimateE2ETest {
         byte[] respDual = MdnsResponder.buildMdnsResponse(0x3344, ip4, ip6, true, true, false);
         check("mDNS dual ANCOUNT=2 (A+AAAA)", MdnsResponder.readU16(respDual, 6) == 2, "an=" + MdnsResponder.readU16(respDual, 6));
         check("mDNS dual ARCOUNT=1 (NSEC)", MdnsResponder.readU16(respDual, 10) == 1, "ar=" + MdnsResponder.readU16(respDual, 10));
+    }
+
+    /** 陌生网页控车必须 403 且不下发任何写入；快捷指令、8080 反代、本页自身照常可用。 */
+    private static void testWebRequestGuard(int port) throws Exception {
+        final String ua = "User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)\r\n";
+        final String own = "Host: touareg.local:6001\r\n";
+        final String q = "{\"q\":\"打开座椅加热\"}";
+        String[][] denied = new String[][] {
+            { "网页跨站 POST", "POST", "/voice", own + ua + "Origin: http://evil.example\r\n", q },
+            { "网页跨站表单 Origin null", "POST", "/ext", own + ua + "Origin: null\r\n", "k=hud_on&v=0" },
+            { "网页图片 GET 控车", "GET", "/ac?k=hvac_on&v=0", own + ua, null },
+            { "网页图片 GET /probe_all_vo", "GET", "/probe_all_vo?wait=5000&keep=1", own + ua, null },
+            { "网页图片 GET /probe_all_vo/", "GET", "/probe_all_vo/?wait=5000&keep=1", own + ua, null },
+            { "网页带来源 GET /probe_all_vo", "GET", "/probe_all_vo?wait=100", own + "Referer: http://evil.example/a\r\n", null },
+            { "域名重绑定 GET /probe_all_vo", "GET", "/probe_all_vo?wait=100", "Host: evil.example:6001\r\n" + ua, null },
+            { "网页跳转 GET 语音", "GET", "/voice?q=" + URLEncoder.encode("关闭空调", "UTF-8"), own + ua, null },
+            { "网页带来源 GET", "GET", "/ac?k=hvac_on&v=0", own + "Referer: http://evil.example/a\r\n", null },
+            { "域名重绑定读快照", "GET", "/snapshot", "Host: evil.example:6001\r\n" + ua, null },
+            { "域名重绑定控车", "POST", "/voice", "Host: evil.example:6001\r\nOrigin: http://evil.example:6001\r\n" + ua, q },
+            { "伪装数字开头域名", "GET", "/snapshot", "Host: 10.174.189.1.evil.example\r\n", null }
+        };
+        for (int i = 0; i < denied.length; i++) {
+            MockDsiEnv.clearCalls();
+            String resp = rawHttp(port, denied[i][1], denied[i][2], denied[i][3], denied[i][4]);
+            check("6001 拒绝 " + denied[i][0], resp.indexOf("403 Forbidden") >= 0 && MockDsiEnv.callCount() == 0,
+                resp + " calls=" + MockDsiEnv.calls);
+        }
+        final String page = "X-Touareg-Page: 1\r\n";
+        String[][] allowed = new String[][] {
+            { "快捷指令 POST", "POST", "/voice", own + "User-Agent: BackgroundShortcutRunner/1 CFNetwork/1 Darwin/24\r\nContent-Type: application/json\r\n", q },
+            { "快捷指令 POST(浏览器 UA)", "POST", "/voice", own + ua + "Content-Type: application/json\r\n", q },
+            { "快捷指令 GET 快照", "GET", "/snapshot", own, null },
+            { "8080 反代 GET", "GET", "/ac?k=hvac_on&v=1", "Host: 127.0.0.1:6001\r\n", null },
+            { "无 Host 本机调用", "GET", "/caps", "", null },
+            { "本页 GET 控车", "GET", "/ac?k=hvac_on&v=1", own + ua + page + "Referer: http://touareg.local:6001/\r\n", null },
+            { "本页 POST 控车", "POST", "/voice", own + ua + page + "Origin: http://touareg.local:6001\r\nContent-Type: application/json\r\n", q },
+            { "IPv6 地址访问本页", "GET", "/", "Host: [fe80::1]:6001\r\n" + ua, null },
+            { "从别处链接打开本页", "GET", "/", own + ua + "Referer: http://touareg.local:8080/\r\n", null }
+        };
+        for (int i = 0; i < allowed.length; i++) {
+            String resp = rawHttp(port, allowed[i][1], allowed[i][2], allowed[i][3], allowed[i][4]);
+            check("6001 放行 " + allowed[i][0], resp.indexOf("200 OK") >= 0, resp);
+        }
+        String home = rawHttp(port, "GET", "/", own + ua, null);
+        check("6001 本页请求统一带专用头", home.indexOf("fetch(u('") < 0 && home.indexOf("'X-Touareg-Page'") >= 0, "home");
+    }
+
+    /** v25.4.4 审计修复全量回归：过去时问句零写入、高度词需悬架词+动词、装卸模式恢复标准、MODE_NOUNS 不误切驾驶模式、gearDirection/CLIMATE_WORDS/dropFeeling。 */
+    private static void testV2544AuditRegressions() throws Exception {
+        ClimateController ctrl = new ClimateController();
+        check("v2544 fresh ClimateController bindForTest", ctrl.bindForTest(), "bind");
+        VehicleExtController ext = ctrl.getExtController();
+        MockDsiEnv.pushTouaregCn2ZoneViewOptions();
+        MockDsiEnv.pushExtViewOptions(2, 2, 2, 2, 2, 2, 2, 2, 0x0F, 2);
+        MockDsiEnv.pushInitialState(true, 120, 120, 3, 2, 2);
+
+        java.io.File tmpDash = java.io.File.createTempFile("vwvc_v2544_dash_", ".state");
+        String origDash = VehicleExtController.dashStatePath;
+        VehicleExtController.dashStatePath = tmpDash.getAbsolutePath();
+        try {
+            writeTextFile(tmpDash, "n=1 spd=0.0 gm=1 gc=0 rpm=750\n");
+
+            // 1a) 过去时/状态问句绝不写车（禁止剥离单字“你”和“吗”后误执行）
+            String[] pastQueries = new String[] {
+                "你关了空调吗", "你关了空调吗？", "你开了座椅加热吗", "你打开了空调吗",
+                "你关闭了座椅加热吗", "你开着空调吗", "你关着空调吗", "你开空调吗",
+                "你把空调打开了吗", "你关了空调？", "你能打开了空调吗", "可以切换到运动吗", "能不能切到越野"
+            };
+            for (int i = 0; i < pastQueries.length; i++) {
+                MockDsiEnv.clearCalls();
+                String r = VoiceParser.parseAndExecute(pastQueries[i], ctrl);
+                check("1a 过去时问句零写入 [" + pastQueries[i] + "]",
+                    MockDsiEnv.callCount() == 0 && r != null && r.length() > 0,
+                    "reply=" + r + " calls=" + MockDsiEnv.calls);
+            }
+            // 礼貌请求照常工作
+            assertReply("1a 你能帮我打开空调吗", ctrl, "你能帮我打开空调吗", "空调已打开", 1);
+            assertReply("1a 你能帮我关空调吗", ctrl, "你能帮我关空调吗", "空调已关闭", 1);
+            assertReply("1a 帮我关空调", ctrl, "帮我关空调", "空调已关闭", 1);
+            assertReply("1a 你可以把座椅加热打开吗", ctrl, "你可以把座椅加热打开吗", "主驾座椅加热已调到3档", 1);
+            assertReply("1a 你把空调打开好吗", ctrl, "你把空调打开好吗", "空调已打开", 1);
+            assertReply("1a 麻烦你能帮我打开空调吗", ctrl, "麻烦你能帮我打开空调吗", "空调已打开", 1);
+
+            // 1b) 裸词/非悬架高度绝不触发 setSuspensionLift
+            String[] badHeights = new String[] {
+                "标准高度", "正常高度", "降回标准高度", "恢复标准高度",
+                "大灯高度降低", "头枕高度调高", "安全带高度升高", "座椅高度调高",
+                "悬架标准高度", "底盘高度"
+            };
+            for (int i = 0; i < badHeights.length; i++) {
+                MockDsiEnv.clearCalls();
+                String r = VoiceParser.parseAndExecute(badHeights[i], ctrl);
+                check("1b 裸词/非空悬高度零写入 [" + badHeights[i] + "]",
+                    MockDsiEnv.callCount() == 0, "reply=" + r + " calls=" + MockDsiEnv.calls);
+            }
+            assertReply("1b 把悬架高度调高(P挡放行)", ctrl, "把悬架高度调高", "空气悬挂举升模式已打开", 1);
+            check("1b 把悬架高度调高写 suspLift(true)", MockDsiEnv.calls.toString().indexOf("suspLift(true)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("1b 把底盘高度恢复正常", ctrl, "把底盘高度恢复正常", "空气悬挂已恢复标准高度", 1);
+            check("1b 把底盘高度恢复正常写 suspLift(false)", MockDsiEnv.calls.toString().indexOf("suspLift(false)") >= 0, MockDsiEnv.calls.toString());
+
+            // 1c) 处于装卸最低模式时恢复标准高度必须一并清除 loading 模式，且不破坏超速安全护栏
+            assertReply("1c P挡打开装卸模式", ctrl, "打开装卸模式", "空气悬挂装卸降低模式已打开", 1);
+            MockDsiEnv.clearCalls();
+            String restoreFromLoad = VoiceParser.parseAndExecute("把悬架恢复标准高度", ctrl);
+            String restoreCalls = MockDsiEnv.calls.toString();
+            check("1c 装卸模式下把悬架恢复标准高度同时清除 loading 与 lift",
+                restoreFromLoad.indexOf("空气悬挂已恢复标准高度") >= 0
+                && restoreCalls.indexOf("suspLoading(false)") >= 0
+                && restoreCalls.indexOf("suspLift(false)") >= 0
+                && MockDsiEnv.callCount() == 2,
+                "reply=" + restoreFromLoad + " calls=" + restoreCalls);
+            String capsAfterRestore = ctrl.formatCapabilitiesJson("test");
+            check("1c /caps suspensionLoadingOn & suspensionLiftOn 均归零",
+                capsAfterRestore.indexOf("\"suspensionLoadingOn\":false") >= 0
+                && capsAfterRestore.indexOf("\"suspensionLiftOn\":false") >= 0,
+                capsAfterRestore);
+            // 未处于装卸模式时仅发一次 suspLift(false)
+            assertReply("1c 非装卸态把悬架恢复标准高度只发1次写入", ctrl, "把悬架恢复标准高度", "空气悬挂已恢复标准高度", 1);
+            // 行驶 45km/h 下开启举升/装载仍被安全护栏拦截，退出装卸恢复标准随时放行
+            assertReply("1c P挡重新开启装卸模式", ctrl, "打开装卸模式", "空气悬挂装卸降低模式已打开", 1);
+            writeTextFile(tmpDash, "n=2 spd=45.0 gm=4 gc=4 rpm=1600\n");
+            assertReply("1c 45km/h 把悬架高度调高仍拦截", ctrl, "把悬架高度调高", "安全拦截", 0);
+            assertReply("1c 45km/h 打开空气悬挂最低仍拦截", ctrl, "打开空气悬挂最低", "安全拦截", 0);
+            MockDsiEnv.clearCalls();
+            String restoreMoving = VoiceParser.parseAndExecute("把悬架恢复标准高度", ctrl);
+            check("1c 45km/h 下退出装卸恢复标准高度放行",
+                restoreMoving.indexOf("空气悬挂已恢复标准高度") >= 0
+                && MockDsiEnv.calls.toString().indexOf("suspLoading(false)") >= 0
+                && MockDsiEnv.calls.toString().indexOf("suspLift(false)") >= 0,
+                "reply=" + restoreMoving + " calls=" + MockDsiEnv.calls);
+            writeTextFile(tmpDash, "n=3 spd=0.0 gm=1 gc=0 rpm=750\n");
+
+            // 1d) MODE_NOUNS 不改写悬架语句（绝不误切驾驶模式）+ Siri 末尾标点与复合句支持
+            MockDsiEnv.clearCalls();
+            String suspStd = VoiceParser.parseAndExecute("把悬架切换到标准", ctrl);
+            check("1d 把悬架切换到标准仅控悬架不碰驾驶模式",
+                suspStd.indexOf("空气悬挂已恢复标准高度") >= 0
+                && MockDsiEnv.calls.toString().indexOf("suspLift(false)") >= 0
+                && MockDsiEnv.calls.toString().indexOf("driveMode(") < 0,
+                "reply=" + suspStd + " calls=" + MockDsiEnv.calls);
+            MockDsiEnv.clearCalls();
+            String suspStdDot = VoiceParser.parseAndExecute("把悬架切换到标准。", ctrl);
+            check("1d 把悬架切换到标准。不碰驾驶模式",
+                suspStdDot.indexOf("空气悬挂已恢复标准高度") >= 0
+                && MockDsiEnv.calls.toString().indexOf("driveMode(") < 0,
+                "reply=" + suspStdDot + " calls=" + MockDsiEnv.calls);
+            assertReply("1d 切换到运动。(Siri句号)", ctrl, "切换到运动。", "驾驶模式已切换为运动模式", 1);
+            check("1d 切换到运动。写 driveMode(3)", MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0, MockDsiEnv.calls.toString());
+            assertReply("1d 切换到运动！(感叹号)", ctrl, "切换到运动！", "驾驶模式已切换为运动模式", 1);
+            MockDsiEnv.clearCalls();
+            String multiMode = VoiceParser.parseAndExecute("切换到运动，打开座椅加热", ctrl);
+            check("1d 复合句 切换到运动，打开座椅加热",
+                multiMode.indexOf("运动模式") >= 0 && multiMode.indexOf("主驾座椅加热已调到3档") >= 0
+                && MockDsiEnv.calls.toString().indexOf("driveMode(3)") >= 0
+                && MockDsiEnv.calls.toString().indexOf("seatHeat(1,1,6)") >= 0,
+                "reply=" + multiMode + " calls=" + MockDsiEnv.calls);
+            MockDsiEnv.clearCalls();
+            String multiSuspAndMode = VoiceParser.parseAndExecute("把悬架切换到标准，切到舒适。", ctrl);
+            check("1d 复合句 把悬架切换到标准，切到舒适。",
+                multiSuspAndMode.indexOf("空气悬挂已恢复标准高度") >= 0
+                && multiSuspAndMode.indexOf("舒适模式") >= 0
+                && MockDsiEnv.calls.toString().indexOf("suspLift(false)") >= 0
+                && MockDsiEnv.calls.toString().indexOf("driveMode(1)") >= 0,
+                "reply=" + multiSuspAndMode + " calls=" + MockDsiEnv.calls);
+
+            // 1e) 中等解析修复：gearDirection("因为") / CLIMATE_WORDS("和","至","驾驶员") / dropFeelingBeforeCommand("赶紧","快",逗号)
+            MockDsiEnv.pushInitialState(true, 120, 120, 3, 2, 2);
+            assertReply("1e 因为太热调低座椅加热(2->1档而非跳3档)", ctrl, "因为太热调低座椅加热", "主驾座椅加热已调到1档", 1);
+            check("1e 因为太热调低座椅加热写 1档", MockDsiEnv.calls.toString().indexOf("seatHeat(1,1,2)") >= 0, MockDsiEnv.calls.toString());
+            MockDsiEnv.pushInitialState(true, 120, 120, 3, 3, 2);
+            assertReply("1e 为了省电调低座椅加热(3->2档)", ctrl, "为了省电调低座椅加热", "主驾座椅加热已调到2档", 1);
+            assertReply("1e 显式降低为1档仍按绝对1档", ctrl, "因为太热把座椅加热降低为1档", "主驾座椅加热已调到1档", 1);
+
+            assertReply("1e 主驾驶和副驾驶调到23度", ctrl, "主驾驶和副驾驶调到23度", "主驾温度已设为23度，副驾温度已设为23度", 2);
+            assertReply("1e 把空调调至24度", ctrl, "把空调调至24度", "主驾温度已设为24度", 1);
+            assertReply("1e 驾驶员调到24度", ctrl, "驾驶员调到24度", "主驾温度已设为24度", 1);
+            assertReply("1e 驾驶员调至23.5度", ctrl, "驾驶员调至23.5度", "主驾温度已设为23.5度", 1);
+
+            MockDsiEnv.pushInitialState(true, 120, 120, 3, 1, 1);
+            assertReply("1e 天气太热了赶紧打开空调", ctrl, "天气太热了赶紧打开空调", "空调已打开", 1);
+            assertReply("1e 天气太热了，赶紧打开空调", ctrl, "天气太热了，赶紧打开空调", "空调已打开", 1);
+            assertReply("1e 太热了快开空调", ctrl, "太热了快开空调", "空调已打开", 1);
+            MockDsiEnv.clearCalls();
+            String commaFeel = VoiceParser.parseAndExecute("太冷了，把座椅加热打开", ctrl);
+            check("1e 太冷了，把座椅加热打开 仅开座椅加热不顺手改温度",
+                commaFeel.indexOf("主驾座椅加热已调到3档") >= 0
+                && MockDsiEnv.callCount() == 1
+                && MockDsiEnv.calls.toString().indexOf("seatHeat(1,1,6)") >= 0
+                && MockDsiEnv.calls.toString().indexOf("temp(") < 0,
+                "reply=" + commaFeel + " calls=" + MockDsiEnv.calls);
+            MockDsiEnv.clearCalls();
+            String commaUrgent = VoiceParser.parseAndExecute("太冷了，快把座椅加热打开", ctrl);
+            check("1e 太冷了，快把座椅加热打开 仅开座椅加热",
+                commaUrgent.indexOf("主驾座椅加热已调到3档") >= 0 && MockDsiEnv.callCount() == 1,
+                "reply=" + commaUrgent + " calls=" + MockDsiEnv.calls);
+        } finally {
+            VehicleExtController.dashStatePath = origDash;
+            tmpDash.delete();
+            ext.cleanup();
+        }
+    }
+
+    private static String rawHttp(int port, String method, String path, String headers, String body) throws Exception {
+        Socket s = new Socket("127.0.0.1", port);
+        try {
+            s.setSoTimeout(5000);
+            byte[] b = (body != null) ? body.getBytes("UTF-8") : new byte[0];
+            OutputStream os = s.getOutputStream();
+            os.write((method + " " + path + " HTTP/1.1\r\n" + headers + "Content-Length: " + b.length
+                + "\r\nConnection: close\r\n\r\n").getBytes("ISO-8859-1"));
+            os.write(b);
+            os.flush();
+            return readOneHttpResponse(s.getInputStream());
+        } finally {
+            s.close();
+        }
     }
 
     private static void testKeepAliveReuse(int port) throws Exception {

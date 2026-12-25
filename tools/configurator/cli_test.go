@@ -62,7 +62,7 @@ func TestCLIDeployThemeAndVerify(t *testing.T) {
 	junk := filepath.Join(root, "._Data")
 	_ = os.WriteFile(junk, []byte("junk"), 0o644)
 	goodTheme := filepath.Join(t.TempDir(), "my_theme.js")
-	goodCode := "const THEMES = [{ id: 'neon', name: '暗夜霓虹', render(ctx, bus) { ctx.clear(0,0,0,1); } }];\n"
+	goodCode := "const THEMES = [{ id: 'neon', name: '暗夜霓虹', render(ctx, bus) { ctx.clear(0,0,0,1); ctx.text(bus.gear, 960, 340, { size: 72 }); } }];\n"
 	if err := os.WriteFile(goodTheme, []byte(goodCode), 0o644); err != nil {
 		t.Fatal(err)
 	}

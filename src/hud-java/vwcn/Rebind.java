@@ -51,11 +51,13 @@ public final class Rebind implements Runnable {
     static volatile boolean idleMode;
     // #32/#56: 冷启发出 idle58,33 时若原厂地图 33 尚未就绪（vis1/st 抛异常），允许在 60s 窗口内等原厂初始化完成：
     //   - 连续空列表 [] 不是用户手动切页，保留冷启重试额度（最多 5 次）防止 #56 0.7s 内连发 3 次 [] 误退回原车；
-    //   - 原厂 [33] 首次就绪仅消费单次补发置顶；一旦收到完整 [58,33] 确认或切非 33 原车页即刻清除，不破坏手动让权。
+    //   - 原厂 [33] 首次就绪仅消费单次补发置顶；一旦收到完整 [58,33] 确认或切非 33 原车页即刻撤除主动探测，不破坏手动让权；
+    //   - 独立 empty-list 守卫贯穿完整 60s 窗口：避免 #56 在 34~37s 探测就绪 / [58,33] / 先行 [33] 后，46~47s 仍被原厂冷启 [] 顶回原车地图。
     static volatile boolean idleBootPending;
     static volatile boolean idleBootReassertOnce;
     static volatile int idleBootRetries;
     static volatile long idleBootDeadlineMono;
+    static volatile long idleBootEmptyGuardUntilMono;
     static final long IDLE_BOOT_WINDOW_MS = 60000L;
     static final int IDLE_BOOT_MAX_RETRIES = 5;
     static final long IDLE_BOOT_PROBE_MS = 2000L;
@@ -176,26 +178,34 @@ public final class Rebind implements Runnable {
         if (h == null) return;
         boolean replacedIdle = false;
         boolean coldBootReassert = false;
+        boolean fullConfirmDuringBoot = false;
         int bootRetryNo = 0;
         synchronized (RESTORE_LOCK) {
             if (hold == h) {
                 if (idleMode && idleBootPending && ids != null && ids.length == h.length && isActivePrefix(ids, h)) {
-                    // 完整收到 [58,33] 同屏确认：冷启竞争结束，此后一切原车切走均视为用户主动让权
+                    // 完整收到 [58,33] 同屏确认：停止主动探测，但保留 empty-list 守卫至 60s 窗口结束，防止 #56 晚到 [] 误清 hold
                     idleBootPending = false;
-                    idleBootRetries = 0;
+                    fullConfirmDuringBoot = true;
                 }
                 if (!isDisplay4Protected() && idleMode && (nativeReplacedIdle(ids) || !isActivePrefix(ids, h))) {
                     boolean isEmpty = (ids == null || ids.length == 0);
                     boolean isOem33 = nativeReplacedIdle(ids);
-                    if (idleBootPending && (isEmpty || isOem33)
-                        && MonoTick.nowMs() <= idleBootDeadlineMono
-                        && idleBootRetries < IDLE_BOOT_MAX_RETRIES) {
+                    long nowMono = MonoTick.nowMs();
+                    boolean emptyGuarded = isEmpty && idleBootEmptyGuardUntilMono > 0L
+                        && nowMono <= idleBootEmptyGuardUntilMono;
+                    boolean oem33Guarded = isOem33 && idleBootPending
+                        && nowMono <= idleBootDeadlineMono;
+                    if ((emptyGuarded || oem33Guarded) && idleBootRetries < IDLE_BOOT_MAX_RETRIES) {
                         // 冷启窗口内：
-                        //   - 收到空列表 []（如 #56 0.7s 内连发 3 次 []）不是用户切页，在有界额度内保持 pending；
-                        //   - 收到原厂导航首次就绪 [33] 仅做一次补发并结束 pending，避免与后续手动切原车冲突。
+                        //   - 收到空列表 []（如 #56 0.7s 内连发 3 次 [] 或 46~47s 晚到 []）不是用户切页，在 60s 守卫与重试额度内保住 hold；
+                        //   - 收到原厂导航首次就绪 [33] 仅做一次补发并结束 idleBootPending，避免与后续手动切原车冲突（保留 empty-list 守卫）。
                         bootRetryNo = ++idleBootRetries;
-                        if (isOem33 || idleBootRetries >= IDLE_BOOT_MAX_RETRIES) {
+                        if (isOem33) {
                             idleBootPending = false;
+                        }
+                        if (idleBootRetries >= IDLE_BOOT_MAX_RETRIES) {
+                            idleBootPending = false;
+                            idleBootEmptyGuardUntilMono = 0L;
                         }
                         idleBootReassertOnce = true;
                         restoreNeeded = true;
@@ -206,6 +216,7 @@ public final class Rebind implements Runnable {
                         // 原车地图 [33] 或其他原车页已接管待机屏：清 hold 防上下键后台盲切皮肤，
                         // 并同步写 /tmp/vwcn_user_native 让 v23_idle 休眠并放行独立越野。
                         idleBootPending = false;
+                        idleBootEmptyGuardUntilMono = 0L;
                         idleBootReassertOnce = false;
                         idleBootRetries = 0;
                         hold = null;
@@ -222,6 +233,9 @@ public final class Rebind implements Runnable {
                     restoreFromCtx = false;
                 }
             }
+        }
+        if (fullConfirmDuringBoot) {
+            Log.log("rebind: full " + list(ids) + " seen during idle cold-boot (probe done, empty-list guard kept)");
         }
         if (coldBootReassert) {
             Log.log("rebind: OEM " + list(ids) + " during idle cold-boot (try " + bootRetryNo + "/" + IDLE_BOOT_MAX_RETRIES + ") -> scheduling idle re-assert");
@@ -356,12 +370,19 @@ public final class Rebind implements Runnable {
             return;
         }
         if (!userNative) {
-            idleBootPending = false;
-            idleBootReassertOnce = false;
-            userNative = true;
-            setNativeFlag(true);
-            overlayMode = false;
-            hold = null;
+            synchronized (RESTORE_LOCK) {
+                idleBootPending = false;
+                idleBootDeadlineMono = 0L;
+                idleBootEmptyGuardUntilMono = 0L;
+                idleBootReassertOnce = false;
+                idleBootRetries = 0;
+                userNative = true;
+                setNativeFlag(true);
+                overlayMode = false;
+                hold = null;
+                restoreNeeded = false;
+                restoreFromCtx = false;
+            }
             Log.log("switch: CarPlay -> native map");
             rebind("33;vis1;rate10;st");
         } else {
@@ -432,20 +453,25 @@ public final class Rebind implements Runnable {
         }
     }
 
-    /** 严格配对 getService / finally ungetService 执行单次 showDisplayables(4, ids)。 */
-    private static boolean showClusterDisplayables(int[] ids) {
+    /** 严格配对 getService / finally ungetService 执行单次 showDisplayables(4, ids)。
+     *  调用前在 RESTORE_LOCK 下复核 hold 仍为预期目标（必要时复核 !userNative），防止覆盖并发手动切页。 */
+    static boolean showClusterDisplayablesIfHeld(int[] ids, boolean requireNotUserNative) {
         BundleContext ctx = bctx;
-        if (ctx == null) return false;
+        if (ctx == null || ids == null) return false;
         ServiceReference r = ctx.getServiceReference(DM_SVC_NAME);
         if (r == null) return false;
         try {
             DisplayManagementService s = (DisplayManagementService) ctx.getService(r);
             if (s == null) return false;
-            if (isDisplay4Protected()) {
-                synchronized (RESTORE_LOCK) {
-                    if (hold == ids) restoreNeeded = true;
+            synchronized (RESTORE_LOCK) {
+                if (hold != ids || (requireNotUserNative && userNative)) {
+                    return false;
                 }
-                return false;
+                if (isDisplay4Protected()) {
+                    if (idleMode && !userNative) idleBootReassertOnce = true;
+                    restoreNeeded = true;
+                    return false;
+                }
             }
             s.showDisplayables(CLUSTER_DISPLAY, ids);
             return true;
@@ -487,6 +513,7 @@ public final class Rebind implements Runnable {
                 p = q + 1;
             }
             boolean visFailedInSeq = false;
+            boolean idleBootArmedInSeq = false;
             for (int i = 0; i < groups.size() && !stop; i++) {
                 String g = ((String) groups.elementAt(i)).trim();
                 if (g.length() == 0 || g.startsWith("#")) continue;
@@ -510,10 +537,15 @@ public final class Rebind implements Runnable {
                             + " az=" + callMvc("isAutozoomEnabled")
                             + " hold=" + list(hold));
                     } catch (Throwable t) {
-                        if (idleMode && hold != null && !userNative) {
-                            idleBootPending = true;
-                            idleBootRetries = 0;
-                            idleBootDeadlineMono = MonoTick.nowMs() + IDLE_BOOT_WINDOW_MS;
+                        synchronized (RESTORE_LOCK) {
+                            if (!idleBootArmedInSeq && idleMode && hold != null && !userNative) {
+                                long dl = MonoTick.nowMs() + IDLE_BOOT_WINDOW_MS;
+                                idleBootPending = true;
+                                idleBootRetries = 0;
+                                idleBootDeadlineMono = dl;
+                                idleBootEmptyGuardUntilMono = dl;
+                                idleBootArmedInSeq = true;
+                            }
                         }
                         Log.log("rebind st error: " + unwrapErr(t));
                     }
@@ -532,31 +564,48 @@ public final class Rebind implements Runnable {
                     continue;
                 }
                 if (g.startsWith("hold") || g.startsWith("idle")) {
-                    if (g.startsWith("idle") && userNative) return true;
-                    idleMode = g.startsWith("idle");
-                    idleBootReassertOnce = false;
-                    idleBootRetries = 0;
-                    if (idleMode && visFailedInSeq) {
-                        idleBootPending = true;
-                        idleBootDeadlineMono = MonoTick.nowMs() + IDLE_BOOT_WINDOW_MS;
-                    } else {
-                        idleBootPending = false;
-                    }
+                    boolean enteringIdle = g.startsWith("idle");
+                    if (enteringIdle && userNative) return true;
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(4));
-                    streamHold = parsed;
-                    overlayMode = false;
-                    userNative = false;
-                    setNativeFlag(false);
-                    hold = parsed;
+                    boolean oemNotReady = enteringIdle && (visFailedInSeq || !isOemMapClusterReady());
+                    long nowMono = MonoTick.nowMs();
                     synchronized (RESTORE_LOCK) {
+                        if (enteringIdle && userNative) return true;
+                        idleMode = enteringIdle;
+                        idleBootReassertOnce = false;
+                        idleBootRetries = 0;
+                        if (enteringIdle) {
+                            // 发出 showDisplayables(4,[58,33]) 并连睡 400+400ms 之前即武装 60s 空列表守卫
+                            // （若原厂地图尚未就绪同时武装 idleBootPending），消除冷启 800ms 无保护窗口
+                            long dl = nowMono + IDLE_BOOT_WINDOW_MS;
+                            idleBootDeadlineMono = dl;
+                            idleBootEmptyGuardUntilMono = dl;
+                            idleBootPending = oemNotReady;
+                            idleBootArmedInSeq = oemNotReady;
+                        } else {
+                            idleBootPending = false;
+                            idleBootDeadlineMono = 0L;
+                            idleBootEmptyGuardUntilMono = 0L;
+                            idleBootArmedInSeq = false;
+                        }
+                        streamHold = parsed;
+                        overlayMode = false;
+                        userNative = false;
+                        setNativeFlag(false);
+                        hold = parsed;
                         restoreNeeded = false;
                         restoreFromCtx = false;
                     }
                     lastAssertMono = MonoTick.nowMs();
                     if (deferIfProtected(seq)) return true;
-                    s.showDisplayables(CLUSTER_DISPLAY, hold);
-                    Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(hold));
+                    boolean stillHeld;
+                    synchronized (RESTORE_LOCK) {
+                        stillHeld = (hold == parsed);
+                    }
+                    if (!stillHeld) return true;
+                    s.showDisplayables(CLUSTER_DISPLAY, parsed);
+                    Log.log("rebind: hold display " + CLUSTER_DISPLAY + " -> " + list(parsed));
                     Thread.sleep(400L);
                     continue;
                 }
@@ -611,35 +660,43 @@ public final class Rebind implements Runnable {
                 if (g.startsWith("overlay")) {
                     ensureDsiWatcher();
                     int[] parsed = parse(g.substring(7));
-                    idleMode = false;
-                    idleBootPending = false;
-                    idleBootReassertOnce = false;
-                    streamHold = null;
-                    overlayMode = true;
-                    userNative = false;
-                    setNativeFlag(false);
-                    hold = parsed;
                     synchronized (RESTORE_LOCK) {
+                        idleMode = false;
+                        idleBootPending = false;
+                        idleBootDeadlineMono = 0L;
+                        idleBootEmptyGuardUntilMono = 0L;
+                        idleBootReassertOnce = false;
+                        idleBootRetries = 0;
+                        idleBootArmedInSeq = false;
+                        streamHold = null;
+                        overlayMode = true;
+                        userNative = false;
+                        setNativeFlag(false);
+                        hold = parsed;
                         restoreNeeded = false;
                         restoreFromCtx = false;
                     }
                     lastAssertMono = MonoTick.nowMs();
                     if (deferIfProtected(seq)) return true;
-                    s.showDisplayables(CLUSTER_DISPLAY, hold);
-                    Log.log("rebind: overlay display " + CLUSTER_DISPLAY + " -> " + list(hold));
+                    s.showDisplayables(CLUSTER_DISPLAY, parsed);
+                    Log.log("rebind: overlay display " + CLUSTER_DISPLAY + " -> " + list(parsed));
                     Thread.sleep(400L);
                     continue;
                 }
                 if (g.equals("unhold")) {
-                    hold = null;
-                    idleMode = false;
-                    idleBootPending = false;
-                    idleBootReassertOnce = false;
-                    streamHold = null;
-                    overlayMode = false;
-                    userNative = false;
-                    setNativeFlag(false);
                     synchronized (RESTORE_LOCK) {
+                        hold = null;
+                        idleMode = false;
+                        idleBootPending = false;
+                        idleBootDeadlineMono = 0L;
+                        idleBootEmptyGuardUntilMono = 0L;
+                        idleBootReassertOnce = false;
+                        idleBootRetries = 0;
+                        idleBootArmedInSeq = false;
+                        streamHold = null;
+                        overlayMode = false;
+                        userNative = false;
+                        setNativeFlag(false);
                         restoreNeeded = false;
                         restoreFromCtx = false;
                     }
@@ -747,10 +804,12 @@ public final class Rebind implements Runnable {
                 if (h != null) {
                     boolean doRestore = false;
                     boolean fromCtx = false;
+                    boolean allowIdleOnce = false;
+                    boolean wasIdleMode = false;
                     int ctxId = -1;
                     String prev = null;
                     synchronized (RESTORE_LOCK) {
-                        if (restoreNeeded) {
+                        if (hold == h && restoreNeeded) {
                             long refTs = restoreFromCtx
                                 ? (lastAssertMono > lastCtxCheckMono ? lastAssertMono : lastCtxCheckMono)
                                 : lastAssertMono;
@@ -758,10 +817,15 @@ public final class Rebind implements Runnable {
                                 doRestore = true;
                                 fromCtx = restoreFromCtx;
                                 ctxId = lastCtxId;
+                                wasIdleMode = idleMode;
                                 restoreFromCtx = false;
                                 restoreNeeded = false;
                                 prev = lastSeenCluster;
                                 lastSeenCluster = null;
+                                if (!fromCtx && idleMode && !userNative && idleBootReassertOnce) {
+                                    idleBootReassertOnce = false;
+                                    allowIdleOnce = true;
+                                }
                             }
                         }
                     }
@@ -777,14 +841,7 @@ public final class Rebind implements Runnable {
                         lastAssertMono = now;
                         lastHoldMono = now;
                         try {
-                            boolean allowIdleOnce = false;
-                            synchronized (RESTORE_LOCK) {
-                                if (idleMode && idleBootReassertOnce) {
-                                    idleBootReassertOnce = false;
-                                    allowIdleOnce = true;
-                                }
-                            }
-                            if ((!idleMode || allowIdleOnce) && showClusterDisplayables(h)) {
+                            if ((!wasIdleMode || allowIdleOnce) && showClusterDisplayablesIfHeld(h, wasIdleMode)) {
                                 Log.log("rebind: " + (allowIdleOnce ? "cold-boot re-asserted idle " : "restored display ")
                                     + CLUSTER_DISPLAY + " -> " + list(h)
                                     + (prev != null ? " (was " + prev + ")" : ""));
@@ -792,21 +849,36 @@ public final class Rebind implements Runnable {
                         } catch (Throwable t) { Log.log("hold restore error: " + t); }
                     } else if (idleMode && idleBootPending && !userNative) {
                         if (now > idleBootDeadlineMono) {
-                            idleBootPending = false;
+                            synchronized (RESTORE_LOCK) {
+                                if (idleMode && idleBootPending && now > idleBootDeadlineMono) {
+                                    idleBootPending = false;
+                                    idleBootEmptyGuardUntilMono = 0L;
+                                }
+                            }
                             Log.log("rebind: idle cold-boot window expired -> stop probing OEM map");
                         } else if ((now - lastIdleProbeMono) >= IDLE_BOOT_PROBE_MS) {
                             lastIdleProbeMono = now;
                             if (isOemMapClusterReady()) {
-                                idleBootPending = false;
-                                lastAssertMono = now;
-                                lastHoldMono = now;
-                                try {
-                                    if (showClusterDisplayables(h)) {
-                                        Log.log("rebind: OEM map ready after cold boot -> re-asserted idle " + list(h));
-                                    }
-                                } catch (Throwable t) { Log.log("idle cold-boot re-assert error: " + t); }
+                                if (completeIdleOemProbe(h)) {
+                                    lastAssertMono = now;
+                                    lastHoldMono = now;
+                                    try {
+                                        if (showClusterDisplayablesIfHeld(h, true)) {
+                                            long remainMs = idleBootEmptyGuardUntilMono - now;
+                                            Log.log("rebind: OEM map ready after cold boot -> re-asserted idle " + list(h)
+                                                + " (empty-list guard kept " + (remainMs > 0L ? (remainMs / 1000L) : 0L) + "s)");
+                                        }
+                                    } catch (Throwable t) { Log.log("idle cold-boot re-assert error: " + t); }
+                                }
                             }
                         }
+                    } else if (idleMode && idleBootEmptyGuardUntilMono > 0L && now > idleBootEmptyGuardUntilMono) {
+                        synchronized (RESTORE_LOCK) {
+                            if (idleMode && idleBootEmptyGuardUntilMono > 0L && now > idleBootEmptyGuardUntilMono) {
+                                idleBootEmptyGuardUntilMono = 0L;
+                            }
+                        }
+                        Log.log("rebind: idle cold-boot empty-list guard expired");
                     } else if (!dsiWatchConfirmed && (now - lastHoldMono) >= HOLD_FALLBACK_MS) {
                         if (!dsiWatchInstalled) ensureDsiWatcher();
                         if (isDisplay4Protected()) {
@@ -817,7 +889,7 @@ public final class Rebind implements Runnable {
                         lastAssertMono = now;
                         fallbackHoldCnt++;
                         try {
-                            if (!idleMode && showClusterDisplayables(h)) {
+                            if (!idleMode && showClusterDisplayablesIfHeld(h, false)) {
                                 if (fallbackHoldCnt <= 5 || (fallbackHoldCnt % 12) == 0) {
                                     Log.log("rebind: fallback hold #" + fallbackHoldCnt + " -> " + list(h));
                                 }
@@ -830,6 +902,25 @@ public final class Rebind implements Runnable {
             } catch (Throwable t) {
                 Log.log("rebind loop error: " + t);
             }
+        }
+    }
+
+    /** 主动探测原厂地图就绪后在 RESTORE_LOCK 下复核 hold/userNative 并结束 idleBootPending，
+     *  保留 60s empty-list 守卫防晚到 [] 撤防（#56）；若并发已被手动切走则返回 false 拒绝补发。 */
+    static boolean completeIdleOemProbe(int[] expectedHold) {
+        synchronized (RESTORE_LOCK) {
+            if (!idleMode || !idleBootPending || userNative || hold == null || hold != expectedHold) {
+                return false;
+            }
+            idleBootPending = false;
+            return true;
+        }
+    }
+
+    /** 兼容无参调用：在 RESTORE_LOCK 下结束 idleBootPending，保留 60s empty-list 守卫（#56）。 */
+    static void completeIdleOemProbe() {
+        synchronized (RESTORE_LOCK) {
+            idleBootPending = false;
         }
     }
 

@@ -24,6 +24,13 @@ final class VoiceParser {
         String norm = normalize(rawInput);
         // 先看完整口述。若在 dispatchClause 中才识别末尾的问号或否定词，前半句可能已经写车。
         String intent = replaceAll(replaceAll(replaceAll(norm, " ", ""), "　", ""), "\n", "");
+        // “可以把座椅加热打开吗”“取消按摩” 是客气或换个说法的命令，先还原成直接命令再判断
+        String direct = politeToCommand(intent);
+        if (direct == null) direct = cancelToOff(intent);
+        if (direct != null) {
+            norm = direct;
+            intent = direct;
+        }
         // Retain the existing explicitly appended tire report in a compound command.
         // Any question, negation or new read-only health topic still guards the whole utterance.
         boolean tireQuery = intent.indexOf("胎压") >= 0
@@ -47,16 +54,18 @@ final class VoiceParser {
             }
         }
 
+        String missed = null;
         for (int i = 0; i < clauses.size(); i++) {
             String c = ((String) clauses.elementAt(i)).trim();
             if (c.length() == 0) continue;
             if (isPureFeelingClause(c)) {
-                if (hasExplicitTempClause) continue;
+                if (hasExplicitTempClause && c.indexOf("座") < 0) continue;
                 String fr = handleFeelingClause(c, ctrl);
                 if (fr != null && fr.length() > 0) replies.addElement(fr);
                 continue;
             }
             String reply = dispatchClause(c, ctrl);
+            if (reply == null && clauses.size() > 1 && !fullyExplained(c)) missed = c;
             if (reply != null && reply.length() > 0 && !replies.contains(reply)) {
                 replies.addElement(reply);
             }
@@ -71,9 +80,112 @@ final class VoiceParser {
             if (i > 0) out.append("，");
             out.append((String) replies.elementAt(i));
         }
+        if (missed != null) out.append("，没听懂“").append(missed).append("”，这部分没执行");
         return out.toString();
     }
 
+    private static final String[] MODE_NOUNS = { "运动", "舒适", "经济", "标准", "越野", "雪地", "个性化" };
+    private static final String[] NON_DRIVE_MODE_TOPICS = {
+        "悬架", "底盘", "空悬", "车身", "空调", "吹风", "风向", "风速", "风量", "风力",
+        "hud", "抬头显示", "丹拿", "音响", "音效", "声场", "氛围灯", "座椅", "按摩", "方向盘"
+    };
+    private static final String[] MODE_SWITCH_VERBS = {
+        "切换到", "切换成", "切换为", "切换", "切到", "切成", "切回", "切为", "换到", "换成", "换回", "换为", "切"
+    };
+    private static final String[] CANCELLABLE = {
+        "按摩", "座椅加热", "座椅通风", "方向盘加热", "除雾", "氛围灯", "空气净化", "内循环", "同步", "最大制冷"
+    };
+
+    /** 将单句内的简写驾驶模式切换（如“切换到运动”“切到舒适”）补全为“...模式”，绝不误改悬架/空调等其他主题。 */
+    private static String expandDriveModeShort(String c) {
+        if (c == null || c.length() == 0 || containsAny(c, NON_DRIVE_MODE_TOPICS)) return c;
+        for (int i = 0; i < MODE_NOUNS.length; i++) {
+            for (int k = 0; k < MODE_SWITCH_VERBS.length; k++) {
+                if (c.endsWith(MODE_SWITCH_VERBS[k] + MODE_NOUNS[i])) {
+                    return c + "模式";
+                }
+            }
+        }
+        String[] extraNouns = { "动态", "eco", "节能", "个性" };
+        for (int i = 0; i < extraNouns.length; i++) {
+            for (int k = 0; k < MODE_SWITCH_VERBS.length; k++) {
+                if (c.endsWith(MODE_SWITCH_VERBS[k] + extraNouns[i])) {
+                    if ("个性".equals(extraNouns[i])) {
+                        return c.substring(0, c.length() - 2) + "个性化模式";
+                    }
+                    return c + "模式";
+                }
+            }
+        }
+        return c;
+    }
+
+    /**
+     * “能不能 / 可以 / 帮我 … 吗” 且说清了动作时按命令处理，返回去掉客气话的句子；其余返回 null，仍按询问处理。
+     * 悬架、驾驶模式、启停影响行车，不从问句里推断；“关了吗 / 开了吗 / 你关了空调吗 / 你开了座椅加热吗” 是询问。
+     */
+    private static String politeToCommand(String s) {
+        if (containsAny(s, new String[] { "悬架", "底盘", "高度", "启停", "模式", "车身", "装载", "装卸" })) return null;
+        if (s.endsWith("了吗") || s.endsWith("了吗？") || s.endsWith("了吗?")) return null;
+        String t = s;
+        boolean polite = false;
+        while (t.endsWith("?") || t.endsWith("？") || t.endsWith("。") || t.endsWith("！") || t.endsWith("!")) {
+            t = t.substring(0, t.length() - 1);
+        }
+        boolean bareMa = t.endsWith("吗") && !t.endsWith("可以吗") && !t.endsWith("好吗") && !t.endsWith("行吗");
+        String[] tails = { "可以吗", "好不好", "行不行", "好吗", "行吗", "好么", "行么", "吗" };
+        // 单字“你”不构成礼貌请求头（防止“你关了空调吗”“你开了座椅加热吗”被剥离成命令写车）；
+        // 仅认带情态/礼貌词的前缀（含“你能 / 你可以 / 你能不能 / 麻烦你 / 请你”）。
+        String[] heads = {
+            "麻烦你", "麻烦", "请你", "请",
+            "你能不能", "能不能", "你可不可以", "可不可以",
+            "你能否", "能否", "你可否", "可否",
+            "你可以", "可以", "你能", "能"
+        };
+        boolean headAsk = false;
+        for (int i = 0; i < heads.length; i++) {
+            if (t.startsWith(heads[i])) {
+                t = t.substring(heads[i].length());
+                headAsk = true;
+            }
+        }
+        for (int i = 0; i < tails.length; i++) {
+            if (t.endsWith(tails[i])) {
+                // 单独一个“吗”必须配合“可以 / 能 / 请 / 麻烦”等礼貌请求头，才是请求
+                if ("吗".equals(tails[i]) && !headAsk) return null;
+                t = t.substring(0, t.length() - tails[i].length());
+                polite = true;
+                break;
+            }
+        }
+        if (polite && t.startsWith("你")) t = t.substring(1);
+        if (!(polite || headAsk) || t.length() == 0) return null;
+        // 过去时完成态或状态询问（如“开了 / 关了 / 打开了 / 开着 / 关着 … 吗”）一律视为查询，绝不写车
+        if (bareMa && containsAny(t, new String[] { "开了", "关了", "打开了", "关闭了", "开启了", "关掉了", "调了", "设了" })) {
+            return null;
+        }
+        if (containsAny(t, new String[] { "开着", "关着" })) return null;
+        if (!expandDriveModeShort(t).equals(t)) return null;
+        if (containsAny(t, QUERY_MARKERS) || isNegationIntent(t)) return null;
+        boolean verb = containsAny(t, ACTION_VERBS) || t.startsWith("开") || t.startsWith("关")
+            || t.startsWith("帮我开") || t.startsWith("帮我关") || t.indexOf("调") >= 0;
+        return verb ? t : null;
+    }
+
+    /** “取消按摩” -> “关闭按摩”；只认能直接关闭的功能，其余否定句仍不执行。 */
+    private static String cancelToOff(String s) {
+        if (!s.startsWith("取消")) return null;
+        String rest = s.substring(2);
+        String[] zones = { "", "主驾", "副驾", "前排", "前挡", "后挡", "前后", "主驾座椅", "副驾座椅", "前排座椅", "座椅", "空调" };
+        for (int i = 0; i < CANCELLABLE.length; i++) {
+            for (int z = 0; z < zones.length; z++) {
+                if (rest.equals(zones[z] + CANCELLABLE[i])) return "关闭" + rest;
+            }
+        }
+        return null;
+    }
+
+    private static final String REAR_SEAT_UNSUPPORTED = "后排座椅暂不支持语音控制，未执行操作";
     private static final String NO_ACTION = "未执行操作，请明确说出要打开、关闭或切换的功能";
     private static final String[] HEALTH_MARKERS = {
         "保养", "换油", "更换机油", "换机油", "机油", "整车检查", "车辆检查", "车况", "查车", "车辆健康"
@@ -183,7 +295,7 @@ final class VoiceParser {
     /* ======================== 1. 清洗、错字修正与中文数字规整 ======================== */
 
     static String normalize(String s) {
-        String t = s.trim().toLowerCase();
+        String t = dropFeelingBeforeCommand(normalizePercent(s.trim().toLowerCase()));
         t = replaceAll(t, "\r", " ");
         t = replaceAll(t, "\t", " ");
         while (t.indexOf("  ") >= 0) t = replaceAll(t, "  ", " ");
@@ -196,7 +308,7 @@ final class VoiceParser {
             { "副加", "副驾" }, { "副甲", "副驾" }, { "付驾", "副驾" },
             { "煮家", "主驾" }, { "主家", "主驾" }, { "主甲", "主驾" },
             { "坐椅", "座椅" }, { "座驾加热", "座椅加热" }, { "坐垫加热", "座椅加热" },
-            { "热座椅", "座椅加热" }, { "暖座椅", "座椅加热" }, { "加热座椅", "座椅加热" },
+            { "加热座椅", "座椅加热" }, { "热座椅", "座椅加热" }, { "暖座椅", "座椅加热" },
             { "座加热", "座椅加热" }, { "屁股加热", "座椅加热" },
             { "坐垫通风", "座椅通风" }, { "冷风座椅", "座椅通风" }, { "座椅吹风", "座椅通风" },
             { "座椅制冷", "座椅通风" }, { "通风座椅", "座椅通风" }, { "座通风", "座椅通风" },
@@ -225,10 +337,7 @@ final class VoiceParser {
             { "升底盘", "悬架举升" }, { "抬高底盘", "悬架举升" },
             { "底盘降低", "降低悬架" }, { "降低底盘", "降低悬架" }, { "空悬降低", "降低悬架" },
             { "空气悬架降低", "降低悬架" }, { "降底盘", "降低悬架" },
-            { "丹那", "丹拿" }, { "单拿", "丹拿" },
-            { "百分之百", "100%" }, { "百分之九十", "90%" }, { "百分之八十", "80%" },
-            { "百分之七十", "70%" }, { "百分之六十", "60%" }, { "百分之五十", "50%" },
-            { "百分之四十", "40%" }, { "百分之三十", "30%" }, { "百分之二十", "20%" }, { "百分之十", "10%" }
+            { "丹那", "丹拿" }, { "单拿", "丹拿" }
         };
         for (int i = 0; i < typos.length; i++) {
             t = replaceAll(t, typos[i][0], typos[i][1]);
@@ -239,6 +348,23 @@ final class VoiceParser {
         // 兼容无斜杠独立词 "a c" / "ac"（如“关闭空调ac”“把ac关掉”“把a c打开”），严格检查 ASCII 字母词边界防误伤英文短语（如 play a car song / extra cold）
         t = replaceStandaloneAsciiToken(t, "a c", "压缩机制冷");
         t = replaceStandaloneAsciiToken(t, "ac", "压缩机制冷");
+
+        // “家庭”里叫“运动驾驶”，程序里叫“运动模式”，两种叫法等同；简写“切换到运动”按分句在 dispatchClause 中补全，不误伤悬架等指令
+        t = replaceAll(t, "个性化驾驶", "个性化模式");
+        t = replaceAll(t, "个性驾驶", "个性化模式");
+        t = replaceAll(t, "个性模式", "个性化模式");
+        t = replaceAll(t, "节能驾驶", "节能模式");
+        for (int i = 0; i < MODE_NOUNS.length; i++) {
+            t = replaceAll(t, MODE_NOUNS[i] + "驾驶", MODE_NOUNS[i] + "模式");
+        }
+
+        // Siri 常把“二档”写成“二挡”；只改数字后面的，不碰“前挡 / 后挡 / 风挡”
+        String gearDigits = "0123456789零一二两三四五六七八九十";
+        for (int i = 1; i < t.length(); i++) {
+            if (t.charAt(i) == '挡' && gearDigits.indexOf(t.charAt(i - 1)) >= 0) {
+                t = t.substring(0, i) + "档" + t.substring(i + 1);
+            }
+        }
 
         // 合并“前挡除雾和后挡除雾”
         t = replaceAll(t, "前挡除雾和后挡除雾", "前后除雾");
@@ -267,7 +393,7 @@ final class VoiceParser {
             { "半度", "0.5度" },
             { "八度", "8度" }, { "七度", "7度" }, { "六度", "6度" }, { "五度", "5度" },
             { "四度", "4度" }, { "三度", "3度" }, { "两度", "2度" }, { "二度", "2度" }, { "一度", "1度" },
-            { "七档", "7档" }, { "六档", "6档" }, { "五档", "5档" },
+            { "十档", "10档" }, { "九档", "9档" }, { "八档", "8档" }, { "七档", "7档" }, { "六档", "6档" }, { "五档", "5档" },
             { "四档", "4档" }, { "三档", "3档" }, { "两档", "2档" }, { "二档", "2档" }, { "一档", "1档" }, { "零档", "0档" },
             { "七级", "7级" }, { "六级", "6级" }, { "五级", "5级" },
             { "四级", "4级" }, { "三级", "3级" }, { "两级", "2级" }, { "二级", "2级" }, { "一级", "1级" },
@@ -279,7 +405,7 @@ final class VoiceParser {
         }
 
         // “调到三 / 开到二 / 高两 / 低一”等动词后单字数字
-        String[] verbs = new String[] { "调到", "开到", "设为", "设到", "调为", "放到", "加到", "减到", "到" };
+        String[] verbs = new String[] { "调到", "调至", "开到", "设为", "设到", "调为", "放到", "加到", "减到", "到", "至" };
         String[][] smallDigits = new String[][] {
             { "七", "7" }, { "六", "6" }, { "五", "5" },
             { "四", "4" }, { "三", "3" }, { "两", "2" }, { "二", "2" }, { "一", "1" }, { "零", "0" }
@@ -311,11 +437,61 @@ final class VoiceParser {
         return t;
     }
 
+    /** “百分之三十五 / 百分之八 / 百分之35” -> “35% / 8% / 35%”；认不出数字时原样保留。 */
+    private static String normalizePercent(String s) {
+        final String key = "百分之";
+        final String digits = "零一二三四五六七八九";
+        StringBuffer sb = new StringBuffer(s.length());
+        int start = 0;
+        int pos;
+        while ((pos = s.indexOf(key, start)) >= 0) {
+            sb.append(s.substring(start, pos));
+            int i = pos + key.length();
+            int val = -1;
+            if (i < s.length() && s.charAt(i) == '百') {
+                val = 100;
+                i++;
+            } else if (s.startsWith("一百", i)) {
+                val = 100;
+                i += 2;
+            } else {
+                int j = i;
+                while (j < s.length() && j - i < 3 && s.charAt(j) >= '0' && s.charAt(j) <= '9') j++;
+                if (j > i) {
+                    val = parseIntDigits(s.substring(i, j));
+                    i = j;
+                } else {
+                    int tens = 0;
+                    int d = (i < s.length()) ? digits.indexOf(s.charAt(i) == '两' ? '二' : s.charAt(i)) : -1;
+                    if (d >= 0) i++;
+                    if (i < s.length() && s.charAt(i) == '十') {
+                        tens = (d > 0) ? d : 1;
+                        i++;
+                        d = (i < s.length()) ? digits.indexOf(s.charAt(i)) : -1;
+                        if (d >= 0) i++;
+                        val = tens * 10 + (d > 0 ? d : 0);
+                    } else if (d >= 0) {
+                        val = d;
+                    }
+                }
+            }
+            if (val >= 0 && val <= 100) {
+                sb.append(val).append('%');
+                if (i < s.length() && s.charAt(i) == '%') i++;
+            } else {
+                sb.append(s.substring(pos, i));
+            }
+            start = i;
+        }
+        sb.append(s.substring(start));
+        return sb.toString();
+    }
+
     /* ======================== 2. 多指令分句 ======================== */
 
     private static final String[] NEXT_TARGET_TOKENS = new String[] {
         "副驾驶", "副驾", "主驾驶", "主驾", "后排", "右边", "右侧", "左边", "左侧",
-        "座椅", "方向盘", "前挡", "后挡", "前后除雾", "除雾", "风速", "风量", "风力",
+        "座椅", "方向盘", "前挡", "后挡", "前后除雾", "除雾", "风速", "风量", "风力", "风大", "风小", "风调", "风开", "风关",
         "内循环", "外循环", "自动空调", "同步", "空气净化", "节能空调", "最大制冷", "压缩机制冷", "制冷",
         "吹脸", "吹脚", "吹玻璃", "自动风向", "空调",
         "氛围灯", "按摩", "驾驶模式", "运动模式", "舒适模式", "经济模式", "eco模式", "节能模式", "标准模式",
@@ -337,10 +513,47 @@ final class VoiceParser {
         return r;
     }
 
+    private static final String[] FEELINGS = new String[] { "有点冷", "太冷", "好冷", "真冷", "有点热", "太热", "好热", "真热" };
+
+    private static final String[] WEATHER_PREFIX = { "今天", "天气", "外面", "外边", "今天天气", "今天外面", "外面天气" };
+
+    /**
+     * “太冷了把座椅加热打开” 连说时，冷热只是理由，后面才是命令：去掉理由，只做明说的事。
+     * 前缀保留，因此 “副驾有点冷把座椅加热打开” 仍指副驾。必须先于同音纠错和无标点切分，
+     * 否则 “太热座椅通风” 会被认成 “热座椅”，“打开” 也会被单独切走。
+     */
+    private static String dropFeelingBeforeCommand(String s) {
+        final String[] starts = new String[] { "把", "请", "帮", "给我", "打开", "开", "关", "调", "座", "坐", "主驾", "副驾", "后排", "方向盘" };
+        for (int i = 0; i < FEELINGS.length; i++) {
+            int from = 0;
+            int pos;
+            while ((pos = s.indexOf(FEELINGS[i], from)) >= 0) {
+                int end = pos + FEELINGS[i].length();
+                while (end < s.length() && "了啊呀啦哦呢 ，,".indexOf(s.charAt(end)) >= 0) end++;
+                int cmdPos = end;
+                if (s.startsWith("赶紧", cmdPos) || s.startsWith("赶快", cmdPos) || s.startsWith("快点", cmdPos)) cmdPos += 2;
+                else if (cmdPos < s.length() && s.charAt(cmdPos) == '快') cmdPos += 1;
+                boolean command = false;
+                for (int k = 0; k < starts.length && !command; k++) command = s.startsWith(starts[k], cmdPos);
+                if (pos > 0 && s.charAt(pos - 1) == '不') command = false; // “不太冷” 不是感受理由
+                String before = s.substring(0, pos).trim();
+                if (before.indexOf('座') >= 0) command = false; // “座椅太热了，把温度调到24度” 中“座椅太热”是独立调座椅指令
+                if (command) {
+                    for (int k = 0; k < WEATHER_PREFIX.length; k++) {
+                        if (before.equals(WEATHER_PREFIX[k])) { pos = 0; break; } // “天气太热了赶紧打开空调”
+                    }
+                    s = s.substring(0, pos) + s.substring(end);
+                }
+                from = command ? pos : end;
+            }
+        }
+        return s;
+    }
+
     static Vector splitClauses(String norm) {
         String s = joinAdjacentOpeningNouns(norm);
         String[] seps = new String[] {
-            "，", ",", "。", "；", ";", "、",
+            "，", ",", "。", "！", "!", "；", ";", "、",
             "并且", "而且", "然后", "顺便", "同时", "还有", "以及",
             "再把", "并把", "另外"
         };
@@ -402,6 +615,11 @@ final class VoiceParser {
                 }
             }
 
+            // “把座椅加热打开” 的“打开”属于前面的座椅加热；后面还有新目标（“打开空调”）才断开
+            if (canBreakAfter && s.startsWith("打开", nextPos)
+                && !startsWithAnyAt(s, nextPos + 2, NEXT_TARGET_TOKENS)) {
+                canBreakAfter = false;
+            }
             if (canBreakAfter && startsWithAnyAt(s, nextPos, NEXT_TARGET_TOKENS)) {
                 sb.append('\n');
             }
@@ -458,17 +676,30 @@ final class VoiceParser {
     private static boolean isPureFeelingClause(String c) {
         if (c == null || c.length() == 0 || c.length() > 10) return false;
         if (c.indexOf("度") >= 0 || c.indexOf("调") >= 0 || c.indexOf("开") >= 0 || c.indexOf("关") >= 0) return false;
-        return containsAny(c, new String[] { "有点冷", "太冷", "好冷", "真冷", "有点热", "太热", "好热", "真热" });
+        return containsAny(c, FEELINGS);
     }
 
     private static String handleFeelingClause(String c, ClimateController ctrl) {
-        if (containsAny(c, new String[] { "冷" })) {
-            return ctrl.adjustTempRelative(1, 20);
+        // “座椅太热了 / 副驾座椅有点冷” 说的是座椅，不动空调温度
+        if (c.indexOf("座") >= 0) {
+            if (isRearSeat(c)) return REAR_SEAT_UNSUPPORTED;
+            // “加热” 里也有 “热” 字，冷热只看感受词本身
+            boolean hot = containsAny(c, new String[] { "有点热", "太热", "好热", "真热" });
+            int zone = isPsgZone(c) ? 2 : 1;
+            if (c.indexOf("按摩") >= 0) return NO_ACTION;
+            if (c.indexOf("通风") >= 0) return ctrl.adjustSeatVentRelative(zone, hot ? 1 : -1);
+            return ctrl.adjustSeatHeatRelative(zone, hot ? -1 : 1);
         }
-        if (containsAny(c, new String[] { "热" })) {
-            return ctrl.adjustTempRelative(1, -20);
+        if (!fullyExplained(c)) return null; // “外面太冷”“孩子有点热” 说不清要调哪里，不猜
+        // 谁冷就调谁：“副驾太热了” 不能去动主驾
+        int delta = c.indexOf("冷") >= 0 ? 20 : -20;
+        if (isDualZone(c)) return ctrl.adjustTempRelative(1, delta) + "，" + ctrl.adjustTempRelative(2, delta);
+        if (isRearZone(c)) {
+            String r3 = ctrl.adjustTempRelative(3, delta);
+            if (r3.indexOf("未配备") < 0) ctrl.adjustTempRelative(4, delta);
+            return r3;
         }
-        return null;
+        return ctrl.adjustTempRelative(isPsgZone(c) ? 2 : 1, delta);
     }
 
     /* ======================== 3. 单句意图分发 ======================== */
@@ -480,6 +711,17 @@ final class VoiceParser {
         boolean rear = !dual && isRearZone(c);
         VehicleExtController ext = ctrl.getExtController();
 
+        // 后排座椅没有对应接口：明说不支持，绝不落到主驾座椅或后挡除雾
+        if (isRearSeat(c) && containsAny(c, new String[] { "按摩", "加热", "通风" })) return REAR_SEAT_UNSUPPORTED;
+
+        // 升降车身要说清楚，不能落到“升高 / 降低”的调温分支
+        if (containsAny(c, new String[] { "车身", "车子" }) && containsAny(c, new String[] { "升", "降", "抬", "高", "低" })) {
+            return "没有执行。要升降车身，请说悬架升高或悬架降低";
+        }
+        // 档位超出范围时不猜
+        String gearErr = gearOutOfRange(c, ctrl);
+        if (gearErr != null) return gearErr;
+
         // 0) 全车扩展控车与遥测查询（氛围灯/按摩/驾驶模式/空悬/启停/HUD/丹拿/尾门/胎压/油量/三温）
         if (ext != null) {
             String report = telemetryReport(c, ctrl, ext);
@@ -490,12 +732,13 @@ final class VoiceParser {
                 if (off) return ext.setAmbientOn(false);
                 int cIdx = VehicleExtController.matchAmbientColorName(c);
                 if (cIdx > 0) return ext.setAmbientColorIndex(cIdx);
-                if (c.indexOf("亮度") >= 0 || c.indexOf("%") >= 0 || containsAny(c, new String[] { "调亮", "亮一点", "调暗", "暗一点", "最亮", "最暗", "调高", "高一点", "调低", "低一点", "最高", "最低" })) {
+                if (c.indexOf("亮度") >= 0 || c.indexOf("%") >= 0 || containsAny(c, new String[] { "调亮", "亮一点", "调暗", "暗一点", "最亮", "最暗", "调高", "高一点", "调低", "低一点", "最高", "最低",
+                    "太亮", "太刺眼", "太暗", "开大", "调大", "大一点", "关小", "调小", "小一点", "关暗", "关低", "关弱" })) {
                     if (containsAny(c, new String[] { "最亮", "最大", "最高" })) return ext.setAmbientBrightness(100);
                     if (containsAny(c, new String[] { "最暗", "最小", "最低" })) return ext.setAmbientBrightness(20);
                     boolean hasTo = containsAny(c, new String[] { "调到", "设为", "设到", "调为", "开到", "高到", "低到", "亮到", "暗到" });
-                    boolean upRel = containsAny(c, new String[] { "调亮", "亮一点", "调高", "高一点", "升高" });
-                    boolean dnRel = containsAny(c, new String[] { "调暗", "暗一点", "调低", "低一点", "降低" });
+                    boolean upRel = containsAny(c, new String[] { "调亮", "亮一点", "调高", "高一点", "升高", "开大", "调大", "大一点", "太暗" });
+                    boolean dnRel = containsAny(c, new String[] { "调暗", "暗一点", "调低", "低一点", "降低", "关小", "调小", "小一点", "关暗", "关低", "关弱", "太亮", "太刺眼" });
                     int explicit = extractSmallInt(c, 0, 100, -1);
                     if (!hasTo && upRel) {
                         int step = (explicit >= 5 && explicit <= 80) ? explicit : 20;
@@ -522,6 +765,8 @@ final class VoiceParser {
                 else if (c.indexOf("腰部") >= 0 || c.indexOf("护腰") >= 0) prog = 4;
                 else if (c.indexOf("肩部") >= 0 || c.indexOf("肩颈") >= 0) prog = 5;
                 int inten = extractGearLevel(c, 1, 3, 2);
+                if (containsAny(c, new String[] { "关小", "关低", "关弱", "调小", "小一点", "轻一点" })) inten = 1;
+                else if (containsAny(c, new String[] { "开大", "调大", "大一点", "重一点" })) inten = 3;
                 if (dual) {
                     String r1 = ext.setSeatMassage(1, !off, prog, inten);
                     String r2 = ext.setSeatMassage(2, !off, prog, inten);
@@ -538,7 +783,11 @@ final class VoiceParser {
 
             // 仅说出部件或模式名称不构成写入意图。
             if (containsAny(c, new String[] { "悬架", "空悬", "底盘", "装卸模式", "装载模式" })
-                && !off && !containsAny(c, new String[] { "打开", "开启", "切换", "设为", "调到", "调至", "升高", "举升", "抬高", "调高", "升起", "调低", "降低", "降下", "恢复" })) return NO_ACTION;
+                && !off && !containsAny(c, new String[] {
+                    "打开", "开启", "切换", "切到", "切回", "切成", "换到", "换成", "换回",
+                    "设为", "设到", "设成", "调到", "调至", "调成", "调回",
+                    "升高", "升到", "举升", "抬高", "调高", "升起", "调低", "降低", "降下", "降到", "降回", "恢复"
+                })) return NO_ACTION;
 
             // 0.5 空气悬架举升与装卸模式（同时兼容“空气悬挂最高/最低、悬架/空悬/底盘”）
             if (containsAny(c, new String[] { "装卸模式", "装载模式" })
@@ -548,7 +797,11 @@ final class VoiceParser {
             if (containsAny(c, new String[] { "悬架", "空悬", "底盘" }) && c.indexOf("最高") >= 0) {
                 return ext.setSuspensionLift(!off);
             }
-            if (c.indexOf("降低悬架") >= 0 || (containsAny(c, new String[] { "悬架", "空悬", "底盘" }) && containsAny(c, new String[] { "降低", "调低", "降下", "标准高度", "恢复" }))) {
+            if (containsAny(c, new String[] { "悬架", "空悬", "底盘" })
+                && containsAny(c, new String[] { "标准高度", "正常高度", "标准", "正常", "默认", "原来", "恢复" })) {
+                return ext.restoreSuspensionStandard();
+            }
+            if (c.indexOf("降低悬架") >= 0 || (containsAny(c, new String[] { "悬架", "空悬", "底盘" }) && containsAny(c, new String[] { "降低", "调低", "降下", "降回" }))) {
                 return ext.setSuspensionLift(false);
             }
             if (c.indexOf("悬架举升") >= 0
@@ -557,10 +810,11 @@ final class VoiceParser {
             }
 
             // 0.6 驾驶模式（经济/ECO/节能/舒适/标准/运动/越野/雪地/个性化；“切换驾驶模式”循环下一个；“关闭运动/越野模式”退回标准）
+            c = expandDriveModeShort(c);
             if (containsAny(c, new String[] { "运动模式", "动态模式", "舒适模式", "经济模式", "eco模式", "节能模式", "标准模式", "越野模式", "雪地模式", "个性化模式", "驾驶模式" })
                 && c.indexOf("hud") < 0 && c.indexOf("抬头显示") < 0 && c.indexOf("空调") < 0) {
                 if (off) return ext.setDriveMode("normal");
-                if (!containsAny(c, new String[] { "切", "换", "打开", "开启", "设为", "调到", "调至", "进入", "恢复", "下一个", "下个", "循环" })) return NO_ACTION;
+                if (!containsAny(c, new String[] { "切", "换", "打开", "开启", "设为", "调到", "调至", "进入", "恢复", "下一个", "下个", "循环", "来个" }) && !c.startsWith("开")) return NO_ACTION;
                 if (c.indexOf("运动") >= 0 || c.indexOf("动态") >= 0) return ext.setDriveMode("sport");
                 if (c.indexOf("越野") >= 0) return ext.setDriveMode("offroad");
                 if (c.indexOf("雪地") >= 0) return ext.setDriveMode("snow");
@@ -580,7 +834,8 @@ final class VoiceParser {
                 }
                 boolean hasTo = containsAny(c, new String[] { "调到", "设为", "设到", "调为", "开到", "高到", "低到", "亮到", "暗到" });
                 boolean isBright = (c.indexOf("亮度") >= 0)
-                    || (c.indexOf("高度") < 0 && (c.indexOf("%") >= 0 || containsAny(c, new String[] { "调亮", "亮一点", "调暗", "暗一点", "最亮", "最暗" })));
+                    || (c.indexOf("高度") < 0 && (c.indexOf("%") >= 0 || containsAny(c, new String[] { "调亮", "亮一点", "调暗", "暗一点", "最亮", "最暗",
+                        "太亮", "太刺眼", "太暗", "开大", "调大", "大一点", "关小", "调小", "小一点", "关暗", "关弱" })));
                 boolean isHeight = (c.indexOf("高度") >= 0)
                     || (!isBright && containsAny(c, new String[] { "调高", "高一点", "升高", "上调", "调低", "低一点", "降低", "下调", "最高", "最低", "居中" }));
                 if (isHeight) {
@@ -603,8 +858,8 @@ final class VoiceParser {
                 if (isBright) {
                     if (containsAny(c, new String[] { "最亮", "最大", "最高" })) return ext.setHudBrightness(100);
                     if (containsAny(c, new String[] { "最暗", "最小", "最低" })) return ext.setHudBrightness(15);
-                    boolean upRel = containsAny(c, new String[] { "调亮", "亮一点", "调高", "高一点", "升高" });
-                    boolean dnRel = containsAny(c, new String[] { "调暗", "暗一点", "调低", "低一点", "降低" });
+                    boolean upRel = containsAny(c, new String[] { "调亮", "亮一点", "调高", "高一点", "升高", "开大", "调大", "大一点", "太暗" });
+                    boolean dnRel = containsAny(c, new String[] { "调暗", "暗一点", "调低", "低一点", "降低", "关小", "调小", "小一点", "关暗", "关低", "关弱", "太亮", "太刺眼" });
                     int explicit = extractSmallInt(c, 0, 100, -1);
                     if (!hasTo && upRel) {
                         int step = (explicit >= 5 && explicit <= 50) ? explicit : 20;
@@ -674,9 +929,8 @@ final class VoiceParser {
 
         // 2) 方向盘加热（支持相对调高/调低、最高/最低、开大/关小、显式 1~3 档及关闭）
         if (c.indexOf("方向盘加热") >= 0 || (c.indexOf("方向盘") >= 0 && c.indexOf("加热") >= 0)) {
-            boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "调为", "高到", "低到", "大到", "小到" });
-            boolean up = !hasTo && containsAny(c, new String[] { "调高", "调大", "高一", "高1", "高2", "加一", "加1", "加2", "加3", "高一点", "大一点", "热一点", "开大", "强一点", "加档", "升一", "升1", "升2" });
-            boolean dn = !hasTo && containsAny(c, new String[] { "调低", "调小", "低一", "低1", "低2", "减一", "减1", "减2", "减3", "低一点", "小一点", "弱一点", "关小", "减档", "降一", "降1", "降2" });
+            int dir = gearDirection(c);
+            boolean up = dir > 0, dn = dir < 0;
             if (up && !dn) {
                 int step = extractSmallInt(c, 1, 3, 1);
                 return ctrl.adjustSteeringWheelHeatRelative(step);
@@ -742,12 +996,14 @@ final class VoiceParser {
         }
 
         // 8) 空调风速 / 风量（绝对 + 相对调大调小；动态适配实车 fanMaxSteps，如点火后 1~7 档）
-        if (containsAny(c, new String[] { "风速", "风量", "风力", "吹风", "最大风", "最高风", "最小风", "最低风", "风大", "风小", "风调", "风不够" })) {
+        if (containsAny(c, new String[] { "风速", "风量", "风力", "吹风", "最大风", "最高风", "最小风", "最低风", "风大", "风小", "风调", "风关", "风开", "风不够" })) {
             if (off) return ctrl.setFanAbsolute(0);
             int maxFan = ctrl.getFanMaxSteps();
+            int pct = extractPercent(c);
+            if (pct >= 0) return ctrl.setFanAbsolute(pct == 0 ? 0 : Math.max(1, (pct * maxFan + 50) / 100));
             boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "高到", "低到", "大到", "小到" });
-            boolean up = !hasTo && containsAny(c, new String[] { "调大", "调高", "大一点", "高一点", "加", "升", "风大" });
-            boolean dn = !hasTo && containsAny(c, new String[] { "调小", "调低", "小一点", "低一点", "减", "降", "风小" });
+            boolean up = !hasTo && containsAny(c, new String[] { "调大", "调高", "大一点", "高一点", "加", "升", "风大", "开大" });
+            boolean dn = !hasTo && containsAny(c, new String[] { "调小", "调低", "小一点", "低一点", "减", "降", "风小", "关小", "关低", "关弱" });
             if (up && !dn) {
                 int step = extractSmallInt(c, 1, maxFan, 1);
                 return ctrl.adjustFanRelative(step);
@@ -803,8 +1059,37 @@ final class VoiceParser {
             return ctrl.setAc(!off);
         }
 
+        // 15.5) 仅在明确出现悬架/底盘等词且带有动作词时才控制空气悬架高度；裸词“标准高度”及大灯/头枕/安全带/座椅高度一律零写入
+        if (c.indexOf("高度") >= 0) {
+            if (ext == null || containsAny(c, new String[] { "座", "方向盘", "屏", "大灯", "头枕", "安全带" })) return NO_ACTION;
+            boolean hasSusp = containsAny(c, new String[] { "悬架", "底盘", "车身", "空气悬架", "空悬" });
+            if (!hasSusp) return NO_ACTION;
+            boolean hasRestoreVerb = containsAny(c, new String[] {
+                "恢复", "降", "调低", "调回", "切回", "切换", "切到", "换回", "换到", "设", "调到", "调至", "调成", "退出", "关"
+            });
+            boolean hasLiftVerb = containsAny(c, new String[] { "升", "抬", "调高", "打开", "开启" });
+            if (hasRestoreVerb && containsAny(c, new String[] { "标准", "正常", "默认", "原来", "恢复" })) {
+                return ext.restoreSuspensionStandard();
+            }
+            if (hasRestoreVerb && containsAny(c, new String[] { "降", "低" })) {
+                return ext.setSuspensionLift(false);
+            }
+            if (hasLiftVerb) return ext.setSuspensionLift(true);
+            return NO_ACTION;
+        }
+        // “空调开大一点 / 关小一点” 调的是风量，不是总开关
+        if (c.indexOf("空调") >= 0 && c.indexOf("度") < 0 && !rear) {
+            if (containsAny(c, new String[] { "关小", "关低", "关弱", "调小", "小一点" })) return ctrl.adjustFanRelative(-1);
+            if (containsAny(c, new String[] { "开大", "调大", "大一点" })) return ctrl.adjustFanRelative(1);
+        }
+
         // 16) 绝对温度设置（15.0 ~ 30.0，支持半度；优先于相对调温，防止“把温度调高到24度”误判为+24度）
+        if (!fullyExplained(c)) return null;
         int absTempX10 = extractTempX10(c);
+        if (absTempX10 <= 0 && c.indexOf("度") >= 0) {
+            int asked = extractSmallInt(c, 9, 99, -1);
+            if (asked >= 0) return "温度只能调16到28度，没有执行";
+        }
         if (absTempX10 > 0) {
             if (dual) {
                 String r1 = ctrl.setTempAbsolute(1, absTempX10);
@@ -820,18 +1105,25 @@ final class VoiceParser {
             if (psg) {
                 return ctrl.setTempAbsolute(2, absTempX10);
             }
-            // 带“度”字，或带“主驾/空调/温度/调到/设为”
-            if (c.indexOf("度") >= 0 || containsAny(c, new String[] { "主驾", "左边", "左侧", "空调", "温度", "调到", "设为", "设到", "调为" })) {
+            // 带“度”字，或带“主驾/驾驶员/空调/温度/调到/调至/设为”
+            if (c.indexOf("度") >= 0 || containsAny(c, new String[] { "主驾", "驾驶员", "左边", "左侧", "空调", "温度", "调到", "调至", "设为", "设到", "调为" })) {
                 return ctrl.setTempAbsolute(1, absTempX10);
             }
         }
 
         // 17) 相对调温（调高两度 / 调低一度半 / 副驾高一点 / 低一点）
-        boolean tempUp = containsAny(c, new String[] { "调高", "升高", "高一点", "暖和一点", "热一点", "加" })
+        boolean tempUp = containsAny(c, new String[] { "调高", "升高", "高一点", "高点", "暖和一点", "暖一点", "热一点", "加" })
             || (c.indexOf("高") >= 0 && (c.indexOf("度") >= 0 || c.indexOf("温度") >= 0 || c.indexOf("空调") >= 0 || psg || dual));
-        boolean tempDn = containsAny(c, new String[] { "调低", "降低", "低一点", "凉一点", "冷一点", "减" })
+        boolean tempDn = containsAny(c, new String[] { "调低", "降低", "低一点", "低点", "凉一点", "凉快一点", "冷一点", "减" })
             || (c.indexOf("低") >= 0 && (c.indexOf("度") >= 0 || c.indexOf("温度") >= 0 || c.indexOf("空调") >= 0 || psg || dual));
+        if (!tempUp && !tempDn && c.indexOf("温度") >= 0) {
+            tempUp = containsAny(c, new String[] { "开大", "调大", "大一点" });
+            tempDn = containsAny(c, new String[] { "关小", "关低", "调小", "小一点" });
+        }
         if (tempUp ^ tempDn) {
+            // “座椅调高一点 / 音量加大” 说的不是空调温度，没有对应接口就不执行
+            if (containsAny(c, new String[] { "座椅", "座位", "音量", "声音", "屏幕", "亮度" })
+                && c.indexOf("温度") < 0 && c.indexOf("空调") < 0) return NO_ACTION;
             int deltaX10 = extractRelativeTempDeltaX10(c, 10);
             int signed = tempUp ? deltaX10 : -deltaX10;
             if (dual) {
@@ -861,9 +1153,8 @@ final class VoiceParser {
 
     private static String handleSeatControl(String c, ClimateController ctrl, boolean isHeat,
                                             boolean off, boolean dual, boolean psg) {
-        boolean hasTo = containsAny(c, new String[] { "调到", "开到", "设为", "设到", "高到", "低到", "大到", "小到" });
-        boolean up = !hasTo && containsAny(c, new String[] { "调高", "调大", "高一", "高1", "高2", "加一", "加1", "加2", "加3", "高一点", "大一点" });
-        boolean dn = !hasTo && containsAny(c, new String[] { "调低", "调小", "低一", "低1", "低2", "减一", "减1", "减2", "减3", "低一点", "小一点" });
+        int dir = gearDirection(c);
+        boolean up = dir > 0, dn = dir < 0;
 
         if (dual) {
             String r1 = execOneSeat(c, ctrl, isHeat, 1, off, up, dn);
@@ -890,6 +1181,63 @@ final class VoiceParser {
         return isHeat ? ctrl.setSeatHeat(zone, lvl) : ctrl.setSeatVent(zone, lvl);
     }
 
+    /** 三档功能的相对升降：1 升，-1 降，0 不是相对说法（“升到二档”“降低为一档”“二档”按绝对档位处理）。 */
+    private static int gearDirection(String c) {
+        if (containsAny(c, new String[] {
+            "到", "至", "成", "最高", "最低", "最大", "最小", "高档", "低档",
+            "调为", "设为", "改为", "换为", "降为", "升为", "低为", "高为", "减为", "加为", "变为",
+            "为0", "为1", "为2", "为3", "为低", "为中", "为高"
+        })) return 0;
+        // “加热”里的“加”不是加档
+        String t = replaceAll(c, "加热", "");
+        boolean up = containsAny(t, new String[] { "调高", "调大", "高", "升", "加", "开大", "大一", "大点", "热一点", "热点", "强一点", "强点" });
+        boolean dn = containsAny(t, new String[] { "调低", "调小", "低", "降", "减", "小一", "小点", "关小", "关弱", "弱一点", "弱点", "凉一点" });
+        return up == dn ? 0 : (up ? 1 : -1);
+    }
+
+    /** 说了具体档位但超出该功能范围时返回提示，否则返回 null。 */
+    private static String gearOutOfRange(String c, ClimateController ctrl) {
+        String name;
+        int hi = 3;
+        if (c.indexOf("方向盘") >= 0 && c.indexOf("加热") >= 0) name = "方向盘加热";
+        else if (c.indexOf("座椅加热") >= 0) name = "座椅加热";
+        else if (c.indexOf("座椅通风") >= 0) name = "座椅通风";
+        else if (c.indexOf("按摩") >= 0) name = "座椅按摩";
+        else if (containsAny(c, new String[] { "风速", "风量", "风力" })) {
+            name = "空调风量";
+            hi = ctrl.getFanMaxSteps();
+        } else return null;
+        int p = c.indexOf("档");
+        int i = p;
+        while (i > 0 && c.charAt(i - 1) >= '0' && c.charAt(i - 1) <= '9') i--;
+        int v = (p > 0 && i < p) ? parseIntDigits(c.substring(i, p)) : -1;
+        return v > hi ? (name + "只有1到" + hi + "档，没有执行") : null;
+    }
+
+    /**
+     * 兜底分支（调温、空调总开关）只在整句都能解释时执行。
+     * 去掉已知词后还有剩余（“降低速度”“导航去空调维修店”“今天外面24度”），说明说的是别的事。
+     */
+    private static boolean fullyExplained(String c) {
+        String t = c;
+        for (int i = 0; i < CLIMATE_WORDS.length; i++) t = replaceAll(t, CLIMATE_WORDS[i], " ");
+        for (int i = 0; i < t.length(); i++) {
+            char ch = t.charAt(i);
+            if (ch != ' ' && ch != '.' && ch != '%' && (ch < '0' || ch > '9')) return false;
+        }
+        return true;
+    }
+
+    private static final String[] CLIMATE_WORDS = {
+        "谢谢", "左右", "全车", "整车", "赶紧", "赶快", "快", "嘿", "打到", "可以", "不够", "没开", "没关", "特别", "这么", "那么", "主驾和副驾", "主副驾", "主驾驶", "副驾驶", "驾驶员", "主驾", "副驾", "第二排", "后排", "后座", "前排", "副座", "老婆", "媳妇", "我这边",
+        "左边", "右边", "左侧", "右侧", "两边", "两个", "全部", "所有", "车里", "车内", "车上", "当前", "现在", "座位", "位置",
+        "空调", "温度", "暖风", "冷风", "暖气", "冷气", "调整", "调节", "设置", "设为", "设到", "设成", "打开", "开启", "启用",
+        "关闭", "关掉", "关上", "停掉", "停止", "退出", "升高", "降低", "升到", "降到", "暖和", "凉快", "一点", "一些", "一下",
+        "有点", "稍微", "再", "帮我", "帮忙", "给我", "麻烦", "请", "我", "你", "想", "要", "把", "将", "给", "让", "在", "的",
+        "都", "也", "就", "先", "调", "设", "开", "关", "高", "低", "升", "降", "加", "减", "热", "冷", "暖", "凉", "大", "小", "弱",
+        "点", "些", "下", "到", "至", "成", "为", "和", "往", "上", "度", "半", "了", "吧", "啊", "呀", "哦", "嗯", "那", "是", "太", "好", "真", "很", "一", "两"
+    };
+
     /* ======================== 4. 判定与数字提取纯字符串辅助 ======================== */
 
     private static boolean isOff(String c) {
@@ -899,7 +1247,10 @@ final class VoiceParser {
         // 单独出现“关”字，且前面不是“开”（避开“开关”）
         int idx = 0;
         while ((idx = c.indexOf('关', idx)) >= 0) {
-            if (idx == 0 || c.charAt(idx - 1) != '开') return true;
+            // “关小 / 关低一点 / 关弱点” 是调小，不是关闭
+            char next = (idx + 1 < c.length()) ? c.charAt(idx + 1) : 0;
+            boolean less = next == '小' || next == '低' || next == '弱' || next == '暗';
+            if (!less && (idx == 0 || c.charAt(idx - 1) != '开')) return true;
             idx++;
         }
         return false;
@@ -912,7 +1263,7 @@ final class VoiceParser {
     }
 
     private static boolean isPsgZone(String c) {
-        return containsAny(c, new String[] { "副驾", "副驾驶", "右边", "右侧", "副座", "老婆" });
+        return containsAny(c, new String[] { "副驾", "副驾驶", "右边", "右侧", "副座", "老婆", "媳妇" });
     }
 
     private static boolean isDrvExplicit(String c) {
@@ -921,6 +1272,12 @@ final class VoiceParser {
 
     private static boolean isRearZone(String c) {
         return containsAny(c, new String[] { "后排", "第二排", "后座" });
+    }
+
+    /** 句子指向后排座椅（“前后座椅”含后排，同样不猜）。“主驾和副驾座椅”不受影响。 */
+    private static boolean isRearSeat(String c) {
+        if (c.indexOf("座") < 0 && c.indexOf("按摩") < 0) return false;
+        return isRearZone(c) || containsAny(c, new String[] { "左后", "右后", "后面", "前后", "后边" });
     }
 
     private static int extractGearLevel(String c, int lo, int hi, int defVal) {
@@ -977,6 +1334,15 @@ final class VoiceParser {
             i = j - 1;
         }
         return defX10;
+    }
+
+    /** 提取 “N%”（0..100）；没有返回 -1。 */
+    private static int extractPercent(String c) {
+        int p = c.indexOf('%');
+        int i = p;
+        while (i > 0 && c.charAt(i - 1) >= '0' && c.charAt(i - 1) <= '9') i--;
+        int v = (p > 0 && i < p) ? parseIntDigits(c.substring(i, p)) : -1;
+        return (v >= 0 && v <= 100) ? v : -1;
     }
 
     private static int extractSmallInt(String c, int lo, int hi, int defVal) {

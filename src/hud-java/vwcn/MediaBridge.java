@@ -43,6 +43,7 @@ public final class MediaBridge {
     private static long durMs;
     private static String coverPath = "";
     private static int coverSeq;
+    private static int trackSeq;
     private static int seq;
     private static boolean dirty;
     private static long lastFlushMono;
@@ -303,11 +304,19 @@ public final class MediaBridge {
     }
 
     static void pauseSource(String tag) {
+        boolean notifyTrack = false;
         synchronized (LOCK) {
             if (!tag.equals(activeSource) || !playing) return;
             playing = false;
+            if ("carplay".equals(tag)) {
+                trackSeq++;
+                notifyTrack = true;
+            }
             seq++;
             dirty = true;
+        }
+        if (notifyTrack) {
+            try { AudioBapBridge.onCarPlayMediaChanged(true, false, false); } catch (Throwable ig) {}
         }
     }
 
@@ -323,9 +332,57 @@ public final class MediaBridge {
         }
     }
 
+    private static int clampLongToInt(long v) {
+        if (v <= 0L) return 0;
+        if (v >= 2147483647L) return 2147483647;
+        return (int) v;
+    }
+
+    /**
+     * 供 AudioBapBridge 零分配读取当前 CarPlay 媒体快照。
+     * out4: [title, artist, album, coverPath]
+     * outTiming: [playing?1:0, posMs, durMs, trackSeq, coverSeq]
+     */
+    static boolean copyCarPlayState(String[] out4, int[] outTiming) {
+        synchronized (LOCK) {
+            boolean isCp = "carplay".equals(activeSource)
+                && (active || title.length() > 0 || coverPath.length() > 0);
+            if (out4 != null && out4.length >= 4) {
+                if (isCp) {
+                    out4[0] = title;
+                    out4[1] = artist;
+                    out4[2] = album;
+                    out4[3] = coverPath;
+                } else {
+                    out4[0] = "";
+                    out4[1] = "";
+                    out4[2] = "";
+                    out4[3] = "";
+                }
+            }
+            if (outTiming != null && outTiming.length >= 5) {
+                if (isCp) {
+                    outTiming[0] = playing ? 1 : 0;
+                    outTiming[1] = clampLongToInt(posMs);
+                    outTiming[2] = clampLongToInt(durMs);
+                } else {
+                    outTiming[0] = 0;
+                    outTiming[1] = 0;
+                    outTiming[2] = 0;
+                }
+                outTiming[3] = trackSeq;
+                outTiming[4] = coverSeq;
+            }
+            return isCp;
+        }
+    }
+
     static void clearSource(String tag) {
+        boolean notifyTrack = false;
+        boolean notifyCover = false;
         synchronized (LOCK) {
             if (!tag.equals(activeSource)) return;
+            boolean isCp = "carplay".equals(tag);
             active = false;
             playing = false;
             appName = "";
@@ -337,10 +394,19 @@ public final class MediaBridge {
             if (coverPath.length() > 0) {
                 coverPath = "";
                 coverSeq++;
+                if (isCp) notifyCover = true;
+            }
+            if (isCp) {
+                trackSeq++;
+                notifyTrack = true;
+                notifyCover = true;
             }
             lastFlushedPos = -1L;
             seq++;
             dirty = true;
+        }
+        if (notifyTrack || notifyCover) {
+            try { AudioBapBridge.onCarPlayMediaChanged(notifyTrack, notifyTrack, notifyCover); } catch (Throwable ig) {}
         }
     }
 
@@ -374,7 +440,12 @@ public final class MediaBridge {
             ? ((Number) args[args.length - 1]).intValue() : 0;
 
         boolean gotRealMedia = false;
+        boolean notifyTrack = false;
+        boolean notifyPos = false;
+        boolean notifyCover = false;
+        boolean isCpTag = "carplay".equals(tag);
         synchronized (LOCK) {
+            boolean wasCpActive = "carplay".equals(activeSource);
             if ("updateNowPlayingData".equals(method)) {
                 Object td = args[0];
                 if (valid != 1 || td == null) {
@@ -389,6 +460,12 @@ public final class MediaBridge {
                         if (coverPath.length() > 0) {
                             coverPath = "";
                             coverSeq++;
+                            if (isCpTag) notifyCover = true;
+                        }
+                        if (isCpTag) {
+                            trackSeq++;
+                            notifyTrack = true;
+                            notifyPos = true;
                         }
                         lastFlushedPos = -1L;
                         seq++;
@@ -405,10 +482,12 @@ public final class MediaBridge {
                     if (canClaimSource(tag, hasAny, false)) {
                         boolean switched = !tag.equals(activeSource);
                         if (hasAny || tag.equals(activeSource)) {
+                            long prevDur = durMs;
+                            boolean hadCover = coverPath.length() > 0;
                             activeSource = tag;
                             if (switched) {
                                 appName = "";
-                                if (coverPath.length() > 0) {
+                                if (hadCover) {
                                     coverPath = "";
                                     coverSeq++;
                                 }
@@ -420,6 +499,17 @@ public final class MediaBridge {
                             album = al;
                             durMs = d;
                             active = (hasAny || coverPath.length() > 0);
+                            if (isCpTag) {
+                                trackSeq++;
+                                notifyTrack = true;
+                                if (switched || d != prevDur) notifyPos = true;
+                                if (switched && hadCover) notifyCover = true;
+                            } else if (wasCpActive && switched) {
+                                trackSeq++;
+                                notifyTrack = true;
+                                notifyPos = true;
+                                notifyCover = true;
+                            }
                             seq++;
                             dirty = true;
                             if (hasAny && trackLogCount < 8) {
@@ -439,6 +529,10 @@ public final class MediaBridge {
                 if (valid != 1 || pi == null) {
                     if (tag.equals(activeSource)) {
                         playing = false;
+                        if (isCpTag) {
+                            trackSeq++;
+                            notifyTrack = true;
+                        }
                         seq++;
                         dirty = true;
                     }
@@ -450,6 +544,7 @@ public final class MediaBridge {
                     if (canClaimSource(tag, app.length() > 0, isPl)) {
                         if (isPl || tag.equals(activeSource) || app.length() > 0) {
                             boolean switched = !tag.equals(activeSource);
+                            boolean hadCover = coverPath.length() > 0;
                             activeSource = tag;
                             if (switched) {
                                 title = "";
@@ -458,7 +553,7 @@ public final class MediaBridge {
                                 durMs = 0L;
                                 posMs = 0L;
                                 lastFlushedPos = -1L;
-                                if (coverPath.length() > 0) {
+                                if (hadCover) {
                                     coverPath = "";
                                     coverSeq++;
                                 }
@@ -467,6 +562,17 @@ public final class MediaBridge {
                             if (app.length() > 0) appName = app;
                             if (isPl && (title.length() > 0 || coverPath.length() > 0)) active = true;
                             else if (st == 0 && title.length() == 0 && coverPath.length() == 0) active = false;
+                            if (isCpTag) {
+                                trackSeq++;
+                                notifyTrack = true;
+                                if (switched) notifyPos = true;
+                                if (switched && hadCover) notifyCover = true;
+                            } else if (wasCpActive && switched) {
+                                trackSeq++;
+                                notifyTrack = true;
+                                notifyPos = true;
+                                notifyCover = true;
+                            }
                             seq++;
                             dirty = true;
                         }
@@ -482,7 +588,11 @@ public final class MediaBridge {
                     active = true;
                     if (p > 0L) gotRealMedia = true;
                 }
+                long prevPos = posMs;
                 posMs = p;
+                if (isCpTag && (p / 1000L) != (prevPos / 1000L)) {
+                    notifyPos = true;
+                }
                 if (lastFlushedPos < 0L || p < lastFlushedPos || (p - lastFlushedPos) >= 350L
                     || (nowMono - lastFlushMono) >= 400L) {
                     seq++;
@@ -494,6 +604,7 @@ public final class MediaBridge {
                     if (tag.equals(activeSource) && coverPath.length() > 0) {
                         coverPath = "";
                         coverSeq++;
+                        if (isCpTag) notifyCover = true;
                         seq++;
                         dirty = true;
                     }
@@ -503,11 +614,24 @@ public final class MediaBridge {
                     boolean ok = (u.length() > 1 && u.charAt(0) == '/');
                     if (ok) gotRealMedia = true;
                     if (canClaimSource(tag, ok, false) && (ok || tag.equals(activeSource))) {
+                        boolean switched = !tag.equals(activeSource);
                         String prevCover = coverPath;
                         activeSource = tag;
                         coverPath = ok ? u : "";
                         coverSeq++;
                         if (ok) active = true;
+                        if (isCpTag) {
+                            notifyCover = true;
+                            if (switched) {
+                                trackSeq++;
+                                notifyTrack = true;
+                            }
+                        } else if (wasCpActive && switched) {
+                            trackSeq++;
+                            notifyTrack = true;
+                            notifyPos = true;
+                            notifyCover = true;
+                        }
                         seq++;
                         dirty = true;
                         if (ok && !u.equals(prevCover) && coverLogCount < 5) {
@@ -516,13 +640,15 @@ public final class MediaBridge {
                         }
                     }
                 }
-            } else if ("updateDeviceInfo".equals(method) && "carplay".equals(tag)) {
+            } else if ("updateDeviceInfo".equals(method) && isCpTag) {
                 Object di = args[0];
                 if (valid != 1 || di == null) {
                     if (lastCpSessionSig.length() > 0) {
                         resetCpSessionLocked();
                         if ("carplay".equals(activeSource) && playing) {
                             playing = false;
+                            trackSeq++;
+                            notifyTrack = true;
                             seq++;
                             dirty = true;
                         }
@@ -570,6 +696,10 @@ public final class MediaBridge {
                                         coverPath = "";
                                         coverSeq++;
                                     }
+                                    trackSeq++;
+                                    notifyTrack = true;
+                                    notifyPos = true;
+                                    notifyCover = true;
                                     lastFlushedPos = -1L;
                                     seq++;
                                     dirty = true;
@@ -586,9 +716,12 @@ public final class MediaBridge {
                 }
             }
 
-            if (gotRealMedia && "carplay".equals(tag)) {
+            if (gotRealMedia && isCpTag) {
                 cpMediaSeq++;
             }
+        }
+        if (notifyTrack || notifyPos || notifyCover) {
+            try { AudioBapBridge.onCarPlayMediaChanged(notifyTrack, notifyPos, notifyCover); } catch (Throwable ig) {}
         }
         return gotRealMedia;
     }

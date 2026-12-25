@@ -1,5 +1,5 @@
 /*
- * test_glitch_fixes.c — 途锐 MH2p 仪表投屏白屏/花屏/闪屏根治修复回归单测（ASan + UBSan）
+ * test_glitch_fixes.c — 途锐 MH2p 仪表投屏白屏/花屏/闪屏修复回归单测（ASan + UBSan）
  *
  * 直接调用真实生产头文件函数（零 mock 脱节）：
  *   1. cluster_h264_shm.h: cluster_shm_check_mid_overrun / cluster_shm_backlog_bytes（V2 write_begin 250KB 写中覆盖、
@@ -51,7 +51,7 @@
 /* ---------------- 1. 真实 SHM V2 协议、实时背压与 ABI 兼容回归 ---------------- */
 
 static void test_shm_v2_abi_and_live_backlog(void) {
-    /* ABI 硬校验：前 16+2MB 偏移与旧版 100% 一致，尾部扩展区紧随 ring 之后 */
+    /* ABI 硬校验：前 16+2MB 偏移与旧版完全一致，尾部扩展区紧随 ring 之后 */
     assert(offsetof(cluster_h264_shm_t, magic) == 0u);
     assert(offsetof(cluster_h264_shm_t, write_pos) == 4u);
     assert(offsetof(cluster_h264_shm_t, total_bytes) == 8u);
@@ -94,7 +94,7 @@ static void test_shm_v2_abi_and_live_backlog(void) {
     last_total = full->total_bytes - (CLUSTER_RING_SIZE - 100000u);
     assert((uint32_t)(full->total_bytes - last_total) <= CLUSTER_RING_SIZE - 16384u); /* 旧 16KB 警戒带漏检 */
     full->write_begin = full->total_bytes + 250000u;
-    assert(cluster_shm_check_mid_overrun(base, ext, last_total) == 1); /* 生产函数 V2 100% 精准拦截 */
+    assert(cluster_shm_check_mid_overrun(base, ext, last_total) == 1); /* 生产函数 V2 精准拦截 */
 
     /* 1d. 32 位无符号 total_bytes 跨 0xFFFFFFFF 边界回绕 */
     full->total_bytes = 0xFFFFFF00u;
@@ -202,7 +202,7 @@ static void test_cl_probe_production_nal_and_aead(void) {
         free(pt);
     }
 
-    /* 2d. 真实 cl_chacha.h：独立明文缓冲 pt 保护密文 body，hw_aead 写脏 pt 后软件回退 100% 还原明文 */
+    /* 2d. 真实 cl_chacha.h：独立明文缓冲 pt 保护密文 body，hw_aead 写脏 pt 后软件回退完整还原明文 */
     {
         uint8_t key[32];
         for (int i = 0; i < 32; i++) key[i] = (uint8_t)(0xA5u ^ (uint8_t)i);
@@ -1337,7 +1337,7 @@ static void test_issue44_cl_dash_conf_streaming(void) {
     const char *repo_dash = "USB/未选模块/VW_HUD_3_CarPlayCluster/Update/dash.conf";
     const char *cl_paths[1] = { repo_cl };
 
-    /* 10a. 官方默认 cl.conf（2089 B > 旧 2048 B 上限）必须 100% 完整解析全部 15 个 area 与末尾规则 */
+    /* 10a. 官方默认 cl.conf（2089 B > 旧 2048 B 上限）必须完整解析全部 15 个 area 与末尾规则 */
     cl_probe_conf_t pcfg;
     assert(cl_conf_read_probe(cl_paths, 1, builtin_va, 2, 4, &pcfg) == 1);
     assert(pcfg.line_truncated == 0);
@@ -1373,7 +1373,7 @@ static void test_issue44_cl_dash_conf_streaming(void) {
     assert(cl_conf_turn_areas(cl_paths, 1, "高德地图", &tL, &tR, NULL) == 1);
     assert(tL == 13 && tR == 14);
 
-    /* 10b. 官方默认 dash.conf（8576 B > 旧 8192 B 上限）必须 100% 解析出 amap_turn=3 */
+    /* 10b. 官方默认 dash.conf（8576 B > 旧 8192 B 上限）必须解析出 amap_turn=3 */
     int amap_mode = -1;
     assert(cl_conf_read_amap_turn(repo_dash, &amap_mode, &trunc) == 1);
     assert(amap_mode == 3 && trunc == 0);
@@ -1932,6 +1932,203 @@ static void test_cl_bonjour_bcm1_filter(void) {
     printf("  [PASS] cl_probe Bonjour bcm1 filter (drop bcm1, pass bcm0/carplay0/ncm0/err, share-conn cleanup, reentrant & full-slot fallback)\n");
 }
 
+static void test_v2544_theme_status_and_clean_cl_render(void) {
+    /* 1. v23_write_tmp_no_trunc + v23_status_write_if_needed: 无 O_TRUNC 裁尾 + 变更/心跳门控 */
+    char tmp_path[96];
+    snprintf(tmp_path, sizeof(tmp_path), "/tmp/test_theme_status_%d.json", (int)getpid());
+    v23_status_cache_t cache;
+    memset(&cache, 0, sizeof(cache));
+
+    const char *j1 = "{\"ok\":true,\"load_id\":\"9-1\",\"theme_name\":\"LongThemeNameAlpha\",\"fps\":30}\n";
+    uint64_t core1 = v23_fnv1a64("1|ok|LongThemeNameAlpha", 23u);
+    assert(v23_status_write_if_needed(&cache, tmp_path, j1, strlen(j1), core1, 1000ULL, 10000ULL, 1) == 1);
+
+    /* 同核心状态 + 同内容在 2s 和 12s 均不重复覆写 */
+    assert(v23_status_write_if_needed(&cache, tmp_path, j1, strlen(j1), core1, 3000ULL, 10000ULL, 0) == 0);
+    assert(v23_status_write_if_needed(&cache, tmp_path, j1, strlen(j1), core1, 13000ULL, 10000ULL, 0) == 0);
+
+    /* 仅遥测字段变化（core_hash 不变）：10s 心跳未到前跳过，到期后写出 */
+    const char *j1_fps = "{\"ok\":true,\"load_id\":\"9-1\",\"theme_name\":\"LongThemeNameAlpha\",\"fps\":29}\n";
+    assert(v23_status_write_if_needed(&cache, tmp_path, j1_fps, strlen(j1_fps), core1, 15000ULL, 10000ULL, 0) == 0);
+    assert(v23_status_write_if_needed(&cache, tmp_path, j1_fps, strlen(j1_fps), core1, 24000ULL, 10000ULL, 0) == 1);
+
+    /* 核心状态变化且新 JSON 更短：立即写出并通过 ftruncate 精准裁尾，绝不残留旧尾字节 */
+    const char *j2 = "{\"ok\":false,\"load_id\":\"9-2\",\"fallback\":true}\n";
+    uint64_t core2 = v23_fnv1a64("2|fb", 4u);
+    assert(v23_status_write_if_needed(&cache, tmp_path, j2, strlen(j2), core2, 24500ULL, 10000ULL, 0) == 1);
+
+    struct stat st;
+    assert(stat(tmp_path, &st) == 0 && (size_t)st.st_size == strlen(j2));
+    FILE *fp = fopen(tmp_path, "rb");
+    assert(fp != NULL);
+    char rbuf[256];
+    size_t rn = fread(rbuf, 1, sizeof(rbuf) - 1u, fp);
+    fclose(fp);
+    rbuf[rn] = '\0';
+    assert(rn == strlen(j2) && strcmp(rbuf, j2) == 0);
+    unlink(tmp_path);
+
+    /* 2. 源码防回退守卫：确认 v23_gles.c 已剥离试验黑匣子/缩窗开关，且 load_id 延后到首帧渲染后发布 */
+    FILE *gf = fopen("src/cl_render/v23_gles.c", "rb");
+    assert(gf != NULL);
+    fseek(gf, 0, SEEK_END);
+    long gsz = ftell(gf);
+    assert(gsz > 0 && gsz < 512 * 1024);
+    fseek(gf, 0, SEEK_SET);
+    char *gt = (char *)malloc((size_t)gsz + 1u);
+    assert(gt != NULL && fread(gt, 1, (size_t)gsz, gf) == (size_t)gsz);
+    gt[gsz] = '\0';
+    fclose(gf);
+
+    assert(strstr(gt, "cl_flash_ring") == NULL);
+    assert(strstr(gt, "cl_flash_trial") == NULL);
+    assert(strstr(gt, "dash_overlay_opt") == NULL);
+    assert(strstr(gt, "SCREEN_PROPERTY_POSITION") == NULL);
+    assert(strstr(gt, "v23_present_ex") == NULL);
+    assert(strstr(gt, "v23_dark_drop") == NULL);
+
+    /* v23_write_status_json 使用无 O_TRUNC 单缓冲覆写与变更门控 */
+    const char *p_ws = strstr(gt, "static void v23_write_status_json(");
+    const char *p_ws_end = p_ws ? strstr(p_ws, "static v23_file_sig_t v23_stat_theme_sig(") : NULL;
+    assert(p_ws != NULL && p_ws_end != NULL);
+    {
+        size_t wlen = (size_t)(p_ws_end - p_ws);
+        char *wbuf = (char *)malloc(wlen + 1u);
+        assert(wbuf != NULL);
+        memcpy(wbuf, p_ws, wlen);
+        wbuf[wlen] = '\0';
+        assert(strstr(wbuf, "O_TRUNC") == NULL);
+        assert(strstr(wbuf, "v23_status_write_if_needed(") != NULL);
+        assert(strstr(wbuf, "\\\"load_id\\\":\\\"%ld-%u\\\"") != NULL);
+        free(wbuf);
+    }
+
+    /* pending_theme_load 在编译后置 1，首帧 render_frame() 正常通过或熔断后才递增 g_v23_theme_loads */
+    const char *p_comp = strstr(gt, "pending_theme_load = 1;");
+    const char *p_rf   = p_comp ? strstr(p_comp, "v23_sandbox_render_frame(") : NULL;
+    const char *p_ok   = p_rf ? strstr(p_rf, "theme frame 1 ok -> published load_id=") : NULL;
+    assert(p_comp != NULL && p_rf != NULL && p_ok != NULL && p_comp < p_rf && p_rf < p_ok);
+    free(gt);
+
+    printf("  [PASS] v25.4.4 theme_status no-O_TRUNC/change-gated write, deferred frame-1 load_id & stripped cl_render\n");
+}
+
+static void check_tire_card_spacing(void) {
+    const int w = g_dash_w, h = g_dash_h, cx = w / 2, cy = h / 2;
+    const uint32_t bg = g_dash_px[cy * w + 2];
+    /* Blank header, clear gaps on both sides of each tire, no clipped digits. */
+    for (int y = 1; y < cy - 103; y++)
+        for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++)
+            assert(g_dash_px[y*w+x] == bg);
+    for (int i = 0; i < 4; i++) {
+        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -61 : 61);
+        int first = h, last = -1;
+        for (int y = row - 23; y <= row + 23; y++) {
+            for (int dx = 0; dx < cx; dx++) {
+                int x = cx + side * dx;
+                uint32_t px = g_dash_px[y*w+x];
+                if ((dx >= 42 && dx <= 45) || (dx >= 65 && dx <= 67))
+                    assert(px == bg);
+                if (x < 4 || x >= w-4) assert(px == g_dash_px[cy*w+x]);
+                /* Include antialiased edges, particularly on the curved 0 and 3. */
+                if (dx > 67 && ((px >> 8) & 255) >= 172) {
+                    if (y < first) first = y;
+                    last = y;
+                }
+            }
+        }
+        assert(last - first + 1 >= (w >= 288 ? 40 : w >= 272 ? 35 : 30));
+    }
+}
+
+static void test_tire_card(void) {
+    dash_use(0);
+    dash_read_conf_line("items=tpfl,tprl,tpfr,tprr");
+    dash_read_conf_line("r_items=tprr,tpfr,tprl,tpfl");
+    dash_read_conf_line("r_show=1");
+    dash_layout_all();
+    dash_vals_t v;
+    dash_parse("tpfl=2.1 tpfr=2.2 tprl=2.3 tprr=2.4", &v);
+    dash_render_all(&v);
+    const int w = 295, h = 308;
+    assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * h * sizeof(uint32_t)));
+    for (int box = 0; box < 2; box++) {
+        dash_use(box);
+        assert(dash_tire_card() && g_dash_w == w && g_dash_h == h && L_fidx == 0);
+        assert(g_dash_conf.x == (box ? 1620 : 5));
+        check_tire_card_spacing();
+    }
+
+    /* Changing a single pressure must only change the corresponding corner,
+     * regardless of list order or which side of the map holds the card. */
+    for (int i = 0; i < 4; i++) {
+        dash_vals_t u = v;
+        float *p[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
+        int wheel_x = w / 2 + ((i & 1) ? 55 : -55), wheel_y = h / 2 + (i < 2 ? -61 : 61);
+        int pixel = wheel_y * w + wheel_x + 4;
+        assert(g_dash_pxbuf[0][pixel] == 0xff32db8au);
+        *p[i] = 1.7f;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xffff443fu);
+        assert(g_dash_px[pixel - 4] == 0xffffffffu);  /* warning mark */
+        int digits = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (g_dash_px[y*w+x] == g_dash_pxbuf[0][y*w+x]) continue;
+                assert((x > w/2) == (i & 1) && (y > h/2) == (i >= 2));
+                if (abs(x - w/2) > 63 && g_dash_px[y*w+x] == 0xffff534du) digits++;
+            }
+        }
+        assert(digits > 0);
+        *p[i] = dash_nanf();
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xff697888u);
+        u.tpst = 1 << i;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xffff443fu && g_dash_px[pixel - 4] == 0xffffffffu);
+        *p[i] = 2.6f;
+        dash_render(&u);
+        assert(g_dash_px[pixel] == 0xffff443fu);
+    }
+    dash_parse("", &v);
+    dash_render_all(&v);
+    dash_parse("tpfl=0 tpfr=255 tprl=-1 tprr=6.0", &v);
+    dash_render(&v);
+    assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * h * sizeof(uint32_t)));
+    dash_read_conf_line("r_max_h=272");
+    dash_parse("tpfl=2.8 tpfr=4.4 tprl=5.5 tprr=3.0", &v);
+    const int widths[] = {260, 271, 272, 287, 288, 295};
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) {
+        g_dash_conf.right = g_dash_conf.x + widths[i];
+        dash_layout();
+        assert(dash_tire_card() && g_dash_w == widths[i] && g_dash_h == 272);
+        assert(L_fidx == (widths[i] >= 288 ? 0 : widths[i] >= 272 ? 1 : 2));
+        dash_render(&v);
+        check_tire_card_spacing();
+    }
+    dash_read_conf_line("r_right=1879");
+    dash_layout();
+    assert(!dash_tire_card());
+    dash_read_conf_line("r_right=0");
+    dash_read_conf_line("r_max_h=308");
+    dash_layout();
+    assert(dash_tire_card() && g_dash_w == 295 && g_dash_h == 308);
+    dash_read_conf_line("r_max_h=240");
+    dash_layout();
+    assert(!dash_tire_card());
+
+    dash_use(0);
+    const char *lists[] = {"tires", "tpfl,tpfr,tprl", "tpfl,tpfr,tprl,tprl",
+                           "tpfl,tpfr,tprl,oil", "tpfl,tpfr,tprl,tprr,rpm"};
+    for (size_t i = 0; i < sizeof lists / sizeof lists[0]; i++) {
+        dash_parse_items(lists[i]);
+        dash_layout();
+        assert(!dash_tire_card());
+        dash_render(&v);
+    }
+    printf("  [PASS] Four-wheel tire card: sides, corners, warnings, missing data and list fallback\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -1946,7 +2143,9 @@ int main(void) {
     test_clusterd_wd_and_carpos_prio();
     test_issue44_cl_dash_conf_streaming();
     test_v255_render_theme_fixes();
+    test_tire_card();
     test_cl_bonjour_bcm1_filter();
+    test_v2544_theme_status_and_clean_cl_render();
     printf("test_glitch_fixes: ALL PASSED\n");
     return 0;
 }

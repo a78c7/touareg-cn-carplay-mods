@@ -162,6 +162,16 @@ static void test_diag_sanitize(void) {
     assert(strcmp(san, "    \"deviceID\" : \"[REDACTED]\",\n") == 0);
     diag_sanitize_line("    \"macAddress\" : \"00:00:22:44:66:88\"\n", san, sizeof(san));
     assert(strcmp(san, "    \"macAddress\" : \"[REDACTED]\"\n") == 0);
+    diag_sanitize_line("    \"macAddress\" : \"1472A1C07100\",\n", san, sizeof(san));
+    assert(strcmp(san, "    \"macAddress\" : \"[REDACTED]\",\n") == 0);
+    diag_sanitize_line("12:00:01 resumed guidance: next maneuver now \"文景路\" side -1\n", san, sizeof(san));
+    assert(strcmp(san, "12:00:01 resumed guidance: next maneuver now \"[REDACTED]\" side -1\n") == 0);
+    diag_sanitize_line("resumed guidance: next maneuver now \"A \"B\" Rd\" side 1\n", san, sizeof(san));
+    assert(strstr(san, "Rd") == NULL && strstr(san, "[REDACTED]") != NULL);
+    diag_sanitize_line("resumed guidance: next maneuver now \"超长被截断的路名\n", san, sizeof(san));
+    assert(strcmp(san, "resumed guidance: next maneuver now \"[REDACTED]\"\n") == 0);
+    diag_sanitize_line("resumed guidance: next maneuver now \"\" side 0\n", san, sizeof(san));
+    assert(strcmp(san, "resumed guidance: next maneuver now \"\" side 0\n") == 0);
     diag_sanitize_line("peer=a1:B2:c3:D4:e5:F6 connected bssid=11:22:33:44:55:66\n", san, sizeof(san));
     assert(strcmp(san, "peer=[REDACTED] connected bssid=[REDACTED]\n") == 0);
 
@@ -206,6 +216,109 @@ static void test_diag_sanitize(void) {
     const char *non_mac = "ext=aa:bb:cc:dd:ee:ff:00 bad1=012:34:56:78:9a:bc bad2=11:22:33:44:55:667\n";
     diag_sanitize_line(non_mac, san, sizeof(san));
     assert(strcmp(san, non_mac) == 0);
+
+    /* Bonjour .local with spaces & parens (preserve preceding log labels, touareg.local, bare _svc._tcp.local.) */
+    diag_sanitize_line("resolved to: Zhang San's iPhone._carplay-ctrl._tcp.local. via touareg.local svc _hap._tcp.local.\n", san, sizeof(san));
+    assert(strcmp(san, "resolved to: [REDACTED]._carplay-ctrl._tcp.local. via touareg.local svc _hap._tcp.local.\n") == 0);
+    diag_sanitize_line("Zhang San's iPhone._carplay-ctrl._tcp.local.\n", san, sizeof(san));
+    assert(strcmp(san, "[REDACTED]._carplay-ctrl._tcp.local.\n") == 0);
+    diag_sanitize_line("Bonjour found Zhang San (Work) iPhone._airplay._tcp.local. port=7000\n", san, sizeof(san));
+    assert(strcmp(san, "Bonjour found [REDACTED]._airplay._tcp.local. port=7000\n") == 0);
+    diag_sanitize_line("2026-12-23 12:00:01 Zhang San's iPhone (2)._carplay-ctrl._tcp.local.\n", san, sizeof(san));
+    assert(strcmp(san, "2026-12-23 12:00:01 [REDACTED]._carplay-ctrl._tcp.local.\n") == 0);
+    diag_sanitize_line("Bonjour service 'Zhang San's iPhone._carplay-ctrl._tcp.local.' added\n", san, sizeof(san));
+    assert(strcmp(san, "Bonjour service '[REDACTED]._carplay-ctrl._tcp.local.' added\n") == 0);
+    diag_sanitize_line("peer host MyCarPhone.local. ok\n", san, sizeof(san));
+    assert(strcmp(san, "peer host [REDACTED].local. ok\n") == 0);
+    diag_sanitize_line("foo bar MyPhone.local. ok\n", san, sizeof(san));
+    assert(strcmp(san, "foo bar [REDACTED].local. ok\n") == 0);
+    diag_sanitize_line("peer host Zhang San's iPhone.local. ok\n", san, sizeof(san));
+    assert(strcmp(san, "peer host [REDACTED].local. ok\n") == 0);
+    diag_sanitize_line("use .local domains and touareg.local and _hap._tcp.local.\n", san, sizeof(san));
+    assert(strcmp(san, "use .local domains and touareg.local and _hap._tcp.local.\n") == 0);
+
+    /* Inline/compact JSON macAddress / btMacAddress / deviceID */
+    diag_sanitize_line("payload={\"macAddress\":\"1472A1C07100\",\"btMacAddress\":\"aabbccddeeff\",\"deviceID\":\"02:00:00:00:03:33\",\"ok\":true}\n", san, sizeof(san));
+    assert(strcmp(san, "payload={\"macAddress\":\"[REDACTED]\",\"btMacAddress\":\"[REDACTED]\",\"deviceID\":\"[REDACTED]\",\"ok\":true}\n") == 0);
+    diag_sanitize_line("    \"btMacAddress\" : \"1472A1C07100\",\n", san, sizeof(san));
+    assert(strcmp(san, "    \"btMacAddress\" : \"[REDACTED]\",\n") == 0);
+
+    /* Hyphen-separated MACs (without touching 7-segment chains or ISO dates) */
+    diag_sanitize_line("peer=AA-BB-CC-DD-EE-FF ok\n", san, sizeof(san));
+    assert(strcmp(san, "peer=[REDACTED] ok\n") == 0);
+    diag_sanitize_line("nonmac=aa-bb-cc-dd-ee-ff-00 date=2026-12-23\n", san, sizeof(san));
+    assert(strcmp(san, "nonmac=aa-bb-cc-dd-ee-ff-00 date=2026-12-23\n") == 0);
+
+    /* Lowercase 17-char VINs (excluding I/O/Q, hex literals, and ordinary 17-char words) */
+    diag_sanitize_line("car wvgzzzcrzpd012345 ok\n", san, sizeof(san));
+    assert(strcmp(san, "car [REDACTED] ok\n") == 0);
+    const char *non_vin = "word characterizations hex 0x123456789abcdef badvin wvgzzziqzpd012345 ok\n";
+    diag_sanitize_line(non_vin, san, sizeof(san));
+    assert(strcmp(san, non_vin) == 0);
+
+    /* Escaped quotes in name="..." & unquoted hostname= */
+    diag_sanitize_line("Bonjour name=\"Zhang \\\"Big\\\" San's iPhone\" hostname=ZhangPhone-16 ok\n", san, sizeof(san));
+    assert(strcmp(san, "Bonjour name=\"[REDACTED]\" hostname=[REDACTED] ok\n") == 0);
+
+    /* Cookie / Set-Cookie headers & NMEA $GPGGA / $GNGGA / $BDGGA / $GPRMC GPS lines */
+    const char *extra_sens[] = {
+        "Cookie: sid=secret123\n",
+        "Set-Cookie: auth=xyz; HttpOnly\n",
+        "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\n",
+        "$GNGGA,001043.00,3113.822,N,12128.422,E,1,10,0.8,12.3,M,,M,,*5A\n",
+        "$BDGGA,001043.00,3113.822,N,12128.422,E,1,10,0.8,12.3,M,,M,,*5A\n",
+        "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\n",
+    };
+    for (size_t i = 0; i < sizeof(extra_sens) / sizeof(extra_sens[0]); ++i) {
+        diag_sanitize_line(extra_sens[i], san, sizeof(san));
+        assert(strcmp(san, "[REDACTED SENSITIVE LINE]\n") == 0);
+    }
+
+    /* Issue #70 / CNB#2 / CNB#4: iAP2 hex dumps, out_payload, stream/session IDs, clusterd auto va app, odo */
+    diag_sanitize_line("    out_payload (0x4e0b, 29 bytes): 40 40 00 1d 4e 0b 00 08 00 00\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "40 40"));
+    diag_sanitize_line("[00:00:26] 0xaa03 (138 bytes): 40 40 00 8a aa 03 12 34 56 78\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "12 34 56 78"));
+    diag_sanitize_line("[00:00:26] 0xaa01 cert: 30 82 04 a0 30 82 03 88\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "30 82"));
+    diag_sanitize_line("[00:00:26] 0x4e09 devname: 40 40 00 1a 4e 09 5a 68 61 6e\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "5a 68"));
+    diag_sanitize_line("[00:00:26] 0x4e0e transport: 40 40 00 22 4e 0e 11 22 33 44\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "11 22"));
+    diag_sanitize_line("[00:00:26] 0x1d01 tag0003: 0123456789abcdef0123456789abcdef\n", san, sizeof(san));
+    assert(strstr(san, "[REDACTED]") && !strstr(san, "0123456789abcdef"));
+    /* Non-hex metadata lines for 0x4e09/0x1d01 must remain intact */
+    diag_sanitize_line("rx[5] msgid=0x4e09 len=32\n", san, sizeof(san));
+    assert(strcmp(san, "rx[5] msgid=0x4e09 len=32\n") == 0);
+    /* streamConnectionID / sessionCorrelationUUID / long session= & pairing= (preserve session=1 / pairings=1) */
+    diag_sanitize_line("    \"streamConnectionID\" : \"ABCDEF1234567890\",\n", san, sizeof(san));
+    assert(strstr(san, "\"streamConnectionID\" : \"[REDACTED]\",") && !strstr(san, "ABCDEF1234567890"));
+    diag_sanitize_line("{\"streamConnectionID\":\"99887766aabb\",\"sessionCorrelationUUID\":\"112233445566\",\"ok\":1}\n", san, sizeof(san));
+    assert(!strstr(san, "99887766aabb") && !strstr(san, "112233445566") && strstr(san, "\"ok\":1"));
+    diag_sanitize_line("Identify: session=1 pairings=1 ok\n", san, sizeof(san));
+    assert(strcmp(san, "Identify: session=1 pairings=1 ok\n") == 0);
+    diag_sanitize_line("AirPlay session=a1b2c3d4e5f6 pairing=998877665544 ok\n", san, sizeof(san));
+    assert(strcmp(san, "AirPlay session=[REDACTED] pairing=[REDACTED] ok\n") == 0);
+    /* clusterd.log auto va hides nav app name while keeping slot index & nav flag */
+    diag_sanitize_line("[1700000000] auto va 0 (app=高德地图 nav=1)\n", san, sizeof(san));
+    assert(strcmp(san, "[1700000000] auto va 0 (app=[REDACTED] nav=1)\n") == 0);
+    /* Odometer redaction in dash.state and vwcn.log */
+    diag_sanitize_line("n=10 spd=0.0 odo=41234.5 tpst=0\n", san, sizeof(san));
+    assert(strcmp(san, "n=10 spd=0.0 odo=[REDACTED] tpst=0\n") == 0);
+    diag_sanitize_line("12345 dash: odometer 41234.5\n", san, sizeof(san));
+    assert(strcmp(san, "12345 dash: odometer [REDACTED]\n") == 0);
+
+    /* Near-cap [REDACTED] expansion preserves trailing \n and never splits UTF-8 codepoints */
+    {
+        char tiny[40];
+        const char *utf8_line = "mac=112233445566 中文测试字符串汉字结尾\n";
+        diag_sanitize_line(utf8_line, tiny, sizeof(tiny));
+        size_t tl = strlen(tiny);
+        assert(tl > 0 && tl < sizeof(tiny) && tiny[tl - 1] == '\n');
+        assert(strstr(tiny, "112233445566") == NULL && strstr(tiny, "[REDACTED]") != NULL);
+        /* Verify entire output before \n is valid UTF-8 (no truncated trailing sequence) */
+        assert(diag_utf8_trim_incomplete(tiny, tl - 1) == tl - 1);
+    }
 }
 
 static void test_ota_octal_overflow(void) {
@@ -953,10 +1066,25 @@ static void test_ota_backup_manifest_count_limits(void) {
     if (system(cmd) != 0) {}
 }
 
+static void test_ota_oversized_tar_rejected(void) {
+    char root[] = "/tmp/touareg_ota_big_XXXXXX";
+    assert(mkdtemp(root) != NULL);
+    char tar_path[448], msg[256];
+    snprintf(tar_path, sizeof(tar_path), "%s/huge.tar", root);
+    int fd = open(tar_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(fd >= 0);
+    assert(ftruncate(fd, (off_t)(OTA_MAX_BYTES + 512u)) == 0);
+    close(fd);
+    assert(ota_verify_tar_with_keys(root, tar_path, OTA_TRUSTED_PUBKEYS, OTA_PUBKEY_SLOT_COUNT, msg, sizeof(msg)) == -4);
+    unlink(tar_path);
+    rmdir(root);
+}
+
 int main(void) {
     test_sha256_and_ed25519_vectors();
     test_diag_sanitize();
     test_ota_octal_overflow();
+    test_ota_oversized_tar_rejected();
     test_ota_signature_and_security();
     test_ota_dual_pubkey_and_zero_write();
     test_ota_batch_rollback_and_tx_safety();

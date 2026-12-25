@@ -145,10 +145,31 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   }
 
   // Moving (> 3 km/h) even with safe_mode: ALL controls strictly disabled.
-  sctx.updateHeaderStatus({...base,speed:5,safe_mode:{manual:1,hmi:1,cleared_await_reboot:0}});
-  for(const id of ['btnClearSafe','btnAdvClearSafe','tg_safe_mode','btnTempDevOn','btnTempDevOff','tg_disable','btnAdvReboot','btnOtaRollback','btnOtaCheck']){
+  sctx.updateHeaderStatus({...base,speed:5,has_voice_climate:1,safe_mode:{manual:1,hmi:1,cleared_await_reboot:0}});
+  for(const id of ['btnClearSafe','btnAdvClearSafe','tg_safe_mode','btnTempDevOn','btnTempDevOff','tg_disable','btnAdvReboot','btnOtaRollback','btnOtaCheck','btnResetHomekit']){
     assert.equal($s(id).disabled,true,id);
   }
+
+  // HomeKit one-click reset visibility & parked / safe-mode gating.
+  sctx.updateHeaderStatus({...base,speed:0,has_voice_climate:0,has_homekit_state:0});
+  assert.equal($s('btnResetHomekit').hidden,true);
+  assert.equal($s('btnResetHomekit').disabled,true);
+
+  sctx.updateHeaderStatus({...base,speed:0,has_voice_climate:1,has_homekit_state:0});
+  assert.equal($s('btnResetHomekit').hidden,false);
+  assert.equal($s('btnResetHomekit').disabled,false);
+
+  sctx.updateHeaderStatus({...base,speed:0,has_voice_climate:0,has_homekit_state:1});
+  assert.equal($s('btnResetHomekit').hidden,false);
+  assert.equal($s('btnResetHomekit').disabled,false);
+
+  sctx.updateHeaderStatus({...base,speed:-1,has_voice_climate:1,safe_mode:{manual:0,hmi:0,cleared_await_reboot:0}});
+  assert.equal($s('btnResetHomekit').hidden,false);
+  assert.equal($s('btnResetHomekit').disabled,true);
+
+  sctx.updateHeaderStatus({...base,speed:-1,has_voice_climate:1,safe_mode:{manual:1,hmi:0,cleared_await_reboot:0}});
+  assert.equal($s('btnResetHomekit').hidden,false);
+  assert.equal($s('btnResetHomekit').disabled,false);
 }
 
 // Massage 5 modes x 3 intensities & keys_zoom / hide_offroad markup guard.
@@ -287,8 +308,150 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.equal($b('maintCard').classList.contains('hide'), true);
 }
 
+// Both editors must agree with dash_tire_card, including auto width and legacy status.
+{
+  const pc = require('node:fs').readFileSync('tools/configurator/web/index.html','utf8');
+  const wheels = ['tprr','tpfl','tprl','tpfr'];
+  for (const ui of [html, pc]) {
+    const ctx = {};
+    const start = ui.indexOf('const tireKeys =');
+    vm.runInNewContext(ui.slice(start, ui.indexOf('\n}', start) + 2), ctx);
+    for (const side of ['l','r']) {
+      const prefix = side === 'l' ? '' : 'r_';
+      const layout = (width, height) => ctx.tireLayout(wheels, {
+        [prefix+'x']: 50, [prefix+'right']: 50 + width, [prefix+'max_h']: height
+      }, side);
+      assert.equal(ctx.tireLayout(wheels, {}, side), 'card');
+      assert.equal(layout(260, 272), 'card');
+      assert.equal(layout(259, 308), 'list');
+      assert.equal(layout(295, 271), 'list');
+      assert.equal(layout(295, 0), 'list');
+      assert.equal(layout(0, 272), 'card');
+      assert.equal(layout(-50, 272), 'card');
+      for (const list of [['tires'], [...wheels,'rpm'], ['tpfl','tpfl','tpfr','tprr']]) {
+        assert.equal(ctx.tireLayout(list, {}, side), '');
+      }
+    }
+  }
+
+  const element = () => ({firstChild:{}, classList:{toggle(){}}, append(){}, appendChild(){}});
+  const nodes = {};
+  const phone = {S:{dash:{r_max_h:271}}, L:wheels, R:wheels, lOn:true, rOn:true, curSide:'l',
+    $:id=>nodes[id] ||= element(), document:{createElement:element}, ITEMS:[], IMAP:{}};
+  vm.runInNewContext(html.slice(html.indexOf('function renderSideTabs('), html.indexOf('async function downloadWithPin(')), phone);
+  phone.renderEditor();
+  assert.equal(nodes.sizeBadge.textContent, '四轮胎压图');
+  phone.curSide = 'r';
+  phone.renderEditor();
+  assert.equal(nodes.sizeBadge.textContent, '四轮胎压列表');
+  assert.match(nodes.sideEnableSub.textContent, /260 × 272/);
+
+  const ctx = {dash:{right:264}, activeTab:'dash', side:'l', simNav:false,
+    item:key=>({label:key,sample:'2.5'}), esc:String, plain:String, barKind:()=>''};
+  vm.runInNewContext(pc.slice(pc.indexOf('function sizeClass('), pc.indexOf('function renderCockpitMeta(')), ctx);
+  const pv = {style:{}, classList:{toggle(){}}, querySelectorAll(){return [];}};
+  ctx.pvBox(pv, true, wheels, 'l');
+  assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 4);
+  ctx.pvBox(pv, true, wheels, 'r');
+  assert.match(pv.innerHTML, /<svg/);
+  ctx.simNav = true;
+  ctx.pvBox(pv, true, wheels, 'r');
+  assert.match(pv.innerHTML, /class="pv-nav"/);
+
+  vm.runInNewContext(pc.slice(pc.indexOf('function applyDashPreset('), pc.indexOf('const NAMES =')), ctx);
+  for (const side of ['l','r']) {
+    ctx.side = side;
+    for (const [,preset] of pc.matchAll(/data-preset="([^"]*)"/g)) {
+      ctx.dash = {show:false, r_show:false};
+      ctx.applyDashPreset(preset);
+      assert.equal(ctx.dash.show, side === 'l' && !!preset);
+      assert.equal(ctx.dash.r_show, side === 'r' && !!preset);
+      assert.equal((side === 'l' ? ctx.dash.items : ctx.dash.r_items).join(','), preset);
+      ctx.applyDashPreset('');
+      assert.equal(ctx.dash.show, side === 'l' && !!preset);
+      assert.equal(ctx.dash.r_show, side === 'r' && !!preset);
+    }
+  }
+}
+
+// HomeKit reset button & audio_bap_off toggle markup guard.
+{
+  assert.ok(html.includes('id="btnResetHomekit"') && html.includes('confirmResetHomekit()'), 'btnResetHomekit present');
+  assert.ok(html.includes('id="tg_audio_bap_off"') && html.includes("doToggle('audio_bap_off'"), 'tg_audio_bap_off present');
+}
+
 // Wired CarLife cluster mirror 8080 settings UI guard.
 {
   assert.ok(html.includes('id="ctrlCarLife"') && html.includes('id="tg_carlife_mirror"') && html.includes('id="carlife_crop"'), 'CarLife mirror settings UI present');
   assert.ok(html.includes('VWClusterNav_v6.jar') && html.includes('300,154 · 1320×485'), 'CarLife mirror dependency & default size notice present');
 }
+
+// Stripped experimental flash switches must stay absent from public UI.
+{
+  for (const sym of ['tg_flash_ab', 'tg_flash_low', 'tg_dash_overlay_opt', "doToggle('flash_ab'", "doToggle('flash_low'", "doToggle('dash_overlay_opt'"]) {
+    assert.ok(!html.includes(sym), 'stripped control leaked into web_ui.html: ' + sym);
+  }
+  // Narrow-screen overflow guards: minmax(0,1fr) grids, <=390px .t-box/.t-ctl compaction, >=393px unchanged, row wraps.
+  for (const sel of ['.side-bar', '.b-kv', '.b-whl', '.b-flags']) {
+    assert.match(html, new RegExp(sel.replace('.', '\\.') + '\\{[^}]*repeat\\(2,minmax\\(0,1fr\\)\\)'), sel + ' uses minmax(0,1fr)');
+  }
+  assert.match(html, /\.t-ctl button\{flex:0 0 40px;/, '>=393px .t-ctl button remains 40px');
+  assert.match(html, /@media\(max-width:390px\)\{[\s\S]*#p-car \.card\{padding:10px\}[\s\S]*\.t-box\{padding:8px 5px\}[\s\S]*\.t-ctl\{gap:4px\}[\s\S]*\.t-ctl button\{flex:0 0 34px;/);
+  assert.match(html, /#p-set \.adv-sub \.row,#ctrlCarLife \.row,#p-dash \.row\{flex-wrap:wrap\}/);
+  assert.match(html, /btnThemeReset[\s\S]*setTimeout\(loadV23ThemeStatus,1500\)/, 'btnThemeReset waits past 1000ms debounce');
+}
+
+// Theme upload must report what the cluster renderer did, not just that the file arrived.
+(async()=>{
+  const from=html.indexOf('function themeSyntaxError('),to=html.indexOf("$('btnThemeLive').onclick");
+  const run=async(code,statuses,reply={ok:true,msg:'已写入'},endpoint='/api/theme/live')=>{
+    const el={v23ThemeFile:{files:[{size:code.length,text:async()=>code}]},v23ThemeMsg:{style:{}},tg_v23_mode:{}};
+    const calls=[];let i=0;
+    const ctx={busy:false,S:null,PIN:'',$:id=>el[id],toast(){},updateHeaderStatus(){},loadStatus(){},loadV23ThemeStatus(){},
+      setTimeout:f=>f(),fetch:async u=>{calls.push(u);
+        if(u==='/api/theme/status'){
+          const entry=statuses[Math.min(i++,statuses.length-1)];
+          if(entry===null)return {ok:false,status:503,json:async()=>({ok:false})};
+          return {ok:true,status:200,json:async()=>entry};
+        }
+        return {ok:true,status:200,json:async()=>reply};}};
+    vm.runInNewContext(html.slice(from,to),ctx);
+    await ctx.uploadV23Theme(endpoint,endpoint==='/api/theme/save'?'固化保存':'试跑');
+    assert.equal(ctx.busy,false);
+    const statusPolls=calls.filter(u=>u==='/api/theme/status').length;
+    return {text:el.v23ThemeMsg.textContent,color:el.v23ThemeMsg.style.color,uploaded:calls.includes(endpoint),statusPolls};
+  };
+  const old={load_id:'9-1',source:'saved_user',theme_name:'旧皮肤'},good='const THEME={name:"a"};function render(){}';
+  let r=await run('const THEME={name:;',[old]);
+  assert.ok(!r.uploaded&&/语法错误，没有上传/.test(r.text)&&r.color==='var(--err)');
+  r=await run(good,[old,old,{load_id:'9-2',source:'live_ram',theme_name:'新皮肤'}]);
+  assert.ok(r.text.includes('新皮肤')&&r.color==='var(--ok)');
+  r=await run(good,[old,{load_id:'9-2',source:'live_ram',fallback:true,error:'render 未定义'}]);
+  assert.ok(r.text.includes('render 未定义')&&r.color==='var(--err)');
+  r=await run(good,[old]);
+  assert.ok(/还没有加载/.test(r.text)&&r.color==='var(--warn)','stale status is not success');
+  r=await run(good,[{mode:'v22_classic'}]);
+  assert.ok(/还没有加载/.test(r.text)&&r.color==='var(--warn)');
+  r=await run(good,[old],{ok:true,v23_mode_off:true,msg:'尚未开启'});
+  assert.ok(r.text==='尚未开启'&&r.color==='var(--warn)');
+  // before===null (transient 503 before upload) + stale load_id MUST NOT false-succeed
+  r=await run(good,[null,{load_id:'9-1',source:'live_ram',theme_name:'旧皮肤'}]);
+  assert.ok(/还没有加载/.test(r.text)&&r.color==='var(--warn)','before===null must not accept stale status');
+  // before===null + observed load_id change during polling -> valid success
+  r=await run(good,[null,{load_id:'9-1',source:'live_ram',theme_name:'旧皮肤'},{load_id:'9-2',source:'live_ram',theme_name:'新热皮肤'}]);
+  assert.ok(r.text.includes('新热皮肤')&&r.color==='var(--ok)','before===null succeeds after observing load_id change');
+  // Exact source matching: /api/theme/live rejects saved_user, /api/theme/save rejects live_ram and accepts saved_user
+  r=await run(good,[old,{load_id:'9-2',source:'saved_user',theme_name:'旧固化'}],{ok:true,msg:'已写入'},'/api/theme/live');
+  assert.ok(/还没有加载/.test(r.text)&&r.color==='var(--warn)','/api/theme/live rejects saved_user');
+  r=await run(good,[old,{load_id:'9-2',source:'live_ram',theme_name:'旧试跑'}],{ok:true,msg:'已写入'},'/api/theme/save');
+  assert.ok(/还没有加载/.test(r.text)&&r.color==='var(--warn)','/api/theme/save rejects live_ram');
+  r=await run(good,[old,{load_id:'9-2',source:'saved_user',theme_name:'新固化'}],{ok:true,msg:'已写入'},'/api/theme/save');
+  assert.ok(r.text.includes('新固化')&&r.color==='var(--ok)','/api/theme/save accepts saved_user');
+  // auto_enabled_v23:true extends poll budget (24 polls) and preserves server j.msg on timeout
+  const slowStatuses=[{mode:'v22_classic'},...Array(14).fill({mode:'v22_classic'}),{load_id:'42-1',source:'saved_user',theme_name:'冷启新皮肤'}];
+  r=await run(good,slowStatuses,{ok:true,auto_enabled_v23:true,msg:'已自动开启 v23，点软重启即可生效'},'/api/theme/save');
+  assert.ok(r.text.includes('冷启新皮肤')&&r.color==='var(--ok)'&&r.statusPolls===16,'auto_enabled_v23 polls past 8 tries');
+  r=await run(good,[{mode:'v22_classic'}],{ok:true,auto_enabled_v23:true,msg:'皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效'},'/api/theme/save');
+  assert.ok(r.text==='皮肤已固化保存，并已自动开启 v23 皮肤引擎，点软重启即可生效'&&r.color==='var(--warn)'&&r.statusPolls===25,'auto_enabled_v23 timeout preserves server msg');
+  assert.ok(!html.includes('重设网页口令'));
+})().catch(e=>{console.error(e);process.exitCode=1;});

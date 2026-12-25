@@ -1,5 +1,5 @@
 #!/bin/ksh
-# VW_WiFi_Dev v25.4.2 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/隔离 SSH 版）
+# VW_WiFi_Dev 开机自启守护脚本（ModKit Persist - CarPlay 零干扰 + 零杀进程 wpa_ctrl 按需临时热点/隔离 SSH 版）
 # 核心改进：
 #   1) 日常开机默认【不启动 bcm2 扫网、不改写 pf、不拉 sshd】，彻底杜绝博通芯片切信道和重置 hostapd，
 #      根治 10 秒重启后无线 CarPlay 需要反复重连 3 次的问题；
@@ -38,7 +38,7 @@ if [ -f /tmp/wifi_dev_guard.pid ]; then
     fi
 fi
 
-echo "=== VW_WiFi_Dev Persist boot (v25.4.2 CarPlay-clean zero-kill) ===" > "$LOG"
+echo "=== VW_WiFi_Dev Persist boot (CarPlay-clean zero-kill) ===" > "$LOG"
 
 # 熔断保护（零闪存写入）：若安装后出现了新的 io-pkt-v6-hc 崩溃 core，自动停止自启
 if [ -f "$D/iopkt_base_cores" ]; then
@@ -72,20 +72,44 @@ ensure_sshd() {
         [ -n "$sp" ] && kill "$sp" 2>/dev/null
         rm -f "$SSHD_PID" "$SSHD_IP_FILE"
     fi
-    # 优先使用隔离公钥文件 $D/authorized_keys（严防继承二手车遗留陌生公钥）；仅兼容旧版 OTA 未迁移时回退
-    ak_opt=""
-    if [ -s "$D/authorized_keys" ]; then
-        ak_opt="-o AuthorizedKeysFile=$D/authorized_keys"
+    SSHD_BIN=""
+    if [ -x /usr/sbin/sshd ]; then
+        SSHD_BIN=/usr/sbin/sshd
+    elif [ -x /mnt/app/armle/usr/sbin/sshd ]; then
+        SSHD_BIN=/mnt/app/armle/usr/sbin/sshd
     fi
+    if [ -z "$SSHD_BIN" ]; then
+        echo "ERROR: sshd binary not found (/usr/sbin/sshd or /mnt/app/armle/usr/sbin/sshd)" >> "$LOG"
+        return 1
+    fi
+    # 优先使用隔离公钥文件 $D/authorized_keys（严防继承二手车遗留陌生公钥）；仅兼容旧版 OTA 未迁移时回退。
+    # /mnt/app 运行期只读且祖先目录常为 0775/0777，校验 $D/authorized_keys 为非软链常规文件后关闭 StrictModes，
+    # 避免 OpenSSH 7.4 因祖先目录写位静默拒认公钥（#49 / D#61）。
+    ak_opt=""
+    sm_opt=""
+    ak_mode="fallback"
+    if [ -f "$D/authorized_keys" ] && [ ! -L "$D/authorized_keys" ] && [ -s "$D/authorized_keys" ]; then
+        ak_opt="-o AuthorizedKeysFile=$D/authorized_keys"
+        sm_opt="-o StrictModes=no"
+        ak_mode="isolated"
+    fi
+    ls -ld "$D" "$D/authorized_keys" >> "$LOG" 2>&1 || true
     # 仅监听 bcm2 本机 IP + 独立 PidFile，绝不触碰有线网卡(172.16.250.248)原厂 sshd
-    if [ -f "$ED_KEY" ]; then
-        /usr/sbin/sshd -p 2012 -h "$ED_KEY" -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
-        echo "$bind_ip" > "$SSHD_IP_FILE"
-        echo "sshd started on $bind_ip:2012 (ed25519 isolated key-only)" >> "$LOG"
+    key_mode="default"
+    if [ -s "$ED_KEY" ]; then
+        key_mode="ed25519"
+        "$SSHD_BIN" -p 2012 -h "$ED_KEY" -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt $sm_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
     else
-        /usr/sbin/sshd -p 2012 -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
+        "$SSHD_BIN" -p 2012 -o "ListenAddress=$bind_ip" -o "PidFile=$SSHD_PID" $ak_opt $sm_opt -o PasswordAuthentication=no -o ChallengeResponseAuthentication=no -o PermitRootLogin=without-password </dev/null >> "$LOG" 2>&1
+    fi
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
         echo "$bind_ip" > "$SSHD_IP_FILE"
-        echo "sshd started on $bind_ip:2012" >> "$LOG"
+        echo "sshd started on $bind_ip:2012 (bin=$SSHD_BIN key=$key_mode ak=$ak_mode)" >> "$LOG"
+    else
+        rm -f "$SSHD_PID" "$SSHD_IP_FILE"
+        echo "ERROR: sshd failed to start on $bind_ip:2012 (rc=$rc bin=$SSHD_BIN key=$key_mode ak=$ak_mode)" >> "$LOG"
+        return 1
     fi
 }
 
@@ -436,4 +460,4 @@ stop_temp_dev() {
     done
 ) </dev/null >/dev/null 2>&1 &
 
-echo "VW_WiFi_Dev v25.4.2 guard spawned (default CarPlay-clean zero-kill)"
+echo "VW_WiFi_Dev guard spawned (default CarPlay-clean zero-kill)"

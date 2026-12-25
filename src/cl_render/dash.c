@@ -391,6 +391,19 @@ static int dash_item_has_bar(int it) {
     }
 }
 
+/* Use the existing four keys so saved presets also work with older renderers.
+ * Mixed lists, duplicates and the single "tires" axle summary stay as rows. */
+static int dash_tire_card(void) {
+    if (g_nrows != 4 || g_dash_conf.max_h < 272) return 0;
+    if (g_dash_conf.right > g_dash_conf.x && g_dash_conf.right - g_dash_conf.x < 260) return 0;
+    unsigned wheels = 0;
+    for (int r = 0; r < 4; r++) {
+        if (g_rows[r] < IT_TPFL || g_rows[r] > IT_TPRR) return 0;
+        wheels |= 1u << (g_rows[r] - IT_TPFL);
+    }
+    return wheels == 15;
+}
+
 static void dash_layout(void) {
     /* Row heights tuned for max_h=308 (y=200..508, permanent clearance for OEM lane-guidance top bar y<=190):
      *   1-4 rows : stretched up to 73px/row (4 rows = 304px)
@@ -399,13 +412,20 @@ static void dash_layout(void) {
      *   7 rows   : 42px/row -> 308px (35px M bold digits)
      *   8-10 rows: 30px/row -> up to 308px (29px S bold digits) */
     static const int ROW_H[4] = { 59, 49, 42, 30 }, PAD_Y[4] = { 6, 7, 7, 4 }, BASE[4] = { 16, 14, 12, 10 };
+    int target = g_dash_conf.right > g_dash_conf.x ? g_dash_conf.right - g_dash_conf.x : 0;
+    if (dash_tire_card()) {
+        g_dash_w = !target ? 295 : target > DASH_MAX_W ? DASH_MAX_W : target;
+        g_dash_h = g_dash_conf.max_h < 308 ? g_dash_conf.max_h : 308;
+        dash_fonts(g_dash_w >= 288 ? 0 : g_dash_w >= 272 ? 1 : 2);
+        L_base_off = BASE[L_fidx];
+        return;
+    }
     int sz = g_dash_conf.compact, autosz = sz < 0 || sz > 2;
     if (!autosz) sz = sz == 0 ? 0 : sz + 1;
     else {
         for (sz = 0; sz < 3; sz++) if (PAD_Y[sz] * 2 + g_nrows * ROW_H[sz] <= g_dash_conf.max_h) break;
     }
     int szh = sz;
-    int target = g_dash_conf.right > g_dash_conf.x ? g_dash_conf.right - g_dash_conf.x : 0;
     int rneed = 0, pad = DASH_PAD_X, gap = DASH_GAP, ugap = 5;
     for (;;) {
         dash_fonts(sz);
@@ -1082,11 +1102,119 @@ static void dash_resolve_rows(const dash_vals_t *v, int out_rows[DASH_MAX_ROWS])
     }
 }
 
+/* Flat silhouette, front up. Each scan line is mirrored about the centre. */
+typedef struct { int y, inner, outer; } dash_car_edge;
+static void dash_car_panel(int cx, int top, const dash_car_edge *p, int n, unsigned rgb) {
+    int r = rgb >> 16, g = (rgb >> 8) & 255, b = rgb & 255;
+    for (int i = 1; i < n; i++) {
+        dash_car_edge a = p[i - 1], z = p[i];
+        for (int y = a.y; y < z.y; y++) {
+            float f = (y + 0.5f - a.y) / (z.y - a.y);
+            float lo = a.inner + f * (z.inner - a.inner);
+            float hi = a.outer + f * (z.outer - a.outer);
+            for (int x = (int)lo; x < hi; x++) {
+                float left = x < lo ? lo : x, right = x + 1 > hi ? hi : x + 1;
+                int cov = (int)((right - left) * 255 + 0.5f);
+                dash_blend_rgb(cx + x, top + y, r, g, b, cov);
+                dash_blend_rgb(cx - 1 - x, top + y, r, g, b, cov);
+            }
+        }
+    }
+}
+
+static void dash_draw_suv(int cx, int top) {
+    static const dash_car_edge body[] = {
+        {0,0,10},{1,0,20},{3,0,27},{6,0,32},{10,0,36},{16,0,39},{28,0,40},
+        {56,0,40},{83,0,39},{134,0,39},{155,0,40},{179,0,40},{191,0,39},
+        {197,0,36},{201,0,32},{204,0,24},{206,0,10}
+    };
+    static const dash_car_edge inset[] = {
+        {3,0,10},{4,0,19},{6,0,26},{9,0,31},{14,0,35},{26,0,37},
+        {56,0,37},{83,0,36},{134,0,36},{155,0,37},{179,0,37},{190,0,36},
+        {196,0,33},{200,0,27},{202,0,19},{203,0,10}
+    };
+    static const dash_car_edge front[] = {
+        {45,0,4},{47,0,19},{50,0,29},{54,0,32},{78,0,25},{80,18,24},{81,23,23}
+    };
+    static const dash_car_edge rear[] = {
+        {157,23,24},{159,0,25},{176,0,30},{179,0,28},{182,0,12},{183,0,0}
+    };
+    static const dash_car_edge side[] = {{67,33,33},{86,27,33},{113,27,33}};
+    static const dash_car_edge quarter[] = {{118,27,33},{150,27,33},{168,33,33}};
+    static const dash_car_edge mirror[] = {{71,37,37},{74,37,46},{78,37,49},{80,37,49},{82,48,49}};
+    static const dash_car_edge headlamp[] = {{10,14,14},{13,16,28},{15,18,31},{22,33,33}};
+#define PANEL(shape, color) dash_car_panel(cx, top, shape, sizeof(shape) / sizeof(shape[0]), color)
+    PANEL(body, 0x566372);
+    PANEL(inset, 0x151d26);
+    PANEL(front, 0x3e4b59);
+    PANEL(rear, 0x3e4b59);
+    PANEL(side, 0x3e4b59);
+    PANEL(quarter, 0x3e4b59);
+    PANEL(mirror, 0x566372);
+    PANEL(headlamp, 0x566372);
+#undef PANEL
+}
+
+/* Enlarge the existing digit masks vertically by 6/5 (46 px -> ~55 px).
+ * Keep the advance widths so even the narrowest card has space on both sides. */
+static void dash_tire_value(const char *s, int cx, int cy, unsigned rgb) {
+    int left = cx - dash_str_w(s) / 2;
+    int baseline = cy + (L_base_off * 6 + 2) / 5;
+    for (; *s; s++) {
+        char key[] = {*s, 0};  /* only digits, decimal point and '-' */
+        const dash_glyph *gl = dash_find(L_val, L_nval, key);
+        if (!gl) continue;
+        int top = baseline - (gl->base * 6 + 2) / 5;
+        for (int y = 0; y * 5 < (gl->h - 1) * 6; y++) {
+            int src = y * 5 / 6, frac = y * 5 % 6;
+            const unsigned char *row = gl->bm + src * gl->w;
+            for (int x = 0; x < gl->w; x++) {
+                int cov = (row[x] * (6 - frac) + row[gl->w + x] * frac + 3) / 6;
+                if (cov) dash_blend_rgb(left + x, top + y, rgb >> 16, (rgb >> 8) & 255, rgb & 255, cov);
+            }
+        }
+        left += gl->adv;
+    }
+}
+
+static void dash_draw_tire_card(const dash_vals_t *v) {
+    const int cx = g_dash_w / 2, cy = g_dash_h / 2;
+    dash_draw_suv(cx, cy - 103);
+    /* RDK warning bits and vehicle coordinates are FL, FR, RL, RR, even in
+     * the right box. A missing reading must never suppress a warning. */
+    const float pressure[] = {v->tpfl, v->tpfr, v->tprl, v->tprr};
+    for (int i = 0; i < 4; i++) {
+        float p = pressure[i];
+        int valid = p >= 0.5f && p <= 5.5f;  /* ExtraDSI.toBar */
+        int warn = (v->tpst >= 0 && (v->tpst & (1 << i))) || (valid && p < 1.95f);
+        int side = (i & 1) ? 1 : -1, y = cy + (i < 2 ? -61 : 61);
+        int wheel = cx + side * 55;
+        unsigned rgb = warn ? 0xff443f : valid ? 0x32db8a : 0x697888;
+        for (int dy = -20; dy <= 20; dy++) {
+            int edge = 20 - abs(dy);
+            int half = edge == 0 ? 5 : edge == 1 ? 7 : 8;
+            dash_fill_rect(wheel - half, y + dy, half * 2, 1, rgb >> 16, (rgb >> 8) & 255, rgb & 255, 255);
+        }
+        if (warn) {
+            dash_fill_rect(wheel - 2, y - 12, 4, 16, 255, 255, 255, 255);
+            dash_fill_rect(wheel - 2, y + 8, 4, 5, 255, 255, 255, 255);
+        }
+        char value[8] = "--";
+        if (valid) snprintf(value, sizeof value, "%.1f", p);
+        int x = cx + side * ((cx + 63) / 2);
+        dash_tire_value(value, x, y, warn ? 0xff534d : valid ? 0xf8fafc : 0x93a2b4);
+    }
+}
+
 static void dash_render(const dash_vals_t *v) {
     const int C_LAB = 224, C_VAL = 255, C_UNIT = 190;
     int eff_rows[DASH_MAX_ROWS];
-    dash_resolve_rows(v, eff_rows);
     dash_fill_bg();
+    if (dash_tire_card()) {
+        dash_draw_tire_card(v);
+        return;
+    }
+    dash_resolve_rows(v, eff_rows);
     for (int r = 0; r < g_nrows; r++) {
         int it = eff_rows[r];
         char val[32]; const char *unit;
