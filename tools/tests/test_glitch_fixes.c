@@ -2016,29 +2016,29 @@ static void test_v2544_theme_status_and_clean_cl_render(void) {
 static void check_tire_card_spacing(void) {
     const int w = g_dash_w, h = g_dash_h, cx = w / 2, cy = h / 2;
     const uint32_t bg = g_dash_px[cy * w + 2];
-    /* Centred 80 x 188 body with equal blank space above and below. */
-    assert(g_dash_px[(cy - 94)*w + cx] != bg && g_dash_px[(cy + 93)*w + cx] != bg);
-    for (int y = 1; y < cy - 94; y++)
+    /* Centred 86 x 202 body (>= 65% of 308 px height) with equal blank space above and below. */
+    assert(g_dash_px[(cy - 101)*w + cx] != bg && g_dash_px[(cy + 100)*w + cx] != bg);
+    for (int y = 1; y < cy - 101; y++)
         for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++) {
             assert(g_dash_px[y*w+x] == bg);
             assert(g_dash_px[(h-1-y)*w+x] == bg);
         }
     for (int i = 0; i < 4; i++) {
-        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -56 : 56);
-        const int wheel = cx + side * 55;
-        assert(g_dash_px[row*w + cx - 40] != bg && g_dash_px[row*w + cx + 39] != bg);
-        assert(g_dash_px[row*w + cx - 41] == bg && g_dash_px[row*w + cx + 40] == bg);
+        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -60 : 60);
+        const int wheel = cx + side * 57;
+        assert(g_dash_px[row*w + cx - 43] != bg && g_dash_px[row*w + cx + 42] != bg);
+        assert(g_dash_px[row*w + cx - 44] == bg && g_dash_px[row*w + cx + 43] == bg);
         int first = h, last = -1;
         for (int y = row - 23; y <= row + 23; y++) {
             assert(g_dash_px[y*w + wheel] == (abs(y - row) <= 20 ? 0xff32db8au : bg));
             for (int dx = 0; dx < cx; dx++) {
                 int x = cx + side * dx;
                 uint32_t px = g_dash_px[y*w+x];
-                if ((dx >= 42 && dx <= 45) || (dx >= 65 && dx <= 67))
+                if ((dx >= 45 && dx <= 48) || (dx >= 67 && dx <= 69))
                     assert(px == bg);
                 if (x < 4 || x >= w-4) assert(px == g_dash_px[cy*w+x]);
                 /* Include antialiased edges, particularly on the curved 0 and 3. */
-                if (dx > 67 && ((px >> 8) & 255) >= 172) {
+                if (dx > 69 && ((px >> 8) & 255) >= 172) {
                     if (y < first) first = y;
                     last = y;
                 }
@@ -2075,7 +2075,7 @@ static void test_tire_card(void) {
     for (int i = 0; i < 4; i++) {
         dash_vals_t u = v;
         float *p[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
-        int wheel_x = w / 2 + ((i & 1) ? 55 : -55), wheel_y = h / 2 + (i < 2 ? -56 : 56);
+        int wheel_x = w / 2 + ((i & 1) ? 57 : -57), wheel_y = h / 2 + (i < 2 ? -60 : 60);
         int pixel = wheel_y * w + wheel_x + 4;
         assert(g_dash_pxbuf[0][pixel] == 0xff32db8au);
         *p[i] = 1.7f;
@@ -2087,7 +2087,7 @@ static void test_tire_card(void) {
             for (int x = 0; x < w; x++) {
                 if (g_dash_px[y*w+x] == g_dash_pxbuf[0][y*w+x]) continue;
                 assert((x > w/2) == (i & 1) && (y > h/2) == (i >= 2));
-                if (abs(x - w/2) > 63 && g_dash_px[y*w+x] == 0xffff534du) digits++;
+                if (abs(x - w/2) > 65 && g_dash_px[y*w+x] == 0xffff534du) digits++;
             }
         }
         assert(digits > 0);
@@ -2192,27 +2192,34 @@ static void test_inline_tire_map(void) {
         assert(right[wheel] == 0xffffffffu && right[wheel+3] == 0xffff443fu);
         dash_render(&v);
     }
-    /* The graphic is one choice, even at the ten-item limit. */
+    /* AGENTS.md:23 — tiremap allows at most one auxiliary readout, preserving relative order. */
     dash_use(0);
-    dash_parse_items("tiremap,tiremap,oil");
-    assert(g_nrows == 2);
-    for (int n = 2; n <= DASH_MAX_ROWS; n++) {
-        for (int pos = 0; pos < n; pos++) {
-            g_nrows = n;
-            for (int r = 0; r < n; r++) g_rows[r] = r == pos ? IT_TIREMAP : IT_OIL;
-            dash_layout();
-            dash_render(&v);
-            assert(g_dash_h == (n+1)*L_row_h + 2*L_pad_y && g_dash_h <= 308);
-            int top = L_pad_y + pos*L_row_h, corners = 0;
-            for (int y = 0; y < g_dash_h; y++) {
-                for (int x = 0; x < w; x++) {
-                    if (g_dash_px[y*w+x] != 0xff32db8au) continue;
-                    assert(y >= top && y < top + 2*L_row_h);
-                    corners |= 1 << (2*(y >= top + L_row_h) + (x >= w/2));
-                }
+    dash_parse_items("tiremap,tiremap,oil,rpm");
+    assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+    dash_parse_items("oil,rpm,tiremap,speed");
+    assert(g_nrows == 2 && g_rows[0] == IT_OIL && g_rows[1] == IT_TIREMAP);
+    dash_parse_items("rpm,tiremap,oil");
+    assert(g_nrows == 2 && g_rows[0] == IT_RPM && g_rows[1] == IT_TIREMAP);
+    /* Direct layout calls also enforce the 2-item limit and keep all 4 corners inside the graphic band. */
+    for (int pos = 0; pos < 2; pos++) {
+        g_nrows = 4;
+        g_rows[0] = pos == 0 ? IT_TIREMAP : IT_OIL;
+        g_rows[1] = pos == 1 ? IT_TIREMAP : IT_RPM;
+        g_rows[2] = IT_SPEED;
+        g_rows[3] = IT_POWER;
+        dash_layout();
+        assert(g_nrows == 2 && g_rows[pos] == IT_TIREMAP);
+        dash_render(&v);
+        assert(g_dash_h == 3*L_row_h + 2*L_pad_y && g_dash_h == 231 && L_row_h == 73);
+        int top = L_pad_y + pos*L_row_h, corners = 0;
+        for (int y = 0; y < g_dash_h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (g_dash_px[y*w+x] != 0xff32db8au) continue;
+                assert(y >= top && y < top + 2*L_row_h);
+                corners |= 1 << (2*(y >= top + L_row_h) + (x >= w/2));
             }
-            assert(corners == 15);
         }
+        assert(corners == 15);
     }
     /* Remove the other items. A small box keeps the two-row graphic. */
     dash_parse_items("tiremap");

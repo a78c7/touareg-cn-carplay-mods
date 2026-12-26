@@ -508,7 +508,7 @@ body.dark{color-scheme:dark}
             <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
             <button type="button" class="btn sm dan" data-p="">清空</button>
           </div>
-          <div class="sub" style="margin:6px 0 4px">52 项实车数据。下方的胎压图可与油温同框。无空悬自动替补航向/海拔，不上报功率/扭矩自动替补真车速/油门/车内温。</div>
+          <div class="sub" style="margin:6px 0 4px">52 项实车数据。下方的四轮胎压图可单选大图，或搭配 1 项大字辅助同框。无空悬自动替补航向/海拔，不上报功率/扭矩自动替补真车速/油门/车内温。</div>
           <div id="poolWrap"></div>
         </div>
 
@@ -1259,8 +1259,8 @@ function renderEditor(){
   $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
   const layout=tireLayout(arr,(S&&S.dash)||{},curSide);
   const hasMap=arr.includes('tiremap');
-  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':`${arr.length}/10 项 · ${sizeTag(arr.length+(hasMap?1:0))}`;
-  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'加选其他项目后，胎压图自动缩为两行。':'胎压图占两行，可用上下箭头调整位置。同侧导航卡优先显示。';
+  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':hasMap&&arr.length===1?'1/2 项 · 四轮胎压小图（两行）':hasMap?`${arr.length}/2 项 · ${sizeTag(arr.length+1)}`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'可再加选 1 项辅助指标（如机油温度）同框，胎压图自动缩为两行。':'胎压图占两行，最多搭配 1 项辅助指标，可用上下箭头调整位置。同侧导航卡优先显示。';
   else if(layout==='card') $('sideEnableSub').textContent='已选四个单轮胎压。要和其他项目同框显示图形，请改选「四轮胎压图」。';
   if(layout==='list') $('sideEnableSub').textContent='信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。';
   const sel=$('selList');sel.innerHTML='';
@@ -1294,6 +1294,8 @@ function renderEditor(){
       c.onclick=()=>{
         const j=arr.indexOf(k);
         if(j>=0)arr.splice(j,1);
+        else if(k==='tiremap'&&arr.length>=2)return toast('四轮胎压图最多搭配 1 项辅助指标，请先精简到 1 项以内');
+        else if(hasMap&&arr.length>=2)return toast('含四轮胎压图时最多选 2 项（胎压图 + 1 项辅助）');
         else if(arr.length>=10)return toast('单侧最多选 10 项');
         else{arr.push(k);if(curSide==='r'&&arr.length===1)rOn=true;}
         renderEditor();

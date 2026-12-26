@@ -952,6 +952,24 @@ static void test_http_security_and_routing(void) {
             assert(strstr(resp, "\"r_items\":\"oil,tiremap\"") != NULL);
             assert(strstr(resp, "\"car_up\":135,\"acc_up\":15") != NULL);
 
+            /* AGENTS.md:23: 含 tiremap 时单侧超过 2 项或重复 tiremap 返回 HTTP 400 */
+            const char *b_bad_map1 = "items=tiremap%2Coil%2Crpm&show=1&r_items=&r_show=0";
+            int n_bm1 = snprintf(req_d1, sizeof(req_d1),
+                "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+                "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+                strlen(b_bad_map1), b_bad_map1);
+            assert(n_bm1 > 0 && (size_t)n_bm1 < sizeof(req_d1));
+            run_http_req(req_d1, (size_t)n_bm1, ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "HTTP/1.1 400") != NULL);
+            const char *b_bad_map2 = "items=oil&show=1&r_items=tiremap%2Ctiremap&r_show=1";
+            int n_bm2 = snprintf(req_d1, sizeof(req_d1),
+                "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
+                "X-Requested-With: touareg-webui\r\nContent-Length: %zu\r\n\r\n%s",
+                strlen(b_bad_map2), b_bad_map2);
+            assert(n_bm2 > 0 && (size_t)n_bm2 < sizeof(req_d1));
+            run_http_req(req_d1, (size_t)n_bm2, ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "HTTP/1.1 400") != NULL);
+
             /* Issue #44: 非法大数 car_up=180&acc_up=95 -> 钳位为 150, 0 */
             const char *b_clamp2 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=180&acc_up=95";
             char req_d2[512];

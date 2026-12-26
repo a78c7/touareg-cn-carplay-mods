@@ -271,7 +271,7 @@ func TestDashTireMap(t *testing.T) {
 	req.Features["cluster"], req.Features["hud"] = "install", "install"
 	req.Dash.Items = []string{"tiremap", "oil"}
 	req.Dash.RShow = true
-	req.Dash.RItems = []string{"oil", "tiremap", "rpm", "gearbox", "speed", "power", "torque", "alt", "fuel", "tires"}
+	req.Dash.RItems = []string{"oil", "tiremap"}
 	if err := validate(req); err != nil {
 		t.Fatal(err)
 	}
@@ -279,10 +279,23 @@ func TestDashTireMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := p.readDash()
-	if !ok || strings.Join(got.Items, ",") != "tiremap,oil" || strings.Join(got.RItems, ",") != strings.Join(req.Dash.RItems, ",") {
+	if !ok || strings.Join(got.Items, ",") != "tiremap,oil" || strings.Join(got.RItems, ",") != "oil,tiremap" {
 		t.Fatalf("tire diagram order changed: left=%v right=%v", got.Items, got.RItems)
 	}
-	req.Dash.Items = []string{"tiremap", "oil", "tiremap"}
+	req.Dash.Items = []string{"tiremap", "oil", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("tire diagram with >1 auxiliary readout accepted on left")
+	}
+	req.Dash.Items = []string{"tiremap", "oil"}
+	req.Dash.RItems = []string{"oil", "tiremap", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("tire diagram with >1 auxiliary readout accepted on right")
+	}
+	req.Dash.RItems = []string{"oil", "rpm", "gearbox", "speed", "power", "torque", "alt", "fuel", "tires", "cons"}
+	if err := validate(req); err != nil {
+		t.Fatalf("10 ordinary items rejected: %v", err)
+	}
+	req.Dash.Items = []string{"tiremap", "tiremap"}
 	if validate(req) == nil {
 		t.Fatal("duplicate tire diagram accepted")
 	}

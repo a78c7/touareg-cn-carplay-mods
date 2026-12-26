@@ -89,7 +89,7 @@ var catalogue = []item{
 	{"totaltime", "累计时长", "h", "37:51", "累计", ""},
 	{"tripkm", "Trip", "km", "546.3", "行驶", "仪表 Trip 里程（用总里程推算，需在 dash.conf 设 trip_base＝Trip 清零时的总里程）"},
 	{"tires", "四轮胎压", "bar", "2.3·2.2", "胎压与越野", "单行浓缩显示前桥均值·后桥均值胎压"},
-	{"tiremap", "四轮胎压图", "", "", "胎压与越野", "按轮位显示胎压（bar），单选显示大图，与其他项目同框时占两行"},
+	{"tiremap", "四轮胎压图", "", "", "胎压与越野", "按轮位显示胎压（bar），单选显示大图，最多可搭配 1 项辅助指标同框（占两行）"},
 	{"tpfl", "左前胎压", "bar", "2.3", "胎压与越野", "原车 RDK 直接胎压监测传感器数据"},
 	{"tpfr", "右前胎压", "bar", "2.3", "胎压与越野", ""},
 	{"tprl", "左后胎压", "bar", "2.2", "胎压与越野", ""},
@@ -108,7 +108,10 @@ var catalogue = []item{
 	{"heading", "航向", "°", "284", "胎压与越野", "原车 GNSS 实时真航向角（0–359°），无空悬车型倾角自动优雅替补"},
 }
 
-const maxRows = 10
+const (
+	maxRows        = 10
+	maxTireMapRows = 2 // AGENTS.md:23 — 1 visual protagonist + at most 1 auxiliary readout
+)
 
 type dashConf struct {
 	Show    bool     `json:"show"`
@@ -855,6 +858,9 @@ func validate(r applyReq) error {
 				return fmt.Errorf("信息框项目有误：%s", k)
 			}
 			seen[k] = true
+		}
+		if seen["tiremap"] && len(list) > maxTireMapRows {
+			return fmt.Errorf("含「四轮胎压图」时最多选 %d 项（胎压图 + 1 项辅助）", maxTireMapRows)
 		}
 	}
 	return nil
