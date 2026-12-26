@@ -313,6 +313,7 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   const pc = require('node:fs').readFileSync('tools/configurator/web/index.html','utf8');
   const wheels = ['tprr','tpfl','tprl','tpfr'];
   for (const ui of [html, pc]) {
+    assert.doesNotMatch(ui, /data-p(?:reset)?="(?:tpfl,tpfr,tprl,tprr|tiremap)"/);
     const ctx = {};
     const start = ui.indexOf('const tireKeys =');
     vm.runInNewContext(ui.slice(start, ui.indexOf('\n}', start) + 2), ctx);
@@ -322,6 +323,9 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
         [prefix+'x']: 50, [prefix+'right']: 50 + width, [prefix+'max_h']: height
       }, side);
       assert.equal(ctx.tireLayout(wheels, {}, side), 'card');
+      assert.equal(ctx.tireLayout(['tiremap'], {}, side), 'card');
+      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'max_h']:271}, side), '');
+      assert.equal(ctx.tireLayout(['tiremap','oil'], {}, side), '');
       assert.equal(layout(260, 272), 'card');
       assert.equal(layout(259, 308), 'list');
       assert.equal(layout(295, 271), 'list');
@@ -334,10 +338,16 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     }
   }
 
-  const element = () => ({firstChild:{}, classList:{toggle(){}}, append(){}, appendChild(){}});
+  const element = () => ({
+    firstChild:{}, classList:{toggle(){}}, children:[],
+    set innerHTML(s){this.children=[];},
+    append(...items){this.children.push(...items);}, appendChild(child){this.children.push(child);}
+  });
   const nodes = {};
   const phone = {S:{dash:{r_max_h:271}}, L:wheels, R:wheels, lOn:true, rOn:true, curSide:'l',
-    $:id=>nodes[id] ||= element(), document:{createElement:element}, ITEMS:[], IMAP:{}};
+    $:id=>nodes[id] ||= element(), document:{createElement:element}};
+  vm.runInNewContext(html.slice(html.indexOf('const ITEMS=['), html.indexOf('const DM_NAME=')) +
+    html.slice(html.indexOf('function sizeTag('), html.indexOf('function resetPin(')), phone);
   vm.runInNewContext(html.slice(html.indexOf('function renderSideTabs('), html.indexOf('async function downloadWithPin(')), phone);
   phone.renderEditor();
   assert.equal(nodes.sizeBadge.textContent, '四轮胎压图');
@@ -345,6 +355,41 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   phone.renderEditor();
   assert.equal(nodes.sizeBadge.textContent, '四轮胎压列表');
   assert.match(nodes.sideEnableSub.textContent, /260 × 272/);
+
+  // Select, reorder and deselect the diagram without expanding it into four tires.
+  const chip = name => nodes.poolWrap.children.flatMap(group=>group.children).find(c=>c.textContent===name);
+  for (const side of ['l','r']) {
+    phone.curSide = side;
+    const list = phone[side.toUpperCase()] = ['oil'];
+    phone.renderEditor();
+    const heading = nodes.poolWrap.children.findIndex(c=>c.textContent==='胎压与越野');
+    const pool = nodes.poolWrap.children[heading+1].children;
+    assert.match(pool[0].textContent, /前桥均值/);
+    assert.equal(pool[1].textContent,'四轮胎压图');
+    pool[1].onclick();
+    assert.deepEqual(list,['oil','tiremap']);
+    assert.match(nodes.sizeBadge.textContent, /^2\/10 项/);
+    assert.match(chip('四轮胎压图').className, /used/);
+    assert.doesNotMatch(chip('左前胎压').className, /used/);
+    nodes.selList.children[1].children.find(c=>c.textContent==='↑').onclick();
+    assert.deepEqual(list,['tiremap','oil']);
+    chip('四轮胎压图').onclick();
+    assert.deepEqual(list,['oil']);
+    // Start with the single item, add RPM and oil, then return to the large diagram.
+    chip('机油温度').onclick();
+    chip('四轮胎压图').onclick();
+    assert.deepEqual(list,['tiremap']);
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
+    chip('转速').onclick();
+    chip('机油温度').onclick();
+    assert.deepEqual(list,['tiremap','rpm','oil']);
+    assert.equal(nodes.selList.children[0].children[1].textContent,'占用两行');
+    assert.match(nodes.sizeBadge.textContent,/^3\/10 项/);
+    chip('转速').onclick();
+    chip('机油温度').onclick();
+    assert.deepEqual(list,['tiremap']);
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
+  }
 
   const ctx = {dash:{right:264}, activeTab:'dash', side:'l', simNav:false,
     item:key=>({label:key,sample:'2.5'}), esc:String, plain:String, barKind:()=>''};
@@ -354,7 +399,20 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 4);
   ctx.pvBox(pv, true, wheels, 'r');
   assert.match(pv.innerHTML, /<svg/);
+  ctx.pvBox(pv, true, ['tiremap'], 'r');
+  assert.match(pv.style.cssText, /height:308px/);
+  assert.match(pv.innerHTML, /<svg/);
+  ctx.pvBox(pv, true, ['tiremap'], 'l');
+  assert.match(pv.style.cssText, /height:158px/);
+  assert.match(pv.innerHTML, /<svg/);
+  ctx.pvBox(pv, true, ['tiremap','oil'], 'l');
+  assert.match(pv.innerHTML, /<svg[\s\S]*oil/);
+  assert.match(pv.style.cssText, /height:231px/);
+  ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
+  assert.match(pv.innerHTML, /oil[\s\S]*<svg/);
   ctx.simNav = true;
+  ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
+  assert.match(pv.innerHTML, /class="pv-nav"/);
   ctx.pvBox(pv, true, wheels, 'r');
   assert.match(pv.innerHTML, /class="pv-nav"/);
 

@@ -328,12 +328,13 @@ code{background:#eff3f9;color:#1d4ed8;padding:1px 6px;border-radius:5px;font-fam
 
       <div class="theme-list" id="themeList"></div>
 
-      <div class="sec-t"><span>经典信息框快捷搭配</span><span class="hint">52 项实车真数据</span></div>
+      <div class="sec-t"><span>经典信息框快捷搭配</span><span class="hint">52 项数据与胎压小图</span></div>
       <div class="preset-grid">
         <button class="btn sm" type="button" data-dash-preset="torque,rpm,g,oil,cons|tires,pitch,roll,alt,heading">5 项大字运动</button>
         <button class="btn sm" type="button" data-dash-preset="power,torque,g,rpm,oil,gearbox|t100,pmax,tqmax,gmax,fuel,range">6 项动力极值</button>
         <button class="btn sm" type="button" data-dash-preset="realspeed,rpm,pedal,cabin,tires,cond|wfl,wfr,wrl,wrr,yaw,heading">6 项真车速底盘</button>
-        <button class="btn sm" type="button" data-dash-preset="tpfl,tpfr,tprl,tprr|torque,rpm,g,oil,cons">四轮胎压图</button>
+        <button class="btn sm" type="button" data-dash-preset="tiremap|torque,rpm,g,oil,cons">四轮胎压图</button>
+        <button class="btn sm" type="button" data-dash-preset="tiremap,oil|torque,rpm,g">胎压小图 + 油温</button>
         <button class="btn sm" type="button" data-dash-preset="tires,tpfl,tpfr,tprl,tprr,pitch,roll,alt,heading|oil,gearbox,coolant,outside,fuel,range">9 项越野胎压</button>
       </div>
 
@@ -440,14 +441,15 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
 (function () {
   "use strict";
 
-  // ==================== 1. 52 项遥测目录（与 src/cl_render/dash.c 对齐） ====================
+  // ==================== 1. 信息框目录（与 src/cl_render/dash.c 对齐） ====================
   const ITEMS = {
     power: ["功率", "kW", "seg", 250], torque: ["扭矩", "Nm", "seg", 450], rpm: ["转速", "rpm", "seg", 6500],
     pedal: ["油门", "%", "seg", 100], brake: ["制动压力", "bar", "seg", 60],
     g: ["G 值", "g", "bi", 0.85], glong: ["纵向 G", "g", "bi", 0.85], glat: ["横向 G", "g", "bi", 0.85],
     t100: ["0–100", "s", "", 0], pmax: ["最大功率", "kW", "", 0], tqmax: ["最大扭矩", "Nm", "", 0], gmax: ["最大 G 值", "g", "", 0],
     speed: ["车速", "km/h", "", 0], steer: ["转向角", "°", "bi", 450], gear: ["挡位", "", "", 0], tripkm: ["Trip", "km", "", 0],
-    tires: ["四轮胎压", "bar", "rng", 3.2], tpfl: ["左前胎压", "bar", "rng", 3.2], tpfr: ["右前胎压", "bar", "rng", 3.2],
+    tires: ["四轮胎压", "bar", "rng", 3.2], tiremap: ["四轮胎压图", "", "", 0],
+    tpfl: ["左前胎压", "bar", "rng", 3.2], tpfr: ["右前胎压", "bar", "rng", 3.2],
     tprl: ["左后胎压", "bar", "rng", 3.2], tprr: ["右后胎压", "bar", "rng", 3.2],
     pitch: ["俯仰角", "°", "bi", 25], roll: ["侧倾角", "°", "bi", 25], alt: ["海拔", "m", "", 0], heading: ["航向", "°", "", 0],
     oil: ["机油温度", "°C", "rng", 130], gearbox: ["变速箱油温", "°C", "rng", 130], coolant: ["冷却液温度", "°C", "rng", 120], outside: ["车外温度", "°C", "", 0],
@@ -1139,10 +1141,19 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   const tireBody = new Path2D("M0 0 Q24 0 31 6 Q38 11 38.5 27 L39 55 L38 82 V132 L39 153 L39 177 Q39 195 32 199 Q26 203 0 203 Q-26 203 -32 199 Q-39 195 -39 177 L-39 153 L-38 132 V82 L-39 55 L-38.5 27 Q-38 11 -31 6 Q-24 0 0 0Z");
   const tireTrim = new Path2D("M-37 70 Q-48 72 -49 77 V81 L-37 79 M37 70 Q48 72 49 77 V81 L37 79 M-33 21 Q-31 12 -25 11 L-14 9 L-17 13 Z M33 21 Q31 12 25 11 L14 9 L17 13Z");
   const tireGlass = new Path2D("M-32 53 Q-32 49 -28 48 Q0 39 28 48 Q32 49 32 53 L25 78 Q24 80 22 79 Q0 74 -22 79 Q-24 80 -25 78Z M-24 156 Q0 160 24 156 L30 174 Q31 177 28 178 Q0 184 -28 178 Q-31 177 -30 174Z M-33 66 L-27 84 V111 H-33Z M-33 116 H-27 V149 L-33 166 Z M33 66 L27 84 V111 H33Z M33 116 H27 V149 L33 166Z");
-  function drawTireCard(c, bus, x, y, w) {
+  // row 为 0 时使用整框 80×188 车身与 112px 轮距。小图占两行，数字与车身分别缩放。
+  function drawTireCard(c, bus, x, y, w, row = 0) {
     const cx = Math.floor(w / 2);
-    c.translate(x + cx, y + 154);
+    const carH = row ? Math.round(row * 1.7) : 188;
+    const halfCar = row ? Math.round(carH * 0.225) : 40;
+    const halfWheel = row ? Math.max(4, Math.round(row / 12)) : 8;
+    const wheelX = row ? halfCar + 4 + halfWheel : 55;
+    const edge = wheelX + halfWheel;
     c.save();
+    c.translate(x + cx, y + (row || 154));
+    c.save();
+    // The stroked path measures 81 x 206. Match the 80 x 188 full-card body or scaled inline body.
+    c.scale(halfCar / 40.5, carH / 206);
     c.translate(0, -101.5);
     c.fillStyle = "#151d26";
     c.fill(tireBody);
@@ -1154,25 +1165,34 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.fill(tireGlass);
     c.restore();
 
-    const size = w >= 288 ? 56 : w >= 272 ? 49 : 42;
+    const size = row ? (row >= 59 ? 46 : row >= 49 ? 41 : row >= 42 ? 35 : 29) :
+                       (w >= 288 ? 56 : w >= 272 ? 49 : 42);
     c.textAlign = "center";
     c.textBaseline = "alphabetic";
     c.font = "700 " + size + "px -apple-system,sans-serif";
     tireKeys.forEach((k, i) => {
-      const side = i % 2 ? 1 : -1, cy = i < 2 ? -61 : 61, p = Number(bus[k]);
+      const side = i % 2 ? 1 : -1, cy = Math.floor((i < 2 ? -1 : 1) * (row ? row / 2 : 56)), p = Number(bus[k]);
       const valid = bus.ready.tires && p >= 0.5 && p <= 5.5;
       const low = valid && p < 1.95;
-      const wheel = side * 55;
+      c.save();
+      c.translate(side * wheelX, cy);
+      if (row) c.scale(halfWheel / 8, (2 * Math.round(row / 5) + 1) / 41);
       c.fillStyle = low ? "#ff443f" : valid ? "#32db8a" : "#697888";
-      c.beginPath(); c.roundRect(wheel - 8, cy - 20.5, 16, 41, 4.5); c.fill();
+      c.beginPath(); c.roundRect(-8, -20.5, 16, 41, 4.5); c.fill();
       if (low) {
         c.fillStyle = "#fff";
-        c.fillRect(wheel - 2, cy - 12, 4, 16);
-        c.fillRect(wheel - 2, cy + 8, 4, 5);
+        c.fillRect(-2, -12, 4, 16);
+        c.fillRect(-2, 8, 4, 5);
       }
+      c.restore();
       c.fillStyle = low ? "#ff534d" : valid ? "#f8fafc" : "#93a2b4";
-      c.fillText(valid ? p.toFixed(1) : "--", side * Math.floor((cx + 63) / 2), cy + size * 0.35, cx - 75);
+      c.save();
+      c.translate(side * Math.floor((cx + edge) / 2), cy);
+      if (!row) c.scale(1, 11 / 12); // Reduce the old 120% full-card height to 110%, preserving text width.
+      c.fillText(valid ? p.toFixed(1) : "--", 0, size * 0.35, cx - edge - 12);
+      c.restore();
     });
+    c.restore();
   }
 
   function createDrawCtx(bus) {
@@ -1582,12 +1602,14 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       drawDashBox(x, y, w, side) {
         const items = side === "right" ? dashBoxItems.right : dashBoxItems.left;
         if (!items || !items.length) return;
-        const n = items.length;
-        const tier = n <= 5 ? { row: 59, val: 40, lab: 24, unit: 16, bh: 8 } :
+        const mapIndex = items.indexOf("tiremap");
+        const n = items.length + (mapIndex >= 0 ? 1 : 0);
+        const tier = n <= 5 ? { row: n <= 4 ? 73 : 59, val: 40, lab: 24, unit: 16, bh: 8 } :
                      n === 6 ? { row: 49, val: 34, lab: 24, unit: 15, bh: 7 } :
                      n === 7 ? { row: 42, val: 28, lab: 20, unit: 15, bh: 0 } :
-                               { row: 30, val: 22, lab: 18, unit: 14, bh: 0 };
-        const tireCard = w >= 260 && n === 4 && tireKeys.every(k => items.includes(k));
+                               { row: n > 10 ? 27 : 30, val: 22, lab: 18, unit: 14, bh: 0 };
+        const tireCard = w >= 260 && ((items.length === 1 && mapIndex === 0) ||
+          (items.length === 4 && tireKeys.every(k => items.includes(k))));
         const padY = n <= 5 ? 6 : (n <= 7 ? 7 : 4), boxH = tireCard ? 308 : padY * 2 + tier.row * n;
 
         c.save();
@@ -1605,13 +1627,20 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
 
         items.forEach((k, idx) => {
           const it = ITEMS[k]; if (!it) return;
-          const ry = y + padY + idx * tier.row;
+          const slot = idx + (mapIndex >= 0 && idx > mapIndex ? 1 : 0);
+          const ry = y + padY + slot * tier.row;
           if (idx > 0) {
             c.strokeStyle = "rgba(185,205,225,0.13)";
             c.beginPath(); c.moveTo(x + 13, ry); c.lineTo(x + w - 13, ry); c.stroke();
           }
+          if (k === "tiremap") {
+            drawTireCard(c, bus, x, ry, w, tier.row);
+            return;
+          }
           const showBar = dashConf.bars && tier.bh > 0 && it[2];
-          const baseY = ry + (showBar ? tier.row - 19 : tier.row - 11);
+          const baseY = n <= 4 || n > 10 ?
+            ry + (tier.row - (showBar ? tier.bh + 6 : 0)) / 2 + tier.val * 0.35 :
+            ry + (showBar ? tier.row - 19 : tier.row - 11);
 
           c.textAlign = "left";
           c.fillStyle = "#dce3ec";

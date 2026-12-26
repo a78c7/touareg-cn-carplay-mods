@@ -100,8 +100,8 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		},
 	}
 
-	if len(catalogue) != 52 {
-		t.Fatalf("expected 52 telemetry items in catalogue (including heading), got %d", len(catalogue))
+	if len(catalogue) != 53 {
+		t.Fatalf("expected 52 telemetry items and one tire diagram, got %d", len(catalogue))
 	}
 	if _, ok := lookupItem("heading"); !ok {
 		t.Fatalf("expected heading to exist in catalogue")
@@ -251,6 +251,40 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)
+	}
+}
+
+func TestDashTireMap(t *testing.T) {
+	for label, want := range map[string]string{"四轮胎压图": "tiremap", "四轮胎压": "tires"} {
+		if key, ok := lookupItem(label); !ok || key != want {
+			t.Fatalf("lookupItem(%q) = %q, want %q", label, key, want)
+		}
+	}
+	p := pkg{Root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Dir(p.dashPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req := applyReq{Features: map[string]string{}, Dash: defaultDash()}
+	for _, f := range features {
+		req.Features[f.ID] = "skip"
+	}
+	req.Features["cluster"], req.Features["hud"] = "install", "install"
+	req.Dash.Items = []string{"tiremap", "oil"}
+	req.Dash.RShow = true
+	req.Dash.RItems = []string{"oil", "tiremap", "rpm", "gearbox", "speed", "power", "torque", "alt", "fuel", "tires"}
+	if err := validate(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeDash(req.Dash); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := p.readDash()
+	if !ok || strings.Join(got.Items, ",") != "tiremap,oil" || strings.Join(got.RItems, ",") != strings.Join(req.Dash.RItems, ",") {
+		t.Fatalf("tire diagram order changed: left=%v right=%v", got.Items, got.RItems)
+	}
+	req.Dash.Items = []string{"tiremap", "oil", "tiremap"}
+	if validate(req) == nil {
+		t.Fatal("duplicate tire diagram accepted")
 	}
 }
 
