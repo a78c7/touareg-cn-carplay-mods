@@ -502,7 +502,7 @@ footer{color:var(--mute);font-size:12px;margin-top:16px;line-height:1.65;border-
                 <button class="btn" type="button" data-preset="t100,pmax,tqmax,gmax,power">性能极值</button>
                 <button class="btn" type="button" data-preset="">清空</button>
               </div>
-              <p class="hint" style="margin-bottom:8px">「胎压与越野」里的「四轮胎压图」单选显示大图，和其他项目一起选时占两行。<br>支持 52 项实车数据。无空悬时用航向、海拔替补俯仰角、侧倾角，功率或扭矩缺失时用真实车速、油门或车内温度替补。</p>
+              <p class="hint" style="margin-bottom:8px">「胎压与越野」里的「四轮胎压图」单选显示大图，最多可搭配 1 项辅助指标同框（占两行；已有 2 项以上时请先精简至 1 项以内）。<br>支持 52 项实车数据。无空悬时用航向、海拔替补俯仰角、侧倾角，功率或扭矩缺失时用真实车速、油门或车内温度替补。</p>
               <div id="cat"></div>
             </div>
           </div>
@@ -992,12 +992,14 @@ function tireLayout(list, d, sd){
   return single ? '' : 'list';
 }
 function tireCardPreview(row = 0, font = 56 * 11 / 12){
-  // 行内图扣除两侧内边距，车身按行高缩放，数字保持同框读数的字号。
+  // 整框 86×202 车身（占 308px 盒高 65.6%）、120px 轮距；行内图扣除两侧 13px 内边距与 1px 边框，
+  // 267px SVG 左缘恰在 295px 外框 +14px，与 dash.c / preview 的卡心基准 147px 对齐。
+  const cardCx = 147;
   const w = row ? 267 : 295, h = row ? row * 2 : 308, cx = Math.floor(w / 2);
-  const bodyH = row ? Math.round(row * 1.7) : 188, halfCar = row ? Math.round(bodyH * .225) : 40;
+  const bodyH = row ? Math.round(row * 1.7) : 202, halfCar = row ? Math.round(bodyH * .225) : 43;
   const wheelH = row ? 2 * Math.round(row / 5) + 1 : 41, halfWheel = row ? Math.max(4, Math.round(row / 12)) : 8;
-  const wheelX = row ? halfCar + 4 + halfWheel : 55;
-  const valueX = Math.floor((147 + wheelX + halfWheel) / 2);
+  const wheelX = row ? halfCar + 4 + halfWheel : 57;
+  const valueX = Math.floor((cardCx + wheelX + halfWheel) / 2);
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="100%" role="img" aria-label="四轮胎压图示例" fill="#f8fafc" text-anchor="middle" font-weight="700">
     <g transform="translate(${cx} ${h/2}) scale(${halfCar/40.5} ${bodyH/206}) translate(0 -101.5)">
       <path d="M0 0 Q24 0 31 6 Q38 11 38.5 27 L39 55 L38 82 V132 L39 153 L39 177 Q39 195 32 199 Q26 203 0 203 Q-26 203 -32 199 Q-39 195 -39 177 L-39 153 L-38 132 V82 L-39 55 L-38.5 27 Q-38 11 -31 6 Q-24 0 0 0Z" stroke="#566372" stroke-width="3" fill="#151d26"/>
@@ -1006,7 +1008,7 @@ function tireCardPreview(row = 0, font = 56 * 11 / 12){
       <path fill="#566372" d="M-33 21 Q-31 12 -25 11 L-14 9 L-17 13 Z M33 21 Q31 12 25 11 L14 9 L17 13Z"/>
     </g>
     ${tireKeys.map((k,i) => {
-      const sd = i % 2 ? 1 : -1, y = Math.floor(h / 2 + (i < 2 ? -1 : 1) * (row ? row / 2 : 56));
+      const sd = i % 2 ? 1 : -1, y = Math.floor(h / 2 + (i < 2 ? -1 : 1) * (row ? row / 2 : 60));
       return `<rect x="${cx + sd*wheelX - halfWheel}" y="${y-wheelH/2}" width="${2*halfWheel}" height="${wheelH}" rx="${halfWheel*4.5/8}" fill="#32db8a"/>
         <text x="${cx + sd*valueX}" y="${y+Math.round(font*.36)}" font-size="${font}" textLength="${row ? font*1.4 : 70}" lengthAdjust="spacingAndGlyphs">${esc(item(k).sample)}</text>`;
     }).join('')}
@@ -1138,19 +1140,22 @@ function renderDash(){
     const isL = b.dataset.side === 'l';
     b.textContent = (isL ? '左边框' : '右边框') + ((isL ? dash.show : dash.r_show) ? ` · ${(isL ? dash.items : dash.r_items).length} 项` : ' · 关');
   });
-  const n = items.length, full = n >= S.maxRows;
+  const n = items.length, hasMap = items.includes('tiremap'), limit = hasMap ? 2 : S.maxRows, full = n >= limit;
   const groups = [];
   S.catalogue.forEach(i => { let g = groups.find(x => x.name === i.group); if (!g) groups.push(g = {name: i.group, items: []}); g.items.push(i); });
   $('cat').innerHTML = groups.map(g => `<div class="grp"><div class="gt">${esc(g.name)}</div><div class="chips">${g.items.map(i => {
     const ix = items.indexOf(i.key);
-    return `<button type="button" class="chip${ix >= 0 ? ' sel' : ''}" data-k="${i.key}" title="${esc(i.note || '')}" ${ix < 0 && full ? 'disabled' : ''}>${ix >= 0 ? `<span class="ix">${ix + 1}</span>` : ''}${esc(plain(i.label))}</button>`;
+    const blocked = ix < 0 && (full || (i.key === 'tiremap' && n >= 2));
+    const tip = blocked && i.key === 'tiremap' ? '四轮胎压图最多搭配 1 项辅助指标，请先精简到 1 项以内' : (i.note || '');
+    return `<button type="button" class="chip${ix >= 0 ? ' sel' : ''}" data-k="${i.key}" title="${esc(tip)}" ${blocked ? 'disabled' : ''}>${ix >= 0 ? `<span class="ix">${ix + 1}</span>` : ''}${esc(plain(i.label))}</button>`;
   }).join('')}</div></div>`).join('');
   const {sc} = pvLayout(items);
   const layout = tireLayout(items, dash, side);
-  $('count').innerHTML = layout === 'card' && items.includes('tiremap') ? '四轮胎压图 · 加选其他项目后自动缩为两行' :
+  $('count').innerHTML = layout === 'card' && hasMap ? '四轮胎压图 · 可再加选 1 项辅助指标（自动缩为两行）' :
     layout === 'card' ? '已选四个单轮胎压，混排请改选「四轮胎压图」' :
     layout === 'list' ? '信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。' :
-    n ? `<b>${n}</b> / ${S.maxRows} 项 · ${sc.name}${items.includes('tiremap') ? ' · 胎压图占两行' : ''}` : `0 / ${S.maxRows} 项`;
+    hasMap && n === 1 ? '<b>1</b> / 2 项 · 四轮胎压小图（两行）' :
+    n ? `<b>${n}</b> / ${limit} 项 · ${sc.name}${hasMap ? ' · 胎压图占两行' : ''}` : `0 / ${S.maxRows} 项`;
   $('order').innerHTML = n ? items.map((k, ix) => {
     const i = item(k);
     return `<li draggable="true" data-ix="${ix}"><span class="grip" title="拖动排序">⠿</span><span class="oi">${ix + 1}</span><span class="oname">${esc(plain(i.label))}${i.unit ? ` <span style="color:var(--mute);font-size:11.5px">${esc(i.unit)}</span>` : ''}</span><button type="button" class="ib" data-up="${ix}" ${ix === 0 ? 'disabled' : ''}>↑</button><button type="button" class="ib" data-down="${ix}" ${ix === n - 1 ? 'disabled' : ''}>↓</button><button type="button" class="ib" data-del="${ix}">✕</button></li>`;
@@ -1335,7 +1340,7 @@ document.addEventListener('click', e => {
   if (b.dataset.f) return setFeat(b.dataset.f, b.dataset.v);
   if (b.dataset.side) { side = b.dataset.side; renderDash(); return; }
   const L = dash && curItems();
-  if (b.dataset.k) { const k = b.dataset.k, ix = L.indexOf(k); if (ix >= 0) L.splice(ix, 1); else if (L.length < S.maxRows) { L.push(k); if (side === 'r' && L.length === 1) dash.r_show = true; } renderDash(); renderSummary(); return; }
+  if (b.dataset.k) { const k = b.dataset.k, ix = L.indexOf(k), lim = (k === 'tiremap' || L.includes('tiremap')) ? 2 : S.maxRows; if (ix >= 0) L.splice(ix, 1); else if (L.length < lim) { L.push(k); if (side === 'r' && L.length === 1) dash.r_show = true; } renderDash(); renderSummary(); return; }
   if (b.dataset.up !== undefined) { const i = +b.dataset.up; [L[i - 1], L[i]] = [L[i], L[i - 1]]; renderDash(); renderSummary(); return; }
   if (b.dataset.down !== undefined) { const i = +b.dataset.down; [L[i + 1], L[i]] = [L[i], L[i + 1]]; renderDash(); renderSummary(); return; }
   if (b.dataset.del !== undefined) { L.splice(+b.dataset.del, 1); renderDash(); renderSummary(); return; }

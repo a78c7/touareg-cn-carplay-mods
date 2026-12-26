@@ -1431,9 +1431,22 @@ static int check_pin_auth(const char *req, const char *hdr_end, uint32_t peer_ip
 }
 
 static int valid_items_str(const char *s) {
+    const char *p = s;
+    int count = 0, tiremap_cnt = 0;
     for (; *s; s++) {
         if (!((*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == ',')) return 0;
     }
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != ',') e++;
+        if (e > p) {
+            count++;
+            if ((size_t)(e - p) == 7 && memcmp(p, "tiremap", 7) == 0) tiremap_cnt++;
+        }
+        if (!*e) break;
+        p = e + 1;
+    }
+    if (tiremap_cnt > 1 || (tiremap_cnt == 1 && count > 2)) return 0;
     return 1;
 }
 

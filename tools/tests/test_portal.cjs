@@ -343,9 +343,9 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     set innerHTML(s){this.children=[];},
     append(...items){this.children.push(...items);}, appendChild(child){this.children.push(child);}
   });
-  const nodes = {};
+  const nodes = {}, toasts = [];
   const phone = {S:{dash:{r_max_h:271}}, L:wheels, R:wheels, lOn:true, rOn:true, curSide:'l',
-    $:id=>nodes[id] ||= element(), document:{createElement:element}};
+    $:id=>nodes[id] ||= element(), document:{createElement:element}, toast:m=>toasts.push(m)};
   vm.runInNewContext(html.slice(html.indexOf('const ITEMS=['), html.indexOf('const DM_NAME=')) +
     html.slice(html.indexOf('function sizeTag('), html.indexOf('function resetPin(')), phone);
   vm.runInNewContext(html.slice(html.indexOf('function renderSideTabs('), html.indexOf('async function downloadWithPin(')), phone);
@@ -356,7 +356,7 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.equal(nodes.sizeBadge.textContent, '四轮胎压列表');
   assert.match(nodes.sideEnableSub.textContent, /260 × 272/);
 
-  // Select, reorder and deselect the diagram without expanding it into four tires.
+  // Select, reorder, enforce the 1-auxiliary limit and deselect without expanding into four tires.
   const chip = name => nodes.poolWrap.children.flatMap(group=>group.children).find(c=>c.textContent===name);
   for (const side of ['l','r']) {
     phone.curSide = side;
@@ -368,24 +368,39 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     assert.equal(pool[1].textContent,'四轮胎压图');
     pool[1].onclick();
     assert.deepEqual(list,['oil','tiremap']);
-    assert.match(nodes.sizeBadge.textContent, /^2\/10 项/);
+    assert.match(nodes.sizeBadge.textContent, /^2\/2 项/);
     assert.match(chip('四轮胎压图').className, /used/);
     assert.doesNotMatch(chip('左前胎压').className, /used/);
+    // Adding a second auxiliary readout is blocked with a toast (AGENTS.md:23).
+    toasts.length = 0;
+    chip('转速').onclick();
+    assert.deepEqual(list,['oil','tiremap']);
+    assert.equal(toasts.length, 1);
     nodes.selList.children[1].children.find(c=>c.textContent==='↑').onclick();
     assert.deepEqual(list,['tiremap','oil']);
     chip('四轮胎压图').onclick();
     assert.deepEqual(list,['oil']);
-    // Start with the single item, add RPM and oil, then return to the large diagram.
+    // Adding tiremap onto 2+ ordinary items is also blocked.
+    chip('转速').onclick();
+    assert.deepEqual(list,['oil','rpm']);
+    toasts.length = 0;
+    chip('四轮胎压图').onclick();
+    assert.deepEqual(list,['oil','rpm']);
+    assert.equal(toasts.length, 1);
+    // Start with the single item, verify small-box badge has no false sport bar, add 1 aux, then return.
+    chip('转速').onclick();
     chip('机油温度').onclick();
     chip('四轮胎压图').onclick();
     assert.deepEqual(list,['tiremap']);
     assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
-    chip('转速').onclick();
+    if (side === 'r') {
+      assert.match(nodes.sizeBadge.textContent, /四轮胎压小图/);
+      assert.doesNotMatch(nodes.sizeBadge.textContent, /运动条/);
+    }
     chip('机油温度').onclick();
-    assert.deepEqual(list,['tiremap','rpm','oil']);
+    assert.deepEqual(list,['tiremap','oil']);
     assert.equal(nodes.selList.children[0].children[1].textContent,'占用两行');
-    assert.match(nodes.sizeBadge.textContent,/^3\/10 项/);
-    chip('转速').onclick();
+    assert.match(nodes.sizeBadge.textContent,/^2\/2 项/);
     chip('机油温度').onclick();
     assert.deepEqual(list,['tiremap']);
     assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
@@ -402,6 +417,7 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   ctx.pvBox(pv, true, ['tiremap'], 'r');
   assert.match(pv.style.cssText, /height:308px/);
   assert.match(pv.innerHTML, /<svg/);
+  assert.match(pv.innerHTML, /scale\(1\.0617/);
   ctx.pvBox(pv, true, ['tiremap'], 'l');
   assert.match(pv.style.cssText, /height:158px/);
   assert.match(pv.innerHTML, /<svg/);

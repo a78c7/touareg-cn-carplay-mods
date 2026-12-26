@@ -1141,18 +1141,18 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
   const tireBody = new Path2D("M0 0 Q24 0 31 6 Q38 11 38.5 27 L39 55 L38 82 V132 L39 153 L39 177 Q39 195 32 199 Q26 203 0 203 Q-26 203 -32 199 Q-39 195 -39 177 L-39 153 L-38 132 V82 L-39 55 L-38.5 27 Q-38 11 -31 6 Q-24 0 0 0Z");
   const tireTrim = new Path2D("M-37 70 Q-48 72 -49 77 V81 L-37 79 M37 70 Q48 72 49 77 V81 L37 79 M-33 21 Q-31 12 -25 11 L-14 9 L-17 13 Z M33 21 Q31 12 25 11 L14 9 L17 13Z");
   const tireGlass = new Path2D("M-32 53 Q-32 49 -28 48 Q0 39 28 48 Q32 49 32 53 L25 78 Q24 80 22 79 Q0 74 -22 79 Q-24 80 -25 78Z M-24 156 Q0 160 24 156 L30 174 Q31 177 28 178 Q0 184 -28 178 Q-31 177 -30 174Z M-33 66 L-27 84 V111 H-33Z M-33 116 H-27 V149 L-33 166 Z M33 66 L27 84 V111 H33Z M33 116 H27 V149 L33 166Z");
-  // row 为 0 时使用整框 80×188 车身与 112px 轮距。小图占两行，数字与车身分别缩放。
+  // row 为 0 时使用整框 86×202 车身（占 308px 盒高 65.6%）与 120px 轮距。小图占两行，数字与车身分别缩放。
   function drawTireCard(c, bus, x, y, w, row = 0) {
     const cx = Math.floor(w / 2);
-    const carH = row ? Math.round(row * 1.7) : 188;
-    const halfCar = row ? Math.round(carH * 0.225) : 40;
+    const carH = row ? Math.round(row * 1.7) : 202;
+    const halfCar = row ? Math.round(carH * 0.225) : 43;
     const halfWheel = row ? Math.max(4, Math.round(row / 12)) : 8;
-    const wheelX = row ? halfCar + 4 + halfWheel : 55;
+    const wheelX = row ? halfCar + 4 + halfWheel : 57;
     const edge = wheelX + halfWheel;
     c.save();
     c.translate(x + cx, y + (row || 154));
     c.save();
-    // The stroked path measures 81 x 206. Match the 80 x 188 full-card body or scaled inline body.
+    // The stroked path measures 81 x 206. Match the 86 x 202 full-card body or scaled inline body.
     c.scale(halfCar / 40.5, carH / 206);
     c.translate(0, -101.5);
     c.fillStyle = "#151d26";
@@ -1171,7 +1171,7 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
     c.textBaseline = "alphabetic";
     c.font = "700 " + size + "px -apple-system,sans-serif";
     tireKeys.forEach((k, i) => {
-      const side = i % 2 ? 1 : -1, cy = Math.floor((i < 2 ? -1 : 1) * (row ? row / 2 : 56)), p = Number(bus[k]);
+      const side = i % 2 ? 1 : -1, cy = Math.floor((i < 2 ? -1 : 1) * (row ? row / 2 : 60)), p = Number(bus[k]);
       const valid = bus.ready.tires && p >= 0.5 && p <= 5.5;
       const low = valid && p < 1.95;
       c.save();
@@ -1600,8 +1600,18 @@ window.MY_THEME_TEMPLATE = "/*\n * =============================================
       },
 
       drawDashBox(x, y, w, side) {
-        const items = side === "right" ? dashBoxItems.right : dashBoxItems.left;
-        if (!items || !items.length) return;
+        const rawItems = side === "right" ? dashBoxItems.right : dashBoxItems.left;
+        if (!rawItems || !rawItems.length) return;
+        let items = rawItems;
+        if (items.includes("tiremap") && items.length > 2) {
+          const out = [];
+          let seenMap = false, aux = 0;
+          for (const k of items) {
+            if (k === "tiremap") { if (!seenMap) { seenMap = true; out.push(k); } }
+            else if (aux < 1) { aux++; out.push(k); }
+          }
+          items = out;
+        }
         const mapIndex = items.indexOf("tiremap");
         const n = items.length + (mapIndex >= 0 ? 1 : 0);
         const tier = n <= 5 ? { row: n <= 4 ? 73 : 59, val: 40, lab: 24, unit: 16, bh: 8 } :
