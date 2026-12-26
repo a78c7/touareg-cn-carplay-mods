@@ -928,7 +928,7 @@ static void test_http_security_and_routing(void) {
             assert(strstr(dbuf, "car_up=42") != NULL);
 
             /* Issue #44: POST /api/dash 强钳位 car_up ∈ [0,150]、acc_up ∈ [0,90] 且合计 <= 150（保留 car_up、裁切 acc_up） */
-            const char *b_clamp1 = "items=rpm,speed&show=1&r_items=&r_show=0&car_up=135&acc_up=40";
+            const char *b_clamp1 = "items=tiremap%2Coil&show=1&r_items=oil%2Ctiremap&r_show=1&car_up=135&acc_up=40";
             char req_d1[512];
             int n_d1 = snprintf(req_d1, sizeof(req_d1),
                 "POST /api/dash HTTP/1.1\r\nHost: 10.174.189.1:8080\r\nX-Pin: 839201\r\n"
@@ -945,7 +945,11 @@ static void test_http_security_and_routing(void) {
             dbuf2[dn] = '\0';
             assert(strstr(dbuf2, "car_up=135\n") != NULL);
             assert(strstr(dbuf2, "acc_up=15\n") != NULL);
+            assert(strstr(dbuf2, "items=tiremap,oil\n") != NULL);
+            assert(strstr(dbuf2, "r_items=oil,tiremap\n") != NULL);
             run_http_req(req_st, strlen(req_st), ip_owner, resp, sizeof(resp));
+            assert(strstr(resp, "\"items\":\"tiremap,oil\"") != NULL);
+            assert(strstr(resp, "\"r_items\":\"oil,tiremap\"") != NULL);
             assert(strstr(resp, "\"car_up\":135,\"acc_up\":15") != NULL);
 
             /* Issue #44: 非法大数 car_up=180&acc_up=95 -> 钳位为 150, 0 */
