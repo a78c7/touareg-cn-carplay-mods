@@ -632,7 +632,8 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
     public static class OilService implements org.dsi.ifc.base.DSIBase {
         OilListener current, rejected;
         int sets, clears, attr, rejectSet;
-        boolean failClear, failSet, synchronous, frameOnClear, wrongRegistration;
+        boolean failClear, failSet, synchronous, syncBeforeFailSet, frameOnClear, coldOnClear, wrongRegistration;
+        OilService sameAs;
         public void setNotification(int[] ids, DSIListener listener) {
             sets++;
             if (ids.length != 1 || current != null) wrongRegistration = true;
@@ -642,6 +643,10 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
                 throw new IllegalStateException("not ready");
             }
             current = (OilListener)listener;
+            if (syncBeforeFailSet) {
+                current.updateBCOilTemperatureValue(new OilTemp(), 1);
+                throw new IllegalStateException("sync then fail");
+            }
             if (failSet) throw new IllegalStateException("partial registration");
             if (synchronous) current.updateBCOilTemperatureValue(new OilTemp(), 1);
         }
@@ -650,8 +655,20 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
             if (current == null && rejected == listener) throw new IllegalArgumentException("not registered");
             if (ids.length != 1 || ids[0] != attr || listener != current) wrongRegistration = true;
             if (frameOnClear) current.updateBCOilTemperatureValue(new OilTemp(), 1);
+            if (coldOnClear) {
+                OilTemp cold = new OilTemp();
+                cold.state = 0;
+                cold.temperatureValue = -3276.5f;
+                current.updateBCOilTemperatureValue(cold, 1);
+            }
             if (failClear) throw new IllegalStateException("busy");
             current = null;
+        }
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof OilService)) return false;
+            OilService other = (OilService)o;
+            return sameAs != null && (sameAs == other || sameAs == other.sameAs);
         }
     }
     public static final class AlternateOilService extends OilService {
@@ -807,17 +824,99 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
             OilListener cold = svc.current;
             temp.state = 0;
             temp.temperatureValue = -3276.5f;
-            for (int i = 0; i < 6; i++) {
-                cold.updateBCOilTemperatureValue(temp, 1);
-                pollOil(start + (i + 1) * 60000);
-            }
-            check(svc.sets == 1 && !contains("oil="), "cold frames keep original listener while waiting for warm-up");
+            // 单帧冷车哨兵后静默等待 10 分钟：不无谓拆装重订。
+            cold.updateBCOilTemperatureValue(temp, 1);
+            pollOil(start + 600000);
+            check(svc.sets == 1 && !contains("oil="), "single cold frame silences retries while waiting for warm-up");
+            // 冷车后遇 asyncException：精确 15s 重试，连续异常不推迟截止时间。
+            long errAt = MonoTick.nowMs();
             cold.asyncException(1, "error", 64);
+            pollOil(errAt + 5000);
+            cold.asyncException(1, "repeat", 64);
+            pollOil(errAt + 14900);
+            check(svc.sets == 1 && svc.clears == 0, "no early retry before 15s after cold asyncException");
             svc.failClear = svc.frameOnClear = true;
-            pollOil(start + 375000);
-            pollOil(start + 900000);
-            check(svc.clears == 1 && svc.current == cold && contains("oil=96"), "accept first valid frame during failed clear");
+            pollOil(errAt + 15000);
+            check(svc.clears == 1 && svc.current == cold && contains("oil=96"), "retry at 15s and accept first valid frame during failed clear");
+            pollOil(errAt + 900000);
+            check(svc.clears == 1 && svc.sets == 1, "keep confirmed listener after failed-clear recovery");
             svc.failClear = svc.frameOnClear = false;
+            sub.stop();
+
+            // 冷车后遇到 valid==0 同样 15s 准点重试。
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            sub.start(OilListener.class, start);
+            svc.current.updateBCOilTemperatureValue(temp, 1);
+            pollOil(start + 300000);
+            long dropAt = MonoTick.nowMs();
+            svc.current.updateBCOilTemperatureValue(temp, 0);
+            pollOil(dropAt + 14900);
+            check(svc.sets == 1, "no early retry after cold->invalid");
+            svc.synchronous = true;
+            pollOil(dropAt + 15000);
+            check(svc.sets == 2 && contains("oil=96"), "retry at 15s after cold->invalid");
+            sub.stop();
+
+            // P1 修复回归：clear 成功但同步回放 96°C、新监听静默 -> 暂留 15s 后撤回旧值，不残留、不无限重订。
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.frameOnClear = true;
+            sub.start(OilListener.class, start);
+            pollOil(start + 15000);
+            check(svc.sets == 2 && svc.clears == 1 && contains("oil=96"), "carry valid frame briefly after successful clear");
+            pollOil(start + 29900);
+            check(contains("oil=96") && svc.sets == 2, "carried reading stays visible before 15s observation ends");
+            pollOil(start + 30000);
+            check(!contains("oil=") && svc.sets == 2, "withdraw stale carried reading when new listener stays silent");
+            // 每轮 clear 都同步回放有效帧且新监听始终静默：有限次耗尽后停手，绝不无限重订，且旧值最终撤回。
+            pollOil(start + 75000);
+            pollOil(start + 255000);
+            pollOil(start + 270000);
+            int setsAfterBound = svc.sets;
+            pollOil(start + 285000);
+            pollOil(start + 900000);
+            check(svc.sets == setsAfterBound && setsAfterBound <= 5 && !contains("oil=") && !svc.wrongRegistration,
+                "repeated clear replay must remain bounded and never leave stale oil");
+            sub.stop();
+
+            // P1 修复回归：clear 窗口期最后收到冷车帧且 clear 成功，新监听静默仍继续补订。
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.coldOnClear = true;
+            sub.start(OilListener.class, start);
+            pollOil(start + 15000);
+            svc.coldOnClear = false;
+            svc.synchronous = true;
+            pollOil(start + 75000);
+            check(svc.sets == 3 && contains("oil=96") && !svc.wrongRegistration,
+                "cold frame during successful clear must not drop retries for new listener");
+            sub.stop();
+
+            // P2 修复回归：setNotification 同步推帧后抛异常 + 清理失败不叠加注册；equals 相同包装也不叠加。
+            svc = new OilService();
+            Dash.setTestKombi(svc.getClass(), svc);
+            start = MonoTick.nowMs();
+            svc.syncBeforeFailSet = true;
+            sub.start(OilListener.class, start);
+            check(!contains("oil="), "uncertain setNotification failure withdraws reading");
+            svc.syncBeforeFailSet = false;
+            svc.failClear = true;
+            OilService alias = new OilService();
+            svc.sameAs = svc;
+            alias.sameAs = svc;
+            DSIProxyFactory.testApi = () -> (target, cls) -> cls == OilService.class ? alias : null;
+            pollOil(start + 15000);
+            check(svc.sets == 1 && alias.sets == 0 && !svc.wrongRegistration,
+                "do not stack listener on failed clear when set saw callback or proxy equals current service");
+            DSIProxyFactory.testApi = null;
+            svc.failClear = false;
+            svc.synchronous = true;
+            pollOil(start + 75000);
+            check(svc.sets == 2 && contains("oil=96") && !svc.wrongRegistration, "recover once clear succeeds");
             sub.stop();
 
             svc = new OilService();
@@ -825,8 +924,12 @@ public final class HudReliabilityTest implements DisplayManagementService, Bundl
             start = MonoTick.nowMs();
             sub.start(OilListener.class, start);
             field(Dash.class, "mKoClear").set(dash, null);
+            OilService other = new OilService();
+            DSIProxyFactory.testApi = () -> (target, cls) -> cls == OilService.class ? other : null;
             pollOil(start + 15000);
-            check(svc.sets == 1 && svc.clears == 0, "no duplicate registration without a clear method");
+            check(svc.sets == 1 && other.sets == 0 && svc.clears == 0,
+                "no duplicate registration or service swap without a clear method");
+            DSIProxyFactory.testApi = null;
             field(Dash.class, "mKoClear").set(dash, clear);
             pollOil(start + 75000);
             pollOil(start + 255000);
