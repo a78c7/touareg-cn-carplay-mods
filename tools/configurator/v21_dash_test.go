@@ -299,6 +299,23 @@ func TestDashTireMap(t *testing.T) {
 	if validate(req) == nil {
 		t.Fatal("duplicate tire diagram accepted")
 	}
+	// Chinese alias must not bypass canonical duplicate or 2-item tiremap checks.
+	req.Dash.Items = []string{"四轮胎压图", "oil", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("Chinese alias tiremap with >1 auxiliary readout accepted")
+	}
+	req.Dash.Items = []string{"tiremap", "四轮胎压图"}
+	if validate(req) == nil {
+		t.Fatal("mixed key and Chinese alias duplicate tiremap accepted")
+	}
+	// Legacy dash.conf with duplicate or extra items around tiremap normalizes in relative order.
+	if err := os.WriteFile(p.dashPath(), []byte("items=oil,四轮胎压图,rpm,tiremap\nr_items=tiremap,tiremap,speed,oil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	norm, ok := p.readDash()
+	if !ok || strings.Join(norm.Items, ",") != "oil,tiremap" || strings.Join(norm.RItems, ",") != "tiremap,speed" {
+		t.Fatalf("legacy tiremap dash.conf not normalized: left=%v right=%v", norm.Items, norm.RItems)
+	}
 }
 
 func TestDashPreviewGeometry(t *testing.T) {

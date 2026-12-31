@@ -822,7 +822,7 @@ const ITEMS=[
 ["g","G值","g","动力与加速"],["glong","纵向G","g","动力与加速"],["glat","横向G","g","动力与加速"],["yaw","横摆角速","°/s","动力与加速"],
 ["t100","0-100","s","性能与行驶"],["pmax","最大功率","kW","性能与行驶"],["tqmax","最大扭矩","Nm","性能与行驶"],["gmax","最大G值","g","性能与行驶"],
 ["speed","车速","km/h","性能与行驶"],["realspeed","真实车速","km/h","性能与行驶"],["steer","转向角","°","性能与行驶"],["gear","挡位","","性能与行驶"],["tripkm","Trip","km","性能与行驶"],
-["tires","四轮胎压","bar","胎压与越野"],["tiremap","四轮胎压图","占用两行","胎压与越野"],
+["tires","四轮胎压","bar","胎压与越野"],["tiremap","四轮胎压图","大图","胎压与越野"],
 ["tpfl","左前胎压","bar","胎压与越野"],["tpfr","右前胎压","bar","胎压与越野"],["tprl","左后胎压","bar","胎压与越野"],["tprr","右后胎压","bar","胎压与越野"],
 ["wfl","左前轮速","km/h","胎压与越野"],["wfr","右前轮速","km/h","胎压与越野"],["wrl","左后轮速","km/h","胎压与越野"],["wrr","右后轮速","km/h","胎压与越野"],
 ["pitch","俯仰角","°","胎压与越野"],["roll","侧倾角","°","胎压与越野"],["alt","海拔","m","胎压与越野"],["heading","航向","°","胎压与越野"],["cond","底盘工况","","胎压与越野"],
@@ -1238,6 +1238,19 @@ function renderSideTabs(){
   tl.textContent='左信息框'+(lOn?` (${L.length}项)`:' (关)');
   tr.textContent='右信息框'+(rOn?` (${R.length}项)`:' (关)');
 }
+function normItems(raw){
+  const uniq=[];
+  for(const k of (raw||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x])){
+    if(!uniq.includes(k))uniq.push(k);
+  }
+  if(!uniq.includes('tiremap'))return uniq.slice(0,10);
+  const out=[];let aux=0;
+  for(const k of uniq){
+    if(k==='tiremap')out.push(k);
+    else if(aux<1){aux++;out.push(k);}
+  }
+  return out;
+}
 const tireKeys = ['tpfl','tpfr','tprl','tprr'];
 function tireLayout(list, d, side){
   const single = list.length === 1 && list[0] === 'tiremap';
@@ -1257,10 +1270,15 @@ function renderEditor(){
   $('sideEnable').checked=on;
   $('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
   $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
-  const layout=tireLayout(arr,(S&&S.dash)||{},curSide);
+  const dash=(S&&S.dash)||{};
+  const layout=tireLayout(arr,dash,curSide);
   const hasMap=arr.includes('tiremap');
-  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':hasMap&&arr.length===1?'1/2 项 · 四轮胎压小图（两行）':hasMap?`${arr.length}/2 项 · ${sizeTag(arr.length+1)}`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
-  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'可再加选 1 项辅助指标（如机油温度）同框，胎压图自动缩为两行。':'胎压图占两行，最多搭配 1 项辅助指标，可用上下箭头调整位置。同侧导航卡优先显示。';
+  const sideH=curSide==='l'?(dash.max_h||308):(dash.r_max_h||308);
+  const sideW=curSide==='l'?((dash.right!=null?dash.right:300)-(dash.x!=null?dash.x:5)):((dash.r_right!=null?dash.r_right:1915)-(dash.r_x!=null?dash.r_x:1620));
+  const mapFull=sideH>=272&&(sideW<=0||sideW>=260);
+  const auxPx=sideH>=286?'46px':(sideH>=272?'41px':(sideH>=190?'35px':'29px'));
+  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':hasMap&&arr.length===1?'1/2 项 · 四轮胎压小图（按框缩放）':hasMap?`${arr.length}/2 项 · ${mapFull?'大图':'小图'} + ${auxPx} 辅助`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'单选或搭配 1 项大字辅助（如机油温度）均保持完整大车身，支持上下排序。同侧导航卡优先显示。':mapFull?'与 1 项大字辅助弹性同框（保持完整大车身），可用上下箭头调整位置。同侧导航卡优先显示。':'信息框小于 260 × 272 px，胎压图按框尺寸等比缩放，最多搭配 1 项辅助指标。同侧导航卡优先显示。';
   else if(layout==='card') $('sideEnableSub').textContent='已选四个单轮胎压。要和其他项目同框显示图形，请改选「四轮胎压图」。';
   if(layout==='list') $('sideEnableSub').textContent='信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。';
   const sel=$('selList');sel.innerHTML='';
@@ -1271,7 +1289,7 @@ function renderEditor(){
       const it=IMAP[k]||[k,k,''];
       const d=document.createElement('div');d.className='sel-item';
       const nm=document.createElement('span');nm.className='nm';nm.textContent=`${i+1}. ${it[1]}`;
-      const ut=document.createElement('span');ut.className='ut';ut.textContent=k==='tiremap'&&layout==='card'?'大图':it[2];
+      const ut=document.createElement('span');ut.className='ut';ut.textContent=k==='tiremap'?(mapFull?'大图':'按框缩放'):it[2];
       const bUp=document.createElement('button');bUp.className='btn sm';bUp.textContent='↑';bUp.disabled=i===0;
       const bDn=document.createElement('button');bDn.className='btn sm';bDn.textContent='↓';bDn.disabled=i===arr.length-1;
       const bDel=document.createElement('button');bDel.className='btn sm dan';bDel.textContent='×';
@@ -1570,8 +1588,8 @@ async function loadStatus(){
     document.querySelectorAll('#ctrlToggles .cl-only,#ctrlPersonal .cl-only,.cl-only-adv').forEach(el=>{el.style.display=hasCl?'':'none';});
 
     const d=S.dash||{};
-    L=(d.items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
-    R=(d.r_items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
+    L=normItems(d.items);
+    R=normItems(d.r_items);
     lOn=d.show!=0;rOn=d.r_show==1;
     $('bars').checked=d.bars!==0;
     $('smooth').checked=d.smooth!==0;
