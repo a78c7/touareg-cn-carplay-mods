@@ -392,19 +392,24 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     chip('机油温度').onclick();
     chip('四轮胎压图').onclick();
     assert.deepEqual(list,['tiremap']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
     if (side === 'r') {
       assert.match(nodes.sizeBadge.textContent, /四轮胎压小图/);
       assert.doesNotMatch(nodes.sizeBadge.textContent, /运动条/);
     }
     chip('机油温度').onclick();
     assert.deepEqual(list,['tiremap','oil']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,'占用两行');
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
     assert.match(nodes.sizeBadge.textContent,/^2\/2 项/);
+    assert.doesNotMatch(nodes.sizeBadge.textContent, /运动条/);
     chip('机油温度').onclick();
     assert.deepEqual(list,['tiremap']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'占用两行');
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
   }
+  // Legacy duplicate/excess items around tiremap normalize cleanly on load.
+  assert.deepEqual(Array.from(phone.normItems('tiremap,tiremap')), ['tiremap']);
+  assert.deepEqual(Array.from(phone.normItems('oil,tiremap,rpm,tiremap')), ['oil','tiremap']);
+  assert.deepEqual(Array.from(phone.normItems('tiremap,oil,rpm')), ['tiremap','oil']);
 
   const ctx = {dash:{right:264}, activeTab:'dash', side:'l', simNav:false,
     item:key=>({label:key,sample:'2.5'}), esc:String, plain:String, barKind:()=>''};
@@ -419,18 +424,26 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.match(pv.innerHTML, /<svg/);
   assert.match(pv.innerHTML, /scale\(1\.0617/);
   ctx.pvBox(pv, true, ['tiremap'], 'l');
-  assert.match(pv.style.cssText, /height:158px/);
+  assert.match(pv.style.cssText, /height:308px/);
   assert.match(pv.innerHTML, /<svg/);
   ctx.pvBox(pv, true, ['tiremap','oil'], 'l');
   assert.match(pv.innerHTML, /<svg[\s\S]*oil/);
-  assert.match(pv.style.cssText, /height:231px/);
+  assert.match(pv.style.cssText, /height:308px/);
   ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
   assert.match(pv.innerHTML, /oil[\s\S]*<svg/);
+  assert.match(pv.style.cssText, /height:308px/);
+  assert.match(pv.innerHTML, /scale\(1\.0617/);
   ctx.simNav = true;
   ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
   assert.match(pv.innerHTML, /class="pv-nav"/);
   ctx.pvBox(pv, true, wheels, 'r');
   assert.match(pv.innerHTML, /class="pv-nav"/);
+
+  // Offline previewer: duplicate ["tiremap","tiremap"] must deduplicate instead of overflowing,
+  // mixed mode fills 308 px with full body, and OEM tpst warning bits turn the corner red.
+  const previewHtml = require('node:fs').readFileSync('tools/preview/index.html', 'utf8');
+  assert.match(previewHtml, /if \(items\.includes\("tiremap"\)\)/);
+  assert.match(previewHtml, /tpst > 0 && \(\(tpst & \(1 << i\)\) !== 0\)/);
 
   vm.runInNewContext(pc.slice(pc.indexOf('function applyDashPreset('), pc.indexOf('const NAMES =')), ctx);
   for (const side of ['l','r']) {
