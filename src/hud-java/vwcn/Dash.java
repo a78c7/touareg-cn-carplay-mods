@@ -946,14 +946,16 @@ public final class Dash {
         cidFlags = cf;
     }
 
-    private static float readTempVal(Object t) {
-        if (t == null) return Float.NaN;
-        int st = Reflect.readInt(t, "state", 0);
-        if (st != 1) return Float.NaN;
-        Object v = Reflect.readMember(t, "temperatureValue");
+    private static float validTempNum(Object v) {
         if (!(v instanceof Number)) return Float.NaN;
         float fv = ((Number) v).floatValue();
         return (Float.isNaN(fv) || Float.isInfinite(fv) || fv < -100f || fv > 300f) ? Float.NaN : fv;
+    }
+
+    private static float readTempVal(Object t) {
+        if (t == null) return Float.NaN;
+        if (Reflect.readInt(t, "state", 0) != 1) return Float.NaN;
+        return validTempNum(Reflect.readMember(t, "temperatureValue"));
     }
 
     /** vwcn-svc 管理订阅。DSI 回调只更新读数和重试时间，不在回调里发起订阅。 */
@@ -962,53 +964,105 @@ public final class Dash {
         private Object service;
         private int[] attrs;
         private DSIListener listener;
-        private boolean setFailed;
-        private long retryAt, lastRejectLog, lastSuccessLog, lastErrorLog;
-        private int retries;
+        private boolean setFailed, registeredSeen, confirmed, rebindRetryUsed;
+        private boolean clearing, clearingValid, clearingCold;
+        private long retryAt, carryExpireAt, lastRejectLog, lastSuccessLog, lastErrorLog;
+        private int retries, gen;
         private String reason;
 
         void start(Class type, long now) {
-            listenerType = type;
-            int id = Reflect.resolveIntConst(koCls, "ATTR_BCOILTEMPERATUREVALUE", 64);
-            attrs = new int[] { id > 0 ? id : 64 };
-            service = koSvc;
-            setFailed = false;
-            retries = 0;
-            lastRejectLog = lastSuccessLog = lastErrorLog = 0L;
-            oil = Float.NaN;
-            retryAt = now + OIL_RETRY_MS[0];
-            bind(null, now);
+            int myGen;
+            synchronized (this) {
+                myGen = ++gen;
+                listenerType = type;
+                int id = Reflect.resolveIntConst(koCls, "ATTR_BCOILTEMPERATUREVALUE", 64);
+                attrs = new int[] { id > 0 ? id : 64 };
+                service = koSvc;
+                listener = null;
+                setFailed = registeredSeen = confirmed = rebindRetryUsed = false;
+                clearing = clearingValid = clearingCold = false;
+                retries = 0;
+                carryExpireAt = lastRejectLog = lastSuccessLog = lastErrorLog = 0L;
+                reason = "no callback";
+                oil = Float.NaN;
+                retryAt = now + OIL_RETRY_MS[0];
+            }
+            bind(null, now, myGen);
         }
 
-        private void bind(DSIListener reuse, long now) {
+        private void bind(DSIListener reuse, long now, int myGen) {
+            DSIListener next;
+            Object svc;
+            int[] ids;
+            synchronized (this) {
+                if (gen != myGen) return;
+                svc = service;
+                ids = attrs;
+            }
             try {
-                DSIListener next = reuse != null ? reuse : (DSIListener)Reflect.newProxy(listenerType, this);
-                synchronized (this) {
-                    listener = next;
-                    reason = "no callback";
-                    // 连续注册失败耗尽重试后，首次恢复仍可能漏掉首帧。再留一次低频补订。
-                    if (setFailed && retryAt == 0L && Float.isNaN(oil)) retryAt = now + OIL_SLOW_MS;
-                }
-                // setNotification 可能同步回调，不持锁调用，也不在返回后覆盖首帧。
-                Reflect.invokeForward(service, mKoSet, new Object[] { attrs, next });
-                setFailed = false;
+                next = reuse != null ? reuse : (DSIListener)Reflect.newProxy(listenerType, this);
             } catch (Throwable t) {
-                setFailed = true;
                 synchronized (this) {
-                    reason = "subscribe failed";
-                    // 即使最后一次重试摘掉了旧监听，也不能在未挂载的状态下停止。
+                    if (gen != myGen) return;
+                    setFailed = true;
+                    confirmed = false;
+                    carryExpireAt = 0L;
                     oil = Float.NaN;
+                    reason = "subscribe failed";
                     if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
                 }
-                Log.log("dash: oil subscribe failed attr=" + attrs[0] + " " + t);
+                Log.log("dash: oil subscribe failed attr=" + ids[0] + " " + t);
+                return;
+            }
+            synchronized (this) {
+                if (gen != myGen) return;
+                listener = next;
+                confirmed = false;
+                registeredSeen = false;
+                if (reason == null || "cold".equals(reason)) reason = "no callback";
+                // 连续注册失败耗尽重试后，首次恢复仍可能漏掉首帧。再留一次低频补订。
+                if (setFailed && retryAt == 0L && !confirmed) retryAt = now + OIL_SLOW_MS;
+            }
+            try {
+                // setNotification 可能同步回调，不持锁调用，也不在返回后覆盖首帧。
+                Reflect.invokeForward(svc, mKoSet, new Object[] { ids, next });
+                boolean stale = false;
+                synchronized (this) {
+                    if (gen != myGen) {
+                        stale = true;
+                    } else {
+                        setFailed = false;
+                        if (confirmed) carryExpireAt = 0L;
+                    }
+                }
+                if (stale) clearOn(svc, ids, next);
+            } catch (Throwable t) {
+                boolean stale = false;
+                synchronized (this) {
+                    if (gen != myGen) {
+                        stale = true;
+                    } else {
+                        setFailed = true;
+                        confirmed = false;
+                        carryExpireAt = 0L;
+                        reason = "subscribe failed";
+                        // 注册结果不确定（可能部分注册或未挂载），撤回读数并按当前退避档位重试。
+                        oil = Float.NaN;
+                        if (retryAt == 0L) {
+                            retryAt = now + (retries < OIL_RETRY_MS.length ? OIL_RETRY_MS[retries] : OIL_SLOW_MS);
+                        }
+                    }
+                }
+                if (stale) clearOn(svc, ids, next);
+                else Log.log("dash: oil subscribe failed attr=" + ids[0] + " " + t);
             }
         }
 
-        private boolean clear(DSIListener old) {
+        private boolean clearOn(Object svc, int[] ids, DSIListener old) {
             if (old == null) return true;
-            if (mKoClear == null) return false;
+            if (svc == null || mKoClear == null) return false;
             try {
-                Reflect.invokeForward(service, mKoClear, new Object[] { attrs, old });
+                Reflect.invokeForward(svc, mKoClear, new Object[] { ids, old });
                 return true;
             } catch (Throwable t) {
                 Log.log("dash: oil clear failed " + t);
@@ -1016,50 +1070,137 @@ public final class Dash {
             }
         }
 
+        private boolean isSameService(Object fresh, Object current) {
+            if (fresh == null || fresh == current) return true;
+            if (current == null) return false;
+            try {
+                return fresh.equals(current);
+            } catch (Throwable t) {
+                return true; // 异常时保守视为同一服务，避免叠加监听。
+            }
+        }
+
         void poll(long now) {
             DSIListener old;
+            Object curSvc;
+            int[] ids;
+            int myGen, nextRetries;
+            long nextRetryAt;
+            String logReason;
+            boolean slow;
             synchronized (this) {
+                // 清理窗口期暂留的旧有效读数在观察期满仍未获新监听确认时撤回，防止永久残留。
+                if (carryExpireAt != 0L && now >= carryExpireAt) {
+                    carryExpireAt = 0L;
+                    if (!confirmed) oil = Float.NaN;
+                }
                 if (retryAt == 0L || now < retryAt) return;
-                if (retries < OIL_RETRY_MS.length) retries++;
-                Log.log("dash: oil retry #" + retries + " attr=" + attrs[0] + " reason=" + reason);
-                // 已成功订阅但无数据时，最多补订三次，之后继续等热车。
-                retryAt = retries < OIL_RETRY_MS.length ? now + OIL_RETRY_MS[retries] : 0L;
+                myGen = gen;
+                curSvc = service;
+                ids = attrs;
                 old = listener;
+                slow = retries >= OIL_RETRY_MS.length;
+                nextRetries = slow ? retries : retries + 1;
+                nextRetryAt = nextRetries < OIL_RETRY_MS.length ? now + OIL_RETRY_MS[nextRetries] : 0L;
+                logReason = reason != null ? reason : "no callback";
             }
             Object fresh = null;
             try {
                 DSIProxy p = DSIProxyFactory.getDSIProxyAPI().getDSIProxy();
                 if (p != null) fresh = p.getService(null, koCls);
             } catch (Throwable ignored) {} // 服务暂不可取时仍可复用原句柄。
-            // clear 也可能同步回调。在它返回前保留监听，避免丢掉首个有效温度。
-            boolean cleared = clear(old);
+            boolean sameSvc = isSameService(fresh, curSvc);
+            // 取回服务后、真正清理前再次检查，已恢复或已停用时直接退出，不再拆装。
             synchronized (this) {
-                if (!cleared && !Float.isNaN(oil)) return;
-                if (!cleared && (fresh == null || fresh == service)) {
-                    // 已订阅但清理失败时不叠加监听。首订被拒则用原代理再试。
-                    if (!setFailed) {
-                        if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                if (gen != myGen || confirmed || retryAt == 0L || now < retryAt) return;
+                retries = nextRetries;
+                retryAt = nextRetryAt;
+                clearing = true;
+                clearingValid = false;
+                clearingCold = false;
+            }
+            if (slow) {
+                Log.log("dash: oil slow retry attr=" + ids[0] + " reason=" + logReason);
+            } else {
+                Log.log("dash: oil retry #" + nextRetries + " attr=" + ids[0] + " reason=" + logReason);
+            }
+            // clear 也可能同步回调。在它返回前保留监听，避免丢掉首个有效温度。
+            boolean cleared = clearOn(curSvc, ids, old);
+            DSIListener reuse = null;
+            synchronized (this) {
+                boolean gotValid = clearingValid;
+                boolean gotCold = clearingCold;
+                clearing = clearingValid = clearingCold = false;
+                if (gen != myGen) return;
+                if (!cleared) {
+                    if (gotValid && !Float.isNaN(oil)) {
+                        // 旧监听未摘除且刚推来有效帧，直接确认为存活。
+                        confirmed = true;
+                        rebindRetryUsed = false;
+                        carryExpireAt = 0L;
+                        retries = 0;
+                        retryAt = 0L;
+                        reason = null;
                         return;
+                    }
+                    if (gotCold) {
+                        confirmed = true;
+                        rebindRetryUsed = false;
+                        retries = 0;
+                        retryAt = 0L;
+                        reason = "cold";
+                        return;
+                    }
+                    if (mKoClear == null || sameSvc) {
+                        // 已订阅（或曾确认回调注册成功）但清理失败时不叠加监听；明确首订被拒则用原代理再试。
+                        if (!setFailed || registeredSeen) {
+                            if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                            return;
+                        }
+                        reuse = old;
+                    } else {
+                        listener = null;
+                        registeredSeen = false;
+                        service = fresh;
                     }
                 } else {
                     listener = null;
-                    old = null;
-                    if (fresh != null) service = fresh;
+                    registeredSeen = false;
+                    if (!sameSvc && fresh != null) service = fresh;
+                    // 旧监听已摘除：清理窗口期收到的帧不能重置 retries（防无限重订）。
+                    // 有效读数允许暂留至新监听首个 15 秒观察期结束，届时未确认则撤回；
+                    // 若预算恰好归零，仅补一次 15 秒观察重订，防止误拆后丢机会也防止循环。
+                    if (gotValid && !Float.isNaN(oil)) {
+                        carryExpireAt = now + OIL_RETRY_MS[0];
+                    } else {
+                        carryExpireAt = 0L;
+                    }
+                    if ((gotValid || gotCold) && retryAt == 0L && !rebindRetryUsed) {
+                        rebindRetryUsed = true;
+                        retryAt = now + OIL_RETRY_MS[0];
+                    }
                 }
             }
-            bind(old, now);
+            bind(reuse, now, myGen);
         }
 
         void stop() {
             DSIListener old;
+            Object curSvc;
+            int[] ids;
             synchronized (this) {
+                gen++;
                 old = listener;
+                curSvc = service;
+                ids = attrs;
                 listener = null;
-                retryAt = 0L;
+                service = null;
+                confirmed = registeredSeen = rebindRetryUsed = false;
+                clearing = clearingValid = clearingCold = false;
+                retryAt = carryExpireAt = 0L;
                 oil = Float.NaN;
             }
-            clear(old);
-            service = null;
+            clearOn(curSvc, ids, old);
         }
 
         public Object invoke(Object proxy, Method m, Object[] args) {
@@ -1075,25 +1216,50 @@ public final class Dash {
 
         private synchronized void onFrame(Object proxy, boolean error, Object[] args) {
             if (proxy != listener) return; // 已退订的迟到帧
+            registeredSeen = true;
             Object o = !error && args != null && args.length > 0 ? args[0] : null;
             int valid = !error && args != null && args.length > 1 && args[1] instanceof Number
                 ? ((Number)args[1]).intValue() : 0;
-            boolean missing = Float.isNaN(oil);
+            boolean hadValid = !Float.isNaN(oil) && confirmed;
+            boolean wasCold = "cold".equals(reason) && confirmed;
             long now = MonoTick.nowMs();
-            oil = valid == 1 ? readTempVal(o) : Float.NaN;
-            if (!Float.isNaN(oil)) {
-                retries = 0;
-                retryAt = 0L;
-                if (missing && (lastSuccessLog == 0L || now - lastSuccessLog >= 60000L)) {
+            Object stateObj = (!error && o != null) ? Reflect.readMember(o, "state") : null;
+            boolean hasState = stateObj instanceof Number;
+            int state = hasState ? ((Number)stateObj).intValue() : -1;
+            Object raw = (!error && o != null) ? Reflect.readMember(o, "temperatureValue") : null;
+            float parsed = (valid == 1 && state == 1) ? validTempNum(raw) : Float.NaN;
+            if (!Float.isNaN(parsed)) {
+                boolean wasMissing = Float.isNaN(oil);
+                oil = parsed;
+                if (clearing) {
+                    // clear 窗口期回放帧：暂留读数，不提前清零重试预算。
+                    clearingValid = true;
+                    clearingCold = false;
+                } else {
+                    confirmed = true;
+                    rebindRetryUsed = false;
+                    carryExpireAt = 0L;
+                    retries = 0;
+                    retryAt = 0L;
+                    reason = null;
+                }
+                if (wasMissing && (lastSuccessLog == 0L || now - lastSuccessLog >= 60000L)) {
                     lastSuccessLog = now;
                     Log.log("dash: oil " + oil + " unit=" + Reflect.readInt(o, "temperatureUnit", -1) + " attr=" + attrs[0]);
                 }
                 return;
             }
-            if (!missing) retryAt = now + OIL_RETRY_MS[0];
+            oil = Float.NaN;
+            carryExpireAt = 0L;
+            if (clearing) clearingValid = false;
             if (error) {
-                if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
-                else if ("cold".equals(reason)) retryAt = now + OIL_RETRY_MS[0];
+                confirmed = false;
+                if (clearing) {
+                    clearingCold = false;
+                } else {
+                    if (hadValid || wasCold) retryAt = now + OIL_RETRY_MS[0];
+                    else if (retryAt == 0L) retryAt = now + OIL_SLOW_MS;
+                }
                 reason = "asyncException";
                 if (lastErrorLog == 0L || now - lastErrorLog >= 60000L) {
                     lastErrorLog = now;
@@ -1104,13 +1270,32 @@ public final class Dash {
                 }
                 return;
             }
-            int state = Reflect.readInt(o, "state", -1);
-            Object raw = Reflect.readMember(o, "temperatureValue");
-            // 原车冷车哨兵表示监听还活着。持续收到时等热车，静默后再补订。
-            boolean cold = valid == 1 && state != 1 && raw instanceof Number
+            // 原车冷车哨兵（valid==1、state 存在且 !=1、值 == -3276.5f）说明监听存活，清零重订静待热车。
+            boolean cold = valid == 1 && hasState && state != 1 && raw instanceof Number
                 && ((Number)raw).floatValue() == -3276.5f;
-            if (cold && retryAt != 0L) retryAt = now + OIL_SLOW_MS;
-            reason = cold ? "cold" : "invalid";
+            if (cold) {
+                if (clearing) {
+                    clearingCold = true;
+                } else {
+                    confirmed = true;
+                    rebindRetryUsed = false;
+                    retries = 0;
+                    retryAt = 0L;
+                    reason = "cold";
+                }
+                if (lastRejectLog == 0L || now - lastRejectLog >= 60000L) {
+                    lastRejectLog = now;
+                    Log.log("dash: oil cold attr=" + attrs[0] + " state=" + state + " value=-3276.5");
+                }
+                return;
+            }
+            confirmed = false;
+            if (clearing) {
+                clearingCold = false;
+            } else if (hadValid || wasCold) {
+                retryAt = now + OIL_RETRY_MS[0];
+            }
+            reason = "invalid";
             if (lastRejectLog == 0L || now - lastRejectLog >= 60000L) {
                 lastRejectLog = now;
                 Log.log("dash: oil invalid attr=" + attrs[0] + " valid=" + valid
