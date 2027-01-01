@@ -316,6 +316,15 @@ func TestDashTireMap(t *testing.T) {
 	if !ok || strings.Join(norm.Items, ",") != "oil,tiremap" || strings.Join(norm.RItems, ",") != "tiremap,speed" {
 		t.Fatalf("legacy tiremap dash.conf not normalized: left=%v right=%v", norm.Items, norm.RItems)
 	}
+	// A 11th+ tiremap (or Chinese alias) beyond maxRows must not truncate the kept 10 ordinary items.
+	ten := "power,torque,g,rpm,speed,oil,coolant,outside,fuel,range"
+	if err := os.WriteFile(p.dashPath(), []byte("items="+ten+",tiremap\nr_items="+ten+",四轮胎压图\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept, ok := p.readDash()
+	if !ok || strings.Join(kept.Items, ",") != ten || strings.Join(kept.RItems, ",") != ten {
+		t.Fatalf("11th tiremap truncated ordinary 10 items: left=%v right=%v", kept.Items, kept.RItems)
+	}
 }
 
 func TestDashPreviewGeometry(t *testing.T) {

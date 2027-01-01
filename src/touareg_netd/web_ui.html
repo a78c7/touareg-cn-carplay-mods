@@ -1243,9 +1243,10 @@ function normItems(raw){
   for(const k of (raw||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x])){
     if(!uniq.includes(k))uniq.push(k);
   }
-  if(!uniq.includes('tiremap'))return uniq.slice(0,10);
+  const head=uniq.slice(0,10);
+  if(!head.includes('tiremap'))return head;
   const out=[];let aux=0;
-  for(const k of uniq){
+  for(const k of head){
     if(k==='tiremap')out.push(k);
     else if(aux<1){aux++;out.push(k);}
   }
@@ -1253,15 +1254,18 @@ function normItems(raw){
 }
 const tireKeys = ['tpfl','tpfr','tprl','tprr'];
 function tireLayout(list, d, side){
-  const single = list.length === 1 && list[0] === 'tiremap';
+  const hasMap = list.includes('tiremap');
   const legacy = list.length === 4 && tireKeys.every(k => list.includes(k));
-  if (!single && !legacy) return '';
-  // Match dash_tire_card: a non-positive span selects the default 295 px width.
-  const {x=5, right=300, max_h=308, r_x=1620, r_right=1915, r_max_h=308} = d;
-  const width = side === 'l' ? right - x : r_right - r_x;
-  const height = side === 'l' ? max_h : r_max_h;
-  if (height >= 272 && (width <= 0 || width >= 260)) return 'card';
-  return single ? '' : 'list';
+  if (!hasMap && !legacy) return '';
+  // Match dash_tire_card / dash_tire_box_ok: a non-positive span selects the default 295 px width.
+  const x = side === 'l' ? (d.x ?? 5) : (d.r_x ?? 1620);
+  const right = side === 'l' ? (d.right ?? 300) : (d.r_right ?? 1915);
+  const height = side === 'l' ? (d.max_h ?? 308) : (d.r_max_h ?? 308);
+  const width = right - x;
+  const fits = height >= 272 && (width <= 0 || width >= 260);
+  if (legacy) return fits ? 'card' : 'list';
+  if (!fits) return 'fallback';
+  return list.length === 1 ? 'card' : 'mixed';
 }
 
 function renderEditor(){
@@ -1273,12 +1277,9 @@ function renderEditor(){
   const dash=(S&&S.dash)||{};
   const layout=tireLayout(arr,dash,curSide);
   const hasMap=arr.includes('tiremap');
-  const sideH=curSide==='l'?(dash.max_h||308):(dash.r_max_h||308);
-  const sideW=curSide==='l'?((dash.right!=null?dash.right:300)-(dash.x!=null?dash.x:5)):((dash.r_right!=null?dash.r_right:1915)-(dash.r_x!=null?dash.r_x:1620));
-  const mapFull=sideH>=272&&(sideW<=0||sideW>=260);
-  const auxPx=sideH>=286?'46px':(sideH>=272?'41px':(sideH>=190?'35px':'29px'));
-  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':hasMap&&arr.length===1?'1/2 项 · 四轮胎压小图（按框缩放）':hasMap?`${arr.length}/2 项 · ${mapFull?'大图':'小图'} + ${auxPx} 辅助`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
-  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'单选或搭配 1 项大字辅助（如机油温度）均保持完整大车身，支持上下排序。同侧导航卡优先显示。':mapFull?'与 1 项大字辅助弹性同框（保持完整大车身），可用上下箭头调整位置。同侧导航卡优先显示。':'信息框小于 260 × 272 px，胎压图按框尺寸等比缩放，最多搭配 1 项辅助指标。同侧导航卡优先显示。';
+  const effLen=layout==='fallback'?(arr.includes('tires')?1:arr.length):arr.length;
+  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':layout==='mixed'?`${arr.length}/2 项 · 四轮胎压图 + 辅助`:layout==='fallback'?`${arr.length}/2 项 · 降级文字（${effLen} 项）`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'单选或搭配 1 项大字辅助（如机油温度）均保持完整大车身，支持上下排序。同侧导航卡优先显示。':layout==='mixed'?'与 1 项大字辅助弹性同框（保持完整大车身），可用上下箭头调整位置。同侧导航卡优先显示。':'信息框小于 260 × 272 px，四轮胎压图自动降级为单行文字「四轮胎压」（同框已选则合并去重）。图形至少需要 260 × 272 px（宽 × 高）。';
   else if(layout==='card') $('sideEnableSub').textContent='已选四个单轮胎压。要和其他项目同框显示图形，请改选「四轮胎压图」。';
   if(layout==='list') $('sideEnableSub').textContent='信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。';
   const sel=$('selList');sel.innerHTML='';
@@ -1289,7 +1290,7 @@ function renderEditor(){
       const it=IMAP[k]||[k,k,''];
       const d=document.createElement('div');d.className='sel-item';
       const nm=document.createElement('span');nm.className='nm';nm.textContent=`${i+1}. ${it[1]}`;
-      const ut=document.createElement('span');ut.className='ut';ut.textContent=k==='tiremap'?(mapFull?'大图':'按框缩放'):it[2];
+      const ut=document.createElement('span');ut.className='ut';ut.textContent=k==='tiremap'?(layout==='fallback'?'降级文字':'大图'):it[2];
       const bUp=document.createElement('button');bUp.className='btn sm';bUp.textContent='↑';bUp.disabled=i===0;
       const bDn=document.createElement('button');bDn.className='btn sm';bDn.textContent='↓';bDn.disabled=i===arr.length-1;
       const bDel=document.createElement('button');bDel.className='btn sm dan';bDel.textContent='×';

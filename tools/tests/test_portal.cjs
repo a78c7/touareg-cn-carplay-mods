@@ -324,8 +324,14 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
       }, side);
       assert.equal(ctx.tireLayout(wheels, {}, side), 'card');
       assert.equal(ctx.tireLayout(['tiremap'], {}, side), 'card');
-      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'max_h']:271}, side), '');
-      assert.equal(ctx.tireLayout(['tiremap','oil'], {}, side), '');
+      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'max_h']:271}, side), 'fallback');
+      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'max_h']:0}, side), 'fallback');
+      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'x']:50, [prefix+'right']:309}, side), 'fallback');
+      assert.equal(ctx.tireLayout(['tiremap'], {[prefix+'x']:50, [prefix+'right']:50, [prefix+'max_h']:272}, side), 'card');
+      assert.equal(ctx.tireLayout(['tiremap','oil'], {}, side), 'mixed');
+      assert.equal(ctx.tireLayout(['tiremap','oil'], {[prefix+'max_h']:271}, side), 'fallback');
+      assert.equal(ctx.tireLayout(['tiremap','oil'], {[prefix+'max_h']:0}, side), 'fallback');
+      assert.equal(ctx.tireLayout(['tiremap','oil'], {[prefix+'x']:50, [prefix+'right']:309}, side), 'fallback');
       assert.equal(layout(260, 272), 'card');
       assert.equal(layout(259, 308), 'list');
       assert.equal(layout(295, 271), 'list');
@@ -387,29 +393,49 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
     chip('四轮胎压图').onclick();
     assert.deepEqual(list,['oil','rpm']);
     assert.equal(toasts.length, 1);
-    // Start with the single item, verify small-box badge has no false sport bar, add 1 aux, then return.
+    // Start with the single item, verify <260x272 downgrades to text with no small-card split, add 1 aux, then return.
     chip('转速').onclick();
     chip('机油温度').onclick();
     chip('四轮胎压图').onclick();
     assert.deepEqual(list,['tiremap']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'降级文字');
     if (side === 'r') {
-      assert.match(nodes.sizeBadge.textContent, /四轮胎压小图/);
-      assert.doesNotMatch(nodes.sizeBadge.textContent, /运动条/);
+      assert.match(nodes.sizeBadge.textContent, /降级文字（1 项）/);
+      assert.doesNotMatch(nodes.sizeBadge.textContent, /小图|按框缩放|运动条/);
+      assert.match(nodes.sideEnableSub.textContent, /260 × 272/);
     }
     chip('机油温度').onclick();
     assert.deepEqual(list,['tiremap','oil']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
-    assert.match(nodes.sizeBadge.textContent,/^2\/2 项/);
-    assert.doesNotMatch(nodes.sizeBadge.textContent, /运动条/);
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'降级文字');
+    assert.match(nodes.sizeBadge.textContent, side==='l' ? /^2\/2 项 · 四轮胎压图 \+ 辅助$/ : /^2\/2 项 · 降级文字（2 项）$/);
+    assert.doesNotMatch(nodes.sizeBadge.textContent, /小图|按框缩放|运动条/);
     chip('机油温度').onclick();
+    // Same-box tires deduplicates to 1 effective row on fallback.
+    if (side === 'r') {
+      pool[0].onclick();
+      assert.deepEqual(list,['tiremap','tires']);
+      assert.match(nodes.sizeBadge.textContent, /降级文字（1 项）/);
+      pool[0].onclick();
+    }
     assert.deepEqual(list,['tiremap']);
-    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'按框缩放');
+    assert.equal(nodes.selList.children[0].children[1].textContent,side==='l'?'大图':'降级文字');
   }
-  // Legacy duplicate/excess items around tiremap normalize cleanly on load.
+  // Explicit max_h=0 must also downgrade via ?? 308 (no mixed 大图/小图 contradiction).
+  phone.S.dash = {max_h: 0};
+  phone.curSide = 'l';
+  phone.L = ['tiremap'];
+  phone.renderEditor();
+  assert.equal(nodes.selList.children[0].children[1].textContent, '降级文字');
+  assert.match(nodes.sizeBadge.textContent, /降级文字（1 项）/);
+
+  // Legacy duplicate/excess items around tiremap normalize cleanly on load, and 11th+ tiremap preserves first 10 items.
   assert.deepEqual(Array.from(phone.normItems('tiremap,tiremap')), ['tiremap']);
   assert.deepEqual(Array.from(phone.normItems('oil,tiremap,rpm,tiremap')), ['oil','tiremap']);
   assert.deepEqual(Array.from(phone.normItems('tiremap,oil,rpm')), ['tiremap','oil']);
+  assert.deepEqual(
+    Array.from(phone.normItems('power,torque,g,rpm,speed,oil,coolant,outside,fuel,range,tiremap')),
+    ['power','torque','g','rpm','speed','oil','coolant','outside','fuel','range']
+  );
 
   const ctx = {dash:{right:264}, activeTab:'dash', side:'l', simNav:false,
     item:key=>({label:key,sample:'2.5'}), esc:String, plain:String, barKind:()=>''};
@@ -423,27 +449,113 @@ assert.equal(new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1])).size,
   assert.match(pv.style.cssText, /height:308px/);
   assert.match(pv.innerHTML, /<svg/);
   assert.match(pv.innerHTML, /scale\(1\.0617/);
+  // Narrow left box (w=259 < 260) downgrades tiremap to plain text row(s) with no <svg>.
   ctx.pvBox(pv, true, ['tiremap'], 'l');
-  assert.match(pv.style.cssText, /height:308px/);
-  assert.match(pv.innerHTML, /<svg/);
+  assert.match(pv.style.cssText, /height:85px/);
+  assert.doesNotMatch(pv.innerHTML, /<svg/);
+  assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 1);
+  assert.match(pv.innerHTML, /tires/);
   ctx.pvBox(pv, true, ['tiremap','oil'], 'l');
-  assert.match(pv.innerHTML, /<svg[\s\S]*oil/);
-  assert.match(pv.style.cssText, /height:308px/);
+  assert.match(pv.style.cssText, /height:158px/);
+  assert.doesNotMatch(pv.innerHTML, /<svg/);
+  assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 2);
+  assert.match(pv.innerHTML, /tires[\s\S]*oil/);
+  // Deduplication on narrow box when tires is already selected in either order.
+  for (const pair of [['tiremap','tires'], ['tires','tiremap']]) {
+    ctx.pvBox(pv, true, pair, 'l');
+    assert.match(pv.style.cssText, /height:85px/);
+    assert.doesNotMatch(pv.innerHTML, /<svg/);
+    assert.equal(pv.innerHTML.match(/class="pv-r"/g)?.length, 1);
+  }
   ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
   assert.match(pv.innerHTML, /oil[\s\S]*<svg/);
   assert.match(pv.style.cssText, /height:308px/);
   assert.match(pv.innerHTML, /scale\(1\.0617/);
+  // Explicit max_h=0 downgrades to compact text row; max_h=272 keeps full 86x202 mixed card.
+  ctx.dash = {max_h: 0};
+  ctx.pvBox(pv, true, ['tiremap'], 'l');
+  assert.match(pv.style.cssText, /height:38px/);
+  assert.doesNotMatch(pv.innerHTML, /<svg/);
+  ctx.dash = {max_h: 272};
+  ctx.pvBox(pv, true, ['tiremap','oil'], 'l');
+  assert.match(pv.style.cssText, /height:272px/);
+  assert.match(pv.innerHTML, /<svg[\s\S]*oil/);
+  assert.match(pv.innerHTML, /scale\(1\.0617/);
+  ctx.dash = {right:264};
   ctx.simNav = true;
   ctx.pvBox(pv, true, ['oil','tiremap'], 'r');
   assert.match(pv.innerHTML, /class="pv-nav"/);
   ctx.pvBox(pv, true, wheels, 'r');
   assert.match(pv.innerHTML, /class="pv-nav"/);
 
-  // Offline previewer: duplicate ["tiremap","tiremap"] must deduplicate instead of overflowing,
-  // mixed mode fills 308 px with full body, and OEM tpst warning bits turn the corner red.
+  // Offline previewer: execute drawDashBox / drawTireCard directly to verify >=260 full card,
+  // duplicate tiremap dedup, tpst warning red corner, and 0 < w < 260 downgrade + tires dedup.
   const previewHtml = require('node:fs').readFileSync('tools/preview/index.html', 'utf8');
-  assert.match(previewHtml, /if \(items\.includes\("tiremap"\)\)/);
-  assert.match(previewHtml, /tpst > 0 && \(\(tpst & \(1 << i\)\) !== 0\)/);
+  const texts = [], fills = [], scales = [];
+  const mockCanvas = {
+    fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: '', textBaseline: '',
+    save(){}, restore(){}, translate(){}, beginPath(){}, moveTo(){}, lineTo(){},
+    roundRect(){}, rect(){}, stroke(){}, fillRect(){},
+    scale(sx, sy){ scales.push([sx, sy]); },
+    fill(arg){ fills.push({arg, fillStyle: this.fillStyle}); },
+    fillText(t){ texts.push({text: String(t), fillStyle: this.fillStyle}); },
+    measureText(s){ return {width: String(s).length * 10}; },
+  };
+  const prevCtx = {
+    Path2D: class Path2D { constructor(d){ this.d = d; } },
+    g2d: mockCanvas,
+    dashConf: {accent:'#22d3ee', alpha:200, bars:false, tank_l:90},
+    dashBoxItems: {left:['tiremap'], right:['oil']},
+    rawSnap: {tires:'2.3·2.4', oil:94},
+    W: 1920, H: 639,
+  };
+  const itemsChunk = previewHtml.slice(previewHtml.indexOf('const ITEMS = {'), previewHtml.indexOf('const GEAR_RATIOS ='));
+  const tireChunk = previewHtml.slice(previewHtml.indexOf('const tireKeys = ["tpfl"'), previewHtml.indexOf('function createDrawCtx(bus)'));
+  const fmtStart = previewHtml.indexOf('function fmtItemVal(k)');
+  const fmtEnd = previewHtml.indexOf('\n    const api = {', fmtStart);
+  const drawStart = previewHtml.indexOf('drawDashBox(x, y, w, side) {');
+  const drawEnd = previewHtml.indexOf('\n      drawCoverBlur(', drawStart);
+  const drawSnippet = itemsChunk + '\n' + tireChunk + '\nfunction runDraw(bus, x, y, w, side){\nconst c = g2d;\nconst api = {segBar(){},biBar(){},rangeBar(){}};\n' +
+    previewHtml.slice(fmtStart, fmtEnd) + '\nconst o = {' + previewHtml.slice(drawStart, drawEnd) + '};\no.drawDashBox(x, y, w, side);\n}';
+  vm.runInNewContext(drawSnippet, prevCtx);
+  const mockBus = {ready:{tires:true, oil:true}, tpfl:2.4, tpfr:2.5, tprl:2.3, tprr:2.4, tpst:1, oil:94};
+  const resetMock = () => { texts.length = 0; fills.length = 0; scales.length = 0; };
+
+  // Full width (>= 260) standalone + duplicate tiremap: draws exact 86x202 body and tpst red warning.
+  for (const list of [['tiremap'], ['tiremap','tiremap']]) {
+    resetMock();
+    prevCtx.dashBoxItems.left = list;
+    prevCtx.runDraw(mockBus, 5, 200, 295, 'left');
+    assert.ok(fills.some(f => f.arg instanceof prevCtx.Path2D), 'expected SUV silhouette path');
+    assert.ok(scales.some(([sx, sy]) => Math.abs(sx - 43/40.5) < 1e-6 && Math.abs(sy - 202/206) < 1e-6));
+    assert.ok(texts.some(t => t.text === '2.4' && t.fillStyle === '#ff534d'), 'tpst bit 0 must color FL red');
+  }
+  // Mixed mode (w=295): draws SUV body + oil text.
+  resetMock();
+  prevCtx.dashBoxItems.left = ['tiremap', 'oil'];
+  prevCtx.runDraw(mockBus, 5, 200, 295, 'left');
+  assert.ok(fills.some(f => f.arg instanceof prevCtx.Path2D));
+  assert.ok(texts.some(t => t.text === '机油温度'));
+  // Auto width (w <= 0) behaves as default 295 px full card.
+  resetMock();
+  prevCtx.dashBoxItems.left = ['tiremap'];
+  prevCtx.runDraw(mockBus, 5, 200, 0, 'left');
+  assert.ok(fills.some(f => f.arg instanceof prevCtx.Path2D));
+  // Narrow box (0 < w < 260): downgrades tiremap to tires text row (deduped) without drawing SUV silhouette.
+  for (const [list, wantLabels] of [
+    [['tiremap'], ['四轮胎压']],
+    [['tiremap', 'oil'], ['四轮胎压', '机油温度']],
+    [['tiremap', 'tires'], ['四轮胎压']],
+    [['tires', 'tiremap'], ['四轮胎压']],
+    [['tpfl', 'tpfr', 'tprl', 'tprr'], ['左前胎压', '右前胎压', '左后胎压', '右后胎压']],
+  ]) {
+    resetMock();
+    prevCtx.dashBoxItems.left = list;
+    prevCtx.runDraw(mockBus, 5, 200, 200, 'left');
+    assert.ok(!fills.some(f => f.arg instanceof prevCtx.Path2D), 'narrow box must not draw shrunk silhouette');
+    const labels = texts.map(t => t.text).filter(t => ['四轮胎压','机油温度','左前胎压','右前胎压','左后胎压','右后胎压'].includes(t));
+    assert.deepEqual(labels, wantLabels);
+  }
 
   vm.runInNewContext(pc.slice(pc.indexOf('function applyDashPreset('), pc.indexOf('const NAMES =')), ctx);
   for (const side of ['l','r']) {
