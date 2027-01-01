@@ -2303,74 +2303,138 @@ static void test_inline_tire_map(void) {
         assert(corners == 15);
     }
 
+    static uint32_t got_buf[DASH_MAX_W * DASH_MAX_H];
     /* Height boundaries for mixed mode: 272..308 all preserve the full 202 px body (>= 65%),
-     * while smaller heights smoothly scale down with all 4 wheels intact. */
+     * while < 272 px (including 0) downgrades tiremap to a single tires text row without mutating g_rows. */
     dash_parse_items("tiremap,oil");
-    const int mix_h[] = {308, 286, 285, 272, 271, 200};
-    const int mix_row[] = {59, 59, 49, 49, 42, 42};
-    for (int i = 0; i < 6; i++) {
+    const int mix_h[] = {308, 286, 285, 272, 271, 200, 110, 0};
+    const int mix_row[] = {59, 59, 49, 49, 73, 73, 42, 30};
+    for (int i = 0; i < 8; i++) {
         g_dash_conf.right = g_dash_conf.x + w;
         g_dash_conf.max_h = mix_h[i];
         dash_layout();
         dash_render(&v);
-        assert(g_dash_h == mix_h[i] && L_row_h == mix_row[i]);
-        int bh = g_dash_h - 2*L_pad_y - L_row_h;
-        int cy = L_pad_y + bh / 2;
-        const uint32_t bg = g_dash_px[cy * w + 2];
+        assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+        assert(L_row_h == mix_row[i]);
         if (mix_h[i] >= 272) {
+            assert(g_dash_h == mix_h[i]);
+            int bh = g_dash_h - 2*L_pad_y - L_row_h;
+            int cy = L_pad_y + bh / 2;
+            const uint32_t bg = g_dash_px[cy * w + 2];
             assert(g_dash_px[(cy - 101)*w + w/2] != bg && g_dash_px[(cy + 100)*w + w/2] != bg);
             assert(202 * 100 / g_dash_h >= 65);
         } else {
-            int corners = 0;
-            for (int y = L_pad_y; y < L_pad_y + bh; y++)
-                for (int x = 0; x < w; x++)
-                    if (g_dash_px[y*w+x] == 0xff32db8au)
-                        corners |= 1 << (2*(y >= cy) + (x >= w/2));
-            assert(corners == 15);
+            /* Must match plain [tires, oil] layout and pixels bit-for-bit, with zero green tire pixels. */
+            int expected_h = 2 * L_pad_y + 2 * L_row_h;
+            assert(g_dash_h == expected_h);
+            memcpy(got_buf, g_dash_px, (size_t)w * (size_t)g_dash_h * sizeof(uint32_t));
+            for (int px = 0; px < w * g_dash_h; px++) assert(got_buf[px] != 0xff32db8au);
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + w; g_dash_conf.max_h = mix_h[i];
+            dash_parse_items("tires,oil");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == w && g_dash_h == expected_h);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)w * (size_t)g_dash_h * sizeof(uint32_t)));
+            dash_use(0);
         }
     }
 
-    /* Width boundaries (259/260/271/272/287/288/180): zero tire-digit collisions and clean standalone fallback. */
-    const int test_widths[] = {288, 287, 272, 271, 260, 259, 180};
-    for (int i = 0; i < 7; i++) {
+    /* Width boundaries (288/287/272/271/260 draw full 86 x 202 body; < 260 downgrades to plain tires,oil). */
+    const int test_widths[] = {288, 287, 272, 271, 260, 259, 220, 180};
+    for (int i = 0; i < 8; i++) {
+        dash_use(0);
         dash_parse_items("tiremap,oil");
         g_dash_conf.right = g_dash_conf.x + test_widths[i];
         g_dash_conf.max_h = 308;
         dash_layout();
         dash_render(&v);
-        int cw = g_dash_w, bh = g_dash_h - 2*L_pad_y - L_row_h, cy = L_pad_y + bh/2, corners = 0;
-        for (int y = L_pad_y; y < L_pad_y + bh; y++) {
-            for (int x = 0; x < cw; x++) {
-                if (g_dash_px[y*cw + x] == 0xff32db8au)
-                    corners |= 1 << (2*(y >= cy) + (x >= cw/2));
-            }
-        }
-        assert(corners == 15);
-    }
-
-    /* Standalone tiremap: full card >= 260x272, scaled card on narrower/shorter boxes. */
-    dash_parse_items("tiremap");
-    const int widths[] = {259, 260, 260, 0}, heights[] = {272, 271, 272, 308};
-    for (int i = 0; i < 4; i++) {
-        g_dash_conf.right = g_dash_conf.x + widths[i];
-        g_dash_conf.max_h = heights[i];
-        dash_layout();
-        dash_render(&v);
-        assert(dash_tire_card() == (i >= 2));
-        assert(g_dash_w == (widths[i] ? widths[i] : w));
-        assert(g_dash_h == heights[i]);
-        if (dash_tire_card()) {
-            check_tire_card_spacing();
-        } else {
-            int cw = g_dash_w, cy = g_dash_h / 2, corners = 0;
-            for (int y = L_pad_y; y < g_dash_h - L_pad_y; y++)
+        assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+        int cw = g_dash_w;
+        assert(cw == test_widths[i]);
+        if (test_widths[i] >= 260) {
+            assert(g_dash_h == 308);
+            int bh = g_dash_h - 2*L_pad_y - L_row_h, cy = L_pad_y + bh/2, corners = 0;
+            const uint32_t bg = g_dash_px[cy * cw + 2];
+            assert(g_dash_px[(cy - 101)*cw + cw/2] != bg && g_dash_px[(cy + 100)*cw + cw/2] != bg);
+            for (int y = L_pad_y; y < L_pad_y + bh; y++)
                 for (int x = 0; x < cw; x++)
                     if (g_dash_px[y*cw + x] == 0xff32db8au)
                         corners |= 1 << (2*(y >= cy) + (x >= cw/2));
             assert(corners == 15);
+        } else {
+            int gh = g_dash_h;
+            memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+            for (int px = 0; px < cw * gh; px++) assert(got_buf[px] != 0xff32db8au);
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + cw; g_dash_conf.max_h = 308;
+            dash_parse_items("tires,oil");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == cw && g_dash_h == gh);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+            dash_use(0);
         }
     }
-    printf("  [PASS] Tire map: standalone, elastic mixed >=65%%, wide aux, dual-box & width/height boundaries\n");
+
+    /* Deduplication on downgrade: [tiremap, tires] and [tires, tiremap] in < 260 x 272 collapse to 1 tires row,
+     * preserving original g_rows so restoring >= 260 x 272 recovers the mixed tire diagram. */
+    const char *dup_pairs[] = {"tiremap,tires", "tires,tiremap"};
+    for (int d = 0; d < 2; d++) {
+        dash_use(0);
+        dash_parse_items(dup_pairs[d]);
+        g_dash_conf.right = g_dash_conf.x + 259;
+        g_dash_conf.max_h = 308;
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2);
+        int cw = g_dash_w, gh = g_dash_h;
+        memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+        dash_use(1);
+        g_dash_conf.x = 5; g_dash_conf.right = 5 + 259; g_dash_conf.max_h = 308;
+        dash_parse_items("tires");
+        dash_layout();
+        dash_render(&v);
+        assert(g_dash_w == cw && g_dash_h == gh);
+        assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+        /* Restoring 295 x 308 without re-parsing recovers mixed 2-row diagram because g_rows was preserved. */
+        dash_use(0);
+        g_dash_conf.right = g_dash_conf.x + w;
+        g_dash_conf.max_h = 308;
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2 && g_dash_h == 308 && L_row_h == 59);
+    }
+
+    /* Standalone tiremap: full card >= 260x272 (including default width <= 0), plain 1-row tires below. */
+    dash_use(0);
+    dash_parse_items("tiremap");
+    const int widths[] = {259, 260, 260, 0, -40}, heights[] = {272, 271, 272, 308, 272};
+    for (int i = 0; i < 5; i++) {
+        g_dash_conf.right = g_dash_conf.x + widths[i];
+        g_dash_conf.max_h = heights[i];
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 1 && g_rows[0] == IT_TIREMAP);
+        assert(dash_tire_card() == (i >= 2));
+        if (dash_tire_card()) {
+            assert(g_dash_w == (widths[i] > 0 ? widths[i] : w));
+            assert(g_dash_h == heights[i]);
+            check_tire_card_spacing();
+        } else {
+            int cw = g_dash_w, gh = g_dash_h;
+            memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + widths[i]; g_dash_conf.max_h = heights[i];
+            dash_parse_items("tires");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == cw && g_dash_h == gh);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+            dash_use(0);
+        }
+    }
+    printf("  [PASS] Tire map: standalone, elastic mixed >=65%%, wide aux, dual-box & <260x272 tires fallback\n");
 }
 
 int main(void) {
