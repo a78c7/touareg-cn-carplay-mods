@@ -504,12 +504,11 @@ body.dark{color-scheme:dark}
             <button type="button" class="btn sm" data-p="torque,rpm,g,oil,cons">推荐 5 项大字</button>
             <button type="button" class="btn sm" data-p="power,torque,g,rpm,oil,gearbox">经典动力 6 项</button>
             <button type="button" class="btn sm" data-p="realspeed,rpm,pedal,cabin,tires,cond">真车速·底盘 6 项</button>
-            <button type="button" class="btn sm" data-p="tpfl,tpfr,tprl,tprr" title="用俯视图显示四个车轮的实时胎压值">四轮胎压图</button>
             <button type="button" class="btn sm" data-p="tires,pitch,roll,alt,heading">胎压越野 5 项</button>
             <button type="button" class="btn sm" data-p="t100,pmax,tqmax,gmax,power">性能极值</button>
             <button type="button" class="btn sm dan" data-p="">清空</button>
           </div>
-          <div class="sub" style="margin:6px 0 4px">共 52 项实车真数据；无空悬自动替补航向/海拔，不上报功率/扭矩自动替补真车速/油门/车内温。</div>
+          <div class="sub" style="margin:6px 0 4px">52 项实车数据。下方的四轮胎压图可单选大图，或搭配 1 项大字辅助同框。无空悬自动替补航向/海拔，不上报功率/扭矩自动替补真车速/油门/车内温。</div>
           <div id="poolWrap"></div>
         </div>
 
@@ -823,7 +822,8 @@ const ITEMS=[
 ["g","G值","g","动力与加速"],["glong","纵向G","g","动力与加速"],["glat","横向G","g","动力与加速"],["yaw","横摆角速","°/s","动力与加速"],
 ["t100","0-100","s","性能与行驶"],["pmax","最大功率","kW","性能与行驶"],["tqmax","最大扭矩","Nm","性能与行驶"],["gmax","最大G值","g","性能与行驶"],
 ["speed","车速","km/h","性能与行驶"],["realspeed","真实车速","km/h","性能与行驶"],["steer","转向角","°","性能与行驶"],["gear","挡位","","性能与行驶"],["tripkm","Trip","km","性能与行驶"],
-["tires","四轮胎压","bar","胎压与越野"],["tpfl","左前胎压","bar","胎压与越野"],["tpfr","右前胎压","bar","胎压与越野"],["tprl","左后胎压","bar","胎压与越野"],["tprr","右后胎压","bar","胎压与越野"],
+["tires","四轮胎压","bar","胎压与越野"],["tiremap","四轮胎压图","大图","胎压与越野"],
+["tpfl","左前胎压","bar","胎压与越野"],["tpfr","右前胎压","bar","胎压与越野"],["tprl","左后胎压","bar","胎压与越野"],["tprr","右后胎压","bar","胎压与越野"],
 ["wfl","左前轮速","km/h","胎压与越野"],["wfr","右前轮速","km/h","胎压与越野"],["wrl","左后轮速","km/h","胎压与越野"],["wrr","右后轮速","km/h","胎压与越野"],
 ["pitch","俯仰角","°","胎压与越野"],["roll","侧倾角","°","胎压与越野"],["alt","海拔","m","胎压与越野"],["heading","航向","°","胎压与越野"],["cond","底盘工况","","胎压与越野"],
 ["oil","机油温度","°C","温度与油耗"],["gearbox","变速箱油温","°C","温度与油耗"],["coolant","冷却液温度","°C","温度与油耗"],["cabin","车内温度","°C","温度与油耗"],["outside","车外温度","°C","温度与油耗"],
@@ -845,7 +845,7 @@ function vis(id,show){const e=$(id);if(e)e.classList.toggle('hide',!show);}
 function onCls(id,yes){const e=$(id);if(e)e.classList.toggle('on',!!yes);}
 function setTxt(id,s){const e=$(id);if(e)e.textContent=s;}
 function fmtSz(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(2)+' MB';}
-function sizeTag(n){return n<=5?'46px 超大字 + 运动条':(n===6?'41px 大字 + 运动条':(n<=8?'35px 中字':'29px 紧凑'));}
+function sizeTag(n){return n<=5?'46px 超大字 + 运动条':(n===6?'41px 大字 + 运动条':(n<=7?'35px 中字':'29px 紧凑'));}
 function resetPin(){PIN='';localStorage.removeItem('mh2p_pin');$('pinInput').value='';$('pinErr').textContent='';$('pinModal').classList.add('on');}
 function copyText(s){
   if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(s).then(()=>toast('已复制到剪贴板')).catch(()=>fallbackCopy(s));}
@@ -1238,14 +1238,34 @@ function renderSideTabs(){
   tl.textContent='左信息框'+(lOn?` (${L.length}项)`:' (关)');
   tr.textContent='右信息框'+(rOn?` (${R.length}项)`:' (关)');
 }
+function normItems(raw){
+  const uniq=[];
+  for(const k of (raw||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x])){
+    if(!uniq.includes(k))uniq.push(k);
+  }
+  const head=uniq.slice(0,10);
+  if(!head.includes('tiremap'))return head;
+  const out=[];let aux=0;
+  for(const k of head){
+    if(k==='tiremap')out.push(k);
+    else if(aux<1){aux++;out.push(k);}
+  }
+  return out;
+}
 const tireKeys = ['tpfl','tpfr','tprl','tprr'];
 function tireLayout(list, d, side){
-  if (list.length !== 4 || !tireKeys.every(k => list.includes(k))) return '';
-  // Match dash_tire_card: a non-positive span selects the default 295 px width.
-  const {x=5, right=300, max_h=308, r_x=1620, r_right=1915, r_max_h=308} = d;
-  const width = side === 'l' ? right - x : r_right - r_x;
-  const height = side === 'l' ? max_h : r_max_h;
-  return height >= 272 && (width <= 0 || width >= 260) ? 'card' : 'list';
+  const hasMap = list.includes('tiremap');
+  const legacy = list.length === 4 && tireKeys.every(k => list.includes(k));
+  if (!hasMap && !legacy) return '';
+  // Match dash_tire_card / dash_tire_box_ok: a non-positive span selects the default 295 px width.
+  const x = side === 'l' ? (d.x ?? 5) : (d.r_x ?? 1620);
+  const right = side === 'l' ? (d.right ?? 300) : (d.r_right ?? 1915);
+  const height = side === 'l' ? (d.max_h ?? 308) : (d.r_max_h ?? 308);
+  const width = right - x;
+  const fits = height >= 272 && (width <= 0 || width >= 260);
+  if (legacy) return fits ? 'card' : 'list';
+  if (!fits) return 'fallback';
+  return list.length === 1 ? 'card' : 'mixed';
 }
 
 function renderEditor(){
@@ -1254,9 +1274,13 @@ function renderEditor(){
   $('sideEnable').checked=on;
   $('sideEnableLbl').firstChild.textContent=curSide==='l'?'启用左信息框':'启用常驻右信息框';
   $('sideEnableSub').textContent=curSide==='l'?'对齐左下挡位斜边，1～5 项享 46px 特大粗体 + 运动刻度条':'对齐右下车速斜边，未导航时显示；导航时自动切为大字导航卡';
-  const layout=tireLayout(arr,(S&&S.dash)||{},curSide);
-  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
-  if(layout==='card') $('sideEnableSub').textContent='车头朝上，按实际轮位显示。加选其他项目后恢复列表。同侧导航卡优先显示。';
+  const dash=(S&&S.dash)||{};
+  const layout=tireLayout(arr,dash,curSide);
+  const hasMap=arr.includes('tiremap');
+  const effLen=layout==='fallback'?(arr.includes('tires')?1:arr.length):arr.length;
+  $('sizeBadge').textContent=layout==='card'?'四轮胎压图':layout==='list'?'四轮胎压列表':layout==='mixed'?`${arr.length}/2 项 · 四轮胎压图 + 辅助`:layout==='fallback'?`${arr.length}/2 项 · 降级文字（${effLen} 项）`:`${arr.length}/10 项 · ${sizeTag(arr.length||1)}`;
+  if(hasMap) $('sideEnableSub').textContent=layout==='card'?'单选或搭配 1 项大字辅助（如机油温度）均保持完整大车身，支持上下排序。同侧导航卡优先显示。':layout==='mixed'?'与 1 项大字辅助弹性同框（保持完整大车身），可用上下箭头调整位置。同侧导航卡优先显示。':'信息框小于 260 × 272 px，四轮胎压图自动降级为单行文字「四轮胎压」（同框已选则合并去重）。图形至少需要 260 × 272 px（宽 × 高）。';
+  else if(layout==='card') $('sideEnableSub').textContent='已选四个单轮胎压。要和其他项目同框显示图形，请改选「四轮胎压图」。';
   if(layout==='list') $('sideEnableSub').textContent='信息框太小，胎压按列表显示。图形至少需要 260 × 272 px（宽 × 高）。';
   const sel=$('selList');sel.innerHTML='';
   if(!arr.length){
@@ -1266,7 +1290,7 @@ function renderEditor(){
       const it=IMAP[k]||[k,k,''];
       const d=document.createElement('div');d.className='sel-item';
       const nm=document.createElement('span');nm.className='nm';nm.textContent=`${i+1}. ${it[1]}`;
-      const ut=document.createElement('span');ut.className='ut';ut.textContent=it[2];
+      const ut=document.createElement('span');ut.className='ut';ut.textContent=k==='tiremap'?(layout==='fallback'?'降级文字':'大图'):it[2];
       const bUp=document.createElement('button');bUp.className='btn sm';bUp.textContent='↑';bUp.disabled=i===0;
       const bDn=document.createElement('button');bDn.className='btn sm';bDn.textContent='↓';bDn.disabled=i===arr.length-1;
       const bDel=document.createElement('button');bDel.className='btn sm dan';bDel.textContent='×';
@@ -1289,6 +1313,8 @@ function renderEditor(){
       c.onclick=()=>{
         const j=arr.indexOf(k);
         if(j>=0)arr.splice(j,1);
+        else if(k==='tiremap'&&arr.length>=2)return toast('四轮胎压图最多搭配 1 项辅助指标，请先精简到 1 项以内');
+        else if(hasMap&&arr.length>=2)return toast('含四轮胎压图时最多选 2 项（胎压图 + 1 项辅助）');
         else if(arr.length>=10)return toast('单侧最多选 10 项');
         else{arr.push(k);if(curSide==='r'&&arr.length===1)rOn=true;}
         renderEditor();
@@ -1563,8 +1589,8 @@ async function loadStatus(){
     document.querySelectorAll('#ctrlToggles .cl-only,#ctrlPersonal .cl-only,.cl-only-adv').forEach(el=>{el.style.display=hasCl?'':'none';});
 
     const d=S.dash||{};
-    L=(d.items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
-    R=(d.r_items||'').split(',').map(x=>x.trim()).filter(x=>x&&IMAP[x]);
+    L=normItems(d.items);
+    R=normItems(d.r_items);
     lOn=d.show!=0;rOn=d.r_show==1;
     $('bars').checked=d.bars!==0;
     $('smooth').checked=d.smooth!==0;

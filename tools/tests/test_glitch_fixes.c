@@ -2016,28 +2016,39 @@ static void test_v2544_theme_status_and_clean_cl_render(void) {
 static void check_tire_card_spacing(void) {
     const int w = g_dash_w, h = g_dash_h, cx = w / 2, cy = h / 2;
     const uint32_t bg = g_dash_px[cy * w + 2];
-    /* Blank header, clear gaps on both sides of each tire, no clipped digits. */
-    for (int y = 1; y < cy - 103; y++)
-        for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++)
+    /* Centred 86 x 202 body (>= 65% of 308 px height) with equal blank space above and below. */
+    assert(g_dash_px[(cy - 101)*w + cx] != bg && g_dash_px[(cy + 100)*w + cx] != bg);
+    for (int y = 1; y < cy - 101; y++)
+        for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++) {
             assert(g_dash_px[y*w+x] == bg);
+            assert(g_dash_px[(h-1-y)*w+x] == bg);
+        }
     for (int i = 0; i < 4; i++) {
-        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -61 : 61);
+        const int side = i & 1 ? 1 : -1, row = cy + (i < 2 ? -60 : 60);
+        const int wheel = cx + side * 57;
+        assert(g_dash_px[row*w + cx - 43] != bg && g_dash_px[row*w + cx + 42] != bg);
+        assert(g_dash_px[row*w + cx - 44] == bg && g_dash_px[row*w + cx + 43] == bg);
         int first = h, last = -1;
         for (int y = row - 23; y <= row + 23; y++) {
+            assert(g_dash_px[y*w + wheel] == (abs(y - row) <= 20 ? 0xff32db8au : bg));
             for (int dx = 0; dx < cx; dx++) {
                 int x = cx + side * dx;
                 uint32_t px = g_dash_px[y*w+x];
-                if ((dx >= 42 && dx <= 45) || (dx >= 65 && dx <= 67))
+                if ((dx >= 45 && dx <= 48) || (dx >= 67 && dx <= 69))
                     assert(px == bg);
                 if (x < 4 || x >= w-4) assert(px == g_dash_px[cy*w+x]);
                 /* Include antialiased edges, particularly on the curved 0 and 3. */
-                if (dx > 67 && ((px >> 8) & 255) >= 172) {
+                if (dx > 69 && ((px >> 8) & 255) >= 172) {
                     if (y < first) first = y;
                     last = y;
                 }
             }
         }
-        assert(last - first + 1 >= (w >= 288 ? 40 : w >= 272 ? 35 : 30));
+        /* Visible digit height at 110% vertical scale, allowing for curved edges. */
+        const int height = last - first + 1;
+        const int min_h = w >= 288 ? 38 : w >= 272 ? 34 : 28;
+        assert(height >= min_h && height <= min_h + 1);
+        assert(abs(first + last - 2 * row) <= 4);
     }
 }
 
@@ -2064,7 +2075,7 @@ static void test_tire_card(void) {
     for (int i = 0; i < 4; i++) {
         dash_vals_t u = v;
         float *p[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
-        int wheel_x = w / 2 + ((i & 1) ? 55 : -55), wheel_y = h / 2 + (i < 2 ? -61 : 61);
+        int wheel_x = w / 2 + ((i & 1) ? 57 : -57), wheel_y = h / 2 + (i < 2 ? -60 : 60);
         int pixel = wheel_y * w + wheel_x + 4;
         assert(g_dash_pxbuf[0][pixel] == 0xff32db8au);
         *p[i] = 1.7f;
@@ -2076,7 +2087,7 @@ static void test_tire_card(void) {
             for (int x = 0; x < w; x++) {
                 if (g_dash_px[y*w+x] == g_dash_pxbuf[0][y*w+x]) continue;
                 assert((x > w/2) == (i & 1) && (y > h/2) == (i >= 2));
-                if (abs(x - w/2) > 63 && g_dash_px[y*w+x] == 0xffff534du) digits++;
+                if (abs(x - w/2) > 65 && g_dash_px[y*w+x] == 0xffff534du) digits++;
             }
         }
         assert(digits > 0);
@@ -2129,6 +2140,303 @@ static void test_tire_card(void) {
     printf("  [PASS] Four-wheel tire card: sides, corners, warnings, missing data and list fallback\n");
 }
 
+static void test_inline_tire_map(void) {
+    dash_use(0);
+    dash_read_conf_line("x=5");
+    dash_read_conf_line("right=300");
+    dash_read_conf_line("max_h=308");
+    dash_read_conf_line("items=tiremap");
+    dash_read_conf_line("r_x=1620");
+    dash_read_conf_line("r_right=1915");
+    dash_read_conf_line("r_max_h=308");
+    dash_read_conf_line("r_items=tpfl,tpfr,tprl,tprr");
+    dash_read_conf_line("r_show=1");
+    dash_layout_all();
+    dash_vals_t v;
+    dash_parse("tpfl=2.1 tpfr=2.2 tprl=2.3 tprr=2.4 oil=94 cv=8.8 cu=0", &v);
+    dash_render_all(&v);
+    const int w = 295, aux_h = 59, pad = 6, map_h = 308 - 2*pad - aux_h;
+    /* One chip must produce the same full card as the saved four-wheel preset. */
+    assert(g_nrows == 1 && dash_tire_card() && g_dash_w == w && g_dash_h == 308);
+    assert(!memcmp(g_dash_pxbuf[0], g_dash_pxbuf[1], w * 308 * sizeof(uint32_t)));
+
+    /* Elastic mixed card (AGENTS.md:22-23): fills 308 px with 59 px XL aux row + 237 px graphic band
+     * keeping the full 86 x 202 body (65.6% of 308 px card height), 120 px axle gap and 16 x 41 tires. */
+    dash_read_conf_line("items=tiremap,oil");
+    dash_read_conf_line("r_items=oil,四轮胎压图");
+    dash_layout_all();
+    dash_render_all(&v);
+    for (int box = 0; box < 2; box++) {
+        dash_use(box);
+        assert(!dash_tire_card() && g_nrows == 2 && g_rows[box] == IT_TIREMAP);
+        assert(g_rows[1-box] == IT_OIL && g_dash_w == w && g_dash_h == 308 && L_row_h == aux_h && L_pad_y == pad);
+        int band_top = pad + (box == 0 ? 0 : aux_h);
+        int cy = band_top + map_h / 2;
+        const uint32_t bg = g_dash_px[cy * w + 2];
+        /* Verify full 202 px body silhouette (65.6% >= 65% red line) and clean vertical clearance. */
+        assert(g_dash_px[(cy - 101)*w + w/2] != bg && g_dash_px[(cy + 100)*w + w/2] != bg);
+        assert(g_dash_px[(cy - 102)*w + w/2] == bg && g_dash_px[(cy + 101)*w + w/2] == bg);
+        assert(cy - 101 - band_top >= 17 && (band_top + map_h - 1) - (cy + 100) >= 17);
+    }
+    /* Reordering swaps graphic band (237 px) and aux row (59 px) identically, excluding divider & corners. */
+    const uint32_t *left = g_dash_pxbuf[0] + pad*w, *right = g_dash_pxbuf[1] + pad*w;
+    for (int y = 0; y < map_h - 1; y++) {
+        int start = y*w + DASH_RADIUS;
+        size_t bytes = (w - 2*DASH_RADIUS)*sizeof(*left);
+        assert(!memcmp(left + start, right + aux_h*w + start, bytes));
+        if (y < aux_h - 1) assert(!memcmp(left + map_h*w + start, right + start, bytes));
+    }
+    /* Verify all 4 wheels on mixed card: normal green, low-pressure red + '!', NaN grey, NaN + tpst red,
+     * and that wheel changes never contaminate the auxiliary oil row. */
+    dash_use(1);
+    for (int i = 0; i < 4; i++) {
+        dash_vals_t u = v;
+        float *pressure[] = {&u.tpfl, &u.tpfr, &u.tprl, &u.tprr};
+        int cy = pad + aux_h + map_h / 2;
+        int x = w/2 + ((i & 1) ? 57 : -57);
+        int y = cy + (i < 2 ? -60 : 60);
+        int wheel = y*w + x;
+        assert(g_dash_px[wheel] == 0xff32db8au);
+        *pressure[i] = 1.8f;
+        dash_render(&u);
+        assert(g_dash_px[wheel] == 0xffffffffu && g_dash_px[wheel+4] == 0xffff443fu);
+        for (int ay = 0; ay < aux_h - 1; ay++) {
+            assert(!memcmp(left + (map_h + ay)*w + DASH_RADIUS, right + ay*w + DASH_RADIUS,
+                           (w - 2*DASH_RADIUS)*sizeof(*left)));
+        }
+        *pressure[i] = dash_nanf();
+        dash_render(&u);
+        assert(g_dash_px[wheel] == 0xff697888u);
+        u.tpst = 1 << i;
+        dash_render(&u);
+        assert(g_dash_px[wheel] == 0xffffffffu && g_dash_px[wheel+4] == 0xffff443fu);
+        dash_render(&v);
+    }
+
+    /* Wide auxiliary readout (tires: 8.8·8.8 bar) scales down on its own without shrinking tire digits. */
+    dash_use(0);
+    dash_read_conf_line("items=tiremap,tires");
+    dash_layout();
+    dash_render(&v);
+    assert(g_dash_w == w && g_dash_h == 308 && L_fidx > 0);
+    {
+        const uint32_t *baseline = g_dash_pxbuf[0];
+        /* Compare top graphic band of tiremap,cons vs tiremap,oil (stored in right box shifted by aux_h). */
+        for (int y = 0; y < map_h - 1; y++) {
+            int start = (pad + y)*w + DASH_RADIUS;
+            assert(!memcmp(baseline + start, g_dash_pxbuf[1] + (pad + aux_h + y)*w + DASH_RADIUS,
+                           (w - 2*DASH_RADIUS)*sizeof(uint32_t)));
+        }
+    }
+
+    /* Dual-box pairing: opposite 1/2/5/6 rows center cleanly when stretched and never breach max_h. */
+    const int opp_counts[] = {1, 2, 5, 6};
+    const char *opp_lists[] = {
+        "oil", "oil,rpm", "torque,rpm,g,oil,cons", "power,torque,g,rpm,oil,gearbox"
+    };
+    for (int k = 0; k < 4; k++) {
+        dash_use(0);
+        dash_read_conf_line("x=5"); dash_read_conf_line("right=300"); dash_read_conf_line("max_h=308");
+        dash_read_conf_line("items=tiremap,oil");
+        dash_read_conf_line("r_x=1620"); dash_read_conf_line("r_right=1915"); dash_read_conf_line("r_max_h=308");
+        char line[128]; snprintf(line, sizeof line, "r_items=%s", opp_lists[k]);
+        dash_read_conf_line(line);
+        dash_read_conf_line("r_show=1");
+        dash_layout_all();
+        dash_render_all(&v);
+        dash_use(0); assert(g_dash_h == 308);
+        dash_use(1); assert(g_nrows == opp_counts[k] && g_dash_h == 308);
+        if (opp_counts[k] <= 2) {
+            /* Stretched 1/2-row box is vertically centered: top & bottom bands share equal blank space. */
+            const uint32_t bg = g_dash_px[(g_dash_h / 2) * w + 2];
+            int first_y = g_dash_h, last_y = -1;
+            for (int y = 4; y < g_dash_h - 4; y++) {
+                for (int x = DASH_RADIUS; x < w - DASH_RADIUS; x++) {
+                    if (g_dash_px[y*w + x] != bg) {
+                        if (y < first_y) first_y = y;
+                        last_y = y;
+                    }
+                }
+            }
+            assert(first_y > 40 && (g_dash_h - 1 - last_y) > 40);
+        }
+    }
+    /* Asymmetric max_h: neither side may exceed its own configured max_h during dash_layout_all(). */
+    dash_use(0);
+    dash_read_conf_line("max_h=280");
+    dash_read_conf_line("items=tiremap,oil");
+    dash_read_conf_line("r_max_h=308");
+    dash_read_conf_line("r_items=torque,rpm,g,oil,cons");
+    dash_layout_all();
+    dash_use(0); assert(g_dash_h == 280);
+    dash_use(1); assert(g_dash_h == 307);
+
+    /* AGENTS.md:23 — tiremap allows at most one auxiliary readout, preserving relative order. */
+    dash_use(0);
+    dash_read_conf_line("max_h=308");
+    dash_parse_items("tiremap,tiremap,oil,rpm");
+    assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+    dash_parse_items("oil,rpm,tiremap,speed");
+    assert(g_nrows == 2 && g_rows[0] == IT_OIL && g_rows[1] == IT_TIREMAP);
+    dash_parse_items("rpm,tiremap,oil");
+    assert(g_nrows == 2 && g_rows[0] == IT_RPM && g_rows[1] == IT_TIREMAP);
+
+    /* Direct layout calls also enforce the 2-item limit and keep all 4 corners inside the graphic band. */
+    for (int pos = 0; pos < 2; pos++) {
+        g_nrows = 4;
+        g_rows[0] = pos == 0 ? IT_TIREMAP : IT_OIL;
+        g_rows[1] = pos == 1 ? IT_TIREMAP : IT_RPM;
+        g_rows[2] = IT_SPEED;
+        g_rows[3] = IT_POWER;
+        dash_layout();
+        assert(g_nrows == 2 && g_rows[pos] == IT_TIREMAP);
+        dash_render(&v);
+        assert(g_dash_h == 308 && L_row_h == 59 && L_pad_y == 6);
+        int top = L_pad_y + pos * L_row_h, corners = 0;
+        for (int y = 0; y < g_dash_h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (g_dash_px[y*w+x] != 0xff32db8au) continue;
+                assert(y >= top && y < top + map_h);
+                corners |= 1 << (2*(y >= top + map_h/2) + (x >= w/2));
+            }
+        }
+        assert(corners == 15);
+    }
+
+    static uint32_t got_buf[DASH_MAX_W * DASH_MAX_H];
+    /* Height boundaries for mixed mode: 272..308 all preserve the full 202 px body (>= 65%),
+     * while < 272 px (including 0) downgrades tiremap to a single tires text row without mutating g_rows. */
+    dash_parse_items("tiremap,oil");
+    const int mix_h[] = {308, 286, 285, 272, 271, 200, 110, 0};
+    const int mix_row[] = {59, 59, 49, 49, 73, 73, 42, 30};
+    for (int i = 0; i < 8; i++) {
+        g_dash_conf.right = g_dash_conf.x + w;
+        g_dash_conf.max_h = mix_h[i];
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+        assert(L_row_h == mix_row[i]);
+        if (mix_h[i] >= 272) {
+            assert(g_dash_h == mix_h[i]);
+            int bh = g_dash_h - 2*L_pad_y - L_row_h;
+            int cy = L_pad_y + bh / 2;
+            const uint32_t bg = g_dash_px[cy * w + 2];
+            assert(g_dash_px[(cy - 101)*w + w/2] != bg && g_dash_px[(cy + 100)*w + w/2] != bg);
+            assert(202 * 100 / g_dash_h >= 65);
+        } else {
+            /* Must match plain [tires, oil] layout and pixels bit-for-bit, with zero green tire pixels. */
+            int expected_h = 2 * L_pad_y + 2 * L_row_h;
+            assert(g_dash_h == expected_h);
+            memcpy(got_buf, g_dash_px, (size_t)w * (size_t)g_dash_h * sizeof(uint32_t));
+            for (int px = 0; px < w * g_dash_h; px++) assert(got_buf[px] != 0xff32db8au);
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + w; g_dash_conf.max_h = mix_h[i];
+            dash_parse_items("tires,oil");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == w && g_dash_h == expected_h);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)w * (size_t)g_dash_h * sizeof(uint32_t)));
+            dash_use(0);
+        }
+    }
+
+    /* Width boundaries (288/287/272/271/260 draw full 86 x 202 body; < 260 downgrades to plain tires,oil). */
+    const int test_widths[] = {288, 287, 272, 271, 260, 259, 220, 180};
+    for (int i = 0; i < 8; i++) {
+        dash_use(0);
+        dash_parse_items("tiremap,oil");
+        g_dash_conf.right = g_dash_conf.x + test_widths[i];
+        g_dash_conf.max_h = 308;
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2 && g_rows[0] == IT_TIREMAP && g_rows[1] == IT_OIL);
+        int cw = g_dash_w;
+        assert(cw == test_widths[i]);
+        if (test_widths[i] >= 260) {
+            assert(g_dash_h == 308);
+            int bh = g_dash_h - 2*L_pad_y - L_row_h, cy = L_pad_y + bh/2, corners = 0;
+            const uint32_t bg = g_dash_px[cy * cw + 2];
+            assert(g_dash_px[(cy - 101)*cw + cw/2] != bg && g_dash_px[(cy + 100)*cw + cw/2] != bg);
+            for (int y = L_pad_y; y < L_pad_y + bh; y++)
+                for (int x = 0; x < cw; x++)
+                    if (g_dash_px[y*cw + x] == 0xff32db8au)
+                        corners |= 1 << (2*(y >= cy) + (x >= cw/2));
+            assert(corners == 15);
+        } else {
+            int gh = g_dash_h;
+            memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+            for (int px = 0; px < cw * gh; px++) assert(got_buf[px] != 0xff32db8au);
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + cw; g_dash_conf.max_h = 308;
+            dash_parse_items("tires,oil");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == cw && g_dash_h == gh);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+            dash_use(0);
+        }
+    }
+
+    /* Deduplication on downgrade: [tiremap, tires] and [tires, tiremap] in < 260 x 272 collapse to 1 tires row,
+     * preserving original g_rows so restoring >= 260 x 272 recovers the mixed tire diagram. */
+    const char *dup_pairs[] = {"tiremap,tires", "tires,tiremap"};
+    for (int d = 0; d < 2; d++) {
+        dash_use(0);
+        dash_parse_items(dup_pairs[d]);
+        g_dash_conf.right = g_dash_conf.x + 259;
+        g_dash_conf.max_h = 308;
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2);
+        int cw = g_dash_w, gh = g_dash_h;
+        memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+        dash_use(1);
+        g_dash_conf.x = 5; g_dash_conf.right = 5 + 259; g_dash_conf.max_h = 308;
+        dash_parse_items("tires");
+        dash_layout();
+        dash_render(&v);
+        assert(g_dash_w == cw && g_dash_h == gh);
+        assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+        /* Restoring 295 x 308 without re-parsing recovers mixed 2-row diagram because g_rows was preserved. */
+        dash_use(0);
+        g_dash_conf.right = g_dash_conf.x + w;
+        g_dash_conf.max_h = 308;
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 2 && g_dash_h == 308 && L_row_h == 59);
+    }
+
+    /* Standalone tiremap: full card >= 260x272 (including default width <= 0), plain 1-row tires below. */
+    dash_use(0);
+    dash_parse_items("tiremap");
+    const int widths[] = {259, 260, 260, 0, -40}, heights[] = {272, 271, 272, 308, 272};
+    for (int i = 0; i < 5; i++) {
+        g_dash_conf.right = g_dash_conf.x + widths[i];
+        g_dash_conf.max_h = heights[i];
+        dash_layout();
+        dash_render(&v);
+        assert(g_nrows == 1 && g_rows[0] == IT_TIREMAP);
+        assert(dash_tire_card() == (i >= 2));
+        if (dash_tire_card()) {
+            assert(g_dash_w == (widths[i] > 0 ? widths[i] : w));
+            assert(g_dash_h == heights[i]);
+            check_tire_card_spacing();
+        } else {
+            int cw = g_dash_w, gh = g_dash_h;
+            memcpy(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t));
+            dash_use(1);
+            g_dash_conf.x = 5; g_dash_conf.right = 5 + widths[i]; g_dash_conf.max_h = heights[i];
+            dash_parse_items("tires");
+            dash_layout();
+            dash_render(&v);
+            assert(g_dash_w == cw && g_dash_h == gh);
+            assert(!memcmp(got_buf, g_dash_px, (size_t)cw * (size_t)gh * sizeof(uint32_t)));
+            dash_use(0);
+        }
+    }
+    printf("  [PASS] Tire map: standalone, elastic mixed >=65%%, wide aux, dual-box & <260x272 tires fallback\n");
+}
+
 int main(void) {
     test_probe_recovery();
     printf("=== test_glitch_fixes ===\n");
@@ -2144,6 +2452,7 @@ int main(void) {
     test_issue44_cl_dash_conf_streaming();
     test_v255_render_theme_fixes();
     test_tire_card();
+    test_inline_tire_map();
     test_cl_bonjour_bcm1_filter();
     test_v2544_theme_status_and_clean_cl_render();
     printf("test_glitch_fixes: ALL PASSED\n");

@@ -100,8 +100,8 @@ func TestV21SportBarsAndChassisDashRoundTrip(t *testing.T) {
 		},
 	}
 
-	if len(catalogue) != 52 {
-		t.Fatalf("expected 52 telemetry items in catalogue (including heading), got %d", len(catalogue))
+	if len(catalogue) != 53 {
+		t.Fatalf("expected 52 telemetry items and one tire diagram, got %d", len(catalogue))
 	}
 	if _, ok := lookupItem("heading"); !ok {
 		t.Fatalf("expected heading to exist in catalogue")
@@ -251,6 +251,79 @@ func TestRealUSBPackageAllDefaultOffAndUninstallable(t *testing.T) {
 	}
 	if st.Dash.CarUp != 35 || st.Dash.AccUp != 55 || st.Dash.CarUp+st.Dash.AccUp > 90 {
 		t.Fatalf("expected CarUp=35 AccUp=55 (sum<=90) by default, got CarUp=%d AccUp=%d", st.Dash.CarUp, st.Dash.AccUp)
+	}
+}
+
+func TestDashTireMap(t *testing.T) {
+	for label, want := range map[string]string{"四轮胎压图": "tiremap", "四轮胎压": "tires"} {
+		if key, ok := lookupItem(label); !ok || key != want {
+			t.Fatalf("lookupItem(%q) = %q, want %q", label, key, want)
+		}
+	}
+	p := pkg{Root: t.TempDir()}
+	if err := os.MkdirAll(filepath.Dir(p.dashPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req := applyReq{Features: map[string]string{}, Dash: defaultDash()}
+	for _, f := range features {
+		req.Features[f.ID] = "skip"
+	}
+	req.Features["cluster"], req.Features["hud"] = "install", "install"
+	req.Dash.Items = []string{"tiremap", "oil"}
+	req.Dash.RShow = true
+	req.Dash.RItems = []string{"oil", "tiremap"}
+	if err := validate(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.writeDash(req.Dash); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := p.readDash()
+	if !ok || strings.Join(got.Items, ",") != "tiremap,oil" || strings.Join(got.RItems, ",") != "oil,tiremap" {
+		t.Fatalf("tire diagram order changed: left=%v right=%v", got.Items, got.RItems)
+	}
+	req.Dash.Items = []string{"tiremap", "oil", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("tire diagram with >1 auxiliary readout accepted on left")
+	}
+	req.Dash.Items = []string{"tiremap", "oil"}
+	req.Dash.RItems = []string{"oil", "tiremap", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("tire diagram with >1 auxiliary readout accepted on right")
+	}
+	req.Dash.RItems = []string{"oil", "rpm", "gearbox", "speed", "power", "torque", "alt", "fuel", "tires", "cons"}
+	if err := validate(req); err != nil {
+		t.Fatalf("10 ordinary items rejected: %v", err)
+	}
+	req.Dash.Items = []string{"tiremap", "tiremap"}
+	if validate(req) == nil {
+		t.Fatal("duplicate tire diagram accepted")
+	}
+	// Chinese alias must not bypass canonical duplicate or 2-item tiremap checks.
+	req.Dash.Items = []string{"四轮胎压图", "oil", "rpm"}
+	if validate(req) == nil {
+		t.Fatal("Chinese alias tiremap with >1 auxiliary readout accepted")
+	}
+	req.Dash.Items = []string{"tiremap", "四轮胎压图"}
+	if validate(req) == nil {
+		t.Fatal("mixed key and Chinese alias duplicate tiremap accepted")
+	}
+	// Legacy dash.conf with duplicate or extra items around tiremap normalizes in relative order.
+	if err := os.WriteFile(p.dashPath(), []byte("items=oil,四轮胎压图,rpm,tiremap\nr_items=tiremap,tiremap,speed,oil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	norm, ok := p.readDash()
+	if !ok || strings.Join(norm.Items, ",") != "oil,tiremap" || strings.Join(norm.RItems, ",") != "tiremap,speed" {
+		t.Fatalf("legacy tiremap dash.conf not normalized: left=%v right=%v", norm.Items, norm.RItems)
+	}
+	// A 11th+ tiremap (or Chinese alias) beyond maxRows must not truncate the kept 10 ordinary items.
+	ten := "power,torque,g,rpm,speed,oil,coolant,outside,fuel,range"
+	if err := os.WriteFile(p.dashPath(), []byte("items="+ten+",tiremap\nr_items="+ten+",四轮胎压图\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept, ok := p.readDash()
+	if !ok || strings.Join(kept.Items, ",") != ten || strings.Join(kept.RItems, ",") != ten {
+		t.Fatalf("11th tiremap truncated ordinary 10 items: left=%v right=%v", kept.Items, kept.RItems)
 	}
 }
 

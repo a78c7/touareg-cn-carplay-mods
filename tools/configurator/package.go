@@ -89,6 +89,7 @@ var catalogue = []item{
 	{"totaltime", "累计时长", "h", "37:51", "累计", ""},
 	{"tripkm", "Trip", "km", "546.3", "行驶", "仪表 Trip 里程（用总里程推算，需在 dash.conf 设 trip_base＝Trip 清零时的总里程）"},
 	{"tires", "四轮胎压", "bar", "2.3·2.2", "胎压与越野", "单行浓缩显示前桥均值·后桥均值胎压"},
+	{"tiremap", "四轮胎压图", "", "", "胎压与越野", "按轮位显示胎压（bar），单选或搭配 1 项大字辅助均保持完整大车身，支持上下排序；小于 260×272 时降级为单行四轮胎压"},
 	{"tpfl", "左前胎压", "bar", "2.3", "胎压与越野", "原车 RDK 直接胎压监测传感器数据"},
 	{"tpfr", "右前胎压", "bar", "2.3", "胎压与越野", ""},
 	{"tprl", "左后胎压", "bar", "2.2", "胎压与越野", ""},
@@ -107,7 +108,10 @@ var catalogue = []item{
 	{"heading", "航向", "°", "284", "胎压与越野", "原车 GNSS 实时真航向角（0–359°），无空悬车型倾角自动优雅替补"},
 }
 
-const maxRows = 10
+const (
+	maxRows        = 10
+	maxTireMapRows = 2 // AGENTS.md:23 — 1 visual protagonist + at most 1 auxiliary readout
+)
 
 type dashConf struct {
 	Show    bool     `json:"show"`
@@ -419,17 +423,39 @@ func (p pkg) readDash() (dashConf, bool) {
 		switch k {
 		case "items", "r_items":
 			var list []string
+			seen := map[string]bool{}
+			hasTireMap := false
 			for _, s := range strings.Split(v, ",") {
 				if strings.TrimSpace(s) == "" {
 					continue
 				}
 				if key, ok := lookupItem(s); ok {
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
 					if len(list) < maxRows {
 						list = append(list, key)
+						if key == "tiremap" {
+							hasTireMap = true
+						}
 					}
 				} else {
 					d.Unknown = append(d.Unknown, strings.TrimSpace(s))
 				}
+			}
+			if hasTireMap && len(list) > maxTireMapRows {
+				var clamped []string
+				aux := 0
+				for _, key := range list {
+					if key == "tiremap" {
+						clamped = append(clamped, key)
+					} else if aux < maxTireMapRows-1 {
+						aux++
+						clamped = append(clamped, key)
+					}
+				}
+				list = clamped
 			}
 			if list == nil {
 				list = []string{}
@@ -850,10 +876,14 @@ func validate(r applyReq) error {
 	for _, list := range [][]string{r.Dash.Items, r.Dash.RItems} {
 		seen := map[string]bool{}
 		for _, k := range list {
-			if _, ok := lookupItem(k); !ok || seen[k] {
+			canon, ok := lookupItem(k)
+			if !ok || seen[canon] {
 				return fmt.Errorf("信息框项目有误：%s", k)
 			}
-			seen[k] = true
+			seen[canon] = true
+		}
+		if seen["tiremap"] && len(list) > maxTireMapRows {
+			return fmt.Errorf("含「四轮胎压图」时最多选 %d 项（胎压图 + 1 项辅助）", maxTireMapRows)
 		}
 	}
 	return nil
